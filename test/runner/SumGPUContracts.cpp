@@ -1,4 +1,5 @@
 #include "src/tensor/SumGPU.h"
+#include "src/tensor/GPURunner.h"
 #include "test/runner/TestSpec.h"
 #include <array>
 #include <iostream>
@@ -71,6 +72,26 @@ int main(int argc, char **argv) {
     broken.dispatches[0].groupCount += 1;
     rejects("canonical",
             [&] { validateSumMetal(broken, MetalElementType::I32, 65537, 1); });
+    std::array<ShapedTensorArgumentSpec, 1> mapSpecs{{{"a",6,{2,3}}}};
+    auto map = prepareShapedMetal("a * a", mapSpecs, false);
+    std::array<detail::MetalByteInput,1> byteInputs{{std::as_bytes(std::span<const int32_t>(data))}};
+    std::array<int32_t,2> byteOutput{};
+    auto outBytes = std::as_writable_bytes(std::span(byteOutput));
+    detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes);
+    auto badMap = map;
+    badMap.shape = {3,2};
+    rejects("boundary", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    badMap = map;
+    badMap.layout.elementType = MetalElementType::F32;
+    rejects("boundary", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    badMap = map;
+    badMap.layout.outputElementCount = 5;
+    rejects("lengths", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    badMap = map;
+    badMap.entrypoint.clear();
+    rejects("entrypoint", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    rejects("whole elements", [&] { detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes.first(7)); });
+    rejects("byte size", [&] { detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes, 23); });
     std::array<ShapedTensorArgument, 1> empty{{{"a", {}, {2, 0}}}};
     std::string dump = "stale";
     SumGPUStatistics statistics;
@@ -113,14 +134,23 @@ int main(int argc, char **argv) {
           {{"a", shared, {2, 3}},
            {"b", std::span<const int32_t>(shared).subspan(1, 3), {3}}}};
       auto composed = runSumI32GPU(composition.program, overlap, nullptr, {}, &statistics);
-      require(statistics.map.uploadedBytes == (6+3)*4 &&
-                  statistics.map.readbackBytes == 6*4 &&
-                  statistics.reduction.uploadedBytes == 6*4 &&
-                  statistics.reduction.readbackBytes == 2*4 &&
-                  statistics.map.commandBuffers == 1 &&
-                  statistics.reduction.commandBuffers == 1 &&
-                  statistics.reduction.dispatches == 1,
-              "materialized composition copy/dispatch observations");
+      require(statistics.composed.uploadedBytes == (6+3)*4 &&
+                  statistics.composed.readbackBytes == 2*4 &&
+                  statistics.composed.commandBuffers == 1 &&
+                  statistics.composed.dispatches == 2 &&
+                  statistics.map.commandBuffers == 0 &&
+                  statistics.reduction.commandBuffers == 0,
+              "resident composition copy/dispatch observations");
+      SumGPUStatistics baseline;
+      auto materialized = runSumI32GPU(composition.program, overlap, nullptr, {},
+          &baseline, SumGPUExecution::HostMaterialized);
+      require(materialized.values == composed.values &&
+                  baseline.map.readbackBytes == 6*4 &&
+                  baseline.reduction.uploadedBytes == 6*4 &&
+                  baseline.map.commandBuffers == 1 &&
+                  baseline.reduction.commandBuffers == 1 &&
+                  baseline.composed.commandBuffers == 0,
+              "materialized comparison remains available");
       Number composedExpected;
       for (const auto &a : composition.assertions.at("cpu"))
         if (a.kind == "result")
