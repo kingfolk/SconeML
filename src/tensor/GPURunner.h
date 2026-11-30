@@ -9,6 +9,17 @@
 
 namespace sconeml::tensor {
 
+// Owned exporter result; no MLIR context escapes. Used when a consumer needs
+// device-resident composition rather than an immediate owning host result.
+struct ShapedTensorArgumentSpec;
+struct ShapedMetalProgram {
+  std::string source, entrypoint;
+  MetalKernelLayout layout;
+  std::vector<int64_t> shape;
+};
+ShapedMetalProgram prepareShapedMetal(const std::string &expression,
+    std::span<const ShapedTensorArgumentSpec> arguments, bool f32);
+
 std::vector<int32_t> runTensorLiteralGPU(const std::string &source,
                                        std::string *gpuSource = nullptr,
                                        MetalLaunchOptions options = {});

@@ -1,6 +1,7 @@
 #include "src/tensor/SumGPU.h"
 #include "src/tensor/GPURunner.h"
 #include <stdexcept>
+#include "src/tensor/MetalTiming.h"
 namespace sconeml::tensor {
 SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
                                MetalLaunchOptions options) {
@@ -90,7 +91,9 @@ void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
 namespace {
 template <typename T, typename A>
 SumResult<T> run(const std::string &source, std::span<const A> args,
-                 std::string *dump, MetalLaunchOptions options) {
+                 std::string *dump, MetalLaunchOptions options, SumGPUStatistics *statistics) {
+  auto start = detail::MetalClock::now();
+  if (statistics) *statistics = {};
   if (dump)
     dump->clear();
   constexpr bool f32 = std::is_same_v<T, float>;
@@ -108,6 +111,7 @@ SumResult<T> run(const std::string &source, std::span<const A> args,
   SumResult<T> result{std::vector<T>(plan.outputCount), plan.outputShape};
   if (dump)
     *dump = program.source;
+  if (statistics) statistics->frontendMs = detail::metalElapsed(start);
   std::vector<T> mapped;
   std::span<const T> values;
   if (plan.inputCount) {
@@ -115,27 +119,34 @@ SumResult<T> run(const std::string &source, std::span<const A> args,
     if (args.size() == 1 && expression.map == args.front().name)
       values = args.front().values;
     else {
-      if constexpr (f32)
-        mapped = runShapedTensorF32GPU(expression.map, args).values;
-      else
-        mapped = runShapedTensorGPU(expression.map, args).values;
+      auto compileStart = detail::MetalClock::now();
+      auto map = prepareShapedMetal(expression.map, specs, f32);
+      if (statistics) statistics->frontendMs += detail::metalElapsed(compileStart);
+      mapped.resize(plan.inputCount);
+      std::vector<detail::MetalByteInput> inputs;
+      for (const auto &a : args) inputs.push_back(std::as_bytes(a.values));
+      detail::runShapedMetalBytes(map.source, map.entrypoint, map.layout, inputs,
+          std::as_writable_bytes(std::span<T>(mapped)), plan.inputCount, {},
+          statistics ? &statistics->map : nullptr);
       values = mapped;
     }
   }
   validateSumMetal(program, type, values.size(), result.values.size());
   detail::runSumMetalBytes(program, type, std::as_bytes(values),
-                           std::as_writable_bytes(std::span<T>(result.values)));
+                           std::as_writable_bytes(std::span<T>(result.values)),
+                           statistics ? &statistics->reduction : nullptr);
+  if (statistics) statistics->totalMs = detail::metalElapsed(start);
   return result;
 }
 } // namespace
 SumI32Result runSumI32GPU(const std::string &s,
                           std::span<const ShapedTensorArgument> a,
-                          std::string *msl, MetalLaunchOptions o) {
-  return run<int32_t>(s, a, msl, o);
+                          std::string *msl, MetalLaunchOptions o, SumGPUStatistics *statistics) {
+  return run<int32_t>(s, a, msl, o, statistics);
 }
 SumF32Result runSumF32GPU(const std::string &s,
                           std::span<const ShapedTensorF32Argument> a,
-                          std::string *msl, MetalLaunchOptions o) {
-  return run<float>(s, a, msl, o);
+                          std::string *msl, MetalLaunchOptions o, SumGPUStatistics *statistics) {
+  return run<float>(s, a, msl, o, statistics);
 }
 } // namespace sconeml::tensor
