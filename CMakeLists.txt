@@ -411,3 +411,15 @@ target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU MLIR)
 
 add_test(NAME map_sum_residency_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m6.py --check)
+
+add_library(SconeMLMatmulCPU STATIC src/tensor/MatmulFrontend.cpp src/tensor/MatmulCPU.cpp)
+target_compile_options(SconeMLMatmulCPU PRIVATE -fexceptions)
+target_link_libraries(SconeMLMatmulCPU PUBLIC MLIR MLIRExecutionEngine)
+target_sources(tester PRIVATE test/runner/MatmulExecution.cpp)
+target_link_libraries(tester PRIVATE SconeMLMatmulCPU)
+add_executable(matmul_cpu_contracts test/runner/MatmulCPUContracts.cpp)
+target_compile_options(matmul_cpu_contracts PRIVATE -fexceptions)
+target_link_libraries(matmul_cpu_contracts PRIVATE SconeMLMatmulCPU)
+add_test(NAME matmul_cpu_contracts COMMAND matmul_cpu_contracts)
+add_test(NAME matmul_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_matmul.py --check)

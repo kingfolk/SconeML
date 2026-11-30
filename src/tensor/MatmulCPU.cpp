@@ -1,0 +1,176 @@
+#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
+#include "mlir/Conversion/Passes.h"
+#include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Passes.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/ExecutionEngine/CRunnerUtils.h"
+#include "mlir/ExecutionEngine/ExecutionEngine.h"
+#include "mlir/ExecutionEngine/OptUtils.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "src/tensor/CPURunner.h"
+#include "src/tensor/F32Support.h"
+#include "src/tensor/Matmul.h"
+#include "llvm/Support/TargetSelect.h"
+#include <cfenv>
+#include <stdexcept>
+
+namespace sconeml::tensor {
+namespace {
+mlir::Value normalize(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v) {
+  // Matmul accumulators canonicalize tiny values/zero to +0; inputs/products use signed
+  // FTZ.
+  auto bits = mlir::arith::BitcastOp::create(b, loc, b.getI32Type(), v);
+  auto mask = mlir::arith::ConstantIntOp::create(b, loc, 0x7fffffff, 32);
+  auto magnitude = mlir::arith::AndIOp::create(b, loc, bits, mask);
+  auto minimum = mlir::arith::ConstantIntOp::create(b, loc, 0x00800000, 32);
+  auto tiny = mlir::arith::CmpIOp::create(
+      b, loc, mlir::arith::CmpIPredicate::ult, magnitude, minimum);
+  auto zero = mlir::arith::ConstantIntOp::create(b, loc, 0, 32);
+  auto selected = mlir::arith::SelectOp::create(b, loc, tiny, zero, bits);
+  return mlir::arith::BitcastOp::create(b, loc, b.getF32Type(), selected);
+}
+} // namespace
+void buildMatmulCPU(mlir::ModuleOp m, const MatmulPlan &p) {
+  validateMatmulPlan(p);
+  if (!m.getBody()->empty())
+    throw std::invalid_argument(
+        "matmul builder requires an empty module; raw IR is unsupported");
+  auto *ctx = m.getContext();
+  ctx->getOrLoadDialect<mlir::linalg::LinalgDialect>();
+  ctx->getOrLoadDialect<mlir::scf::SCFDialect>();
+  ctx->getOrLoadDialect<mlir::memref::MemRefDialect>();
+  ctx->getOrLoadDialect<mlir::func::FuncDialect>();
+  ctx->getOrLoadDialect<mlir::arith::ArithDialect>();
+  mlir::OpBuilder b(ctx);
+  auto loc = b.getUnknownLoc();
+  b.setInsertionPointToStart(m.getBody());
+  auto flat = [&](size_t count) {
+    return mlir::MemRefType::get({static_cast<int64_t>(count)}, b.getF32Type());
+  };
+  auto fn = mlir::func::FuncOp::create(
+      b, loc, "matmul_korder",
+      b.getFunctionType(
+          {flat(p.leftCount), flat(p.rightCount), flat(p.outputCount)}, {}));
+  fn->setAttr("llvm.emit_c_interface", b.getUnitAttr());
+  fn->setAttr("sconeml.float_profile", b.getStringAttr(MatmulF32Profile));
+  auto *entry = fn.addEntryBlock();
+  b.setInsertionPointToStart(entry);
+  auto zero = mlir::arith::ConstantOp::create(b, loc, b.getF32FloatAttr(0));
+  mlir::linalg::FillOp::create(b, loc, mlir::ValueRange{zero},
+                               mlir::ValueRange{entry->getArgument(2)});
+  if (p.outputCount && p.k) {
+    auto view = [&](unsigned arg, size_t rows, size_t cols) {
+      std::vector<int64_t> shape{static_cast<int64_t>(rows),
+                                 static_cast<int64_t>(cols)},
+          strides{static_cast<int64_t>(cols), 1};
+      auto type = mlir::MemRefType::get(
+          shape, b.getF32Type(), mlir::StridedLayoutAttr::get(ctx, 0, strides));
+      return mlir::memref::ReinterpretCastOp::create(
+                 b, loc, type, entry->getArgument(arg), 0, shape, strides)
+          .getResult();
+    };
+    auto a = view(0, p.m, p.k), d = view(1, p.k, p.n), out = view(2, p.m, p.n);
+    auto i = b.getAffineDimExpr(0), j = b.getAffineDimExpr(1),
+         k = b.getAffineDimExpr(2);
+    mlir::linalg::GenericOp::create(
+        b, loc, mlir::ValueRange{a, d}, mlir::ValueRange{out},
+        llvm::ArrayRef<mlir::AffineMap>{
+            mlir::AffineMap::get(3, 0, {i, k}, ctx),
+            mlir::AffineMap::get(3, 0, {k, j}, ctx),
+            mlir::AffineMap::get(3, 0, {i, j}, ctx)},
+        llvm::ArrayRef<mlir::utils::IteratorType>{
+            mlir::utils::IteratorType::parallel,
+            mlir::utils::IteratorType::parallel,
+            mlir::utils::IteratorType::reduction},
+        [&](mlir::OpBuilder &body, mlir::Location l, mlir::ValueRange v) {
+          auto left = flushF32(body, l, v[0]), right = flushF32(body, l, v[1]);
+          auto raw = mlir::arith::MulFOp::create(body, l, left, right);
+          auto product =
+              flushF32(body, l, flushF32Product(body, l, raw, left, right));
+          auto sum = mlir::arith::AddFOp::create(body, l, v[2], product);
+          mlir::linalg::YieldOp::create(body, l, normalize(body, l, sum));
+        });
+  }
+  mlir::func::ReturnOp::create(b, loc);
+  if (mlir::failed(mlir::verify(m)))
+    throw std::runtime_error("matmul CPU IR verification failed");
+}
+ShapedTensorF32Result
+runMatmulF32CPU(const std::string &source,
+                std::span<const ShapedTensorF32Argument> args,
+                std::string *dump) {
+  if (dump)
+    dump->clear();
+  if (std::fegetround() != FE_TONEAREST)
+    throw std::invalid_argument(
+        "matmul requires round-to-nearest host environment");
+  auto prepared = validateMatmulArguments(source, args);
+  const auto &plan = prepared.plan;
+  ShapedTensorF32Result result{
+      std::vector<float>(plan.outputCount),
+      {static_cast<int64_t>(plan.m), static_cast<int64_t>(plan.n)}};
+  if (!plan.outputCount || !plan.k)
+    return result;
+  static bool initialized = [] {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    return true;
+  }();
+  (void)initialized;
+  mlir::DialectRegistry registry;
+  mlir::registerAllToLLVMIRTranslations(registry);
+  mlir::MLIRContext context(registry);
+  auto module = mlir::OwningOpRef<mlir::ModuleOp>(
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(&context)));
+  buildMatmulCPU(*module, plan);
+  mlir::PassManager pm(&context);
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
+  pm.addPass(mlir::createLowerAffinePass());
+  pm.addPass(mlir::createSCFToControlFlowPass());
+  pm.addPass(mlir::createConvertControlFlowToLLVMPass());
+  pm.addPass(mlir::createArithToLLVMConversionPass());
+  pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass());
+  pm.addPass(mlir::createConvertFuncToLLVMPass());
+  pm.addPass(mlir::createReconcileUnrealizedCastsPass());
+  if (mlir::failed(pm.run(*module)))
+    throw std::runtime_error("matmul CPU LLVM lowering failed");
+  if (dump) {
+    llvm::raw_string_ostream os(*dump);
+    module->print(os);
+  }
+  bool llvmOnly = true;
+  module->walk([&](mlir::Operation *op) {
+    if (op != module->getOperation() &&
+        op->getDialect()->getNamespace() != "llvm")
+      llvmOnly = false;
+  });
+  if (!llvmOnly)
+    throw std::runtime_error("matmul lowering left non-LLVM operations");
+  mlir::ExecutionEngineOptions options;
+  auto transform = mlir::makeOptimizingTransformer(2, 0, nullptr);
+  options.transformer = transform;
+  auto engine = mlir::ExecutionEngine::create(*module, options);
+  if (!engine)
+    throw std::runtime_error(llvm::toString(engine.takeError()));
+  auto function = (*engine)->lookup("_mlir_ciface_matmul_korder");
+  if (!function)
+    throw std::runtime_error(llvm::toString(function.takeError()));
+  auto descriptor = [](const float *data, size_t count) {
+    auto p = const_cast<float *>(data);
+    return StridedMemRefType<float, 1>{
+        p, p, 0, {static_cast<int64_t>(count)}, {1}};
+  };
+  auto a = descriptor(args[prepared.left].values.data(), plan.leftCount),
+       b = descriptor(args[prepared.right].values.data(), plan.rightCount),
+       out = descriptor(result.values.data(), plan.outputCount);
+  reinterpret_cast<void (*)(
+      StridedMemRefType<float, 1> *, StridedMemRefType<float, 1> *,
+      StridedMemRefType<float, 1> *)>(*function)(&a, &b, &out);
+  return result;
+}
+} // namespace sconeml::tensor

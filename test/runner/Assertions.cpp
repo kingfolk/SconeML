@@ -108,7 +108,7 @@ void checkAssertions(const TestCase &test, const Run &run, const Output &output,
     if (assertion.kind == "result") {
       auto expected = parseNumber(assertion.value,
                                   (run.pipeline.starts_with("shaped-f32-") ||
-                                   run.pipeline.starts_with("sum-f32-")));
+                                   run.pipeline.starts_with("sum-f32-") || run.pipeline.starts_with("matmul-f32-")));
       require(output.number && *output.number == expected,
               "expected " + formatNumber(expected) + ", actual " +
                   (output.number ? formatNumber(*output.number)
