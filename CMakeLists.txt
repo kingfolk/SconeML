@@ -408,3 +408,6 @@ add_llvm_executable(sum_benchmark examples/sum_benchmark.cpp
 add_dependencies(sum_benchmark LetAlgDialectIncGen)
 target_compile_options(sum_benchmark PRIVATE -fexceptions)
 target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU MLIR)
+
+add_test(NAME map_sum_residency_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m6.py --check)

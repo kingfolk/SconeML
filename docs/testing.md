@@ -535,3 +535,13 @@ Runner contracts prove wrong sum bits/shapes/profile/zero/goldens fail, invalid
 launches precede skips, and empty reductions succeed in strict no-device mode.
 `sum_walkthrough` is a CPU CTest and can be run manually with `--metal`, `--ir`,
 `--msl`; see [full evidence](m5-acceptance.md).
+
+## M6 map-to-sum residency
+
+`test/acceptance_m6/composition.ml` checks independent results/shapes on CPU,
+resident Metal and the retained host-materialized Metal path. The test-only
+pipelines `sum-i32-materialized-metal` and `sum-f32-materialized-metal` select
+that reference execution mode without changing source grammar or profiles.
+The new fixture generator is checked by CTest; direct real/stub sum contracts
+cover the resource boundary and large multi-dispatch calls. See
+[M6 evidence](m6-acceptance.md) and [measurement usage](sum-performance.md).

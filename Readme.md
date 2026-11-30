@@ -265,3 +265,9 @@ and [map composition evidence](docs/m5-c-acceptance.md).
 Apple M1 execution 1250/1250 with zero skips. Build `sum_walkthrough` to trace
 `sum(a * b, axis=1)` through broadcasting and reduction; use `--metal`,
 `--ir` and `--msl` to inspect execution and generated code.
+
+### Map-to-sum GPU composition
+
+Metal sum calls keep nontrivial map results on the device through all reduction
+passes and copy only final results to the host. See [sum execution](docs/sum-execution.md),
+[performance measurements](docs/sum-performance.md) and [M6 acceptance](docs/m6-acceptance.md).
