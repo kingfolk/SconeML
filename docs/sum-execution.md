@@ -101,7 +101,9 @@ passes use a contiguous partial matrix and repeat until one result per output
 remains. Axis=0 initially uses strided column loads; axis=1 uses contiguous rows.
 
 The runtime uses separate ordinary serial compute encoders in one command
-buffer and tracked shared buffers, preserving producer/consumer dependencies.
+buffer and tracked buffers, preserving producer/consumer dependencies.
+M6-B uses private storage for intermediate results and shared storage for host
+inputs and the final result.
 A precise-lifetime owner retains all partial buffers until completion; no
 threadgroup barrier is treated as a cross-group barrier. Host/device byte limits,
 256-lane and static scratch limits, pipeline/command errors are checked.
@@ -116,7 +118,7 @@ provides the serial encoding and threadgroup execution basis; ordinary tracked
 resources are used, not untracked heaps or concurrent encoders.
 
 
-## Materialized map-to-sum composition (M5-C)
+## Map-to-sum composition (M5-C, M6-B)
 
 ```cpp
 std::vector<int32_t> a{1,2,3,4,5,6}, b{10,20,30};
@@ -128,19 +130,24 @@ auto result=sconeml::tensor::runSumI32CPU("sum(a * b, axis=1)",args);
 
 The GPU API accepts the same arguments/source. The existing M4 frontend checks
 all argument names, storage and broadcast shapes, including unused inputs;
-axis validation uses the complete inferred map shape. Nontrivial maps are
-materialized through the matching production shaped CPU or GPU API, and an
-owned vector remains alive until sum finishes. A single direct named-input sum
-avoids an unnecessary map invocation. Empty maps still validate syntax/literals
-and every declared argument before returning identities without target work.
+axis validation uses the complete inferred map shape. CPU maps materialize an
+owned host vector through the shaped CPU API. On Metal, the same M4 validated
+map exporter produces a separate kernel. M6-B makes device-resident composition
+the default: map writes a private buffer and sum reads that buffer in subsequent
+serial compute encoders, all in one command buffer. Intermediate partials also
+use private buffers; only the final output is copied into the owning host result.
+All buffers remain owned until synchronous completion.
 
-This is synchronous materialization, not kernel fusion. On Metal, the M4 map
-completes and returns owned host values before the sum uploads/executes its
-partial-reduction dispatches. There is no hidden CPU evaluation/reduction in an
-explicit GPU request; a missing device fails nonempty map/sum execution. No
-performance or persistent-buffer claim is made. The optional LLVM/MSL dump and
-sum IR adapters describe the sum stage; inspect the operand separately with
-M4's shaped frontend/IR adapters to examine map lowering.
+A single direct named-input sum avoids a map invocation. Empty maps still
+validate syntax/literals and every declared argument before returning identities
+without target work. Nonempty requests fail explicitly without a device.
+
+This retains separate map and sum kernels, M4 operation boundaries and the M5
+fixed reduction tree. No arithmetic fusion or persistent session/cache is added.
+An optional final `SumGPUExecution::HostMaterialized` argument retains the former
+host-intermediate path for controlled comparisons. Both modes use the same map
+exporter and sum shader. The optional LLVM/MSL dump and sum IR adapters describe
+the sum stage; inspect the operand separately to examine map lowering.
 
 The float map preserves the M4 signed-FTZ scalar contract. Its results then enter
 the explicitly distinct fixed-tree sum profile, including positive-zero identity.

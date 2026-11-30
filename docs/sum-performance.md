@@ -22,7 +22,7 @@ measurements require a real device and fail explicitly without one.
 
 ## Observations
 
-Pass an optional final `SumGPUStatistics*` to `runSumI32GPU` or
+Pass an optional `SumGPUStatistics*` after the launch options to `runSumI32GPU` or
 `runSumF32GPU`. It is reset on entry; successful empty execution records zero
 Metal work. Exceptions may leave partial observations and do not return a
 successful total. Existing calls need no change.
@@ -31,7 +31,11 @@ successful total. Existing calls need no change.
   frontend, both runtime calls and their resource teardown.
 - `frontendMs`: source/shape validation plus sum export and map lowering/export
   (also includes initial host result allocation). No Metal calls.
-- `map` and `reduction`: runtime observations for the two materialized stages.
+- `map` and `reduction`: observations for the host-materialized stages or direct
+  named-input reduction. `composed` records the complete single-command-buffer
+  resident path, including both pipelines. In that case `map`/`reduction` are
+  zero; phases cannot be separately attributed to kernels sharing a command.
+  CSV sums these three records.
 - `prepareMs`: device lookup, source/pipeline compilation and device-limit checks.
 - `uploadMs`: input allocation/copy and initial output allocation.
 - `encodeMs`: queue/command creation, partial allocation and encoding.
@@ -71,3 +75,25 @@ own evidence and must retain the M4 per-operation and M5 tree semantics.
 Validation for M6-A: real Apple M1 strict source suite 1250/1250, zero skips;
 CTest 27/27; real and explicit stub sum ABI/contracts passed. Timings are observations of
 this machine, not a speed guarantee on other devices.
+
+## Device-resident composition (M6-B)
+
+Resident composition is the default; use `--materialized` on the benchmark to
+retain the former host-intermediate path. The API accepts optional final
+`SumGPUExecution::HostMaterialized` after the statistics pointer for the same
+comparison. Timings include one-shot translation and compilation in both modes.
+The baseline path also benefits from the shared sum runtime's private partials;
+M6-A raw samples remain the historical baseline.
+
+For a nontrivial nonempty map, residency changes the completed command-buffer
+count from two to one while retaining the map dispatch and every sum dispatch.
+Host copies include only original input buffers and the final output. Private
+intermediates remain materialized on the GPU; residency is not kernel fusion.
+Source/layout/shape/type/byte checks precede device access in both real and stub
+runtimes. A direct named-input sum and empty identities keep their existing paths.
+
+Real Apple M1 source regressions passed 1250/1250, zero skips; CTest 27/27. Sum contracts
+verify original-input-only uploads, final-output-only readback, a single command
+buffer, retained host-materialized comparison and unchanged owned results.
+Comparative timing evidence follows in the acceptance layer; copy elimination
+does not by itself guarantee a faster whole call on every workload.
