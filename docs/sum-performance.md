@@ -97,3 +97,18 @@ verify original-input-only uploads, final-output-only readback, a single command
 buffer, retained host-materialized comparison and unchanged owned results.
 Comparative timing evidence follows in the acceptance layer; copy elimination
 does not by itself guarantee a faster whole call on every workload.
+
+## Alternating comparisons and acceptance (M6-C)
+
+```sh
+./build/sum_benchmark --compare --repeats 11 > build/sum-comparison.csv
+python3 examples/summarize_sum_benchmark.py build/sum-comparison.csv
+```
+
+`--compare` warms both paths and alternates the first path in each measured
+pair. It cannot be combined with `--materialized`. The summary validates the
+copy/submission footprint and complete balanced sample pairs before reporting
+whole-call medians, IQRs and GPU intervals. It imposes no performance thresholds.
+[M6 acceptance](m6-acceptance.md) records both raw measurement batches, numerical
+and lifetime coverage, results and limitations. The observed speed difference
+is workload/machine dependent; timing variability remains visible in raw data.

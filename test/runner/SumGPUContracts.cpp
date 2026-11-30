@@ -1,7 +1,8 @@
-#include "src/tensor/SumGPU.h"
 #include "src/tensor/GPURunner.h"
+#include "src/tensor/SumGPU.h"
 #include "test/runner/TestSpec.h"
 #include <array>
+#include <bit>
 #include <iostream>
 using namespace sconeml::tensor;
 using namespace sconeml::test;
@@ -72,30 +73,73 @@ int main(int argc, char **argv) {
     broken.dispatches[0].groupCount += 1;
     rejects("canonical",
             [&] { validateSumMetal(broken, MetalElementType::I32, 65537, 1); });
-    std::array<ShapedTensorArgumentSpec, 1> mapSpecs{{{"a",6,{2,3}}}};
+    std::array<ShapedTensorArgumentSpec, 1> mapSpecs{{{"a", 6, {2, 3}}}};
     auto map = prepareShapedMetal("a * a", mapSpecs, false);
-    std::array<detail::MetalByteInput,1> byteInputs{{std::as_bytes(std::span<const int32_t>(data))}};
-    std::array<int32_t,2> byteOutput{};
+    std::array<detail::MetalByteInput, 1> byteInputs{
+        {std::as_bytes(std::span<const int32_t>(data))}};
+    std::array<int32_t, 2> byteOutput{};
     auto outBytes = std::as_writable_bytes(std::span(byteOutput));
-    detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes);
+    detail::validateMapSumMetalBytes(map, program, MetalElementType::I32,
+                                     byteInputs, outBytes);
     auto badMap = map;
-    badMap.shape = {3,2};
-    rejects("boundary", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    badMap.shape = {3, 2};
+    rejects("boundary", [&] {
+      detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32,
+                                       byteInputs, outBytes);
+    });
     badMap = map;
     badMap.layout.elementType = MetalElementType::F32;
-    rejects("boundary", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    rejects("boundary", [&] {
+      detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32,
+                                       byteInputs, outBytes);
+    });
     badMap = map;
     badMap.layout.outputElementCount = 5;
-    rejects("lengths", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
+    rejects("lengths", [&] {
+      detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32,
+                                       byteInputs, outBytes);
+    });
     badMap = map;
     badMap.entrypoint.clear();
-    rejects("entrypoint", [&] { detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32, byteInputs, outBytes); });
-    rejects("whole elements", [&] { detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes.first(7)); });
-    rejects("byte size", [&] { detail::validateMapSumMetalBytes(map, program, MetalElementType::I32, byteInputs, outBytes, 23); });
+    rejects("entrypoint", [&] {
+      detail::validateMapSumMetalBytes(badMap, program, MetalElementType::I32,
+                                       byteInputs, outBytes);
+    });
+    rejects("whole elements", [&] {
+      detail::validateMapSumMetalBytes(map, program, MetalElementType::I32,
+                                       byteInputs, outBytes.first(7));
+    });
+    rejects("byte size", [&] {
+      detail::validateMapSumMetalBytes(map, program, MetalElementType::I32,
+                                       byteInputs, outBytes, 23);
+    });
+    rejects("entrypoint", [&] {
+      detail::runMapSumMetalBytes(badMap, program, MetalElementType::I32,
+                                  byteInputs, outBytes);
+    });
+    auto shortInputs = byteInputs;
+    shortInputs[0] = shortInputs[0].first(20);
+    rejects("input length", [&] {
+      detail::runMapSumMetalBytes(map, program, MetalElementType::I32,
+                                  shortInputs, outBytes);
+    });
+    auto partialInputs = byteInputs;
+    partialInputs[0] = partialInputs[0].first(23);
+    rejects("whole elements", [&] {
+      detail::runMapSumMetalBytes(map, program, MetalElementType::I32,
+                                  partialInputs, outBytes);
+    });
     std::array<ShapedTensorArgument, 1> empty{{{"a", {}, {2, 0}}}};
     std::string dump = "stale";
     SumGPUStatistics statistics;
     statistics.map.uploadedBytes = 99;
+    rejects("execution mode", [&] {
+      runSumI32GPU("sum(a)", empty, &dump, {}, &statistics,
+                   static_cast<SumGPUExecution>(99));
+    });
+    require(
+        dump.empty() && statistics.map.uploadedBytes == 0,
+        "invalid execution mode resets caller observations before rejection");
     auto zero = runSumI32GPU("sum(a, axis=1)", empty, &dump, {}, &statistics);
     require(statistics.map.uploadedBytes == 0 &&
                 statistics.reduction.commandBuffers == 0 &&
@@ -133,20 +177,22 @@ int main(int argc, char **argv) {
       std::array<ShapedTensorArgument, 2> overlap{
           {{"a", shared, {2, 3}},
            {"b", std::span<const int32_t>(shared).subspan(1, 3), {3}}}};
-      auto composed = runSumI32GPU(composition.program, overlap, nullptr, {}, &statistics);
-      require(statistics.composed.uploadedBytes == (6+3)*4 &&
-                  statistics.composed.readbackBytes == 2*4 &&
+      auto composed =
+          runSumI32GPU(composition.program, overlap, nullptr, {}, &statistics);
+      require(statistics.composed.uploadedBytes == (6 + 3) * 4 &&
+                  statistics.composed.readbackBytes == 2 * 4 &&
                   statistics.composed.commandBuffers == 1 &&
                   statistics.composed.dispatches == 2 &&
                   statistics.map.commandBuffers == 0 &&
                   statistics.reduction.commandBuffers == 0,
               "resident composition copy/dispatch observations");
       SumGPUStatistics baseline;
-      auto materialized = runSumI32GPU(composition.program, overlap, nullptr, {},
-          &baseline, SumGPUExecution::HostMaterialized);
+      auto materialized =
+          runSumI32GPU(composition.program, overlap, nullptr, {}, &baseline,
+                       SumGPUExecution::HostMaterialized);
       require(materialized.values == composed.values &&
-                  baseline.map.readbackBytes == 6*4 &&
-                  baseline.reduction.uploadedBytes == 6*4 &&
+                  baseline.map.readbackBytes == 6 * 4 &&
+                  baseline.reduction.uploadedBytes == 6 * 4 &&
                   baseline.map.commandBuffers == 1 &&
                   baseline.reduction.commandBuffers == 1 &&
                   baseline.composed.commandBuffers == 0,
@@ -161,6 +207,73 @@ int main(int argc, char **argv) {
       shared.clear();
       require(Number{true, composed.values} == composedExpected,
               "map/sum result lifetime");
+      std::vector<int32_t> largeInts(65537);
+      std::array<int32_t, 1> intFactor{3};
+      uint32_t exactWrapped = 0;
+      for (size_t i = 0; i < largeInts.size(); ++i) {
+        uint32_t value = static_cast<uint32_t>(i) * 2654435761u;
+        largeInts[i] = std::bit_cast<int32_t>(value);
+        exactWrapped += value * 3u;
+      }
+      std::array<ShapedTensorArgument, 2> intLargeArgs{
+          {{"a", largeInts, {65537}}, {"b", intFactor, {1}}}};
+      auto intLargeResult =
+          runSumI32GPU("sum(a * b)", intLargeArgs, nullptr, {}, &statistics);
+      auto intMaterialized =
+          runSumI32GPU("sum(a * b)", intLargeArgs, nullptr, {}, nullptr,
+                       SumGPUExecution::HostMaterialized);
+      require(
+          intLargeResult.values ==
+                  std::vector<int32_t>{std::bit_cast<int32_t>(exactWrapped)} &&
+              intMaterialized.values == intLargeResult.values &&
+              statistics.composed.dispatches == 4 &&
+              statistics.composed.commandBuffers == 1,
+          "i32 wrapping map plus three sum dispatches against unsigned "
+          "reference");
+      std::vector<float> largeValues(65537, 1), factor{2};
+      std::array<ShapedTensorF32Argument, 2> largeArgs{
+          {{"a", largeValues, {65537}}, {"b", factor, {1}}}};
+      auto largeResult =
+          runSumF32GPU("sum(a * b)", largeArgs, nullptr, {}, &statistics);
+      require(largeResult.values == std::vector<float>{131074} &&
+                  largeResult.shape.empty() &&
+                  statistics.composed.dispatches == 4 &&
+                  statistics.composed.commandBuffers == 1 &&
+                  statistics.composed.uploadedBytes == (65537 + 1) * 4 &&
+                  statistics.composed.readbackBytes == 4,
+              "f32 map plus three sum dispatches/copy counts");
+      auto floatMaterialized =
+          runSumF32GPU("sum(a * b)", largeArgs, nullptr, {}, nullptr,
+                       SumGPUExecution::HostMaterialized);
+      require(floatMaterialized.values == largeResult.values,
+              "three-pass f32 materialized reference");
+      largeValues[0] = 2;
+      auto laterResult = runSumF32GPU("sum(a * b)", largeArgs);
+      require(laterResult.values == std::vector<float>{131076} &&
+                  largeResult.values == std::vector<float>{131074} &&
+                  factor[0] == 2,
+              "resident buffers must not cache old input values");
+      std::vector<float> floatShared{1, 2, 3, 4, 5, 6};
+      std::array<ShapedTensorF32Argument, 2> floatOverlap{
+          {{"a", floatShared, {2, 3}},
+           {"b", std::span<const float>(floatShared).subspan(1, 3), {3}}}};
+      auto floatOwned = runSumF32GPU("sum(a * b, axis=1)", floatOverlap);
+      require(floatOwned.values == std::vector<float>({20, 47}) &&
+                  floatShared == std::vector<float>({1, 2, 3, 4, 5, 6}),
+              "resident f32 overlapping borrowed inputs");
+      floatShared.clear();
+      require(floatOwned.values == std::vector<float>({20, 47}),
+              "resident f32 output ownership");
+      auto invalidSource = map;
+      invalidSource.source = "this is not valid Metal source";
+      byteOutput = {99, 99};
+      rejects("Metal compilation", [&] {
+        detail::runMapSumMetalBytes(invalidSource, program,
+                                    MetalElementType::I32, byteInputs,
+                                    outBytes);
+      });
+      require(byteOutput == std::array<int32_t, 2>{99, 99},
+              "failed resident compilation must not write output");
       data.clear();
       require(Number{true, result.values} == expected,
               "GPU sum result lifetime");

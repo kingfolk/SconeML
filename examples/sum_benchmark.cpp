@@ -27,21 +27,27 @@ struct Workload {
 int main(int argc, char **argv) {
   try {
     int repeats = 5;
+    bool compare = false;
     auto execution = SumGPUExecution::Resident;
     for (int i = 1; i < argc; ++i) {
       if (std::string_view(argv[i]) == "--repeats" && i + 1 < argc)
         repeats = integer(argv[++i]);
+      else if (std::string_view(argv[i]) == "--compare")
+        compare = true;
       else if (std::string_view(argv[i]) == "--materialized")
         execution = SumGPUExecution::HostMaterialized;
       else
-        throw std::invalid_argument(
-            "usage: sum_benchmark [--repeats 1..100] [--materialized]");
+        throw std::invalid_argument("usage: sum_benchmark [--repeats 1..100] "
+                                    "[--materialized | --compare]");
     }
+    if (compare && execution == SumGPUExecution::HostMaterialized)
+      throw std::invalid_argument(
+          "--compare and --materialized are mutually exclusive");
     // Each value is an exact multiple of 1/4 and all partials are small enough
     // to be exact in binary32. A separate integer sum checks every sample.
-    std::cout
-        << "# device=" << gpuName()
-        << "; one warmup per workload; ms; shared-buffer host-copy bytes\n";
+    std::cout << "# device=" << gpuName()
+              << "; one warmup per path/workload; ms; shared-buffer host-copy "
+                 "bytes\n";
     std::cout << "path,workload,sample,elements,total_ms,frontend_ms,prepare_"
                  "ms,upload_ms,encode_ms,wait_ms,gpu_ms,readback_ms,uploaded_"
                  "bytes,readback_bytes,command_buffers,dispatches\n";
@@ -69,35 +75,46 @@ int main(int argc, char **argv) {
               ? "sum(a * b)"
               : (w.axis == 1 ? "sum(a * b, axis=1)" : "sum(a * b, axis=0)");
       for (int sample = -1; sample < repeats; ++sample) {
-        SumGPUStatistics s;
-        auto result =
-            runSumF32GPU(expression, args, nullptr, {}, &s, execution);
-        if (result.shape !=
-                (w.axis < 0 ? std::vector<int64_t>{}
-                            : std::vector<int64_t>{w.axis == 1 ? w.rows
-                                                               : w.columns}) ||
-            result.values.size() != quarters.size())
-          throw std::runtime_error("benchmark shape mismatch");
-        for (size_t i = 0; i < quarters.size(); ++i)
-          if (result.values[i] != float(quarters[i]) / 4)
-            throw std::runtime_error("benchmark numerical mismatch");
-        if (sample < 0)
-          continue;
-        const auto &m = s.map, &r = s.reduction, &c = s.composed;
-        std::cout << (execution == SumGPUExecution::Resident ? "resident,"
+        for (int order = 0; order < (compare ? 2 : 1); ++order) {
+          // Alternate which path runs first in every pair, including warmup.
+          auto current = compare ? ((sample + 1 + order) % 2
+                                        ? SumGPUExecution::HostMaterialized
+                                        : SumGPUExecution::Resident)
+                                 : execution;
+          SumGPUStatistics s;
+          auto result =
+              runSumF32GPU(expression, args, nullptr, {}, &s, current);
+          if (result.shape !=
+                  (w.axis < 0
+                       ? std::vector<int64_t>{}
+                       : std::vector<int64_t>{w.axis == 1 ? w.rows
+                                                          : w.columns}) ||
+              result.values.size() != quarters.size())
+            throw std::runtime_error("benchmark shape mismatch");
+          for (size_t i = 0; i < quarters.size(); ++i)
+            if (result.values[i] != float(quarters[i]) / 4)
+              throw std::runtime_error("benchmark numerical mismatch");
+          if (sample < 0)
+            continue;
+          const auto &m = s.map, &r = s.reduction, &c = s.composed;
+          std::cout << (current == SumGPUExecution::Resident ? "resident,"
                                                              : "materialized,")
-                  << w.name << ',' << sample << ',' << a.size() << ','
-                  << s.totalMs << ',' << s.frontendMs << ','
-                  << m.prepareMs + r.prepareMs + c.prepareMs << ','
-                  << m.uploadMs + r.uploadMs + c.uploadMs << ','
-                  << m.encodeMs + r.encodeMs + c.encodeMs << ','
-                  << m.waitMs + r.waitMs + c.waitMs << ','
-                  << m.gpuMs + r.gpuMs + c.gpuMs << ','
-                  << m.readbackMs + r.readbackMs + c.readbackMs << ','
-                  << m.uploadedBytes + r.uploadedBytes + c.uploadedBytes << ','
-                  << m.readbackBytes + r.readbackBytes + c.readbackBytes << ','
-                  << m.commandBuffers + r.commandBuffers + c.commandBuffers
-                  << ',' << m.dispatches + r.dispatches + c.dispatches << '\n';
+                    << w.name << ',' << sample << ',' << a.size() << ','
+                    << s.totalMs << ',' << s.frontendMs << ','
+                    << m.prepareMs + r.prepareMs + c.prepareMs << ','
+                    << m.uploadMs + r.uploadMs + c.uploadMs << ','
+                    << m.encodeMs + r.encodeMs + c.encodeMs << ','
+                    << m.waitMs + r.waitMs + c.waitMs << ','
+                    << m.gpuMs + r.gpuMs + c.gpuMs << ','
+                    << m.readbackMs + r.readbackMs + c.readbackMs << ','
+                    << m.uploadedBytes + r.uploadedBytes + c.uploadedBytes
+                    << ','
+                    << m.readbackBytes + r.readbackBytes + c.readbackBytes
+                    << ','
+                    << m.commandBuffers + r.commandBuffers + c.commandBuffers
+                    << ',' << m.dispatches + r.dispatches + c.dispatches
+                    << '\n';
+        }
       }
     }
   } catch (const std::exception &e) {

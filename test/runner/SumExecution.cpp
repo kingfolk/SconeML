@@ -55,10 +55,14 @@ Output executeSum(const TestCase &test, const Run &run, Output &out,
       }
     }
     out.stage = gpu ? "metal-execute" : "cpu-execute";
+    const auto execution = run.pipeline.ends_with("-materialized-metal")
+                               ? tensor::SumGPUExecution::HostMaterialized
+                               : tensor::SumGPUExecution::Resident;
     if (f32) {
       auto result =
           gpu ? tensor::runSumF32GPU(test.program, args, &out.text,
-                                     {run.threadsPerThreadgroup.value_or(0)})
+                                     {run.threadsPerThreadgroup.value_or(0)},
+                                     nullptr, execution)
               : tensor::runSumF32CPU(test.program, args, &out.ir);
       Number number{true, {}, true, {}};
       for (auto v : result.values)
@@ -68,7 +72,8 @@ Output executeSum(const TestCase &test, const Run &run, Output &out,
     } else {
       auto result =
           gpu ? tensor::runSumI32GPU(test.program, ints, &out.text,
-                                     {run.threadsPerThreadgroup.value_or(0)})
+                                     {run.threadsPerThreadgroup.value_or(0)},
+                                     nullptr, execution)
               : tensor::runSumI32CPU(test.program, ints, &out.ir);
       out.number = Number{true, std::move(result.values)};
       out.shape = std::move(result.shape);

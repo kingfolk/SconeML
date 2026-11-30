@@ -127,6 +127,8 @@ bool knownPipeline(const std::string &name) {
                                            "sum-f32-ir",
                                            "sum-i32-metal",
                                            "sum-f32-metal",
+                                           "sum-i32-materialized-metal",
+                                           "sum-f32-materialized-metal",
                                            "sum-i32-msl",
                                            "sum-f32-msl"};
   return names.contains(name);

@@ -128,13 +128,13 @@ SumResult<T> run(const std::string &source, std::span<const A> args,
                  std::string *dump, MetalLaunchOptions options,
                  SumGPUStatistics *statistics, SumGPUExecution execution) {
   auto start = detail::MetalClock::now();
-  if (execution != SumGPUExecution::Resident &&
-      execution != SumGPUExecution::HostMaterialized)
-    throw std::invalid_argument("unknown sum GPU execution mode");
   if (statistics)
     *statistics = {};
   if (dump)
     dump->clear();
+  if (execution != SumGPUExecution::Resident &&
+      execution != SumGPUExecution::HostMaterialized)
+    throw std::invalid_argument("unknown sum GPU execution mode");
   constexpr bool f32 = std::is_same_v<T, float>;
   std::vector<ShapedTensorArgumentSpec> specs;
   for (const auto &a : args) {
