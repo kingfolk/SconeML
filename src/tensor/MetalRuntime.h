@@ -79,6 +79,16 @@ validateShapedMetalF32Inputs(const MetalKernelLayout &layout,
                              std::span<float> output, std::size_t elementCount,
                              MetalLaunchOptions options = {});
 
+// Optional per-call observations. Byte counts measure host copies into/out of
+// shared Metal buffers, not physical bus traffic on unified-memory devices.
+// gpuMs is command-buffer GPUStartTime..GPUEndTime; waitMs also includes submit
+// and scheduling. Host phase times are milliseconds, never correctness gates.
+struct MetalExecutionStats {
+  double prepareMs = 0, uploadMs = 0, encodeMs = 0, waitMs = 0,
+         gpuMs = 0, readbackMs = 0;
+  size_t uploadedBytes = 0, readbackBytes = 0, commandBuffers = 0,
+         dispatches = 0;
+};
 namespace detail {
 using MetalByteInput = std::span<const std::byte>;
 ShapedMetalLaunch validateShapedMetalBytes(
@@ -89,7 +99,8 @@ void runShapedMetalBytes(const std::string &source,
                          const MetalKernelLayout &layout,
                          std::span<const MetalByteInput> inputs,
                          std::span<std::byte> output, std::size_t count,
-                         MetalLaunchOptions options);
+                         MetalLaunchOptions options,
+                         MetalExecutionStats *statistics = nullptr);
 } // namespace detail
 
 // Synchronous one-shot compilation and dispatch. Empty input is a no-op even

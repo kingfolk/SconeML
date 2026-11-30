@@ -4,7 +4,9 @@
 namespace sconeml::tensor {
 void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
                               std::span<const std::byte> in,
-                              std::span<std::byte> out) {
+                              std::span<std::byte> out,
+                              MetalExecutionStats *statistics) {
+  if (statistics) *statistics = {};
   if (in.size() % 4 || out.size() % 4)
     throw std::invalid_argument("sum buffer bytes are not whole elements");
   validateSumMetal(p, type, in.size() / 4, out.size() / 4);

@@ -401,3 +401,10 @@ add_dependencies(sum_walkthrough LetAlgDialectIncGen)
 target_compile_options(sum_walkthrough PRIVATE -fexceptions)
 target_link_libraries(sum_walkthrough PRIVATE SconeMLSumGPU SconeMLSumCPU MLIR)
 add_test(NAME sum_walkthrough COMMAND sum_walkthrough)
+
+# Observational benchmark, deliberately excluded from timing-based CTest gates.
+add_llvm_executable(sum_benchmark examples/sum_benchmark.cpp
+  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
+add_dependencies(sum_benchmark LetAlgDialectIncGen)
+target_compile_options(sum_benchmark PRIVATE -fexceptions)
+target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU MLIR)

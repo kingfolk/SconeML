@@ -137,6 +137,23 @@ std::vector<int32_t> runTensorGPU(const std::string &expression,
     inputs.push_back(argument.values);
   return executeMap(findSingleMap(*module), inputs, gpuSource, options);
 }
+ShapedMetalProgram prepareShapedMetal(const std::string &expression,
+    std::span<const ShapedTensorArgumentSpec> specs, bool f32) {
+  auto context = makeGPUContext();
+  auto module = mlir::OwningOpRef<mlir::ModuleOp>(
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get())));
+  auto shape = f32 ? translateShapedTensorF32Expression(*module, expression, specs)
+                   : translateShapedTensorExpression(*module, expression, specs);
+  auto layout = sconeml::validateShapedTensorGPU(*module);
+  if (!layout.outputElementCount) return {{}, {}, layout, std::move(shape)};
+  auto device = sconeml::lowerShapedTensorToGPU(*module);
+  if (mlir::failed(device)) throw std::runtime_error("shaped GPU lowering failed");
+  auto kernel = sconeml::exportMetalKernel(**device);
+  if (mlir::failed(kernel) || !kernel->shapedLayout)
+    throw std::runtime_error("shaped Metal export failed");
+  return {kernel->source, kernel->entrypoint, *kernel->shapedLayout, std::move(shape)};
+}
+
 ShapedTensorResult runShapedTensorGPU(
     const std::string &expression, std::span<const ShapedTensorArgument> arguments,
     std::string *gpuSource, MetalLaunchOptions options) {

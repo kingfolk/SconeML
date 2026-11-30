@@ -1,3 +1,4 @@
+#include "src/tensor/MetalTiming.h"
 #include "src/tensor/SumGPU.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -13,7 +14,9 @@ std::runtime_error failure(const char *stage, NSError *error) {
 } // namespace
 void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
                               std::span<const std::byte> input,
-                              std::span<std::byte> output) {
+                              std::span<std::byte> output,
+                              MetalExecutionStats *statistics) {
+  if (statistics) *statistics = {};
   if (input.size() % 4 || output.size() % 4)
     throw std::invalid_argument("sum buffer bytes are not whole elements");
   validateSumMetal(p, type, input.size() / 4, output.size() / 4);
@@ -26,6 +29,7 @@ void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
     return;
   }
   @autoreleasepool {
+    auto phase = detail::MetalClock::now();
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device)
       throw std::runtime_error("no Metal GPU is available for sum");
@@ -57,12 +61,19 @@ void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
             device.maxThreadgroupMemoryLength)
       throw std::runtime_error(
           "sum device does not support required 256-lane scratch/threadgroup");
+    if (statistics) statistics->prepareMs = detail::metalElapsed(phase);
+    phase = detail::MetalClock::now();
     id<MTLBuffer> current =
         [device newBufferWithBytes:input.data()
                             length:input.size()
                            options:MTLResourceStorageModeShared];
     if (!current)
       throw std::runtime_error("sum input buffer allocation failed");
+    if (statistics) {
+      statistics->uploadMs = detail::metalElapsed(phase);
+      statistics->uploadedBytes = input.size();
+    }
+    phase = detail::MetalClock::now();
     __attribute__((
         objc_precise_lifetime)) NSMutableArray<id<MTLBuffer>> *retained =
         [NSMutableArray new];
@@ -96,11 +107,24 @@ void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
       [encoder endEncoding];
       current = next;
     }
+    if (statistics) statistics->encodeMs = detail::metalElapsed(phase);
+    phase = detail::MetalClock::now();
     [command commit];
     [command waitUntilCompleted];
     if (command.status != MTLCommandBufferStatusCompleted)
       throw failure("sum Metal execution", command.error);
+    if (statistics) {
+      statistics->waitMs = detail::metalElapsed(phase);
+      statistics->gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
+      statistics->commandBuffers = 1;
+      statistics->dispatches = p.dispatches.size();
+    }
+    phase = detail::MetalClock::now();
     std::memcpy(output.data(), current.contents, output.size());
+    if (statistics) {
+      statistics->readbackMs = detail::metalElapsed(phase);
+      statistics->readbackBytes = output.size();
+    }
     (void)retained; // Own every partial until all encoders complete.
   }
 }

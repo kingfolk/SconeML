@@ -154,3 +154,8 @@ size/magnitude bounds, real three-dispatch execution, full shader expectations,
 negative cases and final environment/results. Build/run `sum_walkthrough` for
 the requested `sum(a * b, axis=1)` example; use `--metal`, `--ir`, `--msl` to
 inspect the actual backend, map/reduction IR and sum shader.
+
+## Performance observations
+
+See [map-to-sum measurement](sum-performance.md) for the optional per-call
+statistics, a deterministic benchmark and named-device baseline samples.

@@ -73,7 +73,13 @@ int main(int argc, char **argv) {
             [&] { validateSumMetal(broken, MetalElementType::I32, 65537, 1); });
     std::array<ShapedTensorArgument, 1> empty{{{"a", {}, {2, 0}}}};
     std::string dump = "stale";
-    auto zero = runSumI32GPU("sum(a, axis=1)", empty, &dump);
+    SumGPUStatistics statistics;
+    statistics.map.uploadedBytes = 99;
+    auto zero = runSumI32GPU("sum(a, axis=1)", empty, &dump, {}, &statistics);
+    require(statistics.map.uploadedBytes == 0 &&
+                statistics.reduction.commandBuffers == 0 &&
+                statistics.reduction.readbackBytes == 0,
+            "empty sum must reset observations without device work");
     require(zero.values == std::vector<int32_t>({0, 0}) &&
                 zero.shape == std::vector<int64_t>({2}) && dump.empty(),
             "empty GPU reduction identity");
@@ -106,7 +112,15 @@ int main(int argc, char **argv) {
       std::array<ShapedTensorArgument, 2> overlap{
           {{"a", shared, {2, 3}},
            {"b", std::span<const int32_t>(shared).subspan(1, 3), {3}}}};
-      auto composed = runSumI32GPU(composition.program, overlap);
+      auto composed = runSumI32GPU(composition.program, overlap, nullptr, {}, &statistics);
+      require(statistics.map.uploadedBytes == (6+3)*4 &&
+                  statistics.map.readbackBytes == 6*4 &&
+                  statistics.reduction.uploadedBytes == 6*4 &&
+                  statistics.reduction.readbackBytes == 2*4 &&
+                  statistics.map.commandBuffers == 1 &&
+                  statistics.reduction.commandBuffers == 1 &&
+                  statistics.reduction.dispatches == 1,
+              "materialized composition copy/dispatch observations");
       Number composedExpected;
       for (const auto &a : composition.assertions.at("cpu"))
         if (a.kind == "result")

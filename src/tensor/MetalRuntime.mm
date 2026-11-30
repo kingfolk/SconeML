@@ -1,3 +1,4 @@
+#include "src/tensor/MetalTiming.h"
 #include "src/tensor/MetalRuntime.h"
 
 #import <Foundation/Foundation.h>
@@ -32,7 +33,9 @@ void detail::runShapedMetalBytes(const std::string &source,
                                  std::span<const MetalByteInput> inputs,
                                  std::span<std::byte> output,
                                  std::size_t elementCount,
-                                 MetalLaunchOptions options) {
+                                 MetalLaunchOptions options,
+                                 MetalExecutionStats *statistics) {
+  if (statistics) *statistics = {};
   // Reject host-side errors before touching Metal, including in CPU-only runs.
   validateShapedMetalBytes(layout, inputs, output, elementCount, options);
   if (elementCount == 0)
@@ -43,6 +46,7 @@ void detail::runShapedMetalBytes(const std::string &source,
     throw std::runtime_error("Metal entrypoint must not be empty");
 
   @autoreleasepool {
+    auto phase = detail::MetalClock::now();
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (device == nil)
       throw std::runtime_error("no Metal GPU is available");
@@ -92,6 +96,8 @@ void detail::runShapedMetalBytes(const std::string &source,
         options, maxThreads, device.maxBufferLength);
     const auto &launch = shaped.output;
     const std::size_t byteCount = launch.byteCount;
+    if (statistics) statistics->prepareMs = detail::metalElapsed(phase);
+    phase = detail::MetalClock::now();
     id<MTLBuffer> inputBuffers[3] = {nil, nil, nil};
     for (std::size_t i = 0; i < inputs.size(); ++i) {
       inputBuffers[i] = [device newBufferWithBytes:inputs[i].data()
@@ -106,6 +112,11 @@ void detail::runShapedMetalBytes(const std::string &source,
     if (outputBuffer == nil)
       throw std::runtime_error("Metal buffer allocation failed");
 
+    if (statistics) {
+      statistics->uploadMs = detail::metalElapsed(phase);
+      for (auto input : inputs) statistics->uploadedBytes += input.size();
+    }
+    phase = detail::MetalClock::now();
     id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLCommandBuffer> command = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -124,6 +135,8 @@ void detail::runShapedMetalBytes(const std::string &source,
     MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
     [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];
     [encoder endEncoding];
+    if (statistics) statistics->encodeMs = detail::metalElapsed(phase);
+    phase = detail::MetalClock::now();
     [command commit];
     [command waitUntilCompleted];
 
@@ -132,7 +145,18 @@ void detail::runShapedMetalBytes(const std::string &source,
           "Metal execution failed: " +
           std::string([command.error.localizedDescription UTF8String]));
 
+    if (statistics) {
+      statistics->waitMs = detail::metalElapsed(phase);
+      statistics->gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
+      statistics->commandBuffers = 1;
+      statistics->dispatches = 1;
+    }
+    phase = detail::MetalClock::now();
     std::memcpy(output.data(), [outputBuffer contents], byteCount);
+    if (statistics) {
+      statistics->readbackMs = detail::metalElapsed(phase);
+      statistics->readbackBytes = byteCount;
+    }
   }
 }
 
