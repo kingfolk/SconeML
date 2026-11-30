@@ -28,17 +28,23 @@ def expected(shape_a,a,shape_b,b):
 def bits(vs):return '['+', '.join(f'0x{x:08x}' for x in vs)+']'
 def numbers(vs):return [REF['literal'](str(x)) for x in vs]
 
-def emit(name,sa,a,sb,b,pipelines=('cpu',),reverse_bindings=False):
+def emit(name,sa,a,sb,b,pipelines=('cpu',),reverse_bindings=False,width=None,bound=False):
     data=[('a',sa,a),('b',sb,b)]
     if reverse_bindings:data.reverse()
     out=f'(* @case {name} *)\n(* @test\nversion: 1\ninput: source\nruns:\n'
     for run in pipelines:
-        out+=f'  - name: {run}\n    pipeline: matmul-f32-{run}\n    profile: {PROFILE}\n    arguments:\n'
+        out+=f'  - name: {run}\n    pipeline: matmul-f32-{run}\n    profile: {PROFILE}\n'
+        if run=='metal' and width:out+=f'    threads-per-group: {width}\n'
+        out+='    arguments:\n'
         for key,shape,values in data:out+=f'      - name: {key}\n        dtype: f32\n        shape: {shape}\n        values: {bits(values)}\n'
     out+='*)\n'
     result=expected(sa,a,sb,b)
+    if bound:
+        for i in range(sa[0]):
+            for j in range(sb[1]):finite_bound(a[i*sa[1]:(i+1)*sa[1]],[b[t*sb[1]+j] for t in range(sa[1])])
     for run in pipelines:
         out+=f'(* @assert:{run}:result\n{bits(result)}\n*)\n(* @assert:{run}:shape\n{[sa[0],sb[1]]}\n*)\n'
+    if bound and 'cpu' in pipelines and 'metal' in pipelines:out+='(* @assert:metal:compare\ncpu\n*)\n'
     return out+'matmul(a,b)\n\n'
 
 def basic(pipelines=('cpu',)):
@@ -81,6 +87,59 @@ def invalid(pipelines=('cpu',)):
         out+=source+'\n\n'
     return out
 
+def finite_bound(a,b):
+    from fractions import Fraction
+    products=[REF['rational'](REF['ftz'](x))*REF['rational'](REF['ftz'](y)) for x,y in zip(a,b)]
+    exact=sum(products,Fraction());magnitude=sum(map(abs,products),Fraction())
+    total=0
+    for x,y in zip(a,b):
+        product=REF['arithmetic']('mul',x,y)
+        REF['require']((product&0x7fffffff)<0x7f800000,'finite-bound product overflow')
+        total=canonical(REF['arithmetic']('add',total,product))
+        REF['require']((total&0x7fffffff)<0x7f800000,'finite-bound accumulation overflow')
+    u=Fraction(1,1<<24);eta=Fraction(1,1<<126);d=len(a)+1
+    bound=d*u/(1-d*u)*magnitude+2*len(a)*eta*(1+u)**d
+    REF['require'](abs(REF['rational'](total)-exact)<=bound,'matmul size/magnitude/FTZ error bound violated')
+
+def acceptance():
+    out='';state=0x5c0e0007
+    geometries=[(1,3,255),(1,3,256),(1,3,257),(3,17,19),(17,3,17)]
+    geometries += [(2,k,3) for k in (1,2,3,7,31,255,256,257,513,1025)]
+    for index,(m,k,n) in enumerate(geometries):
+        values=[]
+        for _ in range(m*k+k*n):
+            state=(1664525*state+1013904223)&0xffffffff
+            values.append((state&0x807fffff)|((104+(state>>24)%35)<<23))
+        out+=emit(f'finite-{m}-{k}-{n}',[m,k],values[:m*k],[k,n],values[m*k:],('cpu','metal'),width=(1,4,64,256)[index%4],bound=True)
+    out+=emit('signaling-nan-tail',[1,257],[0]*256+[0x7f800001],[257,1],numbers([1]*257),('cpu','metal'))
+    out+=emit('invalid-product',[1,1],[0x7f800000],[1,1],[0],('cpu','metal'))
+    out+=emit('overflow-cancellation',[1,2],[0x7f7fffff,0xff7fffff],[2,1],numbers([2,2]),('cpu','metal'))
+    out+=emit('empty-wide-output',[3,0],[],[0,257],[],('cpu','metal'),width=4,bound=True)
+    return out
+
+def acceptance_invalid():
+    out=''
+    for name,sa,sb,message in [
+        ('output-overflow',[65536,0],[0,65536],'supported range'),
+        ('hidden-invalid-extent',[0,4294967296],[4294967296,0],'nonnegative u32'),
+        ('rank-three-empty',[0,1,1],[1,1],'input rank'),
+    ]:
+        out+=f'(* @case {name} *)\n(* @test\nversion: 1\ninput: source\nruns:\n'
+        for run in ('cpu','metal'):
+            out+=f'  - name: {run}\n    pipeline: matmul-f32-{run}\n    profile: {PROFILE}\n    arguments:\n'
+            for key,shape in [('a',sa),('b',sb)]:out+=f'      - name: {key}\n        dtype: f32\n        shape: {shape}\n        values: []\n'
+        out+='*)\n'
+        for run in ('cpu','metal'):out+=f'(* @assert:{run}:error\nstage: frontend\nmessage: "{message}"\n*)\n'
+        out+='matmul(a,b)\n\n'
+    return out
+
+def shader():
+    text=emit('full-shader',[2,3],numbers(range(1,7)),[3,2],numbers(range(1,7)),('msl',))
+    begin=text.index('(* @assert:msl:result')
+    end=text.index('matmul(a,b)',begin)
+    expected=(HERE/'msl'/'matmul-korder.msl').read_text()
+    return text[:begin]+'(* @assert:msl:text-equal\n'+expected+'*)\n(* @assert:msl:entrypoint\nmatmul_korder\n*)\n'+text[end:]
+
 def files():
     structure=f'''(* @test
 version: 1
@@ -108,7 +167,7 @@ CHECK: arith.addf
 *)
 matmul(a,b)
 '''
-    return {'matmul_cpu/semantics.ml':basic(),'matmul_cpu/invalid.ml':invalid(),'matmul_cpu/structure.ml':structure, 'matmul_gpu/semantics.ml':basic(('cpu','metal')), 'matmul_gpu/invalid.ml':invalid(('metal',))}
+    return {'matmul_cpu/semantics.ml':basic(),'matmul_cpu/invalid.ml':invalid(),'matmul_cpu/structure.ml':structure, 'matmul_gpu/semantics.ml':basic(('cpu','metal')), 'matmul_gpu/invalid.ml':invalid(('metal',)), 'acceptance_m7/numerics.ml':acceptance(), 'acceptance_m7/invalid.ml':acceptance_invalid(), 'acceptance_m7/shader.ml':shader()}
 
 def anchors():
     require=REF['require']

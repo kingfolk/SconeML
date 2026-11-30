@@ -121,3 +121,14 @@ pre-round product tininess anchors, not only cross-backend comparisons.
 M7-B local Apple M1 evidence: new CPU/Metal fixtures 38/38; no-Metal 28 pass /
 10 explicit skips; real/stub direct contracts; CTest 32/32 and full strict Metal
 1397/1397 with zero skips. Environment remains the M7-A Release toolchain.
+
+## Independent acceptance and baseline measurements
+
+[M7 acceptance](m7-acceptance.md) records seeded finite exact-reference cases,
+size/magnitude/FTZ bounds, exceptional values, tail/inner-dimension boundaries,
+full shader expectations, runner mutations and final named-device results.
+`matmul_benchmark --repeats 7` alternates CPU/Metal one-shot calls and checks
+quarter-integer references; `examples/summarize_matmul_benchmark.py` validates
+and summarizes its CSV. Per-call JIT/pipeline setup is included, so this is not
+cached arithmetic-kernel throughput. Raw observations and limitations accompany
+the report; no timing threshold is a correctness gate.

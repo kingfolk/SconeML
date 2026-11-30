@@ -445,3 +445,9 @@ target_compile_definitions(matmul_gpu_stub_contracts PRIVATE SCONEML_EXPECT_META
 target_link_libraries(matmul_gpu_stub_contracts PRIVATE SconeMLMatmulCPU)
 add_test(NAME matmul_gpu_contracts COMMAND matmul_gpu_contracts)
 add_test(NAME matmul_gpu_stub_contracts COMMAND matmul_gpu_stub_contracts)
+
+add_test(NAME matmul_runner_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/MatmulRunnerChecks.py --runner $<TARGET_FILE:tester>)
+add_executable(matmul_benchmark examples/matmul_benchmark.cpp)
+target_compile_options(matmul_benchmark PRIVATE -fexceptions)
+target_link_libraries(matmul_benchmark PRIVATE SconeMLMatmulGPU)

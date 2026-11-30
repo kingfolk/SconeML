@@ -271,3 +271,10 @@ Apple M1 execution 1250/1250 with zero skips. Build `sum_walkthrough` to trace
 Metal sum calls keep nontrivial map results on the device through all reduction
 passes and copy only final results to the host. See [sum execution](docs/sum-execution.md),
 [performance measurements](docs/sum-performance.md) and [M6 acceptance](docs/m6-acceptance.md).
+
+### Rank-2 f32 matmul
+
+`runMatmulF32CPU` / `runMatmulF32GPU` evaluate `matmul(a,b)` for dense row-major
+`[M,K] * [K,N] -> [M,N]`, with explicit ascending-k f32 semantics and owned output.
+See [API and numerical contract](docs/matmul-execution.md) and
+[independent acceptance / real Metal baseline](docs/m7-acceptance.md).
