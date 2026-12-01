@@ -10,6 +10,7 @@ APIs remain one-shot.
 
 ```cpp
 #include "src/tensor/Matmul.h"
+#include <array>
 using namespace sconeml::tensor;
 std::array<ShapedTensorArgumentSpec, 2> signature{{
     {"a", 6, {2, 3}}, {"b", 12, {3, 4}}}};
@@ -83,3 +84,6 @@ For retained execution `MetalExecutionStats::prepareMs` measures launch planning
 only; compilation is timed separately by callers. For `runMatmulF32GPU` it also
 includes the temporary object's compilation. Existing M7 one-shot APIs, byte
 validation and explicit stub tests remain covered.
+
+[Independent M8 acceptance and performance evidence](m8-acceptance.md) separates
+compile time, first execution, repeated execution and one-shot calls.
