@@ -3,6 +3,30 @@
 #include "src/tensor/Matmul.h"
 #include "src/tensor/MetalRuntime.h"
 namespace sconeml::tensor {
+// Explicit, move-only pipeline owner. Calls are synchronous and must be
+// serialized.
+class CompiledMatmulF32GPU {
+public:
+  ~CompiledMatmulF32GPU();
+  CompiledMatmulF32GPU(CompiledMatmulF32GPU &&) noexcept;
+  CompiledMatmulF32GPU &operator=(CompiledMatmulF32GPU &&) noexcept;
+  ShapedTensorF32Result
+      execute(std::span<const ShapedTensorF32Argument>, MetalLaunchOptions = {},
+              MetalExecutionStats *statistics = nullptr) const;
+  const std::string &metalSource() const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit CompiledMatmulF32GPU(std::unique_ptr<Impl>);
+  friend CompiledMatmulF32GPU
+  compileMatmulF32GPU(const std::string &,
+                      std::span<const ShapedTensorArgumentSpec>);
+};
+CompiledMatmulF32GPU
+compileMatmulF32GPU(const std::string &,
+                    std::span<const ShapedTensorArgumentSpec>);
+
 struct MatmulMetalProgram {
   MatmulPlan plan;
   MetalKernelLayout layout;

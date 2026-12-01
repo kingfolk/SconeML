@@ -51,3 +51,35 @@ Direct contracts cover changed/rebound/overlapping inputs, source/signature
 lifetime, binding reorder, shape/storage/name rejection, recovery, moves,
 rounding mode, empty identities and repeated construction/destruction. The
 existing independent M7 fixtures also exercise the one-shot adapter.
+
+## Metal object
+
+Include `src/tensor/MatmulGPU.h` and use `compileMatmulF32GPU(source, signature)`
+with the same f32 metadata. Its `execute(args, options, &statistics)` accepts
+per-call threadgroup widths; `metalSource()` returns a const reference under
+the same lifetime rules as `llvmIR()`. The move-only object owns the validated
+signature, canonical source, device, safe/precise compute pipeline and command
+queue. These survive the compilation autorelease pool and are released with
+the object. Compilation rejects unavailable Metal and propagates library,
+function, pipeline and queue failures. No CPU fallback exists.
+
+Execution performs signature validation and launch planning without source
+reconstruction or compilation. Hardware thread/buffer limits are checked before
+per-call buffer allocation. Each call creates/copies fresh shared input buffers,
+allocates output, creates one command buffer/encoder, dispatches, waits, checks
+completion and reads back into owned host output. Per-call resources survive
+until completion and are released before returning. Buffers are deliberately
+not cached; no borrowed values are retained between calls. Use, move and
+destruction must be serialized; asynchronous/concurrent execution is outside
+the contract.
+
+Empty output or K=0 compiles a validated host identity without device access,
+including on the explicit stub. Execution validates names/shapes/storage and
+width even for identities. A nonempty stub compilation fails explicitly.
+An invalid invocation does not invalidate a compiled object; failed calls may
+leave partial timing observations, reset at entry.
+
+For retained execution `MetalExecutionStats::prepareMs` measures launch planning
+only; compilation is timed separately by callers. For `runMatmulF32GPU` it also
+includes the temporary object's compilation. Existing M7 one-shot APIs, byte
+validation and explicit stub tests remain covered.

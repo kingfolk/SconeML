@@ -1,5 +1,7 @@
 #include "src/tensor/MatmulGPU.h"
+#include "src/tensor/MatmulMetal.h"
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 namespace sconeml::tensor {
@@ -118,6 +120,60 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
   runShapedMetalBytes(p.source, p.entrypoint, p.layout, inputs, output,
                       p.plan.outputCount, options, statistics);
 }
+struct CompiledMatmulF32GPU::Impl {
+  detail::MatmulSignature signature;
+  MatmulMetalProgram program;
+  std::unique_ptr<detail::MatmulMetalExecutor> executor;
+};
+CompiledMatmulF32GPU::CompiledMatmulF32GPU(std::unique_ptr<Impl> state)
+    : impl(std::move(state)) {}
+CompiledMatmulF32GPU::~CompiledMatmulF32GPU() = default;
+CompiledMatmulF32GPU::CompiledMatmulF32GPU(CompiledMatmulF32GPU &&) noexcept =
+    default;
+CompiledMatmulF32GPU &
+CompiledMatmulF32GPU::operator=(CompiledMatmulF32GPU &&) noexcept = default;
+const std::string &CompiledMatmulF32GPU::metalSource() const {
+  if (!impl)
+    throw std::logic_error("moved-from compiled matmul GPU object");
+  return impl->program.source;
+}
+CompiledMatmulF32GPU
+compileMatmulF32GPU(const std::string &source,
+                    std::span<const ShapedTensorArgumentSpec> specs) {
+  auto state = std::make_unique<CompiledMatmulF32GPU::Impl>();
+  state->signature = detail::compileMatmulSignature(source, specs);
+  state->program = exportMatmulMetal(state->signature.prepared.plan);
+  if (state->program.plan.k && state->program.plan.outputCount)
+    state->executor = detail::compileMatmulMetal(state->program);
+  return CompiledMatmulF32GPU(std::move(state));
+}
+ShapedTensorF32Result
+CompiledMatmulF32GPU::execute(std::span<const ShapedTensorF32Argument> args,
+                              MetalLaunchOptions options,
+                              MetalExecutionStats *statistics) const {
+  if (statistics)
+    *statistics = {};
+  if (!impl)
+    throw std::logic_error("moved-from compiled matmul GPU object");
+  auto prepared = detail::validateMatmulSignature(impl->signature, args);
+  const auto &p = impl->program;
+  // Immutable canonical program was checked at compile time. Validate widths on
+  // every invocation, even host identities, without rebuilding shader strings.
+  planMetalLaunch(p.plan.outputCount, p.plan.outputCount, p.plan.outputCount,
+                  options);
+  ShapedTensorF32Result result{
+      std::vector<float>(p.plan.outputCount),
+      {static_cast<int64_t>(p.plan.m), static_cast<int64_t>(p.plan.n)}};
+  if (!p.plan.k || !p.plan.outputCount)
+    return result;
+  std::array<detail::MetalByteInput, 2> inputs{
+      std::as_bytes(args[prepared.left].values),
+      std::as_bytes(args[prepared.right].values)};
+  impl->executor->execute(inputs,
+                          std::as_writable_bytes(std::span(result.values)),
+                          options, statistics);
+  return result;
+}
 ShapedTensorF32Result
 runMatmulF32GPU(const std::string &source,
                 std::span<const ShapedTensorF32Argument> args,
@@ -128,22 +184,21 @@ runMatmulF32GPU(const std::string &source,
   if (statistics)
     *statistics = {};
   auto prepared = validateMatmulArguments(source, args);
-  auto p = exportMatmulMetal(prepared.plan);
-  std::array<size_t, 2> lengths{args[prepared.left].values.size(),
-                                args[prepared.right].values.size()};
-  validateMatmulMetal(p, MetalElementType::F32, lengths, p.plan.outputCount,
-                      options);
-  ShapedTensorF32Result result{
-      std::vector<float>(p.plan.outputCount),
-      {static_cast<int64_t>(p.plan.m), static_cast<int64_t>(p.plan.n)}};
-  std::array<detail::MetalByteInput, 2> inputs{
-      std::as_bytes(args[prepared.left].values),
-      std::as_bytes(args[prepared.right].values)};
+  planMetalLaunch(prepared.plan.outputCount, prepared.plan.outputCount,
+                  prepared.plan.outputCount, options);
+  std::vector<ShapedTensorArgumentSpec> specs;
+  for (const auto &arg : args)
+    specs.push_back({arg.name, arg.values.size(), arg.shape});
+  auto start = std::chrono::steady_clock::now();
+  auto compiled = compileMatmulF32GPU(source, specs);
+  double compileMs = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - start)
+                         .count();
   if (dump)
-    *dump = p.source;
-  detail::runMatmulMetalBytes(p, MetalElementType::F32, inputs,
-                              std::as_writable_bytes(std::span(result.values)),
-                              options, statistics);
+    *dump = compiled.metalSource();
+  auto result = compiled.execute(args, options, statistics);
+  if (statistics && prepared.plan.outputCount && prepared.plan.k)
+    statistics->prepareMs += compileMs;
   return result;
 }
 } // namespace sconeml::tensor
