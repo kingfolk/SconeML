@@ -68,9 +68,10 @@ Execution performs signature validation and launch planning without source
 reconstruction or compilation. Hardware thread/buffer limits are checked before
 per-call buffer allocation. Each call creates/copies fresh shared input buffers,
 allocates output, creates one command buffer/encoder, dispatches, waits, checks
-completion and reads back into owned host output. Per-call resources survive
-until completion and are released before returning. Buffers are deliberately
-not cached; no borrowed values are retained between calls. Use, move and
+completion and reads back into owned host output. Command resources survive until completion. The default `FreshPerCall` policy
+releases device buffers before returning; optional `Reuse` retains exactly two
+input buffers and one output buffer. No borrowed host values are retained
+between calls. Use, move and
 destruction must be serialized; asynchronous/concurrent execution is outside
 the contract.
 
@@ -87,3 +88,34 @@ validation and explicit stub tests remain covered.
 
 [Independent M8 acceptance and performance evidence](m8-acceptance.md) separates
 compile time, first execution, repeated execution and one-shot calls.
+
+## Optional device buffer reuse (M9)
+
+```cpp
+auto compiled = compileMatmulF32GPU(
+    "matmul(a,b)", signature, MatmulBufferPolicy::Reuse);
+```
+
+`FreshPerCall` is the default. With `Reuse`, allocation is lazy: the first valid
+nonempty execution allocates three exact-size shared buffers. Later executions
+reuse those buffers, upload both current inputs again, dispatch once and copy
+output into a new owning host vector. Retained storage is bounded by
+`4*(M*K + K*N + M*N)` requested bytes per live nonempty object; allocator/driver
+bookkeeping and per-call command/host-result resources are additional. Empty
+and K=0 specializations allocate no device buffers under either policy.
+
+Input/signature/launch validation happens before cache mutation. Rejected calls
+preserve a valid cache. Allocation publishes a cache only after all buffers
+succeed. An allocation/encode/completion failure releases cached buffers and
+propagates the error; a subsequent call may retry with a fresh allocation.
+Actual device faults can still recur. Move transfers ownership of the cache;
+move assignment releases the previous owner, and destruction releases retained
+buffers through ARC. Synchronous calls, moves and destruction must be serialized.
+There is no shared/global pool, retained host pointer or asynchronous API.
+
+`bufferAllocations`/`allocatedBytes` report new buffer creation requests for the
+current invocation (three on first reuse, zero on warm reuse);
+`retainedBufferBytes` reports the requested cache bytes after a successful call.
+Stats are reset on entry and are not a persistent resource query after rejected
+calls. Failed execution may contain partial observations. Full timing definitions
+and measured limitations are in [matmul performance](matmul-performance.md).

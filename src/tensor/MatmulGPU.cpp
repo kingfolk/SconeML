@@ -139,12 +139,16 @@ const std::string &CompiledMatmulF32GPU::metalSource() const {
 }
 CompiledMatmulF32GPU
 compileMatmulF32GPU(const std::string &source,
-                    std::span<const ShapedTensorArgumentSpec> specs) {
+                    std::span<const ShapedTensorArgumentSpec> specs,
+                    MatmulBufferPolicy policy) {
+  if (policy != MatmulBufferPolicy::FreshPerCall &&
+      policy != MatmulBufferPolicy::Reuse)
+    throw std::invalid_argument("unsupported matmul buffer policy");
   auto state = std::make_unique<CompiledMatmulF32GPU::Impl>();
   state->signature = detail::compileMatmulSignature(source, specs);
   state->program = exportMatmulMetal(state->signature.prepared.plan);
   if (state->program.plan.k && state->program.plan.outputCount)
-    state->executor = detail::compileMatmulMetal(state->program);
+    state->executor = detail::compileMatmulMetal(state->program, policy);
   return CompiledMatmulF32GPU(std::move(state));
 }
 ShapedTensorF32Result
