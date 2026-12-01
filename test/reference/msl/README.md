@@ -20,3 +20,7 @@ source fixture; it must never be refreshed from actual compiler output.
 including every binding, guard, scratch access, adjacent-pair step and uniform
 barrier. They are embedded in self-contained source fixtures by `generate_sum.py`
 and must not be refreshed from backend output.
+
+`matmul-korder.msl` is the complete hand-authored expectation for the baseline
+rank-2 `[2,3] * [3,2]` matmul shader. Independent numerical expectations come
+from `generate_matmul.py`, not this structural source expectation.

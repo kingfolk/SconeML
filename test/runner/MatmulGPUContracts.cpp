@@ -99,6 +99,21 @@ int main() {
       auto later = runMatmulF32GPU("matmul(a,b)", args, &laterSource);
       check(later.values != result.values && laterSource == source,
             "value embedding/stale input");
+      std::vector<float> row{1, 2, 3}, matrix(3 * 257), expected(257);
+      for (size_t i = 0; i < matrix.size(); ++i)
+        matrix[i] = int(i % 7) - 3;
+      for (size_t col = 0; col < 257; ++col)
+        for (size_t k = 0; k < 3; ++k)
+          expected[col] += row[k] * matrix[k * 257 + col];
+      std::array<ShapedTensorF32Argument, 2> tailArgs{
+          {{"a", row, {1, 3}}, {"b", matrix, {3, 257}}}};
+      for (size_t width : {1, 4, 64, 256}) {
+        auto tail =
+            runMatmulF32GPU("matmul(a,b)", tailArgs, nullptr, {width}, &stats);
+        check(tail.values == expected && stats.dispatches == 1 &&
+                  stats.readbackBytes == 257 * 4,
+              "width/tail must preserve k-order and exact coverage");
+      }
       data.clear();
       check(result.values == std::vector<float>({7, 10, 15, 22}),
             "GPU result ownership");

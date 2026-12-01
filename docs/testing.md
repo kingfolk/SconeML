@@ -545,3 +545,13 @@ that reference execution mode without changing source grammar or profiles.
 The new fixture generator is checked by CTest; direct real/stub sum contracts
 cover the resource boundary and large multi-dispatch calls. See
 [M6 evidence](m6-acceptance.md) and [measurement usage](sum-performance.md).
+
+## M7 matmul
+
+The `matmul-f32-cpu`, `matmul-f32-ir`, `matmul-f32-metal` and `matmul-f32-msl`
+pipelines require explicit `f32-matmul-korder-ftz` and f32 argument shapes.
+Numeric runs require result/shape assertions. `generate_matmul.py --check`
+checks the complete independent fixture set with always-on anchors and finite
+rational error bounds; `MatmulRunnerChecks.py` supplies schema/numerical/device
+skip mutations. Direct CPU/real/stub contracts cover the borrowed ABI and GPU
+boundary. See [M7 evidence](m7-acceptance.md).
