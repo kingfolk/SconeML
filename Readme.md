@@ -286,3 +286,8 @@ synchronous execution with new data and fixed names/shapes. CPU retains the JIT;
 Metal retains the device, precise pipeline and queue. See
 [usage and ownership](docs/compiled-matmul.md) and
 [independent acceptance and separated measurements](docs/m8-acceptance.md).
+
+`MatmulBufferPolicy::Reuse` optionally retains three exact-size Metal buffers
+inside a compiled matmul object. Every call still uploads current input values
+and returns independently owned results. See [buffer lifetime and measurements](docs/matmul-performance.md)
+and [M9 acceptance](docs/m9-acceptance.md).

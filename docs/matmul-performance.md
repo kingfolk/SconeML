@@ -74,3 +74,13 @@ reuse with unchanged copies/results and bounded retained storage. A same-run
 fresh/reused comparison must report any speedup, neutral result or regression;
 these data do not justify promising a broad latency gain. Larger-kernel
 optimization such as tiling remains a separate decision after this comparison.
+
+## Optional reuse comparison
+
+[M9 acceptance](m9-acceptance.md) reports a same-run CPU/fresh/reused comparison
+and independent lifetime/numerical evidence. The sweep now rotates all three
+modes with identical changing values. Use `MatmulBufferPolicy::Reuse` explicitly
+to retain three exact-size buffers; the first checked warmup allocates them.
+FreshPerCall remains the default. Warm reuse has zero new buffer creation calls
+with unchanged host-copy bytes. Latency observations include neutral results
+and overlapping IQRs; report the raw data instead of assuming a universal gain.

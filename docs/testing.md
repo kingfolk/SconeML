@@ -571,3 +571,18 @@ and CPU-only acceptance.
 `examples/summarize_compiled_matmul_benchmark.py` validates complete matched
 compile/first/repeated/one-shot observations and reports medians/IQR.
 See [M8 evidence](m8-acceptance.md).
+
+## M9 Metal buffer policy
+
+`matmul_buffer_contracts` / `matmul_buffer_stub_contracts` check optional lazy
+allocation, first/warm allocation counts, exact retained capacity, new/aliased
+inputs, rejected calls, moved ownership and device-free identities.
+`compiled_matmul_acceptance` now exercises both fresh/reused policies against
+the existing independent f32 oracle. `matmul_buffer_acceptance --require-metal`
+adds 960 exact-integer/positive-zero calculations across partial input overlap,
+pointer rebinding, binding reorder, repeated invalid requests and 30 owner
+lifetimes. Ordinary runs explicitly skip this device stress test without Metal.
+
+`matmul_execution_observations` checks the complete committed M9 baseline and
+paired resource/timing CSVs. It has no latency threshold. See
+[M9 evidence and limitations](m9-acceptance.md).

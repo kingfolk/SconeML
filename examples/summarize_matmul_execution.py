@@ -76,5 +76,6 @@ def summarize(path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('csv', type=Path)
-    summarize(parser.parse_args().csv)
+    parser.add_argument('csv', type=Path, nargs='+')
+    for path in parser.parse_args().csv:
+        summarize(path)
