@@ -130,12 +130,14 @@ bool knownPipeline(const std::string &name) {
                                            "sum-i32-materialized-metal",
                                            "sum-f32-materialized-metal",
                                            "sum-i32-msl",
-                                           "sum-f32-msl"};
+                                           "sum-f32-msl",
+                                           "matmul-f32-cpu",
+                                           "matmul-f32-ir"};
   return names.contains(name);
 }
 
 static bool numericPipeline(const std::string &pipeline) {
-  if (pipeline.starts_with("sum-"))
+  if (pipeline.starts_with("sum-") || pipeline.starts_with("matmul-"))
     return pipeline.ends_with("-cpu") || pipeline.ends_with("-metal");
   return pipeline == "tensor-cpu" || pipeline == "scalar-cpu" ||
          pipeline == "legacy-cpu" || pipeline == "tensor-metal" ||
@@ -146,7 +148,7 @@ static bool numericPipeline(const std::string &pipeline) {
 }
 
 static bool supports(const std::string &pipeline, const std::string &kind) {
-  if (pipeline.starts_with("sum-")) {
+  if (pipeline.starts_with("sum-") || pipeline.starts_with("matmul-")) {
     if (kind == "success" || kind == "error")
       return true;
     if (kind == "result" || kind == "shape" || kind == "compare")
@@ -490,14 +492,16 @@ static TestCase parseSingleCase(const std::string &path,
             "empty or duplicate run name: " + run.name);
     require(knownPipeline(run.pipeline), "unknown pipeline: " + run.pipeline);
     const bool floatRun = run.pipeline.starts_with("shaped-f32-") ||
-                          run.pipeline.starts_with("sum-f32-");
+                          run.pipeline.starts_with("sum-f32-") || run.pipeline.starts_with("matmul-f32-");
     const bool sumRun = run.pipeline.starts_with("sum-");
+    const bool matmulRun = run.pipeline.starts_with("matmul-");
     const bool shaped =
         run.pipeline.starts_with("shaped-input-") || floatRun || sumRun;
     require(floatRun
                 ? (run.profile &&
-                   *run.profile == (sumRun ? "f32-sum-tree256-ftz" : "f32-ftz"))
+                   *run.profile == (matmulRun ? "f32-matmul-korder-ftz" : sumRun ? "f32-sum-tree256-ftz" : "f32-ftz"))
                 : !run.profile,
+            matmulRun ? "f32 matmul runs require explicit f32-matmul-korder-ftz profile" :
             sumRun ? "f32 sum runs require explicit f32-sum-tree256-ftz "
                      "profile; profile forbidden on i32 runs"
                    : "f32 runs require explicit f32-ftz profile; profile "
@@ -531,7 +535,7 @@ static TestCase parseSingleCase(const std::string &path,
                 run.pipeline == "tensor-input-metal" ||
                 (run.pipeline == "shaped-input-metal" ||
                  run.pipeline == "shaped-f32-metal" ||
-                 (sumRun && run.pipeline.ends_with("-metal"))),
+                 ((sumRun || matmulRun) && run.pipeline.ends_with("-metal"))),
             "threads-per-group is only supported by tensor-metal pipelines");
     require(!run.threadsPerThreadgroup || *run.threadsPerThreadgroup > 0,
             "threads-per-group must be positive");
@@ -574,14 +578,14 @@ static TestCase parseSingleCase(const std::string &path,
                 numericPipeline(preceding.at(assertion.value)) &&
                 floatRun ==
                     (preceding.at(assertion.value).starts_with("shaped-f32-") ||
-                     preceding.at(assertion.value).starts_with("sum-f32-")),
+                     preceding.at(assertion.value).starts_with("sum-f32-") || preceding.at(assertion.value).starts_with("matmul-f32-")),
             "compare must reference an earlier run: " + assertion.value);
       if (assertion.kind == "success" || assertion.kind == "source-unchanged")
         require(assertion.value == "true", assertion.kind + " must be true");
     }
     require(!error || found->second.size() == 1,
             "error cannot be combined with success assertions");
-    const bool shapedExecution = (sumRun && numericPipeline(run.pipeline)) ||
+    const bool shapedExecution = ((sumRun || matmulRun) && numericPipeline(run.pipeline)) ||
                                  run.pipeline == "shaped-input-cpu" ||
                                  run.pipeline == "shaped-input-metal" ||
                                  (run.pipeline == "shaped-f32-cpu" ||
