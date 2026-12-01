@@ -451,3 +451,8 @@ add_test(NAME matmul_runner_contracts COMMAND ${Python3_EXECUTABLE}
 add_executable(matmul_benchmark examples/matmul_benchmark.cpp)
 target_compile_options(matmul_benchmark PRIVATE -fexceptions)
 target_link_libraries(matmul_benchmark PRIVATE SconeMLMatmulGPU)
+
+add_executable(compiled_matmul_cpu_contracts test/runner/CompiledMatmulCPUContracts.cpp)
+target_compile_options(compiled_matmul_cpu_contracts PRIVATE -fexceptions)
+target_link_libraries(compiled_matmul_cpu_contracts PRIVATE SconeMLMatmulCPU)
+add_test(NAME compiled_matmul_cpu_contracts COMMAND compiled_matmul_cpu_contracts)

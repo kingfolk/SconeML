@@ -2,6 +2,7 @@
 #define SCONEML_MATMUL_H
 #include "src/tensor/TensorArgument.h"
 #include "src/tensor/TensorFrontend.h"
+#include <memory>
 namespace sconeml::tensor {
 inline constexpr char MatmulF32Profile[] = "f32-matmul-korder-ftz";
 struct MatmulPlan {
@@ -20,6 +21,42 @@ PreparedMatmul prepareMatmul(const std::string &,
 PreparedMatmul
 validateMatmulArguments(const std::string &,
                         std::span<const ShapedTensorF32Argument>);
+namespace detail {
+// Owned compile-time signature; execution matches by name without reparsing.
+struct MatmulSignature {
+  std::vector<ShapedTensorArgumentSpec> arguments;
+  PreparedMatmul prepared;
+};
+MatmulSignature
+compileMatmulSignature(const std::string &,
+                       std::span<const ShapedTensorArgumentSpec>);
+PreparedMatmul
+validateMatmulSignature(const MatmulSignature &,
+                        std::span<const ShapedTensorF32Argument>);
+} // namespace detail
+
+// Move-only owner of a shape-specialized JIT. No input storage is retained.
+// Calls are synchronous; callers must serialize use/move/destruction.
+class CompiledMatmulF32CPU {
+public:
+  ~CompiledMatmulF32CPU();
+  CompiledMatmulF32CPU(CompiledMatmulF32CPU &&) noexcept;
+  CompiledMatmulF32CPU &operator=(CompiledMatmulF32CPU &&) noexcept;
+  ShapedTensorF32Result execute(std::span<const ShapedTensorF32Argument>) const;
+  const std::string &llvmIR() const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit CompiledMatmulF32CPU(std::unique_ptr<Impl>);
+  friend CompiledMatmulF32CPU
+  compileMatmulF32CPU(const std::string &,
+                      std::span<const ShapedTensorArgumentSpec>);
+};
+CompiledMatmulF32CPU
+compileMatmulF32CPU(const std::string &,
+                    std::span<const ShapedTensorArgumentSpec>);
+
 // Empty module only. Flat borrowed input/output ABI; linalg parallel i,j and
 // reduction k lower to sequential ascending-k accumulation, with no fast math.
 void buildMatmulCPU(mlir::ModuleOp, const MatmulPlan &);
