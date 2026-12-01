@@ -132,7 +132,9 @@ bool knownPipeline(const std::string &name) {
                                            "sum-i32-msl",
                                            "sum-f32-msl",
                                            "matmul-f32-cpu",
-                                           "matmul-f32-ir"};
+                                           "matmul-f32-ir",
+                                           "matmul-f32-metal",
+                                           "matmul-f32-msl"};
   return names.contains(name);
 }
 

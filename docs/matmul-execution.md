@@ -88,3 +88,36 @@ unchanged generated code, count/extent overflow and RNE/raw-IR rejection.
 M7-A local evidence: Apple M1 / arm64 / macOS 15.5 / LLVM+MLIR 22.1.8,
 Release; CPU source/IR suite 25/25, CTest 30/30, full strict real Metal suite
 1359/1359, zero skips. This CPU layer does not yet claim a matmul Metal path.
+
+## Baseline Metal implementation (M7-B)
+
+`runMatmulF32GPU` in `src/tensor/MatmulGPU.h` accepts the same source/arguments.
+One thread owns one output and evaluates the same ascending-k recurrence. A
+uniform 1-D padded launch guards `tid>=M*N` before division or input loads.
+Input row-major indices fit checked u32 input products. Each output has a
+single writer, so no threadgroup scratch, synchronization, or atomics are needed.
+The shader is shape-specialized, not value-specialized; there is no tiling or FMA.
+
+`MatmulMetalProgram` owns dimensions, source, entrypoint, typed buffer layout
+and profile. The runtime reconstructs the canonical program and rejects altered
+metadata/source, type, byte/element lengths and launch bounds before touching a
+device. K=0/empty results are positive-zero/empty host identities without a
+pipeline or dispatch. Width is numerically independent; nonempty execution also
+checks pipeline/device thread and buffer limits via the existing shaped runtime.
+
+The existing synchronous Metal runtime compiles with safe/precise float options,
+allocates/copies two shared input buffers, executes one command buffer/dispatch,
+waits with error propagation and copies only final results to owning host storage.
+No explicit GPU request falls back to CPU. Optional `MetalExecutionStats` reports
+runtime preparation, allocation/copies, encode, wait, GPU interval and readback;
+it is reset on entry. Failed execution may leave partial observations.
+
+Real and explicit stub contracts exercise metadata/source corruption, dtype,
+lengths, partial-element bytes, device limits, invalid width, empty identities,
+input overlap, output guards, changed inputs and ownership. CPU/Metal fixtures
+share independent exact expected values and include no-FMA/ascending-order and
+pre-round product tininess anchors, not only cross-backend comparisons.
+
+M7-B local Apple M1 evidence: new CPU/Metal fixtures 38/38; no-Metal 28 pass /
+10 explicit skips; real/stub direct contracts; CTest 32/32 and full strict Metal
+1397/1397 with zero skips. Environment remains the M7-A Release toolchain.

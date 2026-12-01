@@ -108,7 +108,7 @@ CHECK: arith.addf
 *)
 matmul(a,b)
 '''
-    return {'matmul_cpu/semantics.ml':basic(),'matmul_cpu/invalid.ml':invalid(),'matmul_cpu/structure.ml':structure}
+    return {'matmul_cpu/semantics.ml':basic(),'matmul_cpu/invalid.ml':invalid(),'matmul_cpu/structure.ml':structure, 'matmul_gpu/semantics.ml':basic(('cpu','metal')), 'matmul_gpu/invalid.ml':invalid(('metal',))}
 
 def anchors():
     require=REF['require']
