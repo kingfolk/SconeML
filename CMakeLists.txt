@@ -477,3 +477,16 @@ target_compile_definitions(compiled_matmul_gpu_stub_contracts PRIVATE SCONEML_EX
 target_link_libraries(compiled_matmul_gpu_stub_contracts PRIVATE SconeMLMatmulCPU)
 add_test(NAME compiled_matmul_gpu_contracts COMMAND compiled_matmul_gpu_contracts)
 add_test(NAME compiled_matmul_gpu_stub_contracts COMMAND compiled_matmul_gpu_stub_contracts)
+
+add_executable(compiled_matmul_acceptance test/runner/CompiledMatmulAcceptance.cpp)
+target_compile_options(compiled_matmul_acceptance PRIVATE -fexceptions)
+target_link_libraries(compiled_matmul_acceptance PRIVATE SconeMLMatmulGPU SconeMLTestSpec)
+add_test(NAME compiled_matmul_acceptance COMMAND compiled_matmul_acceptance
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/matmul_cpu/semantics.ml
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml)
+add_test(NAME compiled_matmul_cpu_acceptance COMMAND compiled_matmul_acceptance --no-metal
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/matmul_cpu/semantics.ml
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml)
+add_executable(compiled_matmul_benchmark examples/compiled_matmul_benchmark.cpp)
+target_compile_options(compiled_matmul_benchmark PRIVATE -fexceptions)
+target_link_libraries(compiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)

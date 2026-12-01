@@ -555,3 +555,19 @@ checks the complete independent fixture set with always-on anchors and finite
 rational error bounds; `MatmulRunnerChecks.py` supplies schema/numerical/device
 skip mutations. Direct CPU/real/stub contracts cover the borrowed ABI and GPU
 boundary. See [M7 evidence](m7-acceptance.md).
+
+## M8 reusable matmul
+
+`compiled_matmul_cpu_contracts` and real/explicit-stub
+`compiled_matmul_gpu_contracts` exercise signature ownership, input updates,
+moves, rejection/recovery, empty identities and lifetime.
+`compiled_matmul_acceptance` executes existing independent M7 bit/classification
+references directly through retained objects, changes all values to +0 and back,
+and repeats GPU checks at widths 1/4/64/256. `--require-metal` prevents device
+skips; `--no-metal` runs the CPU path explicitly. CTest covers both ordinary
+and CPU-only acceptance.
+
+`compiled_matmul_benchmark` is observational, excluded from timing gates.
+`examples/summarize_compiled_matmul_benchmark.py` validates complete matched
+compile/first/repeated/one-shot observations and reports medians/IQR.
+See [M8 evidence](m8-acceptance.md).

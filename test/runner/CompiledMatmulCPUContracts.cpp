@@ -87,6 +87,9 @@ int main() {
           "empty specialization");
     noData[0].shape = {0, 2};
     rejects("shape/storage", [&] { zero.execute(noData); });
+    args[0].values = a;
+    check(replacement.execute(args).values == std::vector<float>({9, 0, 0, 4}),
+          "overlapping compiled CPU inputs");
     a.clear();
     b.clear();
     args = {};

@@ -278,3 +278,11 @@ passes and copy only final results to the host. See [sum execution](docs/sum-exe
 `[M,K] * [K,N] -> [M,N]`, with explicit ascending-k f32 semantics and owned output.
 See [API and numerical contract](docs/matmul-execution.md) and
 [independent acceptance / real Metal baseline](docs/m7-acceptance.md).
+
+### Reusable f32 matmul compilation
+
+`compileMatmulF32CPU` / `compileMatmulF32GPU` return move-only owners for repeated
+synchronous execution with new data and fixed names/shapes. CPU retains the JIT;
+Metal retains the device, precise pipeline and queue. See
+[usage and ownership](docs/compiled-matmul.md) and
+[independent acceptance and separated measurements](docs/m8-acceptance.md).
