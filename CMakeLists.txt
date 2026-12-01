@@ -509,3 +509,12 @@ target_compile_definitions(matmul_buffer_stub_contracts PRIVATE SCONEML_EXPECT_M
 target_link_libraries(matmul_buffer_stub_contracts PRIVATE SconeMLMatmulCPU)
 add_test(NAME matmul_buffer_contracts COMMAND matmul_buffer_contracts)
 add_test(NAME matmul_buffer_stub_contracts COMMAND matmul_buffer_stub_contracts)
+
+add_executable(matmul_buffer_acceptance test/runner/MatmulBufferAcceptance.cpp)
+target_compile_options(matmul_buffer_acceptance PRIVATE -fexceptions)
+target_link_libraries(matmul_buffer_acceptance PRIVATE SconeMLMatmulGPU)
+add_test(NAME matmul_buffer_acceptance COMMAND matmul_buffer_acceptance)
+add_test(NAME matmul_execution_observations COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_matmul_execution.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m9-a-m1.csv
+  ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m9-c-m1.csv)

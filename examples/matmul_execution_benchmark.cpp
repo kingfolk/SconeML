@@ -50,7 +50,10 @@ int main(int argc, char **argv) {
       std::array<ShapedTensorF32Argument, 2> args{
           {{"a", a, {w.m, w.k}}, {"b", b, {w.k, w.n}}}};
       auto cpu = compileMatmulF32CPU("matmul(a,b)", specs);
-      auto metal = compileMatmulF32GPU("matmul(a,b)", specs);
+      auto metal = compileMatmulF32GPU("matmul(a,b)", specs,
+                                       MatmulBufferPolicy::FreshPerCall);
+      auto reused =
+          compileMatmulF32GPU("matmul(a,b)", specs, MatmulBufferPolicy::Reuse);
       for (int sample = -1; sample < samples; ++sample) {
         for (size_t i = 0; i < a.size(); ++i)
           a[i] = int((i + sample + 1) % 7) - 3;
@@ -64,11 +67,13 @@ int main(int argc, char **argv) {
             for (int k = 0; k < w.k; ++k)
               quarters[i * w.n + j] +=
                   int64_t(a[i * w.k + k]) * int64_t(b[k * w.n + j] * 4);
-        for (int order = 0; order < 2; ++order) {
-          bool gpu = (sample + order + 1) % 2;
+        for (int order = 0; order < 3; ++order) {
+          int mode = (sample + order + 1) % 3;
           MetalExecutionStats s;
           auto start = Clock::now();
-          auto result = gpu ? metal.execute(args, {}, &s) : cpu.execute(args);
+          auto result = mode == 0   ? cpu.execute(args)
+                        : mode == 1 ? metal.execute(args, {}, &s)
+                                    : reused.execute(args, {}, &s);
           double total =
               std::chrono::duration<double, std::milli>(Clock::now() - start)
                   .count();
@@ -81,14 +86,16 @@ int main(int argc, char **argv) {
                   "sweep independent integer reference mismatch");
           if (sample < 0)
             continue;
-          std::cout << (gpu ? "metal-fresh," : "cpu,") << w.name << ','
-                    << sample << ',' << w.m << ',' << w.k << ',' << w.n << ','
-                    << total << ',' << s.prepareMs << ',' << s.allocationMs
-                    << ',' << s.uploadMs << ',' << s.encodeMs << ',' << s.waitMs
-                    << ',' << s.gpuMs << ',' << s.readbackMs << ','
-                    << s.bufferAllocations << ',' << s.allocatedBytes << ','
-                    << s.retainedBufferBytes << ',' << s.uploadedBytes << ','
-                    << s.readbackBytes << ',' << s.commandBuffers << ','
+          std::cout << (mode == 0   ? "cpu,"
+                        : mode == 1 ? "metal-fresh,"
+                                    : "metal-reuse,")
+                    << w.name << ',' << sample << ',' << w.m << ',' << w.k
+                    << ',' << w.n << ',' << total << ',' << s.prepareMs << ','
+                    << s.allocationMs << ',' << s.uploadMs << ',' << s.encodeMs
+                    << ',' << s.waitMs << ',' << s.gpuMs << ',' << s.readbackMs
+                    << ',' << s.bufferAllocations << ',' << s.allocatedBytes
+                    << ',' << s.retainedBufferBytes << ',' << s.uploadedBytes
+                    << ',' << s.readbackBytes << ',' << s.commandBuffers << ','
                     << s.dispatches << '\n';
         }
       }
