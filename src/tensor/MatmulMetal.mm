@@ -1,0 +1,164 @@
+#include "src/tensor/MatmulMetal.h"
+#include "src/tensor/MetalTiming.h"
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+namespace sconeml::tensor::detail {
+namespace {
+class Executor final : public MatmulMetalExecutor {
+  MetalKernelLayout layout;
+  size_t elementCount;
+  id<MTLDevice> device = nil;
+  id<MTLComputePipelineState> pipeline = nil;
+  id<MTLCommandQueue> queue = nil;
+
+public:
+  explicit Executor(const MatmulMetalProgram &p)
+      : layout(p.layout), elementCount(p.plan.outputCount) {
+    @autoreleasepool {
+      device = MTLCreateSystemDefaultDevice();
+      if (device == nil)
+        throw std::runtime_error("no Metal GPU is available");
+
+      NSError *error = nil;
+      NSString *sourceString = [NSString stringWithUTF8String:p.source.c_str()];
+      MTLCompileOptions *compileOptions = nil;
+      if (layout.elementType == MetalElementType::F32) {
+        compileOptions = [MTLCompileOptions new];
+        if (@available(macOS 15.0, *)) {
+          compileOptions.mathMode = MTLMathModeSafe;
+          compileOptions.mathFloatingPointFunctions =
+              MTLMathFloatingPointFunctionsPrecise;
+        } else {
+          compileOptions.fastMathEnabled = NO;
+        }
+      }
+      id<MTLLibrary> library = [device newLibraryWithSource:sourceString
+                                                    options:compileOptions
+                                                      error:&error];
+      if (library == nil)
+        throw std::runtime_error(
+            "Metal compilation failed: " +
+            std::string([error.localizedDescription UTF8String]));
+
+      NSString *functionName =
+          [NSString stringWithUTF8String:p.entrypoint.c_str()];
+      id<MTLFunction> function = [library newFunctionWithName:functionName];
+      if (function == nil)
+        throw std::runtime_error("Metal kernel entrypoint was not generated: " +
+                                 p.entrypoint);
+
+      pipeline = [device newComputePipelineStateWithFunction:function
+                                                       error:&error];
+      if (pipeline == nil)
+        throw std::runtime_error(
+            "Metal pipeline creation failed: " +
+            std::string([error.localizedDescription UTF8String]));
+
+      queue = [device newCommandQueue];
+      if (queue == nil)
+        throw std::runtime_error("Metal command queue creation failed");
+      // Check hardware buffer/index limits at compilation as well as execution.
+      planShapedMetalLaunch(
+          layout, layout.inputElementCounts, elementCount, elementCount, {},
+          std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,
+                           device.maxThreadsPerThreadgroup.width),
+          device.maxBufferLength);
+    }
+  }
+  void execute(std::span<const MetalByteInput> inputs,
+               std::span<std::byte> output, MetalLaunchOptions options,
+               MetalExecutionStats *statistics) const override {
+    if (statistics)
+      *statistics = {};
+    validateShapedMetalBytes(layout, inputs, output, elementCount, options);
+    @autoreleasepool {
+      auto phase = detail::MetalClock::now();
+      const auto maxThreads =
+          std::min<std::size_t>(pipeline.maxTotalThreadsPerThreadgroup,
+                                device.maxThreadsPerThreadgroup.width);
+      std::vector<size_t> lengths;
+      for (auto input : inputs)
+        lengths.push_back(input.size() / layout.elementByteSize);
+      const auto shaped = planShapedMetalLaunch(
+          layout, lengths, output.size() / layout.elementByteSize, elementCount,
+          options, maxThreads, device.maxBufferLength);
+      const auto &launch = shaped.output;
+      const std::size_t byteCount = launch.byteCount;
+      if (statistics)
+        statistics->prepareMs = detail::metalElapsed(phase);
+      phase = detail::MetalClock::now();
+      id<MTLBuffer> inputBuffers[3] = {nil, nil, nil};
+      for (std::size_t i = 0; i < inputs.size(); ++i) {
+        inputBuffers[i] =
+            [device newBufferWithBytes:inputs[i].data()
+                                length:shaped.inputByteCounts[i]
+                               options:MTLResourceStorageModeShared];
+        if (inputBuffers[i] == nil)
+          throw std::runtime_error("Metal buffer allocation failed");
+      }
+      id<MTLBuffer> outputBuffer =
+          [device newBufferWithLength:byteCount
+                              options:MTLResourceStorageModeShared];
+      if (outputBuffer == nil)
+        throw std::runtime_error("Metal buffer allocation failed");
+
+      if (statistics) {
+        statistics->uploadMs = detail::metalElapsed(phase);
+        for (auto input : inputs)
+          statistics->uploadedBytes += input.size();
+      }
+      phase = detail::MetalClock::now();
+      id<MTLCommandBuffer> command = [queue commandBuffer];
+      id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+      if (queue == nil || command == nil || encoder == nil)
+        throw std::runtime_error("Metal command creation failed");
+      [encoder setComputePipelineState:pipeline];
+      for (std::size_t i = 0; i < inputs.size(); ++i)
+        [encoder setBuffer:inputBuffers[i] offset:0 atIndex:i];
+      [encoder setBuffer:outputBuffer offset:0 atIndex:inputs.size()];
+      uint32_t count = launch.count;
+      [encoder setBytes:&count length:sizeof(count) atIndex:inputs.size() + 1];
+
+      // All groups have the same width, including the padded final group.
+      // This matches group_id.x * group_size.x + local_id.x in exported MSL.
+      MTLSize groups = MTLSizeMake(launch.threadgroupCount, 1, 1);
+      MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
+      [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];
+      [encoder endEncoding];
+      if (statistics)
+        statistics->encodeMs = detail::metalElapsed(phase);
+      phase = detail::MetalClock::now();
+      [command commit];
+      [command waitUntilCompleted];
+
+      if (command.status != MTLCommandBufferStatusCompleted)
+        throw std::runtime_error(
+            "Metal execution failed: " +
+            std::string([command.error.localizedDescription UTF8String]));
+
+      if (statistics) {
+        statistics->waitMs = detail::metalElapsed(phase);
+        statistics->gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
+        statistics->commandBuffers = 1;
+        statistics->dispatches = 1;
+      }
+      phase = detail::MetalClock::now();
+      std::memcpy(output.data(), [outputBuffer contents], byteCount);
+      if (statistics) {
+        statistics->readbackMs = detail::metalElapsed(phase);
+        statistics->readbackBytes = byteCount;
+      }
+    }
+  }
+};
+} // namespace
+std::unique_ptr<MatmulMetalExecutor>
+compileMatmulMetal(const MatmulMetalProgram &p) {
+  validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
+                      p.plan.outputCount);
+  return std::make_unique<Executor>(p);
+}
+} // namespace sconeml::tensor::detail
