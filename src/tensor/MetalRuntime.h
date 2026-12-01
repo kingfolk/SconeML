@@ -88,6 +88,10 @@ struct MetalExecutionStats {
          gpuMs = 0, readbackMs = 0;
   size_t uploadedBytes = 0, readbackBytes = 0, commandBuffers = 0,
          dispatches = 0;
+  // Matmul compiled execution only: allocation is separate from host memcpy.
+  // Older map/sum paths leave these fields zero (their uploadMs is combined).
+  double allocationMs = 0;
+  size_t bufferAllocations = 0, allocatedBytes = 0, retainedBufferBytes = 0;
 };
 namespace detail {
 using MetalByteInput = std::span<const std::byte>;

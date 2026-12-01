@@ -70,7 +70,9 @@ int main(int argc, char **argv) {
     auto first = compiled.execute(args, {4}, &stats);
     check(first.values == std::vector<float>({19, 22, 43, 50}) &&
               stats.uploadedBytes == 32 && stats.readbackBytes == 16 &&
-              stats.commandBuffers == 1 && stats.dispatches == 1,
+              stats.commandBuffers == 1 && stats.dispatches == 1 &&
+              stats.bufferAllocations == 3 && stats.allocatedBytes == 48 &&
+              stats.retainedBufferBytes == 0,
           "binding order or footprint");
     a = {2, 0, 0, 2};
     args[1].values = a;
