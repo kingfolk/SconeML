@@ -22,8 +22,8 @@
 namespace sconeml::tensor {
 namespace {
 mlir::Value normalize(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v) {
-  // Matmul accumulators canonicalize tiny values/zero to +0; inputs/products use signed
-  // FTZ.
+  // Matmul accumulators canonicalize tiny values/zero to +0; inputs/products
+  // use signed FTZ.
   auto bits = mlir::arith::BitcastOp::create(b, loc, b.getI32Type(), v);
   auto mask = mlir::arith::ConstantIntOp::create(b, loc, 0x7fffffff, 32);
   auto magnitude = mlir::arith::AndIOp::create(b, loc, bits, mask);
@@ -100,22 +100,41 @@ void buildMatmulCPU(mlir::ModuleOp m, const MatmulPlan &p) {
   if (mlir::failed(mlir::verify(m)))
     throw std::runtime_error("matmul CPU IR verification failed");
 }
-ShapedTensorF32Result
-runMatmulF32CPU(const std::string &source,
-                std::span<const ShapedTensorF32Argument> args,
-                std::string *dump) {
-  if (dump)
-    dump->clear();
+struct CompiledMatmulF32CPU::Impl {
+  detail::MatmulSignature signature;
+  std::string ir;
+  // Destruction is reverse declaration order: JIT before IR before context.
+  std::unique_ptr<mlir::MLIRContext> context;
+  mlir::OwningOpRef<mlir::ModuleOp> module;
+  std::unique_ptr<mlir::ExecutionEngine> engine;
+  using Function = void (*)(StridedMemRefType<float, 1> *,
+                            StridedMemRefType<float, 1> *,
+                            StridedMemRefType<float, 1> *);
+  Function function = nullptr;
+};
+CompiledMatmulF32CPU::CompiledMatmulF32CPU(std::unique_ptr<Impl> state)
+    : impl(std::move(state)) {}
+CompiledMatmulF32CPU::~CompiledMatmulF32CPU() = default;
+CompiledMatmulF32CPU::CompiledMatmulF32CPU(CompiledMatmulF32CPU &&) noexcept =
+    default;
+CompiledMatmulF32CPU &
+CompiledMatmulF32CPU::operator=(CompiledMatmulF32CPU &&) noexcept = default;
+const std::string &CompiledMatmulF32CPU::llvmIR() const {
+  if (!impl)
+    throw std::logic_error("moved-from compiled matmul CPU object");
+  return impl->ir;
+}
+CompiledMatmulF32CPU
+compileMatmulF32CPU(const std::string &source,
+                    std::span<const ShapedTensorArgumentSpec> args) {
   if (std::fegetround() != FE_TONEAREST)
     throw std::invalid_argument(
         "matmul requires round-to-nearest host environment");
-  auto prepared = validateMatmulArguments(source, args);
-  const auto &plan = prepared.plan;
-  ShapedTensorF32Result result{
-      std::vector<float>(plan.outputCount),
-      {static_cast<int64_t>(plan.m), static_cast<int64_t>(plan.n)}};
+  auto state = std::make_unique<CompiledMatmulF32CPU::Impl>();
+  state->signature = detail::compileMatmulSignature(source, args);
+  const auto &plan = state->signature.prepared.plan;
   if (!plan.outputCount || !plan.k)
-    return result;
+    return CompiledMatmulF32CPU(std::move(state));
   static bool initialized = [] {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
@@ -124,9 +143,11 @@ runMatmulF32CPU(const std::string &source,
   (void)initialized;
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
-  mlir::MLIRContext context(registry);
-  auto module = mlir::OwningOpRef<mlir::ModuleOp>(
+  state->context = std::make_unique<mlir::MLIRContext>(registry);
+  auto &context = *state->context;
+  state->module = mlir::OwningOpRef<mlir::ModuleOp>(
       mlir::ModuleOp::create(mlir::UnknownLoc::get(&context)));
+  auto &module = state->module;
   buildMatmulCPU(*module, plan);
   mlir::PassManager pm(&context);
   pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
@@ -139,8 +160,8 @@ runMatmulF32CPU(const std::string &source,
   pm.addPass(mlir::createReconcileUnrealizedCastsPass());
   if (mlir::failed(pm.run(*module)))
     throw std::runtime_error("matmul CPU LLVM lowering failed");
-  if (dump) {
-    llvm::raw_string_ostream os(*dump);
+  {
+    llvm::raw_string_ostream os(state->ir);
     module->print(os);
   }
   bool llvmOnly = true;
@@ -160,6 +181,25 @@ runMatmulF32CPU(const std::string &source,
   auto function = (*engine)->lookup("_mlir_ciface_matmul_korder");
   if (!function)
     throw std::runtime_error(llvm::toString(function.takeError()));
+  state->function =
+      reinterpret_cast<CompiledMatmulF32CPU::Impl::Function>(*function);
+  state->engine = std::move(*engine);
+  return CompiledMatmulF32CPU(std::move(state));
+}
+ShapedTensorF32Result CompiledMatmulF32CPU::execute(
+    std::span<const ShapedTensorF32Argument> args) const {
+  if (!impl)
+    throw std::logic_error("moved-from compiled matmul CPU object");
+  if (std::fegetround() != FE_TONEAREST)
+    throw std::invalid_argument(
+        "matmul requires round-to-nearest host environment");
+  auto prepared = detail::validateMatmulSignature(impl->signature, args);
+  const auto &plan = prepared.plan;
+  ShapedTensorF32Result result{
+      std::vector<float>(plan.outputCount),
+      {static_cast<int64_t>(plan.m), static_cast<int64_t>(plan.n)}};
+  if (!plan.outputCount || !plan.k)
+    return result;
   auto descriptor = [](const float *data, size_t count) {
     auto p = const_cast<float *>(data);
     return StridedMemRefType<float, 1>{
@@ -168,9 +208,23 @@ runMatmulF32CPU(const std::string &source,
   auto a = descriptor(args[prepared.left].values.data(), plan.leftCount),
        b = descriptor(args[prepared.right].values.data(), plan.rightCount),
        out = descriptor(result.values.data(), plan.outputCount);
-  reinterpret_cast<void (*)(
-      StridedMemRefType<float, 1> *, StridedMemRefType<float, 1> *,
-      StridedMemRefType<float, 1> *)>(*function)(&a, &b, &out);
+  impl->function(&a, &b, &out);
   return result;
+}
+ShapedTensorF32Result
+runMatmulF32CPU(const std::string &source,
+                std::span<const ShapedTensorF32Argument> args,
+                std::string *dump) {
+  if (dump)
+    dump->clear();
+  // Preserve one-shot input validation before compilation/allocation.
+  validateMatmulArguments(source, args);
+  std::vector<ShapedTensorArgumentSpec> specs;
+  for (const auto &arg : args)
+    specs.push_back({arg.name, arg.values.size(), arg.shape});
+  auto compiled = compileMatmulF32CPU(source, specs);
+  if (dump)
+    *dump = compiled.llvmIR();
+  return compiled.execute(args);
 }
 } // namespace sconeml::tensor

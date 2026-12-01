@@ -1,6 +1,6 @@
 #include "src/tensor/Matmul.h"
-#include <array>
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <regex>
 #include <stdexcept>
@@ -90,5 +90,38 @@ validateMatmulArguments(const std::string &source,
     specs.push_back({a.name, a.values.size(), a.shape});
   }
   return prepareMatmul(source, specs);
+}
+detail::MatmulSignature
+detail::compileMatmulSignature(const std::string &source,
+                               std::span<const ShapedTensorArgumentSpec> args) {
+  auto prepared = prepareMatmul(source, args);
+  return {{args.begin(), args.end()}, prepared};
+}
+PreparedMatmul
+detail::validateMatmulSignature(const MatmulSignature &signature,
+                                std::span<const ShapedTensorF32Argument> args) {
+  if (args.size() != signature.arguments.size())
+    throw std::invalid_argument(
+        "compiled matmul requires exactly two bindings");
+  std::array<size_t, 2> positions{};
+  for (size_t i = 0; i < args.size(); ++i) {
+    const auto &arg = args[i];
+    if (!arg.values.empty() && !arg.values.data())
+      throw std::invalid_argument(
+          "matmul nonempty inputs require nonnull storage");
+    auto found =
+        std::find_if(signature.arguments.begin(), signature.arguments.end(),
+                     [&](const auto &spec) { return spec.name == arg.name; });
+    if (found == signature.arguments.end())
+      throw std::invalid_argument("compiled matmul unknown argument name");
+    if (i && args[0].name == arg.name)
+      throw std::invalid_argument("compiled matmul duplicate argument name");
+    if (arg.shape != found->shape || arg.values.size() != found->elementCount)
+      throw std::invalid_argument(
+          "compiled matmul shape/storage differs from signature");
+    positions[found - signature.arguments.begin()] = i;
+  }
+  return {signature.prepared.plan, positions[signature.prepared.left],
+          positions[signature.prepared.right]};
 }
 } // namespace sconeml::tensor
