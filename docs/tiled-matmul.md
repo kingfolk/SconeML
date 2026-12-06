@@ -88,5 +88,6 @@ Expected values use independent bounded integer dots, not CPU execution.
 M10-B local evidence: Release build; real Apple M1 direct execution 56 independent
 update/tail/policy/move cases plus one-shot and guarded output; explicit stub and
 strict no-device runner mutations; CTest 46/46; strict real Metal source suite
-1444/1444 with zero skips (145 files / 755 cases). Broader independent floating
-acceptance and matched latency measurements are M10-C work.
+1444/1444 with zero skips (145 files / 755 cases). M10-C adds independent
+cross-tile floating acceptance, both-kernel lifetime stress and matched latency
+measurements; see [full acceptance and limitations](m10-acceptance.md).

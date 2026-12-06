@@ -28,4 +28,6 @@ from `generate_matmul.py`, not this structural source expectation.
 `matmul-tiled16.msl` is the full M10 hand-authored expectation for M=17,K=19,N=23.
 It shares the pre-existing M7 arithmetic expectations and independently specifies
 shared-memory loads, two unconditional barriers, real-term k bounds and guarded
-stores. Production exports do not regenerate this golden.
+stores. Production exports do not regenerate this golden. `generate_m10.py`
+embeds it in a source fixture; separate rational binary32 expectations cover
+cross-tile numerical behavior on CPU, baseline Metal and tiled Metal.
