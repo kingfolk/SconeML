@@ -531,3 +531,18 @@ if(APPLE)
   target_link_libraries(matmul_tile_compile PRIVATE SconeMLMatmulGPU)
   add_test(NAME matmul_tile_compile COMMAND matmul_tile_compile)
 endif()
+
+add_executable(matmul_tile_execution test/runner/MatmulTileExecution.cpp)
+target_compile_options(matmul_tile_execution PRIVATE -fexceptions)
+target_link_libraries(matmul_tile_execution PRIVATE SconeMLMatmulGPU)
+if(NOT APPLE)
+  target_compile_definitions(matmul_tile_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
+endif()
+add_executable(matmul_tile_stub_execution test/runner/MatmulTileExecution.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+target_compile_options(matmul_tile_stub_execution PRIVATE -fexceptions)
+target_compile_definitions(matmul_tile_stub_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
+target_link_libraries(matmul_tile_stub_execution PRIVATE SconeMLMatmulCPU)
+add_test(NAME matmul_tile_execution COMMAND matmul_tile_execution)
+add_test(NAME matmul_tile_stub_execution COMMAND matmul_tile_stub_execution)

@@ -14,6 +14,8 @@ std::string describeError(NSError *error) {
 class Executor final : public MatmulMetalExecutor {
   MetalKernelLayout layout;
   size_t elementCount;
+  MatmulPlan plan;
+  MatmulKernel kernel;
   MatmulBufferPolicy policy;
   mutable id<MTLBuffer> retainedInputs[2] = {nil, nil};
   mutable id<MTLBuffer> retainedOutput = nil;
@@ -25,10 +27,23 @@ class Executor final : public MatmulMetalExecutor {
   id<MTLDevice> device = nil;
   id<MTLComputePipelineState> pipeline = nil;
   id<MTLCommandQueue> queue = nil;
+  MatmulTileLaunch tileLaunch(MetalLaunchOptions options) const {
+    if (pipeline.staticThreadgroupMemoryLength >
+        device.maxThreadgroupMemoryLength)
+      throw std::runtime_error(
+          "compiled matmul exceeds device shared memory limit");
+    return planMatmulTiled(plan, options,
+                           {pipeline.maxTotalThreadsPerThreadgroup,
+                            device.maxThreadsPerThreadgroup.width,
+                            device.maxThreadsPerThreadgroup.height,
+                            device.maxThreadgroupMemoryLength,
+                            device.maxBufferLength});
+  }
 
 public:
   explicit Executor(const MatmulMetalProgram &p, MatmulBufferPolicy buffers)
-      : layout(p.layout), elementCount(p.plan.outputCount), policy(buffers) {
+      : layout(p.layout), elementCount(p.plan.outputCount), plan(p.plan),
+        kernel(p.kernel), policy(buffers) {
     @autoreleasepool {
       device = MTLCreateSystemDefaultDevice();
       if (device == nil)
@@ -71,11 +86,14 @@ public:
       if (queue == nil)
         throw std::runtime_error("Metal command queue creation failed");
       // Check hardware buffer/index limits at compilation as well as execution.
-      planShapedMetalLaunch(
-          layout, layout.inputElementCounts, elementCount, elementCount, {},
-          std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,
-                           device.maxThreadsPerThreadgroup.width),
-          device.maxBufferLength);
+      if (kernel == MatmulKernel::Tiled16)
+        tileLaunch({});
+      else
+        planShapedMetalLaunch(
+            layout, layout.inputElementCounts, elementCount, elementCount, {},
+            std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,
+                             device.maxThreadsPerThreadgroup.width),
+            device.maxBufferLength);
     }
   }
   void execute(std::span<const MetalByteInput> inputs,
@@ -83,7 +101,10 @@ public:
                MetalExecutionStats *statistics) const override {
     if (statistics)
       *statistics = {};
-    validateShapedMetalBytes(layout, inputs, output, elementCount, options);
+    const bool tiled = kernel == MatmulKernel::Tiled16;
+    // Flat byte/count preflight is distinct from the tiled 2-D geometry.
+    validateShapedMetalBytes(layout, inputs, output, elementCount,
+                             tiled ? MetalLaunchOptions{1} : options);
     @autoreleasepool {
       auto phase = detail::MetalClock::now();
       const auto maxThreads =
@@ -92,9 +113,11 @@ public:
       std::vector<size_t> lengths;
       for (auto input : inputs)
         lengths.push_back(input.size() / layout.elementByteSize);
+      const auto tile = tiled ? tileLaunch(options) : MatmulTileLaunch{};
       const auto shaped = planShapedMetalLaunch(
           layout, lengths, output.size() / layout.elementByteSize, elementCount,
-          options, maxThreads, device.maxBufferLength);
+          tiled ? MetalLaunchOptions{1} : options, maxThreads,
+          device.maxBufferLength);
       const auto &launch = shaped.output;
       const std::size_t byteCount = launch.byteCount;
       if (statistics)
@@ -174,8 +197,10 @@ public:
 
         // All groups have the same width, including the padded final group.
         // This matches group_id.x * group_size.x + local_id.x in exported MSL.
-        MTLSize groups = MTLSizeMake(launch.threadgroupCount, 1, 1);
-        MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
+        MTLSize groups = tiled ? MTLSizeMake(tile.groupsX, tile.groupsY, 1)
+                               : MTLSizeMake(launch.threadgroupCount, 1, 1);
+        MTLSize group = tiled ? MTLSizeMake(16, 16, 1)
+                              : MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
         [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];
         [encoder endEncoding];
         if (statistics)
@@ -215,8 +240,6 @@ std::unique_ptr<MatmulMetalExecutor>
 compileMatmulMetal(const MatmulMetalProgram &p, MatmulBufferPolicy policy) {
   validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
                       p.plan.outputCount);
-  if (p.kernel != MatmulKernel::Baseline)
-    throw std::invalid_argument("tiled dispatch is not connected in M10-A");
   return std::make_unique<Executor>(p, policy);
 }
 } // namespace sconeml::tensor::detail
