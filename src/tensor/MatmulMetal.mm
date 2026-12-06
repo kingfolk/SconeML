@@ -93,9 +93,8 @@ public:
       id<MTLBuffer> inputBuffers[3] = {nil, nil, nil};
       for (std::size_t i = 0; i < inputs.size(); ++i) {
         inputBuffers[i] =
-            [device newBufferWithBytes:inputs[i].data()
-                                length:shaped.inputByteCounts[i]
-                               options:MTLResourceStorageModeShared];
+            [device newBufferWithLength:shaped.inputByteCounts[i]
+                                options:MTLResourceStorageModeShared];
         if (inputBuffers[i] == nil)
           throw std::runtime_error("Metal buffer allocation failed");
       }
@@ -105,6 +104,17 @@ public:
       if (outputBuffer == nil)
         throw std::runtime_error("Metal buffer allocation failed");
 
+      if (statistics) {
+        statistics->allocationMs = detail::metalElapsed(phase);
+        statistics->bufferAllocations = inputs.size() + 1;
+        statistics->allocatedBytes = byteCount;
+        for (auto bytes : shaped.inputByteCounts)
+          statistics->allocatedBytes += bytes;
+      }
+      phase = detail::MetalClock::now();
+      for (size_t i = 0; i < inputs.size(); ++i)
+        std::memcpy([inputBuffers[i] contents], inputs[i].data(),
+                    shaped.inputByteCounts[i]);
       if (statistics) {
         statistics->uploadMs = detail::metalElapsed(phase);
         for (auto input : inputs)

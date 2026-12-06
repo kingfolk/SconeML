@@ -490,3 +490,7 @@ add_test(NAME compiled_matmul_cpu_acceptance COMMAND compiled_matmul_acceptance 
 add_executable(compiled_matmul_benchmark examples/compiled_matmul_benchmark.cpp)
 target_compile_options(compiled_matmul_benchmark PRIVATE -fexceptions)
 target_link_libraries(compiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)
+
+add_executable(matmul_execution_benchmark examples/matmul_execution_benchmark.cpp)
+target_compile_options(matmul_execution_benchmark PRIVATE -fexceptions)
+target_link_libraries(matmul_execution_benchmark PRIVATE SconeMLMatmulGPU)
