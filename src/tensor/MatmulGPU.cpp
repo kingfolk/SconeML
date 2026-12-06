@@ -131,8 +131,17 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
       std::memset(output.data(), 0, output.size());
     return;
   }
-  if (p.kernel == MatmulKernel::Tiled16)
-    throw std::invalid_argument("tiled dispatch is not connected in M10-A");
+  if (p.kernel == MatmulKernel::Tiled16) {
+    auto start = std::chrono::steady_clock::now();
+    auto executor = compileMatmulMetal(p, MatmulBufferPolicy::FreshPerCall);
+    auto compileMs = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - start)
+                         .count();
+    executor->execute(inputs, output, options, statistics);
+    if (statistics)
+      statistics->prepareMs += compileMs;
+    return;
+  }
   runShapedMetalBytes(p.source, p.entrypoint, p.layout, inputs, output,
                       p.plan.outputCount, options, statistics);
 }
@@ -156,13 +165,13 @@ const std::string &CompiledMatmulF32GPU::metalSource() const {
 CompiledMatmulF32GPU
 compileMatmulF32GPU(const std::string &source,
                     std::span<const ShapedTensorArgumentSpec> specs,
-                    MatmulBufferPolicy policy) {
+                    MatmulBufferPolicy policy, MatmulKernel kernel) {
   if (policy != MatmulBufferPolicy::FreshPerCall &&
       policy != MatmulBufferPolicy::Reuse)
     throw std::invalid_argument("unsupported matmul buffer policy");
   auto state = std::make_unique<CompiledMatmulF32GPU::Impl>();
   state->signature = detail::compileMatmulSignature(source, specs);
-  state->program = exportMatmulMetal(state->signature.prepared.plan);
+  state->program = exportMatmulMetal(state->signature.prepared.plan, kernel);
   if (state->program.plan.k && state->program.plan.outputCount)
     state->executor = detail::compileMatmulMetal(state->program, policy);
   return CompiledMatmulF32GPU(std::move(state));
@@ -179,8 +188,11 @@ CompiledMatmulF32GPU::execute(std::span<const ShapedTensorF32Argument> args,
   const auto &p = impl->program;
   // Immutable canonical program was checked at compile time. Validate widths on
   // every invocation, even host identities, without rebuilding shader strings.
-  planMetalLaunch(p.plan.outputCount, p.plan.outputCount, p.plan.outputCount,
-                  options);
+  if (p.kernel == MatmulKernel::Tiled16)
+    planMatmulTiled(p.plan, options);
+  else
+    planMetalLaunch(p.plan.outputCount, p.plan.outputCount, p.plan.outputCount,
+                    options);
   ShapedTensorF32Result result{
       std::vector<float>(p.plan.outputCount),
       {static_cast<int64_t>(p.plan.m), static_cast<int64_t>(p.plan.n)}};
@@ -198,19 +210,23 @@ ShapedTensorF32Result
 runMatmulF32GPU(const std::string &source,
                 std::span<const ShapedTensorF32Argument> args,
                 std::string *dump, MetalLaunchOptions options,
-                MetalExecutionStats *statistics) {
+                MetalExecutionStats *statistics, MatmulKernel kernel) {
   if (dump)
     dump->clear();
   if (statistics)
     *statistics = {};
   auto prepared = validateMatmulArguments(source, args);
-  planMetalLaunch(prepared.plan.outputCount, prepared.plan.outputCount,
-                  prepared.plan.outputCount, options);
+  if (kernel == MatmulKernel::Tiled16)
+    planMatmulTiled(prepared.plan, options);
+  else
+    planMetalLaunch(prepared.plan.outputCount, prepared.plan.outputCount,
+                    prepared.plan.outputCount, options);
   std::vector<ShapedTensorArgumentSpec> specs;
   for (const auto &arg : args)
     specs.push_back({arg.name, arg.values.size(), arg.shape});
   auto start = std::chrono::steady_clock::now();
-  auto compiled = compileMatmulF32GPU(source, specs);
+  auto compiled = compileMatmulF32GPU(source, specs,
+                                      MatmulBufferPolicy::FreshPerCall, kernel);
   double compileMs = std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - start)
                          .count();
