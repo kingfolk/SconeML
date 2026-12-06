@@ -3,6 +3,7 @@
 #include "src/tensor/Matmul.h"
 #include "src/tensor/MetalRuntime.h"
 namespace sconeml::tensor {
+enum class MatmulBufferPolicy { FreshPerCall, Reuse };
 // Explicit, move-only pipeline owner. Calls are synchronous and must be
 // serialized.
 class CompiledMatmulF32GPU {
@@ -21,11 +22,13 @@ private:
   explicit CompiledMatmulF32GPU(std::unique_ptr<Impl>);
   friend CompiledMatmulF32GPU
   compileMatmulF32GPU(const std::string &,
-                      std::span<const ShapedTensorArgumentSpec>);
+                      std::span<const ShapedTensorArgumentSpec>,
+                      MatmulBufferPolicy);
 };
 CompiledMatmulF32GPU
 compileMatmulF32GPU(const std::string &,
-                    std::span<const ShapedTensorArgumentSpec>);
+                    std::span<const ShapedTensorArgumentSpec>,
+                    MatmulBufferPolicy = MatmulBufferPolicy::FreshPerCall);
 
 struct MatmulMetalProgram {
   MatmulPlan plan;

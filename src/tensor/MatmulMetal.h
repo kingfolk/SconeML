@@ -2,8 +2,9 @@
 #define SCONEML_MATMUL_METAL_H
 #include "src/tensor/MatmulGPU.h"
 namespace sconeml::tensor::detail {
-// Private platform boundary. Immutable pipeline resources live in this owner;
-// per-call buffers/commands are retained through synchronous completion.
+// Private platform boundary. Pipeline resources and optional fixed-size buffers
+// live in this owner. Execution and cache mutation must be externally
+// serialized.
 class MatmulMetalExecutor {
 public:
   virtual ~MatmulMetalExecutor() = default;
@@ -11,6 +12,6 @@ public:
                        MetalLaunchOptions, MetalExecutionStats *) const = 0;
 };
 std::unique_ptr<MatmulMetalExecutor>
-compileMatmulMetal(const MatmulMetalProgram &);
+compileMatmulMetal(const MatmulMetalProgram &, MatmulBufferPolicy);
 } // namespace sconeml::tensor::detail
 #endif

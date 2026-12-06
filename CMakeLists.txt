@@ -494,3 +494,18 @@ target_link_libraries(compiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)
 add_executable(matmul_execution_benchmark examples/matmul_execution_benchmark.cpp)
 target_compile_options(matmul_execution_benchmark PRIVATE -fexceptions)
 target_link_libraries(matmul_execution_benchmark PRIVATE SconeMLMatmulGPU)
+
+add_executable(matmul_buffer_contracts test/runner/MatmulBufferContracts.cpp)
+target_compile_options(matmul_buffer_contracts PRIVATE -fexceptions)
+target_link_libraries(matmul_buffer_contracts PRIVATE SconeMLMatmulGPU)
+if(NOT APPLE)
+  target_compile_definitions(matmul_buffer_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
+endif()
+add_executable(matmul_buffer_stub_contracts test/runner/MatmulBufferContracts.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+target_compile_options(matmul_buffer_stub_contracts PRIVATE -fexceptions)
+target_compile_definitions(matmul_buffer_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
+target_link_libraries(matmul_buffer_stub_contracts PRIVATE SconeMLMatmulCPU)
+add_test(NAME matmul_buffer_contracts COMMAND matmul_buffer_contracts)
+add_test(NAME matmul_buffer_stub_contracts COMMAND matmul_buffer_stub_contracts)

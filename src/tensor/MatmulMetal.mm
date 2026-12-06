@@ -10,13 +10,21 @@ namespace {
 class Executor final : public MatmulMetalExecutor {
   MetalKernelLayout layout;
   size_t elementCount;
+  MatmulBufferPolicy policy;
+  mutable id<MTLBuffer> retainedInputs[2] = {nil, nil};
+  mutable id<MTLBuffer> retainedOutput = nil;
+  void discardBuffers() const {
+    retainedInputs[0] = nil;
+    retainedInputs[1] = nil;
+    retainedOutput = nil;
+  }
   id<MTLDevice> device = nil;
   id<MTLComputePipelineState> pipeline = nil;
   id<MTLCommandQueue> queue = nil;
 
 public:
-  explicit Executor(const MatmulMetalProgram &p)
-      : layout(p.layout), elementCount(p.plan.outputCount) {
+  explicit Executor(const MatmulMetalProgram &p, MatmulBufferPolicy buffers)
+      : layout(p.layout), elementCount(p.plan.outputCount), policy(buffers) {
     @autoreleasepool {
       device = MTLCreateSystemDefaultDevice();
       if (device == nil)
@@ -89,86 +97,123 @@ public:
       const std::size_t byteCount = launch.byteCount;
       if (statistics)
         statistics->prepareMs = detail::metalElapsed(phase);
-      phase = detail::MetalClock::now();
-      id<MTLBuffer> inputBuffers[3] = {nil, nil, nil};
-      for (std::size_t i = 0; i < inputs.size(); ++i) {
-        inputBuffers[i] =
-            [device newBufferWithLength:shaped.inputByteCounts[i]
-                                options:MTLResourceStorageModeShared];
-        if (inputBuffers[i] == nil)
-          throw std::runtime_error("Metal buffer allocation failed");
-      }
-      id<MTLBuffer> outputBuffer =
-          [device newBufferWithLength:byteCount
-                              options:MTLResourceStorageModeShared];
-      if (outputBuffer == nil)
-        throw std::runtime_error("Metal buffer allocation failed");
+      // Preflight above touches no cached storage. Allocation/dispatch failure
+      // below discards retained buffers so a later call starts with clean
+      // storage.
+      try {
+        phase = detail::MetalClock::now();
+        id<MTLBuffer> inputBuffers[2] = {nil, nil};
+        id<MTLBuffer> outputBuffer = nil;
+        const bool reuse = policy == MatmulBufferPolicy::Reuse;
+        if (reuse && retainedOutput != nil) {
+          for (size_t i = 0; i < inputs.size(); ++i)
+            inputBuffers[i] = retainedInputs[i];
+          outputBuffer = retainedOutput;
+        } else {
+          // Publish a cache only when all three allocations succeeded. ARC
+          // releases temporary buffers on every failure without leaving a
+          // partial cache.
+          for (size_t i = 0; i < inputs.size(); ++i) {
+            inputBuffers[i] =
+                [device newBufferWithLength:shaped.inputByteCounts[i]
+                                    options:MTLResourceStorageModeShared];
+            if (inputBuffers[i] == nil)
+              throw std::runtime_error("Metal buffer allocation failed");
+            if (statistics) {
+              ++statistics->bufferAllocations;
+              statistics->allocatedBytes += shaped.inputByteCounts[i];
+            }
+          }
+          outputBuffer =
+              [device newBufferWithLength:byteCount
+                                  options:MTLResourceStorageModeShared];
+          if (outputBuffer == nil)
+            throw std::runtime_error("Metal buffer allocation failed");
+          if (statistics) {
+            ++statistics->bufferAllocations;
+            statistics->allocatedBytes += byteCount;
+          }
+          if (reuse) {
+            for (size_t i = 0; i < inputs.size(); ++i)
+              retainedInputs[i] = inputBuffers[i];
+            retainedOutput = outputBuffer;
+          }
+        }
+        if (statistics) {
+          statistics->allocationMs = detail::metalElapsed(phase);
+          if (reuse) {
+            statistics->retainedBufferBytes = byteCount;
+            for (auto bytes : shaped.inputByteCounts)
+              statistics->retainedBufferBytes += bytes;
+          }
+        }
+        phase = detail::MetalClock::now();
+        for (size_t i = 0; i < inputs.size(); ++i)
+          std::memcpy([inputBuffers[i] contents], inputs[i].data(),
+                      shaped.inputByteCounts[i]);
+        if (statistics) {
+          statistics->uploadMs = detail::metalElapsed(phase);
+          for (auto input : inputs)
+            statistics->uploadedBytes += input.size();
+        }
+        phase = detail::MetalClock::now();
+        id<MTLCommandBuffer> command = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        if (queue == nil || command == nil || encoder == nil)
+          throw std::runtime_error("Metal command creation failed");
+        [encoder setComputePipelineState:pipeline];
+        for (std::size_t i = 0; i < inputs.size(); ++i)
+          [encoder setBuffer:inputBuffers[i] offset:0 atIndex:i];
+        [encoder setBuffer:outputBuffer offset:0 atIndex:inputs.size()];
+        uint32_t count = launch.count;
+        [encoder setBytes:&count
+                   length:sizeof(count)
+                  atIndex:inputs.size() + 1];
 
-      if (statistics) {
-        statistics->allocationMs = detail::metalElapsed(phase);
-        statistics->bufferAllocations = inputs.size() + 1;
-        statistics->allocatedBytes = byteCount;
-        for (auto bytes : shaped.inputByteCounts)
-          statistics->allocatedBytes += bytes;
-      }
-      phase = detail::MetalClock::now();
-      for (size_t i = 0; i < inputs.size(); ++i)
-        std::memcpy([inputBuffers[i] contents], inputs[i].data(),
-                    shaped.inputByteCounts[i]);
-      if (statistics) {
-        statistics->uploadMs = detail::metalElapsed(phase);
-        for (auto input : inputs)
-          statistics->uploadedBytes += input.size();
-      }
-      phase = detail::MetalClock::now();
-      id<MTLCommandBuffer> command = [queue commandBuffer];
-      id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
-      if (queue == nil || command == nil || encoder == nil)
-        throw std::runtime_error("Metal command creation failed");
-      [encoder setComputePipelineState:pipeline];
-      for (std::size_t i = 0; i < inputs.size(); ++i)
-        [encoder setBuffer:inputBuffers[i] offset:0 atIndex:i];
-      [encoder setBuffer:outputBuffer offset:0 atIndex:inputs.size()];
-      uint32_t count = launch.count;
-      [encoder setBytes:&count length:sizeof(count) atIndex:inputs.size() + 1];
+        // All groups have the same width, including the padded final group.
+        // This matches group_id.x * group_size.x + local_id.x in exported MSL.
+        MTLSize groups = MTLSizeMake(launch.threadgroupCount, 1, 1);
+        MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
+        [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];
+        [encoder endEncoding];
+        if (statistics)
+          statistics->encodeMs = detail::metalElapsed(phase);
+        phase = detail::MetalClock::now();
+        [command commit];
+        [command waitUntilCompleted];
 
-      // All groups have the same width, including the padded final group.
-      // This matches group_id.x * group_size.x + local_id.x in exported MSL.
-      MTLSize groups = MTLSizeMake(launch.threadgroupCount, 1, 1);
-      MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
-      [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];
-      [encoder endEncoding];
-      if (statistics)
-        statistics->encodeMs = detail::metalElapsed(phase);
-      phase = detail::MetalClock::now();
-      [command commit];
-      [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted)
+          throw std::runtime_error(
+              "Metal execution failed: " +
+              std::string([command.error.localizedDescription UTF8String]));
 
-      if (command.status != MTLCommandBufferStatusCompleted)
-        throw std::runtime_error(
-            "Metal execution failed: " +
-            std::string([command.error.localizedDescription UTF8String]));
-
-      if (statistics) {
-        statistics->waitMs = detail::metalElapsed(phase);
-        statistics->gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
-        statistics->commandBuffers = 1;
-        statistics->dispatches = 1;
-      }
-      phase = detail::MetalClock::now();
-      std::memcpy(output.data(), [outputBuffer contents], byteCount);
-      if (statistics) {
-        statistics->readbackMs = detail::metalElapsed(phase);
-        statistics->readbackBytes = byteCount;
+        if (statistics) {
+          statistics->waitMs = detail::metalElapsed(phase);
+          statistics->gpuMs =
+              (command.GPUEndTime - command.GPUStartTime) * 1000;
+          statistics->commandBuffers = 1;
+          statistics->dispatches = 1;
+        }
+        phase = detail::MetalClock::now();
+        std::memcpy(output.data(), [outputBuffer contents], byteCount);
+        if (statistics) {
+          statistics->readbackMs = detail::metalElapsed(phase);
+          statistics->readbackBytes = byteCount;
+        }
+      } catch (...) {
+        discardBuffers();
+        if (statistics)
+          statistics->retainedBufferBytes = 0;
+        throw;
       }
     }
   }
 };
 } // namespace
 std::unique_ptr<MatmulMetalExecutor>
-compileMatmulMetal(const MatmulMetalProgram &p) {
+compileMatmulMetal(const MatmulMetalProgram &p, MatmulBufferPolicy policy) {
   validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
                       p.plan.outputCount);
-  return std::make_unique<Executor>(p);
+  return std::make_unique<Executor>(p, policy);
 }
 } // namespace sconeml::tensor::detail
