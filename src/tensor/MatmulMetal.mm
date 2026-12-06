@@ -7,6 +7,10 @@
 #include <stdexcept>
 namespace sconeml::tensor::detail {
 namespace {
+std::string describeError(NSError *error) {
+  const char *text = [error.localizedDescription UTF8String];
+  return text ? text : "unknown Metal error";
+}
 class Executor final : public MatmulMetalExecutor {
   MetalKernelLayout layout;
   size_t elementCount;
@@ -47,9 +51,8 @@ public:
                                                     options:compileOptions
                                                       error:&error];
       if (library == nil)
-        throw std::runtime_error(
-            "Metal compilation failed: " +
-            std::string([error.localizedDescription UTF8String]));
+        throw std::runtime_error("Metal compilation failed: " +
+                                 describeError(error));
 
       NSString *functionName =
           [NSString stringWithUTF8String:p.entrypoint.c_str()];
@@ -61,9 +64,8 @@ public:
       pipeline = [device newComputePipelineStateWithFunction:function
                                                        error:&error];
       if (pipeline == nil)
-        throw std::runtime_error(
-            "Metal pipeline creation failed: " +
-            std::string([error.localizedDescription UTF8String]));
+        throw std::runtime_error("Metal pipeline creation failed: " +
+                                 describeError(error));
 
       queue = [device newCommandQueue];
       if (queue == nil)
@@ -183,9 +185,8 @@ public:
         [command waitUntilCompleted];
 
         if (command.status != MTLCommandBufferStatusCompleted)
-          throw std::runtime_error(
-              "Metal execution failed: " +
-              std::string([command.error.localizedDescription UTF8String]));
+          throw std::runtime_error("Metal execution failed: " +
+                                   describeError(command.error));
 
         if (statistics) {
           statistics->waitMs = detail::metalElapsed(phase);

@@ -100,33 +100,50 @@ int main(int argc, char **argv) {
           restore();
           expect(c, cpu.execute(args));
           ++executions;
-          if (gpu) {
-            auto metal = compileMatmulF32GPU(c.program, specs);
-            for (size_t width : {1, 4, 64, 256}) {
-              MetalExecutionStats stats;
-              savedGPU = metal.execute(args, {width}, &stats);
-              expect(c, savedGPU);
+          if (gpu)
+            for (auto policy : {MatmulBufferPolicy::FreshPerCall,
+                                MatmulBufferPolicy::Reuse}) {
+              auto metal = compileMatmulF32GPU(c.program, specs, policy);
+              for (size_t width : {1, 4, 64, 256}) {
+                MetalExecutionStats stats;
+                savedGPU = metal.execute(args, {width}, &stats);
+                expect(c, savedGPU);
+                ++executions;
+                bool deviceWork = !savedCPU.values.empty() &&
+                                  !storage[0].empty() && !storage[1].empty();
+                require(stats.dispatches == size_t(deviceWork) &&
+                            stats.commandBuffers == size_t(deviceWork),
+                        "retained dispatch footprint");
+                require(
+                    stats.uploadedBytes ==
+                            (deviceWork
+                                 ? (storage[0].size() + storage[1].size()) * 4
+                                 : 0) &&
+                        stats.readbackBytes ==
+                            (deviceWork ? savedCPU.values.size() * 4 : 0),
+                    "retained host-copy footprint");
+                size_t bytes = (storage[0].size() + storage[1].size() +
+                                savedCPU.values.size()) *
+                               4;
+                bool allocate =
+                    deviceWork &&
+                    (policy == MatmulBufferPolicy::FreshPerCall || width == 1);
+                require(
+                    stats.bufferAllocations == (allocate ? 3u : 0u) &&
+                        stats.allocatedBytes == (allocate ? bytes : 0u) &&
+                        stats.retainedBufferBytes ==
+                            (deviceWork && policy == MatmulBufferPolicy::Reuse
+                                 ? bytes
+                                 : 0u),
+                    "independent policy resource footprint");
+              }
+              changed();
+              zeros(metal.execute(args));
               ++executions;
-              bool deviceWork = !savedCPU.values.empty() &&
-                                !storage[0].empty() && !storage[1].empty();
-              require(stats.dispatches == size_t(deviceWork) &&
-                          stats.commandBuffers == size_t(deviceWork),
-                      "retained dispatch footprint");
-              require(stats.uploadedBytes ==
-                              (deviceWork
-                                   ? (storage[0].size() + storage[1].size()) * 4
-                                   : 0) &&
-                          stats.readbackBytes ==
-                              (deviceWork ? savedCPU.values.size() * 4 : 0),
-                      "retained host-copy footprint");
+              restore();
+              expect(c, metal.execute(args));
+              ++executions;
             }
-            changed();
-            zeros(metal.execute(args));
-            ++executions;
-            restore();
-            expect(c, metal.execute(args));
-            ++executions;
-          }
         } // Both native executors are destroyed before saved-result checks.
         storage.clear();
         args.clear();
