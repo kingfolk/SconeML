@@ -558,3 +558,13 @@ target_link_libraries(tiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)
 add_test(NAME tiled_matmul_observations COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_tiled_matmul.py
   ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m10-c-m1.csv)
+
+add_library(SconeMLTensorProgram STATIC src/tensor/TensorProgram.cpp
+  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
+add_dependencies(SconeMLTensorProgram LetAlgDialectIncGen)
+target_compile_options(SconeMLTensorProgram PRIVATE -fexceptions)
+target_link_libraries(SconeMLTensorProgram PUBLIC SconeMLMatmulCPU SconeMLSumCPU)
+add_executable(tensor_program_plans test/runner/TensorProgramPlans.cpp)
+target_compile_options(tensor_program_plans PRIVATE -fexceptions)
+target_link_libraries(tensor_program_plans PRIVATE SconeMLTensorProgram)
+add_test(NAME tensor_program_plans COMMAND tensor_program_plans)
