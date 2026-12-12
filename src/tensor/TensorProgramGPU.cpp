@@ -1,27 +1,22 @@
-#include "src/tensor/TensorProgramGPU.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/SumGPU.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
+#include "src/tensor/TensorProgramMetalStages.h"
 #include <array>
 #include <type_traits>
 #include <variant>
 namespace sconeml::tensor {
-namespace {
-using Stage = std::variant<std::monostate, ShapedMetalProgram, SumMetalProgram,
-                           MatmulMetalProgram>;
-struct Prepared {
-  std::vector<Stage> stages;
-  bool device = false;
-};
-Prepared prepare(const TensorProgram &p, MatmulKernel kernel) {
+namespace detail {
+ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
+                                              MatmulKernel kernel) {
   if (kernel != MatmulKernel::Baseline && kernel != MatmulKernel::Tiled16)
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if (p.values().empty() || p.result() >= p.values().size())
     throw std::invalid_argument("moved-from tensor program");
-  Prepared result;
+  ProgramMetalStages result;
   bool f32 = p.dtype() == TensorDType::F32;
   for (const auto &n : p.values()) {
-    Stage stage;
+    ProgramMetalStage stage;
     if (n.op == TensorOp::Sum) {
       const auto &a = p.values()[n.operands[0]];
       auto s = exportSumMetal(makeSumPlan(a.shape, n.axis), f32);
@@ -57,6 +52,8 @@ Prepared prepare(const TensorProgram &p, MatmulKernel kernel) {
   }
   return result;
 }
+} // namespace detail
+namespace {
 template <class Result, class Arg>
 Result execute(const TensorProgram &p, std::span<const Arg> args,
                MatmulKernel kernel, TensorProgramMetalStatistics *statistics) {
@@ -66,7 +63,7 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
   using T = std::conditional_t<f32, float, int32_t>;
   auto bindings =
       detail::bindProgram(p, args, f32 ? TensorDType::F32 : TensorDType::I32);
-  auto prepared = prepare(p, kernel);
+  auto prepared = detail::prepareTensorProgramStages(p, kernel);
   if (prepared.device && !metalIsAvailable())
     throw std::runtime_error(
         "tensor program requires Metal device; no fallback");
@@ -116,7 +113,7 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
 }
 } // namespace
 bool validateTensorProgramGPU(const TensorProgram &p, MatmulKernel kernel) {
-  return prepare(p, kernel).device;
+  return detail::prepareTensorProgramStages(p, kernel).device;
 }
 ShapedTensorF32Result executeTensorProgramF32GPU(
     const TensorProgram &p, std::span<const ShapedTensorF32Argument> a,
