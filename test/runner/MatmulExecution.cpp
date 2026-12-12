@@ -17,6 +17,9 @@ Output executeMatmul(const TestCase &test, const Run &run, Output &out,
     args.push_back({a.name, storage[i], *a.shape});
   }
   auto prepared = tensor::validateMatmulArguments(test.program, args);
+  auto kernel = run.pipeline.find("-tiled-") != std::string::npos
+                    ? tensor::MatmulKernel::Tiled16
+                    : tensor::MatmulKernel::Baseline;
   if (run.pipeline.ends_with("-ir")) {
     auto ctx = makeContext();
     auto m = mlir::OwningOpRef<mlir::ModuleOp>(
@@ -29,7 +32,7 @@ Output executeMatmul(const TestCase &test, const Run &run, Output &out,
         run.pipeline.ends_with("-metal") || run.pipeline.ends_with("-msl");
     if (gpu) {
       out.stage = "gpu-lowering";
-      auto p = tensor::exportMatmulMetal(prepared.plan);
+      auto p = tensor::exportMatmulMetal(prepared.plan, kernel);
       std::array<size_t, 2> lengths{p.plan.leftCount, p.plan.rightCount};
       tensor::validateMatmulMetal(p, tensor::MetalElementType::F32, lengths,
                                   p.plan.outputCount,
@@ -51,7 +54,8 @@ Output executeMatmul(const TestCase &test, const Run &run, Output &out,
     out.stage = gpu ? "metal-execute" : "cpu-execute";
     auto result =
         gpu ? tensor::runMatmulF32GPU(test.program, args, &out.text,
-                                      {run.threadsPerThreadgroup.value_or(0)})
+                                      {run.threadsPerThreadgroup.value_or(0)},
+                                      nullptr, kernel)
             : tensor::runMatmulF32CPU(test.program, args, &out.ir);
     Number value{true, {}, true, {}};
     for (auto v : result.values)

@@ -49,5 +49,44 @@ the pre-existing M7 golden, not production export output.
 On Apple platforms, `matmul_tile_compile --require-metal` compiles the canonical
 shader with safe/precise options, creates a pipeline, checks hardware bounds and
 observes compiled static shared memory. Ordinary runs explicitly skip this test
-without Metal. This A layer does not claim tiled dispatch evidence: nonempty
-execution is explicitly rejected until M10-B wires the 2-D runtime path.
+without Metal. M10-A compiled the shader without dispatch; M10-B adds the production 2-D
+execution path described below. Compilation evidence alone is not dispatch evidence.
+
+## Production execution (M10-B)
+
+```cpp
+auto executable = compileMatmulF32GPU(
+    "matmul(a,b)", signature, MatmulBufferPolicy::Reuse, MatmulKernel::Tiled16);
+auto result = executable.execute(arguments); // 0 selects fixed 16x16 threads
+```
+
+The one-shot API accepts the kernel as its final optional argument:
+`runMatmulF32GPU(source, arguments, nullptr, {}, nullptr, MatmulKernel::Tiled16)`.
+Baseline and FreshPerCall remain the defaults. Both fresh/reused policies keep
+M9's ownership, updated-input, copy-count, move and failure/discard contracts.
+Host empty/K=0 identities still work with the explicit stub. A nonempty explicit
+GPU request fails without Metal; an unsupported tile device fails rather than
+silently choosing baseline or CPU.
+
+At compilation and each dispatch the executor checks pipeline total threads,
+device x/y limits, declared and compiled static shared memory, buffer lengths
+and padded geometry. Validation precedes buffer allocation/cache mutation. The
+runtime dispatches ceil(N/16) x ceil(M/16) uniform groups of exactly 16x16 lanes;
+flat byte/count validation is kept separate from that geometry. One command
+buffer/dispatch, full input uploads and final-output readback are preserved.
+
+The unified runner exposes `matmul-f32-tiled-metal` and
+`matmul-f32-tiled-msl`, with the same explicit f32 profile, shapes and assertions.
+Invalid widths fail at gpu-lowering before a no-device skip. Strict no-Metal
+execution rejects nonempty work; host identities succeed without skips.
+
+Direct real/stub tests exercise tails around 15/16/17/31/32/33, wide output 257,
+partially aliased/rebound input storage, both policies, changed values, exact
+allocation/copy counts, rejection/recovery, moved execution and output guards.
+Expected values use independent bounded integer dots, not CPU execution.
+
+M10-B local evidence: Release build; real Apple M1 direct execution 56 independent
+update/tail/policy/move cases plus one-shot and guarded output; explicit stub and
+strict no-device runner mutations; CTest 46/46; strict real Metal source suite
+1444/1444 with zero skips (145 files / 755 cases). Broader independent floating
+acceptance and matched latency measurements are M10-C work.

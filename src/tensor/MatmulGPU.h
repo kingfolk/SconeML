@@ -24,12 +24,13 @@ private:
   friend CompiledMatmulF32GPU
   compileMatmulF32GPU(const std::string &,
                       std::span<const ShapedTensorArgumentSpec>,
-                      MatmulBufferPolicy);
+                      MatmulBufferPolicy, MatmulKernel);
 };
 CompiledMatmulF32GPU
 compileMatmulF32GPU(const std::string &,
                     std::span<const ShapedTensorArgumentSpec>,
-                    MatmulBufferPolicy = MatmulBufferPolicy::FreshPerCall);
+                    MatmulBufferPolicy = MatmulBufferPolicy::FreshPerCall,
+                    MatmulKernel = MatmulKernel::Baseline);
 
 struct MatmulMetalProgram {
   MatmulPlan plan;
@@ -70,9 +71,11 @@ void runMatmulMetalBytes(const MatmulMetalProgram &, MetalElementType,
                          MetalLaunchOptions = {},
                          MetalExecutionStats *statistics = nullptr);
 }
-ShapedTensorF32Result
-runMatmulF32GPU(const std::string &, std::span<const ShapedTensorF32Argument>,
-                std::string *source = nullptr, MetalLaunchOptions = {},
-                MetalExecutionStats *statistics = nullptr);
+ShapedTensorF32Result runMatmulF32GPU(const std::string &,
+                                      std::span<const ShapedTensorF32Argument>,
+                                      std::string *source = nullptr,
+                                      MetalLaunchOptions = {},
+                                      MetalExecutionStats *statistics = nullptr,
+                                      MatmulKernel = MatmulKernel::Baseline);
 } // namespace sconeml::tensor
 #endif

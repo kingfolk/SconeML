@@ -134,7 +134,9 @@ bool knownPipeline(const std::string &name) {
                                            "matmul-f32-cpu",
                                            "matmul-f32-ir",
                                            "matmul-f32-metal",
-                                           "matmul-f32-msl"};
+                                           "matmul-f32-msl",
+                                           "matmul-f32-tiled-metal",
+                                           "matmul-f32-tiled-msl"};
   return names.contains(name);
 }
 
