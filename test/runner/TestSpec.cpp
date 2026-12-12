@@ -136,11 +136,20 @@ bool knownPipeline(const std::string &name) {
                                            "matmul-f32-metal",
                                            "matmul-f32-msl",
                                            "matmul-f32-tiled-metal",
-                                           "matmul-f32-tiled-msl"};
+                                           "matmul-f32-tiled-msl",
+                                           "program-f32-cpu",
+                                           "program-f32-metal",
+                                           "program-f32-tiled-metal",
+                                           "program-i32-cpu",
+                                           "program-i32-metal",
+                                           "program-f32-plan",
+                                           "program-i32-plan"};
   return names.contains(name);
 }
 
 static bool numericPipeline(const std::string &pipeline) {
+  if (pipeline.starts_with("program-"))
+    return pipeline.ends_with("-cpu") || pipeline.ends_with("-metal");
   if (pipeline.starts_with("sum-") || pipeline.starts_with("matmul-"))
     return pipeline.ends_with("-cpu") || pipeline.ends_with("-metal");
   return pipeline == "tensor-cpu" || pipeline == "scalar-cpu" ||
@@ -152,6 +161,14 @@ static bool numericPipeline(const std::string &pipeline) {
 }
 
 static bool supports(const std::string &pipeline, const std::string &kind) {
+  if (pipeline.starts_with("program-")) {
+    if (kind == "error" || kind == "success")
+      return true;
+    if (kind == "text-equal" || kind == "text-check")
+      return pipeline.ends_with("-plan");
+    return (kind == "result" || kind == "shape" || kind == "compare") &&
+           numericPipeline(pipeline);
+  }
   if (pipeline.starts_with("sum-") || pipeline.starts_with("matmul-")) {
     if (kind == "success" || kind == "error")
       return true;
@@ -187,10 +204,13 @@ static bool supports(const std::string &pipeline, const std::string &kind) {
        pipeline == "shaped-input-gpu-ir" || pipeline == "shaped-input-msl"))
     return true;
   if ((kind == "text-check" || kind == "text-equal") &&
-      (pipeline == "shaped-input-msl" || pipeline == "shaped-input-metal")) return true;
+      (pipeline == "shaped-input-msl" || pipeline == "shaped-input-metal"))
+    return true;
   if (kind == "source-unchanged" &&
-      (pipeline == "shaped-input-gpu-ir" || pipeline == "shaped-input-msl")) return true;
-  if (kind == "entrypoint" && pipeline == "shaped-input-msl") return true;
+      (pipeline == "shaped-input-gpu-ir" || pipeline == "shaped-input-msl"))
+    return true;
+  if (kind == "entrypoint" && pipeline == "shaped-input-msl")
+    return true;
   if (kind == "entrypoint")
     return pipeline == "tensor-msl" || pipeline == "metal-compile" ||
            pipeline == "tensor-metal-ir";
@@ -496,20 +516,30 @@ static TestCase parseSingleCase(const std::string &path,
             "empty or duplicate run name: " + run.name);
     require(knownPipeline(run.pipeline), "unknown pipeline: " + run.pipeline);
     const bool floatRun = run.pipeline.starts_with("shaped-f32-") ||
-                          run.pipeline.starts_with("sum-f32-") || run.pipeline.starts_with("matmul-f32-");
+                          run.pipeline.starts_with("sum-f32-") ||
+                          run.pipeline.starts_with("matmul-f32-") ||
+                          run.pipeline.starts_with("program-f32-");
+    const bool programRun = run.pipeline.starts_with("program-");
     const bool sumRun = run.pipeline.starts_with("sum-");
     const bool matmulRun = run.pipeline.starts_with("matmul-");
-    const bool shaped =
-        run.pipeline.starts_with("shaped-input-") || floatRun || sumRun;
-    require(floatRun
-                ? (run.profile &&
-                   *run.profile == (matmulRun ? "f32-matmul-korder-ftz" : sumRun ? "f32-sum-tree256-ftz" : "f32-ftz"))
-                : !run.profile,
-            matmulRun ? "f32 matmul runs require explicit f32-matmul-korder-ftz profile" :
-            sumRun ? "f32 sum runs require explicit f32-sum-tree256-ftz "
-                     "profile; profile forbidden on i32 runs"
-                   : "f32 runs require explicit f32-ftz profile; profile "
-                     "forbidden on i32 runs");
+    const bool shaped = run.pipeline.starts_with("shaped-input-") || floatRun ||
+                        sumRun || programRun;
+    require(
+        floatRun ? (run.profile &&
+                    *run.profile == (programRun ? "f32-composed-materialized-v1"
+                                     : matmulRun ? "f32-matmul-korder-ftz"
+                                     : sumRun    ? "f32-sum-tree256-ftz"
+                                                 : "f32-ftz"))
+                 : !run.profile,
+        programRun
+            ? "f32 program runs require explicit f32-composed-materialized-v1 "
+              "profile; profile forbidden on i32"
+        : matmulRun
+            ? "f32 matmul runs require explicit f32-matmul-korder-ftz profile"
+        : sumRun ? "f32 sum runs require explicit f32-sum-tree256-ftz "
+                   "profile; profile forbidden on i32 runs"
+                 : "f32 runs require explicit f32-ftz profile; profile "
+                   "forbidden on i32 runs");
     const bool sourceInputs = shaped || run.pipeline == "tensor-input-cpu" ||
                               run.pipeline == "tensor-input-ir" ||
                               run.pipeline == "tensor-input-metal";
@@ -521,7 +551,8 @@ static TestCase parseSingleCase(const std::string &path,
     if (run.arguments)
       for (const auto &argument : *run.arguments) {
         require(argument.shape.has_value() == shaped,
-                "shape is required for shaped pipelines and forbidden for flat pipelines");
+                "shape is required for shaped pipelines and forbidden for flat "
+                "pipelines");
         require(argument.dtype == (floatRun ? "f32" : "i32"),
                 "argument dtype does not match pipeline");
         if (floatRun)
@@ -570,7 +601,7 @@ static TestCase parseSingleCase(const std::string &path,
         error = true;
       }
       if (assertion.kind == "shape") {
-        parseShape(assertion.value, sumRun);
+        parseShape(assertion.value, sumRun || programRun);
         hasShape = true;
       }
       hasValues |= assertion.kind == "result" || assertion.kind == "compare";
@@ -582,20 +613,25 @@ static TestCase parseSingleCase(const std::string &path,
                 numericPipeline(preceding.at(assertion.value)) &&
                 floatRun ==
                     (preceding.at(assertion.value).starts_with("shaped-f32-") ||
-                     preceding.at(assertion.value).starts_with("sum-f32-") || preceding.at(assertion.value).starts_with("matmul-f32-")),
+                     preceding.at(assertion.value).starts_with("sum-f32-") ||
+                     preceding.at(assertion.value).starts_with("matmul-f32-") ||
+                     preceding.at(assertion.value).starts_with("program-f32-")),
             "compare must reference an earlier run: " + assertion.value);
       if (assertion.kind == "success" || assertion.kind == "source-unchanged")
         require(assertion.value == "true", assertion.kind + " must be true");
     }
     require(!error || found->second.size() == 1,
             "error cannot be combined with success assertions");
-    const bool shapedExecution = ((sumRun || matmulRun) && numericPipeline(run.pipeline)) ||
+    const bool shapedExecution = ((sumRun || matmulRun || programRun) &&
+                                  numericPipeline(run.pipeline)) ||
                                  run.pipeline == "shaped-input-cpu" ||
                                  run.pipeline == "shaped-input-metal" ||
                                  (run.pipeline == "shaped-f32-cpu" ||
                                   run.pipeline == "shaped-f32-metal");
-    require(error || !shapedExecution || (hasShape && hasValues),
-            "shaped execution requires shape and result or compare assertions: " + run.name);
+    require(
+        error || !shapedExecution || (hasShape && hasValues),
+        "shaped execution requires shape and result or compare assertions: " +
+            run.name);
     preceding.emplace(run.name, run.pipeline);
   }
   require(!test.tensorInput || consumesInput,

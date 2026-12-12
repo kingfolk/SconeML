@@ -296,3 +296,11 @@ and [M9 acceptance](docs/m9-acceptance.md).
 kernel with the same ascending-k numerical contract and both buffer policies.
 Baseline remains the default. See [tiled usage and device limits](docs/tiled-matmul.md)
 and [independent acceptance and paired measurements](docs/m10-acceptance.md).
+
+### Composed tensor programs
+
+`runTensorProgramF32CPU` / `runTensorProgramF32GPU` and their I32 counterparts
+execute arithmetic, broadcasting, matmul and sum in a single lexical-let program:
+`let y = matmul(x,w) + b in sum(y,axis=1)`. Every operator retains its numerical
+contract and materializes its result. See [typed program usage](docs/tensor-programs.md)
+and [independent CPU/Metal acceptance](docs/m11-acceptance.md).

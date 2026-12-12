@@ -10,8 +10,9 @@
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/TensorFrontend.h"
-#include "test/runner/SumExecution.h"
 #include "test/runner/MatmulExecution.h"
+#include "test/runner/SumExecution.h"
+#include "test/runner/TensorProgramExecution.h"
 #include <bit>
 #include <cstring>
 
@@ -88,6 +89,8 @@ Output execute(const TestCase &test, const Run &run, bool disableMetal) {
         return mlir::success();
       });
   try {
+    if (run.pipeline.starts_with("program-"))
+      return executeTensorProgram(test, run, output, disableMetal);
     if (run.pipeline.starts_with("matmul-"))
       return executeMatmul(test, run, output, disableMetal);
     if (run.pipeline.starts_with("sum-"))
@@ -181,58 +184,69 @@ Output execute(const TestCase &test, const Run &run, bool disableMetal) {
       std::vector<sconeml::tensor::ShapedTensorArgumentSpec> specs;
       std::vector<sconeml::tensor::ShapedTensorArgument> arguments;
       for (const auto &argument : *run.arguments) {
-        specs.push_back({argument.name, argument.values.size(), *argument.shape});
+        specs.push_back(
+            {argument.name, argument.values.size(), *argument.shape});
         arguments.push_back({argument.name, argument.values, *argument.shape});
       }
       mlir::OwningOpRef<mlir::ModuleOp> module =
           mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
-      sconeml::tensor::translateShapedTensorExpression(*module, test.program, specs);
+      sconeml::tensor::translateShapedTensorExpression(*module, test.program,
+                                                       specs);
       if (run.pipeline == "shaped-input-ir") {
         output.ir = print(*module);
       } else if (run.pipeline == "shaped-input-cpu") {
         output.stage = "cpu-execute";
-        auto result = sconeml::tensor::runShapedTensorCPU(test.program, arguments, &output.ir);
+        auto result = sconeml::tensor::runShapedTensorCPU(
+            test.program, arguments, &output.ir);
         output.number = Number{true, std::move(result.values)};
         output.shape = std::move(result.shape);
       } else {
         output.stage = "gpu-lowering";
         auto layout = sconeml::validateShapedTensorGPU(*module);
         std::vector<size_t> lengths;
-        for (const auto &argument : arguments) lengths.push_back(argument.values.size());
-        sconeml::tensor::planShapedMetalLaunch(layout, lengths, layout.outputElementCount,
+        for (const auto &argument : arguments)
+          lengths.push_back(argument.values.size());
+        sconeml::tensor::planShapedMetalLaunch(
+            layout, lengths, layout.outputElementCount,
             layout.outputElementCount, {run.threadsPerThreadgroup.value_or(0)});
         if (run.pipeline == "shaped-input-metal") {
           output.stage = "metal-execute";
-          if (layout.outputElementCount && (disableMetal || !sconeml::tensor::gpuIsAvailable())) {
+          if (layout.outputElementCount &&
+              (disableMetal || !sconeml::tensor::gpuIsAvailable())) {
             output.skipped = true;
             output.diagnostic = "Metal device unavailable or disabled";
             return output;
           }
-          auto result = sconeml::tensor::runShapedTensorGPU(test.program, arguments, &output.text,
+          auto result = sconeml::tensor::runShapedTensorGPU(
+              test.program, arguments, &output.text,
               {run.threadsPerThreadgroup.value_or(0)});
           output.number = Number{true, std::move(result.values)};
           output.shape = std::move(result.shape);
         } else {
           const auto before = print(*module);
           auto device = sconeml::lowerShapedTensorToGPU(*module);
-          if (mlir::failed(device)) return output;
+          if (mlir::failed(device))
+            return output;
           output.ir = print(**device);
           output.sourceUnchanged = before == print(*module);
           if (run.pipeline == "shaped-input-msl") {
             output.stage = "msl-export";
             const auto beforeExport = print(**device);
             auto exported = sconeml::exportMetalKernel(**device);
-            if (mlir::failed(exported)) return output;
+            if (mlir::failed(exported))
+              return output;
             output.text = exported->source;
             output.entrypoint = exported->entrypoint;
-            output.sourceUnchanged = *output.sourceUnchanged && beforeExport == print(**device);
+            output.sourceUnchanged =
+                *output.sourceUnchanged && beforeExport == print(**device);
           }
         }
       }
       output.success = true;
       return output;
     }
-    if (run.pipeline == "tensor-input-ir" || run.pipeline == "tensor-input-cpu" ||
+    if (run.pipeline == "tensor-input-ir" ||
+        run.pipeline == "tensor-input-cpu" ||
         run.pipeline == "tensor-input-metal") {
       output.stage = "frontend";
       std::vector<sconeml::tensor::TensorArgumentSpec> specs;
@@ -241,7 +255,8 @@ Output execute(const TestCase &test, const Run &run, bool disableMetal) {
         specs.push_back({argument.name, argument.values.size()});
         arguments.push_back({argument.name, argument.values});
       }
-      auto module = mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
+      auto module =
+          mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
       mlir::OwningOpRef<mlir::ModuleOp> owner(module);
       sconeml::tensor::translateTensorExpression(module, test.program, specs);
       if (run.pipeline == "tensor-input-ir") {
@@ -259,13 +274,15 @@ Output execute(const TestCase &test, const Run &run, bool disableMetal) {
             output.diagnostic = "Metal device unavailable or disabled";
             return output;
           }
-          output.number = Number{true, sconeml::tensor::runTensorGPU(
-              test.program, arguments, &output.text,
-              {run.threadsPerThreadgroup.value_or(0)})};
+          output.number =
+              Number{true, sconeml::tensor::runTensorGPU(
+                               test.program, arguments, &output.text,
+                               {run.threadsPerThreadgroup.value_or(0)})};
         } else {
           output.stage = "cpu-execute";
-          output.number = Number{true, sconeml::tensor::runTensorCPU(
-                                           test.program, arguments, &output.ir)};
+          output.number =
+              Number{true, sconeml::tensor::runTensorCPU(
+                               test.program, arguments, &output.ir)};
         }
         for (size_t i = 0; i < before.size(); ++i)
           require(before[i].values == run.arguments->at(i).values,
@@ -294,9 +311,10 @@ Output execute(const TestCase &test, const Run &run, bool disableMetal) {
           output.diagnostic = "Metal device unavailable or disabled";
           return output;
         }
-        output.number = Number{true, sconeml::tensor::runTensorLiteralGPU(
-                                         test.program, &output.text,
-                                         {run.threadsPerThreadgroup.value_or(0)})};
+        output.number =
+            Number{true, sconeml::tensor::runTensorLiteralGPU(
+                             test.program, &output.text,
+                             {run.threadsPerThreadgroup.value_or(0)})};
       }
       output.success = true;
       return output;

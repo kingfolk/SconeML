@@ -590,3 +590,10 @@ target_compile_options(tensor_program_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(tensor_program_stub_contracts PRIVATE SconeMLTensorProgram SconeMLTensorGPU SconeMLMetalExporter)
 add_test(NAME tensor_program_stub_contracts COMMAND tensor_program_stub_contracts)
+target_sources(tester PRIVATE test/runner/TensorProgramExecution.cpp)
+target_link_libraries(tester PRIVATE SconeMLTensorProgramGPU)
+add_test(NAME tensor_program_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m11.py --check)
+add_test(NAME tensor_program_runner_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/TensorProgramRunnerChecks.py
+  --runner $<TARGET_FILE:tester> --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m11)
