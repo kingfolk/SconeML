@@ -59,6 +59,13 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     for backend in ('cpu','metal','resident','optimized'):
         result=json.loads(command(base+['--backend',backend]).stdout);assert result['values']==['0x00000000']*6 and result['shape']==[2,3]
     base=files('-0',{'dtype':'f32','arguments':[]});assert json.loads(command(base).stdout)['values']==['0x80000000']
+    bad=json.loads(json.dumps(f32));bad['dtype']='f16';files('x',bad);command(base,2,'dtype must be')
+    bad=json.loads(json.dumps(f32));bad['arguments'][0]['shape']=[1,1,6];files('x',bad);command(base,2,'rank must be')
+    bad=json.loads(json.dumps(f32));bad['arguments'][0]['name']='b';files('x',bad);command(base,2,'duplicate')
+    source.write_text(' '*(1024*1024+1));command(base,2,'file exceeds supported size')
+    source.write_text('a')
+    with data.open('wb') as stream:stream.truncate(64*1024*1024+1)
+    command(base,2,'file exceeds supported size')
     base=files('let y=matmul(x,w)+b in sum(y+b,axis=1)',f32)
     for policy,steps,allocs in (('none',4,7),('fuse',3,6),('reuse',4,6),('both',3,6)):
         result=json.loads(command(base+['--backend','optimized','--optimizations',policy,'--explain']).stdout)['plan'];assert len(result['steps'])==steps and len(result['allocations'])==allocs

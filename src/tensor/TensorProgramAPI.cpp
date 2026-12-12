@@ -4,15 +4,18 @@
 namespace sconeml::tensor {
 namespace {
 void validate(TensorProgramRunOptions o, bool f32) {
-  switch (o.backend) {
-  case TensorProgramBackend::CPU:
-  case TensorProgramBackend::MetalMaterialized:
-  case TensorProgramBackend::MetalResident:
-  case TensorProgramBackend::MetalOptimized:
-    break;
-  default:
+  auto known = [](TensorProgramBackend backend) {
+    switch (backend) {
+    case TensorProgramBackend::CPU:
+    case TensorProgramBackend::MetalMaterialized:
+    case TensorProgramBackend::MetalResident:
+    case TensorProgramBackend::MetalOptimized:
+      return true;
+    }
+    return false;
+  };
+  if (!known(o.backend))
     throw std::invalid_argument("unknown tensor program backend");
-  }
   if (o.kernel != MatmulKernel::Baseline && o.kernel != MatmulKernel::Tiled16)
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if (o.kernel == MatmulKernel::Tiled16 &&
