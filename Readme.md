@@ -304,3 +304,9 @@ execute arithmetic, broadcasting, matmul and sum in a single lexical-let program
 `let y = matmul(x,w) + b in sum(y,axis=1)`. Every operator retains its numerical
 contract and materializes its result. See [typed program usage](docs/tensor-programs.md)
 and [independent CPU/Metal acceptance](docs/m11-acceptance.md).
+
+`runTensorProgramF32ResidentGPU` / `runTensorProgramI32ResidentGPU` keep composed
+intermediates and sum scratch on Metal, uploading needed inputs and reading only
+the final computed output in one synchronous command buffer. The materialized
+APIs remain available. See [resident plans and ownership](docs/resident-tensor-programs.md)
+and [independent acceptance and matched measurements](docs/m12-acceptance.md).

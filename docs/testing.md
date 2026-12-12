@@ -629,3 +629,19 @@ preparation, production execution, ownership, resource counts and negative
 schemas/device behavior. `tensor_program_reference_fixtures` checks the three
 independently generated M11 files; run its generator under Python `-O` as well.
 See [full M11 evidence](m11-acceptance.md) and [usage](tensor-programs.md).
+
+## M12 device-resident tensor programs
+
+`program-f32-resident-metal`, `program-f32-tiled-resident-metal` and
+`program-i32-resident-metal` retain M11's exact numerical profile and assertions.
+Their complete resident buffer/export plan is validated before device skips;
+required nonempty work fails strictly without the resident backend. Whole host
+identity chains remain device-free. No launch-width override is added.
+
+`resident_tensor_reference_fixtures` recomputes independent numerical/error
+fixtures; `resident_tensor_runner_contracts` exercises expected-bits/schema and
+strict-device mutations. Pure `tensor_program_resident_plans`, real/stub
+`tensor_program_resident_contracts`, and `resident_tensor_acceptance` separately
+check dependency budgets, actual device/resource behavior and independent
+original/changed/restored results. `resident_tensor_observations` validates the
+committed paired CSV without a latency threshold. See [M12 evidence](m12-acceptance.md).
