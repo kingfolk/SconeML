@@ -291,3 +291,8 @@ Metal retains the device, precise pipeline and queue. See
 inside a compiled matmul object. Every call still uploads current input values
 and returns independently owned results. See [buffer lifetime and measurements](docs/matmul-performance.md)
 and [M9 acceptance](docs/m9-acceptance.md).
+
+`MatmulKernel::Tiled16` explicitly selects a checked 16x16 shared-memory Metal
+kernel with the same ascending-k numerical contract and both buffer policies.
+Baseline remains the default. See [tiled usage and device limits](docs/tiled-matmul.md)
+and [independent acceptance and paired measurements](docs/m10-acceptance.md).

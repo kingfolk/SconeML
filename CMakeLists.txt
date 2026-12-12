@@ -483,10 +483,12 @@ target_compile_options(compiled_matmul_acceptance PRIVATE -fexceptions)
 target_link_libraries(compiled_matmul_acceptance PRIVATE SconeMLMatmulGPU SconeMLTestSpec)
 add_test(NAME compiled_matmul_acceptance COMMAND compiled_matmul_acceptance
   ${CMAKE_CURRENT_SOURCE_DIR}/test/matmul_cpu/semantics.ml
-  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m10/numerics.ml)
 add_test(NAME compiled_matmul_cpu_acceptance COMMAND compiled_matmul_acceptance --no-metal
   ${CMAKE_CURRENT_SOURCE_DIR}/test/matmul_cpu/semantics.ml
-  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m7/numerics.ml
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m10/numerics.ml)
 add_executable(compiled_matmul_benchmark examples/compiled_matmul_benchmark.cpp)
 target_compile_options(compiled_matmul_benchmark PRIVATE -fexceptions)
 target_link_libraries(compiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)
@@ -546,3 +548,13 @@ target_compile_definitions(matmul_tile_stub_execution PRIVATE SCONEML_EXPECT_MET
 target_link_libraries(matmul_tile_stub_execution PRIVATE SconeMLMatmulCPU)
 add_test(NAME matmul_tile_execution COMMAND matmul_tile_execution)
 add_test(NAME matmul_tile_stub_execution COMMAND matmul_tile_stub_execution)
+
+add_test(NAME tiled_matmul_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m10.py --check)
+
+add_executable(tiled_matmul_benchmark examples/tiled_matmul_benchmark.cpp)
+target_compile_options(tiled_matmul_benchmark PRIVATE -fexceptions)
+target_link_libraries(tiled_matmul_benchmark PRIVATE SconeMLMatmulGPU)
+add_test(NAME tiled_matmul_observations COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_tiled_matmul.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m10-c-m1.csv)

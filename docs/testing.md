@@ -586,3 +586,30 @@ lifetimes. Ordinary runs explicitly skip this device stress test without Metal.
 `matmul_execution_observations` checks the complete committed M9 baseline and
 paired resource/timing CSVs. It has no latency threshold. See
 [M9 evidence and limitations](m9-acceptance.md).
+
+## M10 explicit tiled matmul
+
+`matmul_tile_plans` checks 343 boundary geometries, resource/index limits and
+the complete hand-authored tiled shader. Apple `matmul_tile_compile` compiles
+the precise shader on the actual device. `matmul_tile_execution` and its
+explicit stub counterpart cover checked 2-D dispatch, tails, both buffer
+policies, input updates, moves, identities and output guards. Use
+`--require-metal` on the real-device executables to reject device skips.
+
+The runner pipelines `matmul-f32-tiled-metal` and `matmul-f32-tiled-msl` require
+`f32-matmul-korder-ftz`. Tiled widths accept 0 or 256 only; malformed widths
+fail before device availability is considered. Runner mutations cover strict
+failure, ordinary skip, no-device identities and schema/profile failures.
+
+`test/reference/generate_m10.py --check` independently derives 23 cross-tile
+numeric expectations with integer/Fraction binary32 arithmetic, plus invalid
+and full-shader fixtures. Its anchors remain active under `python3 -O`.
+`compiled_matmul_acceptance` runs both kernels and policies against all 56 M7/M10
+independent cases, with input replacement/restoration and owning output checks.
+`matmul_buffer_acceptance` stresses both kernels with partially aliased/rebound
+inputs and K=33 across repeated owner lifetimes, alongside prior M9 shapes.
+
+`tiled_matmul_observations` checks committed paired CSV samples, geometry,
+finite times and exact allocation/retention/copy/dispatch counters; it imposes
+no latency threshold. Capture fresh observations with `tiled_matmul_benchmark`
+on a real device. See [M10 evidence and limitations](m10-acceptance.md).
