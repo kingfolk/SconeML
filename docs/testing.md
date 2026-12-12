@@ -613,3 +613,19 @@ inputs and K=33 across repeated owner lifetimes, alongside prior M9 shapes.
 finite times and exact allocation/retention/copy/dispatch counters; it imposes
 no latency threshold. Capture fresh observations with `tiled_matmul_benchmark`
 on a real device. See [M10 evidence and limitations](m10-acceptance.md).
+
+## M11 typed tensor programs
+
+`program-f32-cpu`, `program-f32-metal`, `program-f32-tiled-metal` and their
+`program-i32-cpu`/`program-i32-metal` counterparts execute composed source.
+F32 requires `f32-composed-materialized-v1`; i32 forbids a float profile.
+Numeric runs require shape/result assertions, including shape `[]` for scalars.
+`program-f32-plan` / `program-i32-plan` expose the complete typed dependency dump
+for text expectations. Launch-width overrides are not part of these pipelines.
+
+`tensor_program_plans`, `tensor_program_cpu_contracts`, real/stub
+`tensor_program_gpu_contracts` and `tensor_program_runner_contracts` cover
+preparation, production execution, ownership, resource counts and negative
+schemas/device behavior. `tensor_program_reference_fixtures` checks the three
+independently generated M11 files; run its generator under Python `-O` as well.
+See [full M11 evidence](m11-acceptance.md) and [usage](tensor-programs.md).

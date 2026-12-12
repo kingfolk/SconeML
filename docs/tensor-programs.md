@@ -27,8 +27,8 @@ Materialization at every arithmetic, sum and matmul boundary is the composition
 contract: no implicit contraction, reassociation or fusion across operators.
 F32 constants round to binary32 RNE and signed FTZ. A direct input return copies
 its bits without inventing an arithmetic boundary. I32 arithmetic wraps.
-Execution is added in the next layers; this first layer prepares and inspects
-programs without executing target code.
+Preparation inspects programs without executing target code; the APIs below
+execute the prepared representation through production operators.
 
 ```cpp
 std::array<ShapedTensorArgumentSpec, 3> signature{{

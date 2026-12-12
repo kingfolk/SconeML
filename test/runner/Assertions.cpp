@@ -10,7 +10,8 @@
 #include "llvm/Support/raw_ostream.h"
 
 namespace sconeml::test {
-static std::string numericDifference(const Number &expected, const Number &actual) {
+static std::string numericDifference(const Number &expected,
+                                     const Number &actual) {
   if (expected.f32 != actual.f32)
     return "; dtype differs";
   if (expected.f32) {
@@ -33,8 +34,8 @@ static std::string numericDifference(const Number &expected, const Number &actua
            std::to_string(actual.values.size());
   for (size_t i = 0; i < expected.values.size(); ++i)
     if (expected.values[i] != actual.values[i])
-      return "; first differing element [" + std::to_string(i) + "]: expected " +
-             std::to_string(expected.values[i]) + ", actual " +
+      return "; first differing element [" + std::to_string(i) +
+             "]: expected " + std::to_string(expected.values[i]) + ", actual " +
              std::to_string(actual.values[i]);
   return "";
 }
@@ -108,24 +109,31 @@ void checkAssertions(const TestCase &test, const Run &run, const Output &output,
     if (assertion.kind == "result") {
       auto expected = parseNumber(assertion.value,
                                   (run.pipeline.starts_with("shaped-f32-") ||
-                                   run.pipeline.starts_with("sum-f32-") || run.pipeline.starts_with("matmul-f32-")));
+                                   run.pipeline.starts_with("sum-f32-") ||
+                                   run.pipeline.starts_with("matmul-f32-") ||
+                                   run.pipeline.starts_with("program-f32-")));
       require(output.number && *output.number == expected,
               "expected " + formatNumber(expected) + ", actual " +
                   (output.number ? formatNumber(*output.number)
                                  : "no numeric result") +
-                  (output.number ? numericDifference(expected, *output.number) : ""));
+                  (output.number ? numericDifference(expected, *output.number)
+                                 : ""));
     } else if (assertion.kind == "shape") {
       require(output.shape &&
-                  *output.shape == parseShape(assertion.value,
-                                              run.pipeline.starts_with("sum-")),
+                  *output.shape ==
+                      parseShape(assertion.value,
+                                 (run.pipeline.starts_with("sum-") ||
+                                  run.pipeline.starts_with("program-"))),
               "result shape differs from expected " + assertion.value);
     } else if (assertion.kind == "compare") {
       const auto &other = previous.at(assertion.value);
       require(other.success && other.number && output.number &&
-                  *other.number == *output.number && other.shape == output.shape,
+                  *other.number == *output.number &&
+                  other.shape == output.shape,
               "numeric result differs from run " + assertion.value +
                   (other.number && output.number
-                       ? numericDifference(*other.number, *output.number) : ""));
+                       ? numericDifference(*other.number, *output.number)
+                       : ""));
     } else if (assertion.kind == "source-unchanged") {
       require(output.sourceUnchanged.value_or(false),
               "input IR changed or pipeline has no preservation contract");
