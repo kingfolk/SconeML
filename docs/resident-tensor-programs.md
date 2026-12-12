@@ -3,8 +3,7 @@
 `planTensorProgramResident(program, kernel, maxBufferBytes, maxTotalBytes)`
 prepares an immutable per-call buffer/dependency plan from M11's typed graph.
 It reuses the same canonical Metal stage exports. Planning executes no target
-code, creates no native buffers and compiles no Metal pipelines. Actual
-execution is introduced in the next layer.
+code, creates no native buffers and compiles no Metal pipelines. The execution APIs below consume this plan.
 
 Every map/matmul stage writes its graph value directly; consumers bind that
 same value buffer, including repeated operands and multiple consumers. A sum
@@ -34,3 +33,48 @@ buffers totaling160 bytes and three compute steps. Expected input-only uploads
 are88 bytes and final-only readback8 bytes; these are planning expectations,
 not yet actual execution evidence. M11's measured materialized baseline is
 152 uploaded /72 read-back bytes and three commands/dispatches.
+
+## Synchronous resident Metal execution
+
+`runTensorProgramF32ResidentGPU(source, arguments, kernel, statistics)` and
+`runTensorProgramI32ResidentGPU` prepare and execute resident programs. Reuse the
+immutable `TensorProgramResidentPlan` with `executeTensorProgram*ResidentGPU`
+when source/export planning should be retained; native pipelines/buffers remain
+per call. The existing materialized APIs remain available for comparison.
+
+Every actual pipeline compiles with safe/precise floating options and passes
+its device/thread/shared-memory checks before native buffer allocation. Needed
+inputs and scalar constants use shared upload buffers; intermediate values and
+sum scratch are private buffers. Computed final output alone uses shared
+readback storage. Separate serial encoders with tracked resources establish
+producer/consumer dependencies within one command buffer, followed by one
+synchronous completion wait. No host intermediate reads/uploads occur. Required
+zero-producing identities are blit fills before consumers. The API performs no
+fusion, numerical contraction or storage reuse.
+
+Direct input/constant returns copy their original host bits after any strict
+unused computations complete; they need no GPU readback. Completely host-only
+identity programs use the existing validated identity path without accessing a
+device. Otherwise unavailable Metal fails explicitly; there is no materialized,
+CPU or alternate-kernel fallback. Each call validates the full name/shape/count
+signature before target work. Outputs own storage, and inputs may be reordered,
+aliased or rebound. Native resources stay owned until completion and release
+on return/failure; calls do not retain borrowed input pointers.
+
+Statistics report actual buffer creation/bytes, input+constant uploads, final
+readback, commands/compute dispatches and zero-initialization blits. Constant
+upload bytes are a subset of uploadedBytes, not extra. No buffers persist across
+calls; stage compile/allocate/copy/encode/wait/readback observations are separate
+from whole-call external timing. Wait includes GPU work. Counts represent
+requested storage/host copies, not physical bus traffic, driver allocation or
+RSS. Errors clear published call statistics; no rollback of submitted device
+work is claimed. Physical OOM/device fault injection was not performed.
+
+Real Apple M1 direct execution verifies the representative plan: **88 uploaded /
+8 read-back bytes, one command, three compute dispatches, six allocations /
+160 requested bytes**. M11's same program uses152/72 bytes and three commands.
+Other direct cases cover input updates, owning results, both matmul kernels,
+shared fan-out, multi-pass sum, i32 wrapping, direct leaves after strict unused
+computations and zero-filled K=0 producers followed by real consumers. The
+explicit resident-platform stub rejects all required work and supports host
+identities; previous per-operator stub contracts remain independently tested.
