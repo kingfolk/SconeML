@@ -28,6 +28,9 @@ Result execute(const TensorProgramResidentPlan &plan, std::span<const Arg> args,
                TensorProgramResidentStatistics *stats) {
   if (stats)
     *stats = {};
+  if (plan.isOptimized())
+    throw std::invalid_argument("optimized resident plan execution is not "
+                                "enabled in this planning layer");
   constexpr bool f32 = std::is_same_v<Result, ShapedTensorF32Result>;
   using T = std::conditional_t<f32, float, int32_t>;
   const auto &p = plan.program();

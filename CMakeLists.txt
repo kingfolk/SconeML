@@ -638,3 +638,8 @@ target_compile_options(resident_tensor_acceptance PRIVATE -fexceptions)
 target_link_libraries(resident_tensor_acceptance PRIVATE SconeMLTensorProgramResident SconeMLTestSpec)
 add_test(NAME resident_tensor_acceptance COMMAND resident_tensor_acceptance
   ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m12/numerics.ml)
+target_sources(SconeMLTensorProgramGPU PRIVATE src/tensor/TensorProgramOptimization.cpp)
+add_executable(tensor_program_optimization_plans test/runner/TensorProgramOptimizationPlans.cpp)
+target_compile_options(tensor_program_optimization_plans PRIVATE -fexceptions)
+target_link_libraries(tensor_program_optimization_plans PRIVATE SconeMLTensorProgramResident)
+add_test(NAME tensor_program_optimization_plans COMMAND tensor_program_optimization_plans)

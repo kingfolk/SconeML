@@ -14,6 +14,18 @@ struct ResidentTensorStep {
   std::vector<size_t> inputs;
   size_t sumPass = 0;
 };
+struct ResidentTensorAllocation {
+  size_t elements;
+  bool hostVisible;
+};
+struct ResidentMapFusion {
+  size_t value;
+  std::vector<size_t> members;
+  std::string expression;
+};
+struct ResidentOptimizationOptions {
+  bool fuseMaps = true, reuseTemporaries = true;
+};
 // Immutable per-call allocation/dispatch dependency plan; no storage reuse,
 // fusion, physical allocation, pipeline compilation or target execution here.
 class TensorProgramResidentPlan {
@@ -24,6 +36,12 @@ public:
   const std::vector<ResidentTensorStep> &steps() const { return work; }
   size_t requestedBytes() const { return bytes; }
   bool needsMetal() const { return exported.device; }
+  const std::vector<ResidentTensorAllocation> &allocations() const {
+    return physical;
+  }
+  const std::vector<size_t> &allocationForBuffers() const { return placement; }
+  const std::vector<ResidentMapFusion> &fusions() const { return fused; }
+  bool isOptimized() const { return optimized; }
 
 private:
   explicit TensorProgramResidentPlan(const TensorProgram &p) : graph(p) {}
@@ -32,12 +50,24 @@ private:
   std::vector<ResidentTensorBuffer> storage;
   std::vector<ResidentTensorStep> work;
   size_t bytes = 0;
+  std::vector<ResidentTensorAllocation> physical;
+  std::vector<size_t> placement;
+  std::vector<ResidentMapFusion> fused;
+  bool optimized = false;
   friend TensorProgramResidentPlan
   planTensorProgramResident(const TensorProgram &, MatmulKernel, size_t,
                             size_t);
+  friend TensorProgramResidentPlan
+  optimizeTensorProgramResident(const TensorProgramResidentPlan &,
+                                ResidentOptimizationOptions, size_t, size_t);
 };
 TensorProgramResidentPlan planTensorProgramResident(
     const TensorProgram &, MatmulKernel = MatmulKernel::Baseline,
+    size_t maxBufferBytes = SIZE_MAX, size_t maxTotalBytes = SIZE_MAX);
+// Opt-in bounded adjacent map fusion and strictly disjoint private lifetimes.
+// Sum/matmul numerical order and shared/final buffer ownership are preserved.
+TensorProgramResidentPlan optimizeTensorProgramResident(
+    const TensorProgramResidentPlan &, ResidentOptimizationOptions = {},
     size_t maxBufferBytes = SIZE_MAX, size_t maxTotalBytes = SIZE_MAX);
 } // namespace sconeml::tensor
 #endif
