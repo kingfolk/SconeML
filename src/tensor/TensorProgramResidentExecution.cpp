@@ -16,6 +16,17 @@ void detail::validateResidentTensorBytes(const TensorProgramResidentPlan &plan,
   if (!output.empty() && !output.data())
     throw std::invalid_argument(
         "resident tensor output requires nonnull storage");
+  if (plan.needsMetal()) {
+    if (plan.allocationForBuffers().size() != plan.buffers().size())
+      throw std::invalid_argument("resident physical allocation map mismatch");
+    for (size_t i = 0; i < plan.buffers().size(); ++i)
+      if (plan.buffers()[i].needed) {
+        size_t slot = plan.allocationForBuffers()[i];
+        if (slot >= plan.allocations().size() ||
+            plan.allocations()[slot].elements < plan.buffers()[i].elements)
+          throw std::invalid_argument("resident physical capacity mismatch");
+      }
+  }
   for (size_t i = 0; i < inputs.size(); ++i)
     if (inputs[i].size() != p.arguments()[i].elementCount * 4 ||
         (!inputs[i].empty() && !inputs[i].data()))
@@ -91,5 +102,32 @@ runTensorProgramI32ResidentGPU(const std::string &source,
       planTensorProgramResident(prepareTensorProgram(
           source, detail::programSpecs(a), TensorDType::I32)),
       a, s);
+}
+ShapedTensorF32Result runTensorProgramF32OptimizedGPU(
+    const std::string &source, std::span<const ShapedTensorF32Argument> args,
+    ResidentOptimizationOptions options, MatmulKernel kernel,
+    TensorProgramResidentStatistics *stats) {
+  if (stats)
+    *stats = {};
+  return executeTensorProgramF32ResidentGPU(
+      optimizeTensorProgramResident(
+          planTensorProgramResident(
+              prepareTensorProgram(source, detail::programSpecs(args)), kernel),
+          options),
+      args, stats);
+}
+ShapedTensorResult
+runTensorProgramI32OptimizedGPU(const std::string &source,
+                                std::span<const ShapedTensorArgument> args,
+                                ResidentOptimizationOptions options,
+                                TensorProgramResidentStatistics *stats) {
+  if (stats)
+    *stats = {};
+  return executeTensorProgramI32ResidentGPU(
+      optimizeTensorProgramResident(
+          planTensorProgramResident(prepareTensorProgram(
+              source, detail::programSpecs(args), TensorDType::I32)),
+          options),
+      args, stats);
 }
 } // namespace sconeml::tensor

@@ -78,14 +78,22 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   if (output.op != TensorOp::Input && output.op != TensorOp::Constant &&
       plan.storage[p.result()].needed)
     plan.storage[p.result()].lastUse = plan.work.size(); // final readback
-  for (const auto &buffer : plan.storage)
+  plan.placement.assign(plan.storage.size(), SIZE_MAX);
+  for (size_t i = 0; i < plan.storage.size(); ++i) {
+    const auto &buffer = plan.storage[i];
     if (buffer.needed) {
       if (buffer.elements > maxBuffer / 4 ||
           buffer.elements > (maxTotal - plan.bytes) / 4)
         throw std::invalid_argument(
             "resident tensor buffer/total byte budget exceeded");
       plan.bytes += buffer.elements * 4;
+      bool leaf =
+          i < p.values().size() && (p.values()[i].op == TensorOp::Input ||
+                                    p.values()[i].op == TensorOp::Constant);
+      plan.placement[i] = plan.physical.size();
+      plan.physical.push_back({buffer.elements, leaf || i == p.result()});
     }
+  }
   return plan;
 }
 } // namespace sconeml::tensor
