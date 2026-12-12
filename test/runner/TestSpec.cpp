@@ -146,7 +146,10 @@ bool knownPipeline(const std::string &name) {
                                            "program-i32-plan",
                                            "program-f32-resident-metal",
                                            "program-f32-tiled-resident-metal",
-                                           "program-i32-resident-metal"};
+                                           "program-i32-resident-metal",
+                                           "program-f32-optimized-metal",
+                                           "program-f32-tiled-optimized-metal",
+                                           "program-i32-optimized-metal"};
   return names.contains(name);
 }
 

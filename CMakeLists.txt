@@ -653,3 +653,16 @@ target_compile_options(tensor_program_optimized_stub_contracts PRIVATE -fexcepti
 target_compile_definitions(tensor_program_optimized_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_optimized_stub_contracts PRIVATE SconeMLTensorProgramGPU)
 add_test(NAME tensor_program_optimized_stub_contracts COMMAND tensor_program_optimized_stub_contracts)
+add_test(NAME optimized_tensor_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m13.py --check)
+add_test(NAME optimized_tensor_runner_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/TensorProgramRunnerChecks.py
+  --runner $<TARGET_FILE:tester> --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m13)
+add_test(NAME optimized_tensor_acceptance COMMAND resident_tensor_acceptance --optimized
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m13/numerics.ml)
+add_executable(optimized_tensor_benchmark examples/optimized_tensor_benchmark.cpp)
+target_compile_options(optimized_tensor_benchmark PRIVATE -fexceptions)
+target_link_libraries(optimized_tensor_benchmark PRIVATE SconeMLTensorProgramResident)
+add_test(NAME optimized_tensor_observations COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_optimized_tensor.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m13-c-m1.csv)

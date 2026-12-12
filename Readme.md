@@ -310,3 +310,9 @@ intermediates and sum scratch on Metal, uploading needed inputs and reading only
 the final computed output in one synchronous command buffer. The materialized
 APIs remain available. See [resident plans and ownership](docs/resident-tensor-programs.md)
 and [independent acceptance and matched measurements](docs/m12-acceptance.md).
+
+`runTensorProgramF32OptimizedGPU` / `runTensorProgramI32OptimizedGPU` explicitly
+select bounded exact-tree map fusion and disjoint private temporary reuse.
+Unoptimized resident APIs remain the default reference. See
+[optimization proof rules and APIs](docs/tensor-program-optimizations.md) and
+[independent policy/performance acceptance](docs/m13-acceptance.md).
