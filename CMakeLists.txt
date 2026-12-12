@@ -621,3 +621,20 @@ target_compile_options(tensor_program_resident_stub_contracts PRIVATE -fexceptio
 target_compile_definitions(tensor_program_resident_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_resident_stub_contracts PRIVATE SconeMLTensorProgramGPU)
 add_test(NAME tensor_program_resident_stub_contracts COMMAND tensor_program_resident_stub_contracts)
+target_link_libraries(tester PRIVATE SconeMLTensorProgramResident)
+add_test(NAME resident_tensor_reference_fixtures COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m12.py --check)
+add_executable(resident_tensor_benchmark examples/resident_tensor_benchmark.cpp)
+target_compile_options(resident_tensor_benchmark PRIVATE -fexceptions)
+target_link_libraries(resident_tensor_benchmark PRIVATE SconeMLTensorProgramResident)
+add_test(NAME resident_tensor_runner_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/TensorProgramRunnerChecks.py
+  --runner $<TARGET_FILE:tester> --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m12)
+add_test(NAME resident_tensor_observations COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_resident_tensor.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m12-c-m1.csv)
+add_executable(resident_tensor_acceptance test/runner/ResidentTensorAcceptance.cpp)
+target_compile_options(resident_tensor_acceptance PRIVATE -fexceptions)
+target_link_libraries(resident_tensor_acceptance PRIVATE SconeMLTensorProgramResident SconeMLTestSpec)
+add_test(NAME resident_tensor_acceptance COMMAND resident_tensor_acceptance
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m12/numerics.ml)

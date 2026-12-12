@@ -1,5 +1,5 @@
 #include "test/runner/TensorProgramExecution.h"
-#include "src/tensor/TensorProgramGPU.h"
+#include "src/tensor/TensorProgramResidentExecution.h"
 #include <bit>
 namespace sconeml::test {
 Output executeTensorProgram(const TestCase &test, const Run &run, Output &out,
@@ -31,13 +31,22 @@ Output executeTensorProgram(const TestCase &test, const Run &run, Output &out,
     return out;
   }
   bool gpu = run.pipeline.ends_with("-metal");
-  auto kernel = run.pipeline == "program-f32-tiled-metal"
+  bool resident = run.pipeline.find("-resident-") != std::string::npos;
+  std::optional<tensor::TensorProgramResidentPlan> residentPlan;
+  auto kernel = run.pipeline.find("-tiled-") != std::string::npos
                     ? tensor::MatmulKernel::Tiled16
                     : tensor::MatmulKernel::Baseline;
   if (gpu) {
     out.stage = "gpu-lowering";
-    bool needs = tensor::validateTensorProgramGPU(p, kernel);
-    if (needs && (disabled || !tensor::metalIsAvailable())) {
+    bool needs;
+    if (resident) {
+      residentPlan.emplace(tensor::planTensorProgramResident(p, kernel));
+      needs = residentPlan->needsMetal();
+    } else
+      needs = tensor::validateTensorProgramGPU(p, kernel);
+    if (needs &&
+        (disabled || !(resident ? tensor::residentTensorMetalIsAvailable()
+                                : tensor::metalIsAvailable()))) {
       out.skipped = true;
       out.stage = "metal-execute";
       out.diagnostic = "Metal device unavailable or disabled";
@@ -46,15 +55,20 @@ Output executeTensorProgram(const TestCase &test, const Run &run, Output &out,
   }
   out.stage = gpu ? "metal-execute" : "cpu-execute";
   if (f32) {
-    auto r = gpu ? tensor::executeTensorProgramF32GPU(p, fa, kernel)
-                 : tensor::executeTensorProgramF32CPU(p, fa);
+    auto r =
+        gpu ? (resident ? tensor::executeTensorProgramF32ResidentGPU(
+                              *residentPlan, fa)
+                        : tensor::executeTensorProgramF32GPU(p, fa, kernel))
+            : tensor::executeTensorProgramF32CPU(p, fa);
     Number n{true, {}, true, {}};
     for (auto v : r.values)
       n.f32Bits.push_back(std::bit_cast<uint32_t>(v));
     out.number = std::move(n);
     out.shape = std::move(r.shape);
   } else {
-    auto r = gpu ? tensor::executeTensorProgramI32GPU(p, ia)
+    auto r = gpu ? (resident ? tensor::executeTensorProgramI32ResidentGPU(
+                                   *residentPlan, ia)
+                             : tensor::executeTensorProgramI32GPU(p, ia))
                  : tensor::executeTensorProgramI32CPU(p, ia);
     out.number = Number{true, std::move(r.values)};
     out.shape = std::move(r.shape);
