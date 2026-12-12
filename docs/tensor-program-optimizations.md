@@ -5,7 +5,7 @@ maxTotalBytes)`. Options independently select adjacent map fusion and private
 temporary reuse. The existing resident factory/API remains unoptimized by
 default. An optimized plan records fused logical value IDs/expression witnesses,
 logical-to-physical allocation IDs and physical capacities. Planning performs
-no target execution; optimized execution is enabled by the following layer.
+no target execution; the execution APIs below consume its explicit choices.
 
 ## Bounded numerical fusion
 
@@ -39,5 +39,32 @@ checked division/subtraction arithmetic. No physical memory, pipeline or device
 is accessed by this planner. For the 2x3/3x4/bias[4] program with two consecutive
 bias additions, the unoptimized plan has four compute steps, seven buffers and
 192 requested bytes. Fusion alone gives three steps/six buffers/160 bytes;
-reuse alone retains four steps but gives six allocations/160 bytes. These are
-planning expectations until checked by native execution.
+reuse alone retains four steps but gives six allocations/160 bytes. The native execution checks below independently verify these counts.
+
+## Executing explicit plans
+
+`executeTensorProgramF32ResidentGPU(optimizedPlan, arguments, statistics)` and
+its I32 counterpart now bind logical values to the plan's physical slots.
+`runTensorProgramF32OptimizedGPU(source, arguments, options, kernel, statistics)`
+and `runTensorProgramI32OptimizedGPU` are explicit one-shot conveniences.
+Retain prepared plans for repeated fixed-shape execution; one-shot optimization
+also pays canonical planning and fused-source export costs on every call.
+
+All physical capacities/device limits and pipelines are checked before native
+allocation. One native buffer is created per physical slot; tracked separate
+encoders preserve producer/read/overwrite ordering when disjoint logical
+lifetimes share that slot. Shared input/constant/final storage remains distinct.
+Buffers have no cross-call cache. Current input data uploads on every call and
+returned outputs own storage. There is no CPU/unoptimized/other-kernel fallback
+when an explicit optimized execution fails. Whole host-only identities remain
+device-free and errors clear this call's published statistics.
+
+Real Apple M1 direct checks execute all four policies (none/fusion/reuse/both)
+and both matmul kernels. The small two-bias example confirms fusion4→3 dispatches
+and reuse7→6 allocations/192→160 requested bytes with unchanged88 uploaded/
+8 read-back bytes and one command. Thirty independent calls also cover changed
+and partially aliased inputs, owning outputs, shared producers, unsupported
+parentheses staying split, i32 wrapping, separate non-FMA rounding, pre-round
+product FTZ and signed-zero preservation. Explicit resident-platform stub
+execution rejects required work and accepts identities. Physical device fault/
+OOM injection, GPU memory sanitizers and process RSS measurement were not done.

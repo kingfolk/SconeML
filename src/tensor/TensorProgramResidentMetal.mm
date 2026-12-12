@@ -100,8 +100,8 @@ void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,
     auto device = MTLCreateSystemDefaultDevice();
     if (!device)
       throw std::runtime_error("no Metal GPU for resident tensor program");
-    for (const auto &b : plan.buffers())
-      if (b.needed && b.elements > device.maxBufferLength / 4)
+    for (const auto &b : plan.allocations())
+      if (b.elements > device.maxBufferLength / 4)
         throw std::invalid_argument("resident buffer exceeds device limit");
     __attribute__((objc_precise_lifetime))
     NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *pipelines =
@@ -125,22 +125,20 @@ void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,
     __attribute__((objc_precise_lifetime))
     NSMutableDictionary<NSNumber *, id<MTLBuffer>> *buffers =
         [NSMutableDictionary new];
-    for (size_t i = 0; i < plan.buffers().size(); ++i) {
-      const auto &b = plan.buffers()[i];
-      if (!b.needed)
-        continue;
-      bool leaf = i < graph.values().size() &&
-                  (graph.values()[i].op == TensorOp::Input ||
-                   graph.values()[i].op == TensorOp::Constant);
-      auto mode = leaf || i == graph.result() ? MTLResourceStorageModeShared
-                                              : MTLResourceStorageModePrivate;
+    NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
+    for (const auto &b : plan.allocations()) {
+      auto mode = b.hostVisible ? MTLResourceStorageModeShared
+                                : MTLResourceStorageModePrivate;
       auto buffer = [device newBufferWithLength:b.elements * 4 options:mode];
       if (!buffer)
         throw std::runtime_error("resident Metal buffer allocation failed");
-      buffers[@(i)] = buffer;
+      [physical addObject:buffer];
       ++measured.metal.bufferAllocations;
       measured.metal.allocatedBytes += b.elements * 4;
     }
+    for (size_t i = 0; i < plan.buffers().size(); ++i)
+      if (plan.buffers()[i].needed)
+        buffers[@(i)] = physical[plan.allocationForBuffers()[i]];
     measured.metal.allocationMs = metalElapsed(phase);
     phase = MetalClock::now();
     for (size_t i = 0; i < graph.values().size(); ++i)

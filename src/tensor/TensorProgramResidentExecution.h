@@ -24,5 +24,14 @@ ShapedTensorResult
 runTensorProgramI32ResidentGPU(const std::string &,
                                std::span<const ShapedTensorArgument>,
                                TensorProgramResidentStatistics * = nullptr);
+ShapedTensorF32Result runTensorProgramF32OptimizedGPU(
+    const std::string &, std::span<const ShapedTensorF32Argument>,
+    ResidentOptimizationOptions = {}, MatmulKernel = MatmulKernel::Baseline,
+    TensorProgramResidentStatistics * = nullptr);
+ShapedTensorResult
+runTensorProgramI32OptimizedGPU(const std::string &,
+                                std::span<const ShapedTensorArgument>,
+                                ResidentOptimizationOptions = {},
+                                TensorProgramResidentStatistics * = nullptr);
 } // namespace sconeml::tensor
 #endif
