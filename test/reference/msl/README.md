@@ -24,3 +24,8 @@ and must not be refreshed from backend output.
 `matmul-korder.msl` is the complete hand-authored expectation for the baseline
 rank-2 `[2,3] * [3,2]` matmul shader. Independent numerical expectations come
 from `generate_matmul.py`, not this structural source expectation.
+
+`matmul-tiled16.msl` is the full M10 hand-authored expectation for M=17,K=19,N=23.
+It shares the pre-existing M7 arithmetic expectations and independently specifies
+shared-memory loads, two unconditional barriers, real-term k bounds and guarded
+stores. Production exports do not regenerate this golden.

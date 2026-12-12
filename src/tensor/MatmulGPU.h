@@ -3,6 +3,7 @@
 #include "src/tensor/Matmul.h"
 #include "src/tensor/MetalRuntime.h"
 namespace sconeml::tensor {
+enum class MatmulKernel { Baseline, Tiled16 };
 enum class MatmulBufferPolicy { FreshPerCall, Reuse };
 // Explicit, move-only pipeline owner. Calls are synchronous and must be
 // serialized.
@@ -34,8 +35,30 @@ struct MatmulMetalProgram {
   MatmulPlan plan;
   MetalKernelLayout layout;
   std::string profile, source, entrypoint;
+  MatmulKernel kernel = MatmulKernel::Baseline;
 };
-MatmulMetalProgram exportMatmulMetal(const MatmulPlan &);
+MatmulMetalProgram exportMatmulMetal(const MatmulPlan &,
+                                     MatmulKernel = MatmulKernel::Baseline);
+// Fixed 16x16 threads, two 16x16 f32 shared tiles. All indices remain u32.
+struct MatmulTileLimits {
+  size_t maxThreads = std::numeric_limits<uint32_t>::max();
+  size_t maxWidth = std::numeric_limits<uint32_t>::max();
+  size_t maxHeight = std::numeric_limits<uint32_t>::max();
+  size_t maxSharedBytes = std::numeric_limits<size_t>::max();
+  size_t maxBufferBytes = std::numeric_limits<size_t>::max();
+};
+struct MatmulTileLaunch {
+  size_t groupsX = 0, groupsY = 0, innerTiles = 0, sharedBytes = 0;
+  bool operator==(const MatmulTileLaunch &) const = default;
+};
+// Pure checked geometry. Zero/K=0 identities require no device resources.
+// Tiled launch options accept only 0 (default) or 256 total threads.
+MatmulTileLaunch planMatmulTiled(const MatmulPlan &, MetalLaunchOptions = {},
+                                 MatmulTileLimits = {});
+namespace detail {
+MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
+}
+// Returns count/bytes/total groups; use planMatmulTiled for tiled x/y geometry.
 MetalLaunch
 validateMatmulMetal(const MatmulMetalProgram &, MetalElementType actual,
                     std::span<const size_t> inputElements,

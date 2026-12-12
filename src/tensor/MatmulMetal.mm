@@ -215,6 +215,8 @@ std::unique_ptr<MatmulMetalExecutor>
 compileMatmulMetal(const MatmulMetalProgram &p, MatmulBufferPolicy policy) {
   validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
                       p.plan.outputCount);
+  if (p.kernel != MatmulKernel::Baseline)
+    throw std::invalid_argument("tiled dispatch is not connected in M10-A");
   return std::make_unique<Executor>(p, policy);
 }
 } // namespace sconeml::tensor::detail

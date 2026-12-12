@@ -5,20 +5,8 @@
 #include <cstring>
 #include <stdexcept>
 namespace sconeml::tensor {
-MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan) {
-  validateMatmulPlan(plan);
-  MatmulMetalProgram p{plan,
-                       {{plan.leftCount, plan.rightCount},
-                        plan.outputCount,
-                        MetalElementType::F32,
-                        4,
-                        MetalFloatProfile::SignedFTZ},
-                       MatmulF32Profile,
-                       {},
-                       "matmul_korder"};
-  if (!plan.k || !plan.outputCount)
-    return p;
-  p.source = R"(#include <metal_stdlib>
+std::string_view detail::matmulMetalArithmetic() {
+  return R"(#include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
 inline float matmul_input(float v) {
@@ -37,7 +25,28 @@ inline float matmul_product(float a, float b) {
   bool tiny = exponents < 127u || (exponents == 127u && significands < (ulong(1) << 47u));
   return matmul_input(as_type<float>(tiny ? (as_type<uint>(raw) & 0x80000000u) : as_type<uint>(raw)));
 }
-kernel void matmul_korder(device const float *a [[buffer(0)]],
+)";
+}
+MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
+                                     MatmulKernel kernel) {
+  if (kernel == MatmulKernel::Tiled16)
+    return detail::exportMatmulTiled(plan);
+  if (kernel != MatmulKernel::Baseline)
+    throw std::invalid_argument("unsupported matmul kernel");
+  validateMatmulPlan(plan);
+  MatmulMetalProgram p{plan,
+                       {{plan.leftCount, plan.rightCount},
+                        plan.outputCount,
+                        MetalElementType::F32,
+                        4,
+                        MetalFloatProfile::SignedFTZ},
+                       MatmulF32Profile,
+                       {},
+                       "matmul_korder"};
+  if (!plan.k || !plan.outputCount)
+    return p;
+  p.source = detail::matmulMetalArithmetic();
+  p.source += R"(kernel void matmul_korder(device const float *a [[buffer(0)]],
                           device const float *b [[buffer(1)]],
                           device float *output [[buffer(2)]],
                           constant uint &count [[buffer(3)]],
@@ -67,7 +76,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
                                 std::span<const size_t> lengths, size_t out,
                                 MetalLaunchOptions options, size_t maxBytes) {
   validateMatmulPlan(p.plan);
-  auto canonical = exportMatmulMetal(p.plan);
+  auto canonical = exportMatmulMetal(p.plan, p.kernel);
   if (actual != MetalElementType::F32)
     throw std::invalid_argument("matmul buffer dtype must be f32");
   const auto &a = p.layout, &b = canonical.layout;
@@ -83,6 +92,11 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
   if (lengths.size() != 2 || lengths[0] != p.plan.leftCount ||
       lengths[1] != p.plan.rightCount || out != p.plan.outputCount)
     throw std::invalid_argument("matmul buffer lengths do not match metadata");
+  if (p.kernel == MatmulKernel::Tiled16) {
+    auto tile = planMatmulTiled(p.plan, options, {.maxBufferBytes = maxBytes});
+    return {static_cast<uint32_t>(out), out * 4, 256,
+            tile.groupsX * tile.groupsY};
+  }
   for (auto count : lengths)
     planMetalLaunch(count, count, count, {1},
                     std::numeric_limits<uint32_t>::max(), maxBytes);
@@ -117,6 +131,8 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
       std::memset(output.data(), 0, output.size());
     return;
   }
+  if (p.kernel == MatmulKernel::Tiled16)
+    throw std::invalid_argument("tiled dispatch is not connected in M10-A");
   runShapedMetalBytes(p.source, p.entrypoint, p.layout, inputs, output,
                       p.plan.outputCount, options, statistics);
 }
