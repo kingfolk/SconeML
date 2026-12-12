@@ -1,0 +1,43 @@
+#ifndef SCONEML_TENSOR_PROGRAM_RESIDENT_H
+#define SCONEML_TENSOR_PROGRAM_RESIDENT_H
+#include "src/tensor/TensorProgramMetalStages.h"
+namespace sconeml::tensor {
+struct ResidentTensorBuffer {
+  size_t elements = 0;
+  bool needed = false;
+  size_t firstUse = 0, lastUse = 0;
+};
+struct ResidentTensorStep {
+  enum class Kind { Compute, Zero };
+  Kind kind;
+  size_t value, output;
+  std::vector<size_t> inputs;
+  size_t sumPass = 0;
+};
+// Immutable per-call allocation/dispatch dependency plan; no storage reuse,
+// fusion, physical allocation, pipeline compilation or target execution here.
+class TensorProgramResidentPlan {
+public:
+  const TensorProgram &program() const { return graph; }
+  const detail::ProgramMetalStages &shaders() const { return exported; }
+  const std::vector<ResidentTensorBuffer> &buffers() const { return storage; }
+  const std::vector<ResidentTensorStep> &steps() const { return work; }
+  size_t requestedBytes() const { return bytes; }
+  bool needsMetal() const { return exported.device; }
+
+private:
+  explicit TensorProgramResidentPlan(const TensorProgram &p) : graph(p) {}
+  TensorProgram graph;
+  detail::ProgramMetalStages exported;
+  std::vector<ResidentTensorBuffer> storage;
+  std::vector<ResidentTensorStep> work;
+  size_t bytes = 0;
+  friend TensorProgramResidentPlan
+  planTensorProgramResident(const TensorProgram &, MatmulKernel, size_t,
+                            size_t);
+};
+TensorProgramResidentPlan planTensorProgramResident(
+    const TensorProgram &, MatmulKernel = MatmulKernel::Baseline,
+    size_t maxBufferBytes = SIZE_MAX, size_t maxTotalBytes = SIZE_MAX);
+} // namespace sconeml::tensor
+#endif

@@ -597,3 +597,8 @@ add_test(NAME tensor_program_reference_fixtures COMMAND ${Python3_EXECUTABLE}
 add_test(NAME tensor_program_runner_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/TensorProgramRunnerChecks.py
   --runner $<TARGET_FILE:tester> --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/test/acceptance_m11)
+target_sources(SconeMLTensorProgramGPU PRIVATE src/tensor/TensorProgramResident.cpp)
+add_executable(tensor_program_resident_plans test/runner/TensorProgramResidentPlans.cpp)
+target_compile_options(tensor_program_resident_plans PRIVATE -fexceptions)
+target_link_libraries(tensor_program_resident_plans PRIVATE SconeMLTensorProgramGPU)
+add_test(NAME tensor_program_resident_plans COMMAND tensor_program_resident_plans)
