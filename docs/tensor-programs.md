@@ -59,3 +59,28 @@ The prepared graph is immutable and copyable/movable; execution on a moved-from
 graph is rejected. Execution errors propagate and local intermediate owners
 are released by scope. Compiled-program caching and device residency are
 separate follow-on capabilities, not promises of this baseline API.
+
+## Materialized Metal execution
+
+`runTensorProgramF32GPU` / `runTensorProgramI32GPU` and corresponding
+`executeTensorProgram*GPU` prepared-graph APIs execute every stage with existing
+Metal exporters/runtimes. F32 accepts an explicit `MatmulKernel` selection;
+Baseline remains the default. This one-shot program API allocates per stage;
+retain the existing compiled-matmul API when per-object buffer reuse is needed.
+
+The complete graph is exported and preflighted before execution. Nonempty device
+work requires Metal and never falls back to CPU or another kernel. Constants,
+input returns and empty/K=0 identities need no device; a later nonempty map or
+sum still requires one even when its producer was a host identity. Hardware
+pipeline/device resource checks remain enforced by each production runtime.
+Failure propagates; local host/native owners clean up by scope. Earlier stage
+execution is not rolled back if a later physical device failure occurs.
+
+Every operation materializes an owned host output. Its consumer uploads that
+value again. `TensorProgramMetalStatistics::stages` reports the actual existing
+per-stage Metal counters/timings, identified by graph value ID; failure clears
+this call's published statistics. For the 2x3,3x4,bias[4] example the three
+stages upload 152 bytes, read back 72 bytes and submit three commands/dispatches.
+These are host copies on unified-memory devices, not physical bus traffic.
+Legacy map/sum allocation counters remain uninstrumented (zero does not mean
+no allocations). Removing these intermediate round trips is M12 work.

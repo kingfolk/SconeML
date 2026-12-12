@@ -573,3 +573,20 @@ add_executable(tensor_program_cpu_contracts test/runner/TensorProgramCPUContract
 target_compile_options(tensor_program_cpu_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_cpu_contracts PRIVATE SconeMLTensorProgram)
 add_test(NAME tensor_program_cpu_contracts COMMAND tensor_program_cpu_contracts)
+
+add_library(SconeMLTensorProgramGPU STATIC src/tensor/TensorProgramGPU.cpp)
+target_compile_options(SconeMLTensorProgramGPU PRIVATE -fexceptions)
+target_link_libraries(SconeMLTensorProgramGPU PUBLIC SconeMLTensorProgram SconeMLMatmulGPU SconeMLSumGPU)
+add_executable(tensor_program_gpu_contracts test/runner/TensorProgramGPUContracts.cpp)
+target_compile_options(tensor_program_gpu_contracts PRIVATE -fexceptions)
+target_link_libraries(tensor_program_gpu_contracts PRIVATE SconeMLTensorProgramGPU)
+add_test(NAME tensor_program_gpu_contracts COMMAND tensor_program_gpu_contracts)
+add_executable(tensor_program_stub_contracts test/runner/TensorProgramGPUContracts.cpp
+  src/tensor/TensorProgramGPU.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/SumGPU.cpp src/tensor/SumMetalStub.cpp src/tensor/GPURunner.cpp
+  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+target_compile_options(tensor_program_stub_contracts PRIVATE -fexceptions)
+target_compile_definitions(tensor_program_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
+target_link_libraries(tensor_program_stub_contracts PRIVATE SconeMLTensorProgram SconeMLTensorGPU SconeMLMetalExporter)
+add_test(NAME tensor_program_stub_contracts COMMAND tensor_program_stub_contracts)
