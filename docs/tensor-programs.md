@@ -37,3 +37,25 @@ auto program = prepareTensorProgram(
     "let y = matmul(x,w) + b in sum(y, axis=1)", signature);
 // x[2,3], w[3,4] -> matmul[2,4]; +b[4] -> [2,4]; sum -> [2].
 ```
+
+## Materialized CPU execution
+
+`runTensorProgramF32CPU(source, arguments)` and `runTensorProgramI32CPU` prepare
+and execute a program. For repeated source validation, retain the prepared
+`TensorProgram` and call `executeTensorProgramF32CPU(program, arguments)` (or
+I32). This retains the immutable graph/signature, not compiled per-stage JITs.
+All supplied names, shapes, counts and nonnull nonempty storage are checked
+before target work. Bindings may be reordered, aliased or rebound each call.
+
+Each map, matmul and sum uses its existing production MLIR/JIT implementation.
+The execution baseline copies inputs and owns every intermediate host result;
+returned storage outlives the graph, inputs and subsequent calls. Rank-0 map
+operands use a private length-one view, restoring the public scalar shape.
+This does not change broadcasting or add an arithmetic operation. Matmul can
+consume the same value twice using distinct internal argument bindings.
+
+No arithmetic is evaluated in a C++ interpreter and no fusion is performed.
+The prepared graph is immutable and copyable/movable; execution on a moved-from
+graph is rejected. Execution errors propagate and local intermediate owners
+are released by scope. Compiled-program caching and device residency are
+separate follow-on capabilities, not promises of this baseline API.
