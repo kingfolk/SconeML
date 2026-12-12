@@ -31,7 +31,9 @@ Output executeTensorProgram(const TestCase &test, const Run &run, Output &out,
     return out;
   }
   bool gpu = run.pipeline.ends_with("-metal");
-  bool resident = run.pipeline.find("-resident-") != std::string::npos;
+  bool optimized = run.pipeline.find("-optimized-") != std::string::npos;
+  bool resident =
+      optimized || run.pipeline.find("-resident-") != std::string::npos;
   std::optional<tensor::TensorProgramResidentPlan> residentPlan;
   auto kernel = run.pipeline.find("-tiled-") != std::string::npos
                     ? tensor::MatmulKernel::Tiled16
@@ -41,6 +43,8 @@ Output executeTensorProgram(const TestCase &test, const Run &run, Output &out,
     bool needs;
     if (resident) {
       residentPlan.emplace(tensor::planTensorProgramResident(p, kernel));
+      if (optimized)
+        *residentPlan = tensor::optimizeTensorProgramResident(*residentPlan);
       needs = residentPlan->needsMetal();
     } else
       needs = tensor::validateTensorProgramGPU(p, kernel);

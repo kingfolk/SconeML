@@ -645,3 +645,19 @@ strict-device mutations. Pure `tensor_program_resident_plans`, real/stub
 check dependency budgets, actual device/resource behavior and independent
 original/changed/restored results. `resident_tensor_observations` validates the
 committed paired CSV without a latency threshold. See [M12 evidence](m12-acceptance.md).
+
+## M13 explicit map fusion/private storage reuse
+
+`program-f32-optimized-metal`, `program-f32-tiled-optimized-metal` and
+`program-i32-optimized-metal` explicitly select both proven optimizations and
+retain M11's profile/shape/value assertions. Complete optimized planning occurs
+before device skip decisions. Unoptimized resident pipelines remain available.
+
+`tensor_program_optimization_plans` checks arithmetic-tree witnesses, bounded
+regions, sharing, budgets and disjoint physical intervals. Real/stub
+`tensor_program_optimized_contracts` verifies actual native behavior.
+`optimized_tensor_reference_fixtures`, `optimized_tensor_runner_contracts` and
+`optimized_tensor_acceptance` separately check independent numerical/schema/
+resource/ownership results across all policies. `optimized_tensor_observations`
+validates the same-run prepared-plan CSV without a latency threshold. See
+[M13 evidence and limitations](m13-acceptance.md).

@@ -30,7 +30,8 @@ template <class Result> void expect(const TestCase &c, const Result &r) {
   }
   require(value && shape, "independent fixture assertions required");
 }
-template <class T, class Arg, class Result> size_t run(const TestCase &c) {
+template <class T, class Arg, class Result>
+size_t run(const TestCase &c, bool optimized) {
   constexpr bool f32 = std::is_same_v<T, float>;
   std::vector<std::vector<T>> storage;
   std::vector<ShapedTensorArgumentSpec> specs;
@@ -56,11 +57,19 @@ template <class T, class Arg, class Result> size_t run(const TestCase &c) {
        (f32 ? std::vector<MatmulKernel>{MatmulKernel::Baseline,
                                         MatmulKernel::Tiled16}
             : std::vector<MatmulKernel>{MatmulKernel::Baseline})) {
-    {
+    for (auto policy :
+         (optimized
+              ? std::vector<ResidentOptimizationOptions>{{false, false},
+                                                         {true, false},
+                                                         {false, true},
+                                                         {true, true}}
+              : std::vector<ResidentOptimizationOptions>{{false, false}})) {
       auto plan = planTensorProgramResident(
           prepareTensorProgram(c.program, specs,
                                f32 ? TensorDType::F32 : TensorDType::I32),
           kernel);
+      if (optimized)
+        plan = optimizeTensorProgramResident(plan, policy);
       auto execute = [&] {
         TensorProgramResidentStatistics stats;
         Result r;
@@ -71,10 +80,10 @@ template <class T, class Arg, class Result> size_t run(const TestCase &c) {
         require(stats.metal.allocatedBytes == plan.requestedBytes() &&
                     stats.metal.retainedBufferBytes == 0,
                 "per-call allocation capacity/retention");
-        size_t uploads = 0, dispatches = 0, fills = 0, allocations = 0;
+        size_t uploads = 0, dispatches = 0, fills = 0,
+               allocations = plan.allocations().size();
         for (size_t i = 0; i < plan.buffers().size(); ++i)
           if (plan.buffers()[i].needed) {
-            ++allocations;
             if (i < plan.program().values().size()) {
               auto op = plan.program().values()[i].op;
               if (op == TensorOp::Input || op == TensorOp::Constant)
@@ -130,11 +139,13 @@ template <class T, class Arg, class Result> size_t run(const TestCase &c) {
 } // namespace
 int main(int argc, char **argv) {
   try {
-    bool required = false;
+    bool required = false, optimized = false;
     std::string path;
     for (int i = 1; i < argc; ++i)
       if (std::string_view(argv[i]) == "--require-metal")
         required = true;
+      else if (std::string_view(argv[i]) == "--optimized")
+        optimized = true;
       else
         path = argv[i];
     require(!path.empty(), "resident fixture path required");
@@ -146,9 +157,11 @@ int main(int argc, char **argv) {
     size_t cases = 0, calls = 0;
     for (const auto &c : readCases(path)) {
       if (c.runs.front().pipeline.starts_with("program-f32-"))
-        calls += run<float, ShapedTensorF32Argument, ShapedTensorF32Result>(c);
+        calls += run<float, ShapedTensorF32Argument, ShapedTensorF32Result>(
+            c, optimized);
       else
-        calls += run<int32_t, ShapedTensorArgument, ShapedTensorResult>(c);
+        calls += run<int32_t, ShapedTensorArgument, ShapedTensorResult>(
+            c, optimized);
       ++cases;
     }
     std::cout << "Resident independent acceptance: " << cases << " cases, "
