@@ -666,3 +666,20 @@ target_link_libraries(optimized_tensor_benchmark PRIVATE SconeMLTensorProgramRes
 add_test(NAME optimized_tensor_observations COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/examples/summarize_optimized_tensor.py
   ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m13-c-m1.csv)
+add_library(SconeMLTensorProgramAPI STATIC src/tensor/TensorProgramAPI.cpp)
+target_compile_options(SconeMLTensorProgramAPI PRIVATE -fexceptions)
+target_link_libraries(SconeMLTensorProgramAPI PUBLIC SconeMLTensorProgramResident)
+add_executable(sconeml src/tools/sconeml.cpp)
+target_compile_options(sconeml PRIVATE -fexceptions)
+target_link_libraries(sconeml PRIVATE SconeMLTensorProgramAPI)
+add_executable(tensor_program_api_contracts test/runner/TensorProgramAPIContracts.cpp)
+target_compile_options(tensor_program_api_contracts PRIVATE -fexceptions)
+target_link_libraries(tensor_program_api_contracts PRIVATE SconeMLTensorProgramAPI)
+add_test(NAME tensor_program_api_contracts COMMAND tensor_program_api_contracts)
+add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CLIChecks.py --cli $<TARGET_FILE:sconeml>)
+target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)
+target_include_directories(SconeMLTensorProgramAPI PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(SconeMLTensorProgramAPI SYSTEM PUBLIC
+  ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})

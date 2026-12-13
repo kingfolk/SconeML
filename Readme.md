@@ -1,8 +1,26 @@
 # SconeML
 
-A MLIR recipe for ocaml. Taste of ML language from MLIR perspective. Hope taste like best baked scone!
+SconeML is an MLIR compiler prototype for typed tensor programs and ML-style
+syntax, with CPU JIT and Metal execution. The tensor subset supports homogeneous
+i32/f32 arithmetic, broadcasting, sum, f32 matmul and lexical expression
+composition. GPU residency and proven optimizations are explicit choices.
 
-**This is a ongoing project. It's a proof of concept for using MLIR for functional language syntax and will not be suitable for production in any time. following features may be done in future**
+Development source version: `0.3.0-dev` (not a published release/tag). Start with
+[the API/CLI guide](docs/tensor-program-cli.md) and [acceptance evidence](docs/m14-acceptance.md).
+
+```sh
+cmake --build build --target sconeml --parallel 3
+./build/sconeml --program examples/programs/matmul-bias.scone \
+  --inputs examples/programs/matmul-bias.json --backend cpu
+```
+
+See the guide for initial LLVM/MLIR configuration, JSON bit-precise inputs,
+explicit backends, plan inspection, C++ embedding and complete validation.
+
+## Earlier language experiments
+
+These lists describe the broader ML-language experiments; they are separate
+from the supported tensor execution subset and its documented numerical limits.
 
 language syntax:
 - [ ] `mut` keyword allow variable mutable

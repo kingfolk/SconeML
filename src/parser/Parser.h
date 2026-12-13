@@ -42,11 +42,6 @@ void tokenize(std::string& input, std::vector<std::string>& tokens) {
 std::unique_ptr<ExprNode> parse(std::string& input) {
   std::vector<std::string> tokens;
   tokenize(input, tokens);
-  printf("===== tokens =====\n");
-  for (auto& t : tokens) {
-    printf("%s, ", t.c_str());
-  }
-  printf("\n");
 
   std::unordered_set<std::string> fns;
   auto reduceOpt = [&](std::vector<std::unique_ptr<ExprNode>>& stack, std::vector<char>& operators) {
@@ -197,8 +192,6 @@ std::unique_ptr<ExprNode> parse(std::string& input) {
 
   size_t start = 0;
   std::unique_ptr<ExprNode> node = parseExpr(start);
-  printf("===== ast =====\n");
-  printf("%s\n", node->dump().c_str());
   
   return node;
 }

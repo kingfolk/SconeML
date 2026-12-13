@@ -1,0 +1,2 @@
+let y = matmul(x,w) + b in
+sum(y+b,axis=1)

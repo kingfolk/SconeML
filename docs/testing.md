@@ -661,3 +661,19 @@ regions, sharing, budgets and disjoint physical intervals. Real/stub
 resource/ownership results across all policies. `optimized_tensor_observations`
 validates the same-run prepared-plan CSV without a latency threshold. See
 [M13 evidence and limitations](m13-acceptance.md).
+
+## M14 public API/CLI and consumer
+
+`tensor_program_api_contracts` covers explicit common backend dispatch, defaults,
+invalid enum/kernel settings, ownership/results and complete/partial statistics.
+`sconeml_cli_contracts` runs the public executable with independent results,
+JSON plans/reports, all backends, typed input bit/range/schema errors and bounded
+file checks. Direct input/host identity paths run without a device. Add
+`--require-metal` to the C++ contract executable or CLI Python check when actual
+GPU execution is required.
+
+`tools/validate.sh build [--require-metal]` builds all targets and runs CTest;
+strict mode adds named real-device/source/resource/API/CLI gates. CI also builds
+and runs the independent `examples/consumer` CMake project, verifying public
+include/C++20 propagation and linking. See [M14 evidence](m14-acceptance.md) and
+[CLI/C++ guide](tensor-program-cli.md).
