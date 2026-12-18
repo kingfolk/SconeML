@@ -37,5 +37,6 @@ if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/resident_tensor_acceptance" --optimized --require-metal \
     "$task_root/test/acceptance_m13/numerics.ml"
   "$task_build/tensor_program_api_contracts" --require-metal
+  "$task_build/tensor_program_builder_contracts" --require-metal
   python3 "$task_root/test/runner/CLIChecks.py" --cli "$task_build/sconeml" --require-metal
 fi

@@ -17,6 +17,10 @@ cmake --build build --target sconeml --parallel 3
 See the guide for initial LLVM/MLIR configuration, JSON bit-precise inputs,
 explicit backends, plan inspection, C++ embedding and complete validation.
 
+The [compiler core roadmap](docs/roadmap.md) tracks the frontend boundary;
+[public tensor graph construction](docs/tensor-program-builder.md) describes
+source-independent construction and verification for other frontends.
+
 ## Earlier language experiments
 
 These lists describe the broader ML-language experiments; they are separate
