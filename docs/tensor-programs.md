@@ -6,6 +6,10 @@ and each value carries its checked dense shape and operand IDs. Let-bound values
 retain sharing rather than duplicating their defining operations. `dump()`
 exposes dependencies, types, shapes, constants and the selected result.
 
+The [public graph builder and verifier](tensor-program-builder.md) also construct
+this representation without source parsing. The source frontend uses that same
+builder, shape inference and complete graph verification.
+
 The grammar supports lexical `let name = expression in expression`, grouping,
 left-associative `+`/`-`, higher-precedence `*`, `matmul(expression, expression)`
 and `sum(expression[, axis=nonnegative-integer])`. Signed finite decimal/scientific

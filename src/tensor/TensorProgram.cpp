@@ -1,75 +1,22 @@
 #include "src/tensor/TensorProgram.h"
-#include "src/tensor/Matmul.h"
-#include "src/tensor/Sum.h"
+#include "src/tensor/TensorProgramValidation.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/Support/Error.h"
-#include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <limits>
 #include <map>
 #include <sstream>
 #include <stdexcept>
 namespace sconeml::tensor {
-size_t tensorProgramElements(std::span<const int64_t> shape) {
-  if (shape.size() > 2)
-    throw std::invalid_argument("tensor program rank must be 0, 1 or 2");
-  for (auto d : shape)
-    if (d < 0 || uint64_t(d) > UINT32_MAX)
-      throw std::invalid_argument(
-          "tensor program extents require nonnegative u32 range");
-  size_t count = 1;
-  const auto limit = std::min<uint64_t>(
-      UINT32_MAX,
-      std::min<uint64_t>(std::vector<float>().max_size(), SIZE_MAX / 4));
-  for (size_t i = shape.size(); i-- > 0;) {
-    if (shape[i] && count > limit / shape[i])
-      throw std::invalid_argument(
-          "tensor program shape exceeds index/byte range");
-    count *= shape[i];
-  }
-  return count;
-}
 namespace {
 bool letter(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 bool digit(char c) { return c >= '0' && c <= '9'; }
-bool identifier(std::string_view s) {
-  if (s.empty() || !letter(s[0]))
-    return false;
-  for (auto c : s)
-    if (!letter(c) && !digit(c))
-      return false;
-  for (auto reserved :
-       {"let",  "in",   "matmul", "sum",   "axis",  "nan",  "inf",  "if",
-        "then", "else", "fun",    "rec",   "match", "with", "type", "module",
-        "open", "true", "false",  "print", "and",   "or"})
-    if (s == reserved)
-      return false;
-  return true;
-}
-std::vector<int64_t> broadcast(const std::vector<int64_t> &a,
-                               const std::vector<int64_t> &b) {
-  std::vector<int64_t> shape(std::max(a.size(), b.size()), 1);
-  for (const auto *p : {&a, &b})
-    for (size_t i = 0; i < p->size(); ++i) {
-      auto &d = shape[shape.size() - p->size() + i];
-      auto e = (*p)[i];
-      if (d == e || e == 1)
-        continue;
-      if (d != 1)
-        throw std::invalid_argument(
-            "tensor program incompatible broadcast dimensions");
-      d = e;
-    }
-  tensorProgramElements(shape);
-  return shape;
-}
 struct Parser {
   std::string_view source;
   TensorDType dtype;
-  std::vector<TensorValue> nodes;
+  TensorProgramBuilder builder;
   std::map<std::string, size_t> names;
   size_t pos = 0, depth = 0;
   [[noreturn]] void error(const std::string &message) const {
@@ -108,23 +55,8 @@ struct Parser {
       error("expected identifier");
     return std::string(source.substr(start, pos - start));
   }
-  size_t add(TensorValue node) {
-    if (nodes.size() >= 4096)
-      error("node limit exceeded");
-    nodes.push_back(std::move(node));
-    return nodes.size() - 1;
-  }
   size_t binary(TensorOp op, size_t a, size_t b) {
-    auto shape = op == TensorOp::Matmul
-                     ? std::vector<int64_t>{}
-                     : broadcast(nodes[a].shape, nodes[b].shape);
-    if (op == TensorOp::Matmul) {
-      if (dtype != TensorDType::F32)
-        error("matmul requires f32");
-      auto plan = makeMatmulPlan(nodes[a].shape, nodes[b].shape);
-      shape = {int64_t(plan.m), int64_t(plan.n)};
-    }
-    return add({op, dtype, std::move(shape), {a, b}, {}});
+    return builder.binary(op, a, b);
   }
   size_t expression() {
     if (++depth > 128)
@@ -132,7 +64,7 @@ struct Parser {
     size_t result;
     if (eat("let")) {
       auto n = name();
-      if (!identifier(n))
+      if (!detail::tensorProgramIdentifier(n))
         error("invalid let name");
       need("=");
       auto value = expression();
@@ -207,8 +139,7 @@ struct Parser {
         axis = parsed;
       }
       need(")");
-      auto p = makeSumPlan(nodes[a].shape, axis);
-      return add({TensorOp::Sum, dtype, p.outputShape, {a}, p.axis});
+      return builder.sum(a, axis);
     }
     space();
     if (pos < source.size() && (digit(source[pos]) || source[pos] == '.' ||
@@ -265,7 +196,7 @@ struct Parser {
           error("expected i32 literal");
         bits = uint32_t(value);
       }
-      return add({TensorOp::Constant, dtype, {}, {}, {}, bits});
+      return builder.constantBits(bits);
     }
     auto n = name();
     auto found = names.find(n);
@@ -279,30 +210,16 @@ TensorProgram
 prepareTensorProgram(const std::string &source,
                      std::span<const ShapedTensorArgumentSpec> args,
                      TensorDType dtype) {
-  if (dtype != TensorDType::F32 && dtype != TensorDType::I32)
-    throw std::invalid_argument("unknown tensor program dtype");
-  if (source.size() > 1024 * 1024 || args.size() > 64)
+  if (source.size() > 1024 * 1024)
     throw std::invalid_argument("tensor program source/input limit exceeded");
-  Parser p{source, dtype, {}, {}};
-  for (size_t i = 0; i < args.size(); ++i) {
-    const auto &a = args[i];
-    if (!identifier(a.name) || p.names.contains(a.name))
-      throw std::invalid_argument(
-          "invalid or duplicate tensor program input name");
-    if (tensorProgramElements(a.shape) != a.elementCount)
-      throw std::invalid_argument(
-          "tensor program storage count does not match shape");
-    p.names[a.name] = p.add({TensorOp::Input, dtype, a.shape, {}, {}, 0, i});
-  }
-  TensorProgram result;
-  result.type = dtype;
-  result.inputs.assign(args.begin(), args.end());
-  result.output = p.expression();
+  Parser p{source, dtype, TensorProgramBuilder(args, dtype), {}};
+  for (size_t i = 0; i < args.size(); ++i)
+    p.names[args[i].name] = p.builder.input(i);
+  auto output = p.expression();
   p.space();
   if (p.pos != source.size())
     p.error("unexpected trailing syntax");
-  result.nodes = std::move(p.nodes);
-  return result;
+  return p.builder.build(output);
 }
 std::string TensorProgram::dump() const {
   std::ostringstream s;

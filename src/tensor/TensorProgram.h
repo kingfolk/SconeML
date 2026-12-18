@@ -34,8 +34,47 @@ private:
   size_t output = 0;
   TensorDType type;
   friend TensorProgram
-  prepareTensorProgram(const std::string &,
-                       std::span<const ShapedTensorArgumentSpec>, TensorDType);
+  buildTensorProgram(std::span<const ShapedTensorArgumentSpec>,
+                     std::span<const TensorValue>, size_t, TensorDType);
+};
+// Device-free validation of an untrusted graph, including unused nodes/inputs.
+// Operands must precede their users; each declared input appears exactly once.
+// Metadata must match inferred shapes and canonical fields. Throws
+// std::invalid_argument on failure, without returning a partially valid graph.
+void verifyTensorProgram(std::span<const ShapedTensorArgumentSpec>,
+                         std::span<const TensorValue>, size_t result,
+                         TensorDType = TensorDType::F32);
+void verifyTensorProgram(const TensorProgram &);
+// Copies a completely verified graph/signature. No source parsing, target
+// compilation or execution. Node IDs and operation boundaries are preserved.
+TensorProgram buildTensorProgram(std::span<const ShapedTensorArgumentSpec>,
+                                 std::span<const TensorValue>, size_t result,
+                                 TensorDType = TensorDType::F32);
+
+// Frontend-neutral, owning incremental graph builder. IDs are local to this
+// builder; input(i) is the node for signature entry i. Operations infer shapes
+// through the same rules used by the graph verifier. Failed additions do not
+// change the builder. build() returns an independent immutable snapshot and
+// leaves the builder reusable. It performs full verification before returning.
+class TensorProgramBuilder {
+public:
+  explicit TensorProgramBuilder(std::span<const ShapedTensorArgumentSpec>,
+                                TensorDType = TensorDType::F32);
+  size_t input(size_t signatureIndex) const;
+  // I32 accepts all bits (two's-complement). F32 requires finite binary32 bits
+  // already normalized to signed FTZ: signed zero is preserved; subnormals,
+  // infinities and NaNs are rejected. Decimal conversion belongs to a frontend.
+  size_t constantBits(uint32_t);
+  // Add, Subtract, Multiply or Matmul only.
+  size_t binary(TensorOp, size_t left, size_t right);
+  size_t sum(size_t operand, std::optional<int64_t> axis = {});
+  TensorProgram build(size_t result) const;
+
+private:
+  size_t append(TensorValue);
+  TensorDType type;
+  std::vector<ShapedTensorArgumentSpec> inputs;
+  std::vector<TensorValue> nodes;
 };
 // Homogeneous rank 0/1/2, dense row-major, checked u32 indexing/counts.
 // Sum operands remain rank 1/2; matmul is rank-2 f32. No implicit promotion.
