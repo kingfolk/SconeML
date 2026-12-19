@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Compile failures establish the public OCaml type boundary."""
+import argparse
+import pathlib
+import subprocess
+import tempfile
+p = argparse.ArgumentParser()
+p.add_argument('--cmi-dir', required=True)
+p.add_argument('--ocamlc', default='ocamlc')
+a = p.parse_args()
+cases = {
+    'integer_matmul': ('let b = Scone.create Scone.I32 [||]\nlet x = Scone.i32 b 1l\nlet _ = Scone.matmul x x\n', ('Scone.i32', 'Scone.f32')),
+    'mixed_add': ('let a = Scone.create Scone.I32 [||]\nlet b = Scone.create Scone.F32 [||]\nlet _ = Scone.add (Scone.i32 a 1l) (Scone.f32 b 1.)\n', ('Scone.i32', 'Scone.f32')),
+    'owner_kind': ('let b = Scone.create Scone.I32 [||]\nlet _ = Scone.close_program b\n', ('Scone.builder', 'Scone.program')),
+    'mixed_input': ('let b = Scone.create Scone.F32 [|"a",[|1|]|]\nlet p = Scone.finish (Scone.input b 0)\nlet _ = Scone.execute p [|"a", Scone.tensor_i32 ~shape:[|1|] [|1l|]|]\n', ('Scone.i32', 'Scone.f32')),
+}
+with tempfile.TemporaryDirectory(prefix='sconeml-types-') as directory:
+    for name, (source, diagnostics) in cases.items():
+        path = pathlib.Path(directory) / (name + '.ml')
+        path.write_text(source)
+        result = subprocess.run([a.ocamlc, '-I', a.cmi_dir, '-c', str(path)], text=True, capture_output=True)
+        if result.returncode == 0 or not all(d in result.stderr for d in diagnostics):
+            raise SystemExit(f'{name}: expected typed rejection\n{result.stderr}')
+print('OCaml compile-time dtype and owner-kind rejection passed')

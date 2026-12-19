@@ -22,6 +22,8 @@ The [compiler core roadmap](docs/roadmap.md) tracks the frontend boundary;
 source-independent construction and verification for other frontends.
 The [C ABI](docs/c-api.md) exposes graph construction and synchronous execution
 through a C11 header and shared library.
+The [OCaml binding](docs/ocaml-binding.md) builds typed graphs over that C ABI
+and executes them on the same CPU and Metal backends.
 
 ## Earlier language experiments
 

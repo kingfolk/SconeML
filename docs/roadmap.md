@@ -43,11 +43,12 @@ new GPU backend or general SIMT kernel language.
 
 ## M17: OCaml graph binding
 
-1. [ ] Wrap the C ABI with abstract OCaml graph/program owners and typed
+1. [x] Wrap the C ABI with abstract OCaml graph/program owners and typed
    construction and execution operations; define explicit release/GC behavior.
-2. [ ] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
+2. [x] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
    and Metal, including changed inputs, error propagation and resource lifetimes.
-3. [ ] Add a reproducible OCaml build/test entry point and CI coverage; merge.
+3. [x] Add a reproducible OCaml build/test entry point and CI coverage.
+   Delivery requires successful CI under the shared merge gate.
 
 ## M18: Restricted OCaml PPX
 

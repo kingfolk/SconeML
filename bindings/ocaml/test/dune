@@ -1,0 +1,6 @@
+(executable
+ (name contracts)
+ (libraries scone))
+(rule
+ (alias runtest)
+ (action (run ./contracts.exe)))
