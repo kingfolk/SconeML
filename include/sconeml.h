@@ -1,0 +1,131 @@
+#ifndef SCONEML_H
+#define SCONEML_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#define SCONEML_NOEXCEPT noexcept
+#else
+#define SCONEML_NOEXCEPT
+#endif
+/* ABI 1: synchronous, dense rank 0/1/2 tensors. Numeric values cross the ABI
+ * as IEEE binary32 / two's-complement i32 bits, never implicitly converted.
+ * Counts describe accessible storage; pointers must be valid for those counts.
+ * Handles must be live owners returned by this library; release(NULL) is safe.
+ * Serialize operations on the same builder/owner and its release. Independent
+ * owners may be used independently. No C++ exception crosses this boundary. */
+#define SCONEML_ABI_VERSION 1u
+#define SCONEML_I32 0u
+#define SCONEML_F32 1u
+#define SCONEML_INPUT 0u
+#define SCONEML_CONSTANT 1u
+#define SCONEML_ADD 2u
+#define SCONEML_SUBTRACT 3u
+#define SCONEML_MULTIPLY 4u
+#define SCONEML_MATMUL 5u
+#define SCONEML_SUM 6u
+#define SCONEML_CPU 0u
+#define SCONEML_METAL 1u
+#define SCONEML_RESIDENT 2u
+#define SCONEML_OPTIMIZED 3u
+#define SCONEML_BASELINE 0u
+#define SCONEML_TILED16 1u
+#define SCONEML_OK 0
+#define SCONEML_INVALID_ARGUMENT 1
+#define SCONEML_OUT_OF_MEMORY 2
+#define SCONEML_EXECUTION_ERROR 3
+#define SCONEML_INTERNAL_ERROR 4
+typedef int32_t sconeml_status;
+typedef struct sconeml_builder sconeml_builder;
+typedef struct sconeml_program sconeml_program;
+typedef struct sconeml_result sconeml_result;
+/* Optional per-call error destination. Reset on success; messages are UTF-8
+ * byte strings, NUL-terminated and possibly truncated to fit this fixed buffer.
+ */
+typedef struct {
+  sconeml_status code;
+  char message[512];
+} sconeml_error;
+typedef struct {
+  const char *name;
+  const int64_t *shape;
+  size_t rank;
+  size_t count;
+} sconeml_argument;
+typedef struct {
+  sconeml_argument spec;
+  const uint32_t *bits;
+} sconeml_tensor;
+typedef struct {
+  uint32_t op, dtype;
+  const int64_t *shape;
+  size_t rank;
+  const size_t *operands;
+  size_t operand_count;
+  int32_t has_axis;
+  int64_t axis;
+  uint32_t literal;
+  size_t input;
+} sconeml_node;
+typedef struct {
+  uint32_t backend, kernel;
+  uint32_t fuse_maps, reuse_temporaries; /* each 0 or 1 */
+} sconeml_run_options;
+/* Borrowed until result_release. Shape and bits may be NULL for empty arrays.
+ */
+typedef struct {
+  uint32_t dtype;
+  const int64_t *shape;
+  size_t rank;
+  const uint32_t *bits;
+  size_t count;
+} sconeml_result_view;
+uint32_t sconeml_abi_version(void) SCONEML_NOEXCEPT;
+int32_t sconeml_metal_available(void) SCONEML_NOEXCEPT;
+void sconeml_run_options_default(sconeml_run_options *) SCONEML_NOEXCEPT;
+/* All owned out-handles are set to NULL on failure, node IDs to SIZE_MAX.
+ * Out-slots must not contain an unreleased owner. Inputs are borrowed only for
+ * the call; builders/programs/results retain independent owning copies. */
+sconeml_status sconeml_builder_create(uint32_t dtype, const sconeml_argument *,
+                                      size_t count, sconeml_builder **out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_input(sconeml_builder *, size_t index,
+                                     size_t *out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_constant(sconeml_builder *, uint32_t bits,
+                                        size_t *out,
+                                        sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_binary(sconeml_builder *, uint32_t op,
+                                      size_t left, size_t right, size_t *out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_sum(sconeml_builder *, size_t operand,
+                                   int32_t has_axis, int64_t axis, size_t *out,
+                                   sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_finish(sconeml_builder *, size_t result,
+                                      sconeml_program **out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_builder_release(sconeml_builder *) SCONEML_NOEXCEPT;
+/* Import preserves all IDs/order and validates unused nodes too. Fields unused
+ * by an operation must be zero (has_axis=0 requires axis=0). */
+sconeml_status sconeml_program_import(uint32_t dtype, const sconeml_argument *,
+                                      size_t argument_count,
+                                      const sconeml_node *, size_t node_count,
+                                      size_t result, sconeml_program **out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_program_verify(const sconeml_program *,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_program_execute(const sconeml_program *,
+                                       const sconeml_tensor *, size_t count,
+                                       const sconeml_run_options *,
+                                       sconeml_result **out,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_program_release(sconeml_program *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_result_get_view(const sconeml_result *,
+                                       sconeml_result_view *,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_result_release(sconeml_result *) SCONEML_NOEXCEPT;
+#ifdef __cplusplus
+}
+#endif
+#undef SCONEML_NOEXCEPT
+#endif

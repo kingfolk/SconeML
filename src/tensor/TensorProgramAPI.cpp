@@ -1,4 +1,5 @@
 #include "src/tensor/TensorProgramAPI.h"
+#include "src/tensor/TensorProgramExecutionInternal.h"
 #include <stdexcept>
 #include <type_traits>
 namespace sconeml::tensor {
@@ -40,46 +41,42 @@ void add(MetalExecutionStats &s, const MetalExecutionStats &v) {
   s.retainedBufferBytes += v.retainedBufferBytes;
 }
 template <class Result, class Arg>
-Result run(const std::string &source, std::span<const Arg> args,
-           TensorProgramRunOptions options,
-           TensorProgramRunStatistics *statistics) {
+Result execute(const TensorProgram &program, std::span<const Arg> args,
+               TensorProgramRunOptions options,
+               TensorProgramRunStatistics *statistics) {
   if (statistics)
     *statistics = {};
   constexpr bool f32 = std::is_same_v<Result, ShapedTensorF32Result>;
   validate(options, f32);
+  verifyTensorProgram(program);
+  detail::bindProgram(program, args, f32 ? TensorDType::F32 : TensorDType::I32);
   Result result;
   TensorProgramRunStatistics report;
   if (options.backend == TensorProgramBackend::CPU) {
     if constexpr (f32)
-      result = runTensorProgramF32CPU(source, args);
+      result = executeTensorProgramF32CPU(program, args);
     else
-      result = runTensorProgramI32CPU(source, args);
+      result = executeTensorProgramI32CPU(program, args);
   } else if (options.backend == TensorProgramBackend::MetalMaterialized) {
     TensorProgramMetalStatistics stages;
     if constexpr (f32)
-      result = runTensorProgramF32GPU(source, args, options.kernel, &stages);
+      result =
+          executeTensorProgramF32GPU(program, args, options.kernel, &stages);
     else
-      result = runTensorProgramI32GPU(source, args, &stages);
+      result = executeTensorProgramI32GPU(program, args, &stages);
     MetalExecutionStats total;
     for (const auto &stage : stages.stages)
       add(total, stage.metal);
     report.metal = total;
   } else {
     TensorProgramResidentStatistics native;
-    if constexpr (f32) {
-      if (options.backend == TensorProgramBackend::MetalOptimized)
-        result = runTensorProgramF32OptimizedGPU(
-            source, args, options.optimizations, options.kernel, &native);
-      else
-        result = runTensorProgramF32ResidentGPU(source, args, options.kernel,
-                                                &native);
-    } else {
-      if (options.backend == TensorProgramBackend::MetalOptimized)
-        result = runTensorProgramI32OptimizedGPU(
-            source, args, options.optimizations, &native);
-      else
-        result = runTensorProgramI32ResidentGPU(source, args, &native);
-    }
+    auto plan = planTensorProgramResident(program, options.kernel);
+    if (options.backend == TensorProgramBackend::MetalOptimized)
+      plan = optimizeTensorProgramResident(plan, options.optimizations);
+    if constexpr (f32)
+      result = executeTensorProgramF32ResidentGPU(plan, args, &native);
+    else
+      result = executeTensorProgramI32ResidentGPU(plan, args, &native);
     report.metal = native.metal;
     report.allocationCountersComplete = true;
     report.constantUploadBytes = native.constantUploadBytes;
@@ -93,12 +90,31 @@ Result run(const std::string &source, std::span<const Arg> args,
 ShapedTensorF32Result runTensorProgramF32(
     const std::string &s, std::span<const ShapedTensorF32Argument> a,
     TensorProgramRunOptions o, TensorProgramRunStatistics *stats) {
-  return run<ShapedTensorF32Result>(s, a, o, stats);
+  if (stats)
+    *stats = {};
+  validate(o, true);
+  return executeTensorProgramF32(
+      prepareTensorProgram(s, detail::programSpecs(a)), a, o, stats);
 }
 ShapedTensorResult runTensorProgramI32(const std::string &s,
                                        std::span<const ShapedTensorArgument> a,
                                        TensorProgramRunOptions o,
                                        TensorProgramRunStatistics *stats) {
-  return run<ShapedTensorResult>(s, a, o, stats);
+  if (stats)
+    *stats = {};
+  validate(o, false);
+  return executeTensorProgramI32(
+      prepareTensorProgram(s, detail::programSpecs(a), TensorDType::I32), a, o,
+      stats);
+}
+ShapedTensorF32Result executeTensorProgramF32(
+    const TensorProgram &p, std::span<const ShapedTensorF32Argument> a,
+    TensorProgramRunOptions o, TensorProgramRunStatistics *stats) {
+  return execute<ShapedTensorF32Result>(p, a, o, stats);
+}
+ShapedTensorResult executeTensorProgramI32(
+    const TensorProgram &p, std::span<const ShapedTensorArgument> a,
+    TensorProgramRunOptions o, TensorProgramRunStatistics *stats) {
+  return execute<ShapedTensorResult>(p, a, o, stats);
 }
 } // namespace sconeml::tensor

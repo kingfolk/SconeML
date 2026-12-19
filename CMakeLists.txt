@@ -689,3 +689,17 @@ target_include_directories(SconeMLTensorProgramAPI PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 target_include_directories(SconeMLTensorProgramAPI SYSTEM PUBLIC
   ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
+
+# C-only public boundary; consumers need neither C++ nor MLIR headers.
+add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp)
+target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
+target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(SconeMLCAPI PRIVATE SconeMLTensorProgramAPI)
+set_target_properties(SconeMLCAPI PROPERTIES OUTPUT_NAME sconeml SOVERSION 1 VERSION 1.0.0)
+install(TARGETS SconeMLCAPI LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+install(FILES include/sconeml.h DESTINATION include)
+add_executable(c_api_contracts test/runner/CAPIContracts.c)
+set_target_properties(c_api_contracts PROPERTIES C_STANDARD 11)
+target_link_libraries(c_api_contracts PRIVATE SconeMLCAPI)
+add_test(NAME c_api_contracts COMMAND c_api_contracts)
+target_compile_options(c_api_contracts PRIVATE -UNDEBUG)

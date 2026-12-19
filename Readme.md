@@ -20,6 +20,8 @@ explicit backends, plan inspection, C++ embedding and complete validation.
 The [compiler core roadmap](docs/roadmap.md) tracks the frontend boundary;
 [public tensor graph construction](docs/tensor-program-builder.md) describes
 source-independent construction and verification for other frontends.
+The [C ABI](docs/c-api.md) exposes graph construction and synchronous execution
+through a C11 header and shared library.
 
 ## Earlier language experiments
 

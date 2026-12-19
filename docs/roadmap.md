@@ -28,12 +28,37 @@ and merge status.
 This milestone does not add an OCaml frontend, C ABI, persistent device session,
 new GPU backend or general SIMT kernel language.
 
-## Follow-on milestones (not implemented by M15)
+## M16: Prepared-graph execution and C ABI
 
-- Define a small C ABI for graph construction and execution, including explicit
-  error and ownership rules; wrap it in an OCaml library.
-- Add an OCaml computation DSL/PPX that produces the same verified tensor graph.
-  Define host/device types and diagnostics before broadening the supported subset.
+1. [x] Add a unified prepared-graph execution API, shared by source execution
+   and language bindings, with explicit CPU/Metal backend options.
+2. [x] Provide a versioned C header and shared library for graph construction,
+   checked import/verification, synchronous execution and owning results.
+3. [x] Specify handle ownership, borrowed input lifetimes, error conversion and
+   ABI version compatibility. Keep C++ exceptions behind the C boundary.
+4. [x] Test invalid metadata, failure outputs, result ownership and backend
+   parity; build and run an independent pure C consumer.
+5. [x] Record local CPU/strict Metal acceptance. Delivery requires CI and merge
+   under the shared delivery gate above.
+
+## M17: OCaml graph binding
+
+1. [ ] Wrap the C ABI with abstract OCaml graph/program owners and typed
+   construction and execution operations; define explicit release/GC behavior.
+2. [ ] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
+   and Metal, including changed inputs, error propagation and resource lifetimes.
+3. [ ] Add a reproducible OCaml build/test entry point and CI coverage; merge.
+
+## M18: Restricted OCaml PPX
+
+1. [ ] Translate a documented expression subset to M17 graph operations, with
+   lexical let bindings, explicit tensor inputs and no arbitrary host calls.
+2. [ ] Preserve source locations and report unsupported syntax at compile time;
+   type-check generated construction calls and verify shapes in the core.
+3. [ ] Test expanded graph sharing, diagnostics and CPU/Metal results; merge.
+
+## Further milestones
+
 - Design reusable compiled sessions separately from graph/plan lifetimes, with
   explicit specialization keys, buffer ownership and completion semantics.
 - Evaluate a lower-level kernel representation for thread indices, address

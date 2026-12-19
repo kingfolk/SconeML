@@ -24,6 +24,11 @@ int main(int argc, char **argv) {
     const std::string source = "let y=matmul(x,w)+b in sum(y+b,axis=1)";
     TensorProgramRunStatistics stats;
     auto cpu = runTensorProgramF32(source, args, {}, &stats);
+    std::array<ShapedTensorArgumentSpec, 3> signature{
+        {{"x", 6, {2, 3}}, {"w", 12, {3, 4}}, {"b", 4, {4}}}};
+    auto prepared = prepareTensorProgram(source, signature);
+    require(executeTensorProgramF32(prepared, args).values == cpu.values,
+            "prepared and source CPU execution share dispatch");
     require(cpu.values == std::vector<float>{208, 442} && !stats.metal,
             "CPU default result and explicit missing Metal statistics");
     for (auto options :
@@ -70,6 +75,10 @@ int main(int argc, char **argv) {
                          TensorProgramBackend::MetalOptimized})
       for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
         auto r = runTensorProgramF32(source, args, {backend, kernel}, &stats);
+        require(
+            executeTensorProgramF32(prepared, args, {backend, kernel}).values ==
+                r.values,
+            "prepared and source GPU execution share dispatch");
         require(r.values == cpu.values && r.shape == std::vector<int64_t>{2},
                 "independent public backend result");
         bool materialized = backend == TensorProgramBackend::MetalMaterialized;
