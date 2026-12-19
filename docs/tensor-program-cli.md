@@ -127,6 +127,10 @@ permission itself.
 
 ## C++ embedding
 
+For a prepared graph, `executeTensorProgramF32/I32(program, arguments, options,
+statistics)` uses the same unified backend dispatch as the source APIs below.
+Other languages can use the [C ABI](c-api.md) without C++/MLIR headers.
+
 Include `src/tensor/TensorProgramAPI.h` and link the CMake target
 `SconeMLTensorProgramAPI`. It propagates C++20 and required public include paths.
 The source integration example in `examples/consumer` uses `add_subdirectory`

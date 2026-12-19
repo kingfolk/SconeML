@@ -1,0 +1,87 @@
+# C ABI 1 and prepared-graph execution
+
+`include/sconeml.h` is a C11-compatible header. `SconeMLCAPI` builds a shared
+`libsconeml` library with ABI major 1. `sconeml_abi_version()` must match the
+caller's `SCONEML_ABI_VERSION`. This version describes the C interface, separately
+from the development compiler version; incompatible layouts require a new ABI
+major. It is an initial source-tested interface, not a portable binary bundle
+of LLVM, MLIR or platform dependencies.
+
+## Graphs and execution
+
+Construct a builder with a homogeneous I32/F32 signature, obtain input IDs and
+add constants, binary operations and sums, then finish an immutable program.
+Alternatively, import `sconeml_node` metadata through `sconeml_program_import`.
+Both use the public core verifier, including checks on unused nodes, topology,
+shapes, constants and canonical metadata. The [builder contract](tensor-program-builder.md)
+applies unchanged. Numeric constants, inputs and results use explicit uint32
+bit patterns: binary32 for F32, two's-complement for I32. No implicit conversions
+occur. F32 constants must already follow the finite signed-FTZ contract.
+
+`sconeml_program_execute` takes named input tensors and optional explicit run
+options. NULL options select CPU; `sconeml_run_options_default` initializes all
+fields. Metal/materialized, resident and optimized backends use existing core
+execution. No unavailable-device or alternate-kernel fallback is introduced.
+A result view exposes dtype, shape and value bits. All calls are synchronous.
+
+The new C++ `executeTensorProgramF32/I32(program, arguments, options, stats)`
+provides the common dispatch path used by source execution and the C ABI. It
+verifies the graph, options and full binding signature before target planning
+and execution. Resident/optimized plans and native resources remain per call;
+retaining a program does not retain compiled pipelines or device buffers.
+
+## Ownership and errors
+
+Builders, programs and results are opaque owning handles. Release each owner
+once with its matching release function; NULL release is a no-op. All other
+handle arguments must be live handles of the correct type from this library.
+Arbitrary or dangling pointers are not detectable by this ABI. Serialize use
+and release of the same owner. Independent owners do not share mutable builder
+or error state.
+
+Signature/node arrays are borrowed only during construction/import and copied.
+Finishing copies a snapshot and leaves the builder usable. Programs survive
+builder destruction. Tensor storage is borrowed through the synchronous execute
+call and is not retained. Results own independent storage, surviving input
+changes, later calls and program release. Result views borrow their pointers
+until result release. The caller guarantees pointer accessibility for every
+declared count; metadata validation cannot establish the size of a C allocation.
+
+Every fallible function returns a status and accepts an optional caller-owned
+`sconeml_error`. Errors are per call, bounded to 511 message bytes plus NUL, and
+reset on success. Invalid arguments, allocation failures, execution failures and
+unknown internal failures have distinct statuses. No C++ exception escapes.
+Owned outputs are NULL on failure, node IDs SIZE_MAX and result views empty.
+An output slot must not contain an unreleased owner. Failed builder additions
+leave it unchanged. Failure after device submission does not undo submitted
+work. Physical OOM/device fault injection is not claimed.
+
+## Build and validate
+
+Build `SconeMLCAPI`/`c_api_contracts` in the configured compiler tree. The
+independent consumer uses only a C compiler, the header and the shared library:
+
+```sh
+cmake --build build --target SconeMLCAPI c_api_contracts --parallel 3
+cmake -S examples/c-consumer -B build/c-consumer \
+  -DSCONEML_INCLUDE_DIR="$PWD/include" \
+  -DSCONEML_LIBRARY="$PWD/build/libsconeml.dylib"
+cmake --build build/c-consumer
+./build/c-consumer/c_consumer
+```
+
+Use the appropriate shared-library filename on another platform. CMake install
+rules install the C header and shared library; dependent compiler/platform
+libraries remain prerequisites. No complete non-Apple packaging is established.
+
+`c_api_contracts` validates failure outputs, malformed graph metadata, input
+validation before copying, snapshots and owning results. `--require-metal`
+requires the independent f32 matmul/broadcast/sum result on all three explicit
+Metal backends, alongside CPU. The pure C consumer checks `sum(a+1)=9` after
+releasing the builder and program. CI runs the C contracts and pure C consumer;
+`tools/validate.sh build --require-metal` includes actual device acceptance.
+
+Local acceptance (LLVM/MLIR 22.1.8, Apple M1): all 72 CTest entries and
+1,955 strict source runs passed, with zero source skips/failures. The strict
+validation script passed including all C ABI CPU/Metal backend checks. Both the
+build-tree and installed-header/shared-library pure C consumers returned 9.

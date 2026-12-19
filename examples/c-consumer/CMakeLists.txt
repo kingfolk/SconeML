@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(SconeMLCConsumer LANGUAGES C)
+set(CMAKE_C_STANDARD 11)
+find_path(SCONEML_INCLUDE_DIR sconeml.h REQUIRED)
+find_library(SCONEML_LIBRARY NAMES sconeml REQUIRED)
+add_executable(c_consumer main.c)
+target_include_directories(c_consumer PRIVATE ${SCONEML_INCLUDE_DIR})
+target_link_libraries(c_consumer PRIVATE ${SCONEML_LIBRARY})

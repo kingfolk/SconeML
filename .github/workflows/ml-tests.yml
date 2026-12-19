@@ -52,3 +52,11 @@ jobs:
             -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)"
           cmake --build build-consumer --target consumer --parallel 3
           ./build-consumer/consumer
+
+      - name: Build and run independent C ABI consumer
+        run: |
+          cmake -S examples/c-consumer -B build-c-consumer \
+            -DSCONEML_INCLUDE_DIR="$PWD/include" \
+            -DSCONEML_LIBRARY="$PWD/build/libsconeml.dylib"
+          cmake --build build-c-consumer
+          ./build-c-consumer/c_consumer
