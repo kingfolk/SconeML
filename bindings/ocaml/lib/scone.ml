@@ -84,3 +84,36 @@ let execute ?(backend=CPU) ?(kernel=Baseline) p inputs =
     let dtype,dimensions,data = read_result result in
     if dtype <> dtype_code p.dtype then failwith "SconeML result dtype mismatch";
     { dimensions; data })
+
+module Kernel = struct
+  type 'a t = Definition of string list * ('a builder -> 'a expr)
+  exception Located of exn
+  let make names construct = Definition (Array.to_list names, construct)
+  let at file line column f =
+    let prefix message = Printf.sprintf "%s:%d:%d: %s" file line column message in
+    try f () with
+    | Error (code,message) -> raise (Located (Error (code,prefix message)))
+    | Invalid_argument message -> raise (Located (Invalid_argument (prefix message)))
+  let integer : type a. a builder -> int32 -> a expr = fun builder value ->
+    match builder.dtype with
+    | I32 -> i32 builder value
+    | F32 -> f32 builder (Int32.to_float value)
+  let compile dtype signature (Definition (names, construct)) =
+    if List.length names > 64 then invalid_arg "kernel input limit exceeded";
+    let seen = Hashtbl.create (List.length names) in
+    List.iter (fun name ->
+      if Hashtbl.mem seen name then invalid_arg "duplicate kernel input name";
+      Hashtbl.add seen name ()) names;
+    if Array.length signature <> List.length names then
+      invalid_arg "kernel signature must contain exactly the declared inputs";
+    let signature = Array.map (fun name ->
+      match Array.to_list signature |> List.filter (fun (n,_) -> n = name) with
+      | [binding] -> binding
+      | _ -> invalid_arg ("kernel requires exactly one input named " ^ name)) (Array.of_list names) in
+    let builder = create dtype signature in
+    try Fun.protect ~finally:(fun () -> close_builder builder) (fun () ->
+      let result = construct builder in
+      if result.owner != builder then invalid_arg "kernel returned an expression from another builder";
+      finish result)
+    with Located error -> raise error
+end

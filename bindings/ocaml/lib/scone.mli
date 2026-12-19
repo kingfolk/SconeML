@@ -35,3 +35,15 @@ val bits : 'a tensor -> int32 array
 val values_f32 : f32 tensor -> float array
 val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
+
+(** Restricted kernels constructed by [sconeml.ppx]. Input names determine the
+    canonical signature order. Shape verification occurs during [compile]. *)
+module Kernel : sig
+  type 'a t = Definition of string list * ('a builder -> 'a expr)
+  val make : string array -> ('a builder -> 'a expr) -> 'a t
+  val compile : 'a dtype -> (string * int array) array -> 'a t -> 'a program
+  val integer : 'a builder -> int32 -> 'a expr
+
+  (** PPX support: attach a construction expression's source position. *)
+  val at : string -> int -> int -> (unit -> 'a) -> 'a
+end

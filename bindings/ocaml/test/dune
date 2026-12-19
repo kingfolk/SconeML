@@ -1,6 +1,16 @@
 (executable
  (name contracts)
+ (modules contracts)
  (libraries scone))
 (rule
  (alias runtest)
  (action (run ./contracts.exe)))
+
+(executable
+ (name ppx_contracts)
+ (modules ppx_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./ppx_contracts.exe)))
