@@ -1,0 +1,11 @@
+(library
+ (name ppx_scone)
+ (public_name sconeml.ppx)
+ (kind ppx_rewriter)
+ (modules ppx_scone)
+ (libraries ppxlib))
+(executable
+ (name ppx_driver)
+ (modules ppx_driver)
+ (libraries ppx_scone ppxlib)
+ (link_flags -linkall))

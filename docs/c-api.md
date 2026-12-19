@@ -81,7 +81,12 @@ Metal backends, alongside CPU. The pure C consumer checks `sum(a+1)=9` after
 releasing the builder and program. CI runs the C contracts and pure C consumer;
 `tools/validate.sh build --require-metal` includes actual device acceptance.
 
-Local acceptance (LLVM/MLIR 22.1.8, Apple M1): all 72 CTest entries and
+Local acceptance (LLVM/MLIR 22.1.8, Apple M1): all 73 CTest entries and
 1,955 strict source runs passed, with zero source skips/failures. The strict
 validation script passed including all C ABI CPU/Metal backend checks. Both the
 build-tree and installed-header/shared-library pure C consumers returned 9.
+
+The OCaml integration adds `c_api_concurrent_contracts`: independent native
+threads cold-start map, sum and matmul together, then check repeated independent
+results. All CPU operator families now share one native-target initialization
+guard instead of registering LLVM's target under separate operator-local guards.

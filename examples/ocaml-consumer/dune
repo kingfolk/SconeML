@@ -1,0 +1,4 @@
+(executable
+ (name main)
+ (libraries sconeml)
+ (preprocess (pps sconeml.ppx)))

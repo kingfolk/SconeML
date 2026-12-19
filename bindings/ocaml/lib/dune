@@ -1,0 +1,11 @@
+(library
+ (name scone)
+ (public_name sconeml)
+ (libraries bigarray threads)
+ (foreign_stubs
+  (language c)
+  (names scone_stubs)
+  (flags (:standard -I%{env:SCONEML_INCLUDE_DIR=.})))
+ (c_library_flags
+  (-L%{env:SCONEML_LIBRARY_DIR=.} -lsconeml
+   -Wl,-rpath,%{env:SCONEML_LIBRARY_DIR=.})))

@@ -27,7 +27,7 @@
 #include "mlir/Target/LLVMIR/Dialect/All.h"
 
 #include "llvm/Support/Error.h"
-#include "llvm/Support/TargetSelect.h"
+#include "src/tensor/CPUInitialization.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -69,12 +69,7 @@ void lowerToLLVM(mlir::ModuleOp module, bool shaped) {
 }
 
 std::unique_ptr<mlir::MLIRContext> makeCPUContext() {
-  static const bool initialized = [] {
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    return true;
-  }();
-  (void)initialized;
+  detail::initializeTensorCPU();
 
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);

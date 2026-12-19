@@ -1,8 +1,11 @@
 # Compiler core roadmap
 
-The next boundary is a language-independent, verified `TensorProgram`. Both the
-SconeML parser and future language frontends should construct that representation
-and share the existing CPU/Metal execution and planning paths.
+The shared boundary is a language-independent, verified `TensorProgram`. The
+SconeML parser and OCaml frontend construct that representation and share the
+CPU/Metal execution and planning paths through C++ and C ABI 1. Delivery is
+tracked in PRs [#63](https://github.com/kingfolk/SconeML/pull/63),
+[#64](https://github.com/kingfolk/SconeML/pull/64) and
+[#66](https://github.com/kingfolk/SconeML/pull/66).
 
 ## M15: Public tensor graph construction and verification
 
@@ -43,19 +46,23 @@ new GPU backend or general SIMT kernel language.
 
 ## M17: OCaml graph binding
 
-1. [ ] Wrap the C ABI with abstract OCaml graph/program owners and typed
+1. [x] Wrap the C ABI with abstract OCaml graph/program owners and typed
    construction and execution operations; define explicit release/GC behavior.
-2. [ ] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
+2. [x] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
    and Metal, including changed inputs, error propagation and resource lifetimes.
-3. [ ] Add a reproducible OCaml build/test entry point and CI coverage; merge.
+3. [x] Cover independent cold-start map/sum/matmul execution with a shared CPU
+   initialization guard and native-thread acceptance.
+4. [x] Add a reproducible OCaml build/test entry point and CI coverage.
+   Delivery requires successful CI under the shared merge gate.
 
 ## M18: Restricted OCaml PPX
 
-1. [ ] Translate a documented expression subset to M17 graph operations, with
+1. [x] Translate a documented expression subset to M17 graph operations, with
    lexical let bindings, explicit tensor inputs and no arbitrary host calls.
-2. [ ] Preserve source locations and report unsupported syntax at compile time;
+2. [x] Preserve source locations and report unsupported syntax at compile time;
    type-check generated construction calls and verify shapes in the core.
-3. [ ] Test expanded graph sharing, diagnostics and CPU/Metal results; merge.
+3. [x] Test sharing/order/hygiene, diagnostics, CPU/Metal results and an
+   independent installed-package consumer. Delivery follows the shared CI gate.
 
 ## Further milestones
 

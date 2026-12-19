@@ -1,0 +1,243 @@
+#include <caml/alloc.h>
+#include <caml/bigarray.h>
+#include <caml/callback.h>
+#include <caml/custom.h>
+#include <caml/fail.h>
+#include <caml/memory.h>
+#include <caml/mlvalues.h>
+#include <sconeml.h>
+#include <string.h>
+#define OWNER(v) (*(void **)Data_custom_val(v))
+static void builder_final(value v) {
+  sconeml_builder_release(OWNER(v));
+  OWNER(v) = NULL;
+}
+static void program_final(value v) {
+  sconeml_program_release(OWNER(v));
+  OWNER(v) = NULL;
+}
+static void result_final(value v) {
+  sconeml_result_release(OWNER(v));
+  OWNER(v) = NULL;
+}
+#define OPS(name, final)                                                       \
+  static struct custom_operations name = {                                     \
+      "sconeml." #name ".v1",     final,                                       \
+      custom_compare_default,     custom_hash_default,                         \
+      custom_serialize_default,   custom_deserialize_default,                  \
+      custom_compare_ext_default, custom_fixed_length_default}
+OPS(builder_ops, builder_final);
+OPS(program_ops, program_final);
+OPS(result_ops, result_final);
+static value new_owner(struct custom_operations *ops) {
+  value v = caml_alloc_custom_mem(ops, sizeof(void *), 1024);
+  OWNER(v) = NULL;
+  return v;
+}
+static void *owner(value v, struct custom_operations *ops) {
+  if (!Is_block(v) || Tag_val(v) != Custom_tag || Custom_ops_val(v) != ops)
+    caml_invalid_argument("SconeML invalid owner");
+  if (!OWNER(v))
+    caml_invalid_argument("SconeML owner is closed");
+  return OWNER(v);
+}
+static void check(sconeml_status status, const sconeml_error *e) {
+  CAMLparam0();
+  CAMLlocal1(message);
+  if (status != SCONEML_OK) {
+    const value *exception = caml_named_value("sconeml.error");
+    if (!exception)
+      caml_failwith(e->message);
+    message = caml_copy_string(e->message);
+    value args[] = {Val_int(status), message};
+    caml_raise_with_args(*exception, 2, args);
+  }
+  CAMLreturn0;
+}
+static const char *name(value v) {
+  if (memchr(String_val(v), 0, caml_string_length(v)))
+    caml_invalid_argument("SconeML name contains NUL");
+  return String_val(v);
+}
+static size_t dimensions(value v, int64_t shape[2]) {
+  mlsize_t rank = Wosize_val(v);
+  if (rank > 2)
+    caml_invalid_argument("tensor rank must be 0, 1 or 2");
+  for (mlsize_t i = 0; i < rank; ++i) {
+    intnat d = Long_val(Field(v, i));
+    if (d < 0 || (uint64_t)d > UINT32_MAX)
+      caml_invalid_argument("invalid tensor extent");
+    shape[i] = (int64_t)d;
+  }
+  size_t count = 1;
+  for (size_t i = rank; i-- > 0;) {
+    if (shape[i] && count > UINT32_MAX / (uint64_t)shape[i])
+      caml_invalid_argument("tensor count exceeds u32");
+    count *= (size_t)shape[i];
+  }
+  return count;
+}
+static sconeml_argument argument(value n, value s, int64_t shape[2]) {
+  size_t count = dimensions(s, shape);
+  return (sconeml_argument){name(n), shape, Wosize_val(s), count};
+}
+CAMLprim value scone_abi_version(value unit) {
+  (void)unit;
+  return Val_int(sconeml_abi_version());
+}
+CAMLprim value scone_metal_available(value unit) {
+  (void)unit;
+  return Val_bool(sconeml_metal_available());
+}
+CAMLprim value scone_create(value type, value signature) {
+  CAMLparam2(type, signature);
+  CAMLlocal1(out);
+  size_t count = Wosize_val(signature);
+  if (count > 64)
+    caml_invalid_argument("SconeML input limit exceeded");
+  out = new_owner(&builder_ops);
+  sconeml_argument args[64];
+  int64_t shapes[64][2];
+  for (size_t i = 0; i < count; ++i) {
+    value a = Field(signature, i);
+    args[i] = argument(Field(a, 0), Field(a, 1), shapes[i]);
+  }
+  sconeml_error e;
+  sconeml_builder *raw = NULL;
+  sconeml_status s =
+      sconeml_builder_create(Int_val(type), args, count, &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_close_builder(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    builder_final(v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_close_program(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    program_final(v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_close_result(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    result_final(v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_input(value v, value index) {
+  CAMLparam2(v, index);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s = sconeml_builder_input(owner(v, &builder_ops),
+                                           (size_t)Long_val(index), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_constant(value v, value bits) {
+  CAMLparam2(v, bits);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s = sconeml_builder_constant(
+      owner(v, &builder_ops), (uint32_t)Int32_val(bits), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_binary(value v, value op, value a, value b) {
+  CAMLparam4(v, op, a, b);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_builder_binary(owner(v, &builder_ops), Int_val(op),
+                             (size_t)Long_val(a), (size_t)Long_val(b), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_sum(value v, value a, value axis) {
+  CAMLparam3(v, a, axis);
+  size_t id;
+  sconeml_error e;
+  int has = Is_block(axis);
+  int64_t dim = has ? Long_val(Field(axis, 0)) : 0;
+  sconeml_status s = sconeml_builder_sum(
+      owner(v, &builder_ops), (size_t)Long_val(a), has, dim, &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_finish(value v, value result) {
+  CAMLparam2(v, result);
+  CAMLlocal1(out);
+  out = new_owner(&program_ops);
+  sconeml_program *raw = NULL;
+  sconeml_error e;
+  sconeml_status s = sconeml_builder_finish(owner(v, &builder_ops),
+                                            (size_t)Long_val(result), &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_verify(value v) {
+  CAMLparam1(v);
+  sconeml_error e;
+  sconeml_status s = sconeml_program_verify(owner(v, &program_ops), &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_execute(value v, value input, value backend,
+                             value kernel) {
+  CAMLparam4(v, input, backend, kernel);
+  CAMLlocal1(out);
+  size_t count = Wosize_val(input);
+  if (count > 64)
+    caml_invalid_argument("SconeML input limit exceeded");
+  out = new_owner(&result_ops);
+  sconeml_tensor args[64];
+  int64_t shapes[64][2];
+  for (size_t i = 0; i < count; ++i) {
+    value a = Field(input, i), data = Field(a, 2);
+    struct caml_ba_array *ba = Caml_ba_array_val(data);
+    if (ba->num_dims != 1 || (ba->flags & CAML_BA_KIND_MASK) != CAML_BA_INT32 ||
+        (ba->flags & CAML_BA_LAYOUT_MASK) != CAML_BA_C_LAYOUT)
+      caml_invalid_argument("SconeML expects a contiguous int32 bit array");
+    args[i].spec = argument(Field(a, 0), Field(a, 1), shapes[i]);
+    if ((size_t)ba->dim[0] != args[i].spec.count)
+      caml_invalid_argument("tensor storage count does not match shape");
+    args[i].bits = (const uint32_t *)ba->data;
+  }
+  sconeml_run_options opts;
+  sconeml_run_options_default(&opts);
+  opts.backend = Int_val(backend);
+  opts.kernel = Int_val(kernel);
+  sconeml_result *raw = NULL;
+  sconeml_error e;
+  /* Keep the domain lock: names borrow OCaml strings and this initial binding
+     performs synchronous work without callbacks or retained OCaml pointers. */
+  sconeml_status s = sconeml_program_execute(owner(v, &program_ops), args,
+                                             count, &opts, &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_read_result(value v) {
+  CAMLparam1(v);
+  CAMLlocal3(out, shape, bits);
+  sconeml_result_view view;
+  sconeml_error e;
+  sconeml_status s = sconeml_result_get_view(owner(v, &result_ops), &view, &e);
+  check(s, &e);
+  shape = caml_alloc(view.rank, 0);
+  for (size_t i = 0; i < view.rank; ++i)
+    Store_field(shape, i, Val_long(view.shape[i]));
+  bits = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT, 1, NULL,
+                            (intnat)view.count);
+  if (view.count)
+    memcpy(Caml_ba_data_val(bits), view.bits, view.count * sizeof(uint32_t));
+  out = caml_alloc_tuple(3);
+  Store_field(out, 0, Val_int(view.dtype));
+  Store_field(out, 1, shape);
+  Store_field(out, 2, bits);
+  CAMLreturn(out);
+}
