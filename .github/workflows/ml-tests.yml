@@ -25,7 +25,7 @@ jobs:
         run: |
           opam init --bare --no-setup -y
           opam switch create sconeml ocaml-system -y
-          opam install --switch sconeml dune -y
+          opam install --switch sconeml dune ppxlib -y
 
       - name: Configure
         run: |
@@ -67,5 +67,5 @@ jobs:
           cmake --build build-c-consumer
           ./build-c-consumer/c_consumer
 
-      - name: Run OCaml graph binding contracts
+      - name: Run OCaml graph binding and PPX contracts
         run: opam exec --switch sconeml -- tools/validate-ocaml.sh build

@@ -15,7 +15,7 @@ Build the C ABI library first in the configured compiler tree:
 cmake --build build --target SconeMLCAPI --parallel 3
 opam init --bare --no-setup -y
 opam switch create sconeml ocaml-system -y
-opam install --switch sconeml dune -y
+opam install --switch sconeml dune ppxlib -y
 opam exec --switch sconeml -- tools/validate-ocaml.sh build
 opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
@@ -26,7 +26,8 @@ requires OCaml >=5.4 and Dune >=3.15; those minimum versions are not separately
 verified by this acceptance. The script sets absolute `SCONEML_INCLUDE_DIR` and
 `SCONEML_LIBRARY_DIR` for Dune's C stubs and linker, builds all binding targets,
 always executes the tests (not just a cached test alias) and checks negative
-compilation cases. CI runs it after C/C++ acceptance. CMake's ordinary build
+compilation cases. The current validator also checks the PPX and installed public
+package from a separate consumer project. CI runs it after C/C++ acceptance. CMake's ordinary build
 continues to work without an OCaml installation.
 
 For another Dune consumer, depend on `sconeml` and configure the include/library
@@ -79,8 +80,8 @@ the public interface. Unsafe `Obj`/`Bytes` aliases are outside that contract.
 
 C ABI failures raise `Scone.Error(status, message)` with the C status code.
 OCaml-side misuse (mixed builder owners, closed owners, invalid tensor storage)
-raises `Invalid_argument`. Syntax is ordinary OCaml construction calls; a PPX
-is the next milestone.
+raises `Invalid_argument`. Ordinary OCaml construction calls remain available alongside the
+[restricted PPX](ocaml-ppx.md).
 
 ## Acceptance
 

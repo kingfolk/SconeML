@@ -52,11 +52,12 @@ new GPU backend or general SIMT kernel language.
 
 ## M18: Restricted OCaml PPX
 
-1. [ ] Translate a documented expression subset to M17 graph operations, with
+1. [x] Translate a documented expression subset to M17 graph operations, with
    lexical let bindings, explicit tensor inputs and no arbitrary host calls.
-2. [ ] Preserve source locations and report unsupported syntax at compile time;
+2. [x] Preserve source locations and report unsupported syntax at compile time;
    type-check generated construction calls and verify shapes in the core.
-3. [ ] Test expanded graph sharing, diagnostics and CPU/Metal results; merge.
+3. [x] Test sharing/order/hygiene, diagnostics, CPU/Metal results and an
+   independent installed-package consumer. Delivery follows the shared CI gate.
 
 ## Further milestones
 

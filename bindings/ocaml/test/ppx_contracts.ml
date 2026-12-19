@@ -46,6 +46,23 @@ let () =
   let p = Kernel.compile I32 [|"__scone_001",[|1|]|] hygiene in
   require (bits (execute p [|"__scone_001",tensor_i32 ~shape:[|1|] [|2l|]|]) = [|9l|]) "generated identifier hygiene";
   close_program p;
+  let unused = [%scone fun x -> let _unused = x*x in x] in
+  operations := [];
+  let p = Kernel.compile I32 [|"x",[|1|]|] unused in
+  require (!operations = ["mul"]) "unused computation must remain in graph";
+  require (bits (execute p [|"x",tensor_i32 ~shape:[|1|] [|3l|]|]) = [|3l|]) "early graph result";
+  if not (metal_available ()) then
+    rejects (fun () -> execute ~backend:Metal p [|"x",tensor_i32 ~shape:[|1|] [|3l|]|]);
+  close_program p;
+  let axis0 = [%scone fun x -> sum x ~axis:0] in
+  let p = Kernel.compile F32 [|"x",[|2;3|]|] axis0 in
+  require (values_f32 (execute p [|"x",tensor_f32 ~shape:[|2;3|] [|1.;2.;3.;4.;5.;6.|]|]) = [|5.;7.;9.|]) "trailing axis label and axis zero";
+  close_program p;
+  let b = create I32 [||] in
+  let foreign = i32 b 1l in
+  let invalid = Kernel.make [||] (fun _ -> foreign) in
+  rejects (fun () -> Kernel.compile I32 [||] invalid);
+  close_builder b;
   let constant = [%scone -2147483648 - 1] in
   let p = Kernel.compile I32 [||] constant in
   require (bits (execute p [||]) = [|Int32.max_int|]) "constant-only wrapping program";
