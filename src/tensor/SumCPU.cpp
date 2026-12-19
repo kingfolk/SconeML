@@ -12,10 +12,10 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "src/tensor/CPUInitialization.h"
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/Sum.h"
-#include "llvm/Support/TargetSelect.h"
 #include <cfenv>
 #include <stdexcept>
 
@@ -216,12 +216,7 @@ SumResult<T> run(const std::string &source, std::span<const Arg> args,
   if (values.size() != plan.inputCount)
     throw std::runtime_error(
         "materialized sum input does not match inferred shape");
-  static bool initialized = [] {
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    return true;
-  }();
-  (void)initialized;
+  detail::initializeTensorCPU();
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
   mlir::MLIRContext context(registry);

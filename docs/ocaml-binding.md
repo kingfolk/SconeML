@@ -22,7 +22,7 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 
 The switch creation commands are one-time setup; reuse an existing compatible
 switch instead. Local acceptance uses OCaml 5.5.2 and Dune 3.25.0. The package
-requires OCaml >=5.4 and Dune >=3.15; those minimum versions are not separately
+requires OCaml >=5.4, Dune >=3.15 and ppxlib >=0.39; those minimum versions are not separately
 verified by this acceptance. The script sets absolute `SCONEML_INCLUDE_DIR` and
 `SCONEML_LIBRARY_DIR` for Dune's C stubs and linker, builds all binding targets,
 always executes the tests (not just a cached test alias) and checks negative
@@ -71,7 +71,9 @@ result copying raises. No callback or retained OCaml heap pointer crosses the
 native execution boundary.
 
 Per-owner mutexes serialize construction/use and explicit close across OCaml
-domains. Native custom-block roots remain registered during calls. This first
+domains. CPU map/sum/matmul share one native-target initialization guard across
+operator families; a separate cold-start C ABI test runs those families from
+three native threads before any CPU execution has warmed initialization. Native custom-block roots remain registered during calls. This first
 synchronous binding keeps the calling domain's runtime lock during native
 execution because the C arguments borrow OCaml names; it does not offer
 asynchronous execution or promise parallel native work within one domain.

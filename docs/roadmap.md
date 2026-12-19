@@ -1,8 +1,11 @@
 # Compiler core roadmap
 
-The next boundary is a language-independent, verified `TensorProgram`. Both the
-SconeML parser and future language frontends should construct that representation
-and share the existing CPU/Metal execution and planning paths.
+The shared boundary is a language-independent, verified `TensorProgram`. The
+SconeML parser and OCaml frontend construct that representation and share the
+CPU/Metal execution and planning paths through C++ and C ABI 1. Delivery is
+tracked in PRs [#63](https://github.com/kingfolk/SconeML/pull/63),
+[#64](https://github.com/kingfolk/SconeML/pull/64) and
+[#66](https://github.com/kingfolk/SconeML/pull/66).
 
 ## M15: Public tensor graph construction and verification
 
@@ -47,7 +50,9 @@ new GPU backend or general SIMT kernel language.
    construction and execution operations; define explicit release/GC behavior.
 2. [x] Exercise i32 arithmetic and f32 matmul/broadcast/sum from OCaml on CPU
    and Metal, including changed inputs, error propagation and resource lifetimes.
-3. [x] Add a reproducible OCaml build/test entry point and CI coverage.
+3. [x] Cover independent cold-start map/sum/matmul execution with a shared CPU
+   initialization guard and native-thread acceptance.
+4. [x] Add a reproducible OCaml build/test entry point and CI coverage.
    Delivery requires successful CI under the shared merge gate.
 
 ## M18: Restricted OCaml PPX

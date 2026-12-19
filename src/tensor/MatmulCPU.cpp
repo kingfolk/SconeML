@@ -12,10 +12,10 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "src/tensor/CPUInitialization.h"
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/Matmul.h"
-#include "llvm/Support/TargetSelect.h"
 #include <cfenv>
 #include <stdexcept>
 
@@ -135,12 +135,7 @@ compileMatmulF32CPU(const std::string &source,
   const auto &plan = state->signature.prepared.plan;
   if (!plan.outputCount || !plan.k)
     return CompiledMatmulF32CPU(std::move(state));
-  static bool initialized = [] {
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    return true;
-  }();
-  (void)initialized;
+  detail::initializeTensorCPU();
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
   state->context = std::make_unique<mlir::MLIRContext>(registry);
