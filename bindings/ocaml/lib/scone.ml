@@ -85,6 +85,48 @@ let execute ?(backend=CPU) ?(kernel=Baseline) p inputs =
     if dtype <> dtype_code p.dtype then failwith "SconeML result dtype mismatch";
     { dimensions; data })
 
+module Session = struct
+  type session_owner
+  type compilation_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    prepare_ms : float;
+  }
+  type run_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    buffer_allocations : int64;
+    allocated_bytes : int64;
+    retained_buffer_bytes : int64;
+    uploaded_bytes : int64;
+    readback_bytes : int64;
+    command_buffers : int64;
+    dispatches : int64;
+  }
+  external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
+  external close_raw : session_owner -> unit = "scone_session_close"
+  external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
+  external execute_raw : session_owner -> (string * int array * storage) array -> result_owner * run_statistics = "scone_session_execute"
+  type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
+  let create ?(backend=Resident) ?(kernel=Baseline) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
+    let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
+    let kernel=match kernel with Baseline->0 | Tiled16->1 in
+    let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
+    { handle; dtype=p.dtype; lock=Mutex.create () }
+  let close session = with_lock session.lock (fun () -> close_raw session.handle)
+  let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
+  let run_with_statistics session inputs =
+    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
+    let result,stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
+    Fun.protect ~finally:(fun () -> close_result result) (fun () ->
+      let dtype,dimensions,data=read_result result in
+      if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
+      { dimensions; data },stats)
+  let run session inputs = fst (run_with_statistics session inputs)
+end
+
 module Kernel = struct
   type 'a t = Definition of string list * ('a builder -> 'a expr)
   exception Located of exn

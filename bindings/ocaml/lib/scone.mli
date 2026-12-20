@@ -36,6 +36,37 @@ val values_f32 : f32 tensor -> float array
 val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
 
+(** Compiled resident/optimized Metal resources. Shapes, dtype, device and
+    policy are fixed; each synchronous call allocates fresh device buffers.
+    Creation copies the program. Close is idempotent; GC provides a fallback. *)
+module Session : sig
+  type 'a t
+  type compilation_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    prepare_ms : float;
+  }
+  type run_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    buffer_allocations : int64;
+    allocated_bytes : int64;
+    retained_buffer_bytes : int64;
+    uploaded_bytes : int64;
+    readback_bytes : int64;
+    command_buffers : int64;
+    dispatches : int64;
+  }
+  val create : ?backend:backend -> ?kernel:kernel -> ?fuse_maps:bool ->
+    ?reuse_temporaries:bool -> 'a program -> 'a t
+  val close : 'a t -> unit
+  val compilation_statistics : 'a t -> compilation_statistics
+  val run_with_statistics : 'a t -> (string * 'a tensor) array -> 'a tensor * run_statistics
+  val run : 'a t -> (string * 'a tensor) array -> 'a tensor
+end
+
 (** Restricted kernels constructed by [sconeml.ppx]. Input names determine the
     canonical signature order. Shape verification occurs during [compile]. *)
 module Kernel : sig

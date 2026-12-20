@@ -42,6 +42,10 @@ immutable `TensorProgramResidentPlan` with `executeTensorProgram*ResidentGPU`
 when source/export planning should be retained; native pipelines/buffers remain
 per call. The existing materialized APIs remain available for comparison.
 
+To also retain compiled libraries, pipelines, dispatch geometry and a command
+queue, use the [M19 compiled session API](metal-sessions.md). Device buffers
+remain per call in both paths.
+
 Every actual pipeline compiles with safe/precise floating options and passes
 its device/thread/shared-memory checks before native buffer allocation. Needed
 inputs and scalar constants use shared upload buffers; intermediate values and

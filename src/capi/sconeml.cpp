@@ -1,5 +1,5 @@
 #include "sconeml.h"
-#include "src/tensor/TensorProgramAPI.h"
+#include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -12,6 +12,9 @@ struct sconeml_builder {
 };
 struct sconeml_program {
   TensorProgram value;
+};
+struct sconeml_session {
+  TensorProgramMetalSession value;
 };
 struct sconeml_result {
   uint32_t dtype;
@@ -93,6 +96,43 @@ TensorProgramRunOptions options(const sconeml_run_options *o) {
   r.optimizations = {o->fuse_maps != 0, o->reuse_temporaries != 0};
   return r;
 }
+void validateBindings(const TensorProgram &program, const sconeml_tensor *a,
+                      size_t n) {
+  require(n == program.arguments().size(), "input binding count mismatch");
+  checkArray(a, n);
+  std::vector<bool> seen(n, false);
+  for (size_t i = 0; i < n; ++i) {
+    auto s = spec(a[i].spec);
+    checkArray(a[i].bits, s.elementCount);
+    auto found =
+        std::find_if(program.arguments().begin(), program.arguments().end(),
+                     [&](const auto &v) { return v.name == s.name; });
+    require(found != program.arguments().end(), "unknown input binding");
+    auto index = size_t(found - program.arguments().begin());
+    require(!seen[index] && found->shape == s.shape &&
+                found->elementCount == s.elementCount,
+            "input binding signature mismatch");
+    seen[index] = true;
+  }
+}
+sconeml_compilation_statistics
+compilationStatistics(const TensorProgramMetalCompilationStatistics &s) {
+  return {s.events.libraryCompilations, s.events.pipelineCreations,
+          s.events.commandQueueCreations, s.prepareMs};
+}
+sconeml_session_run_statistics
+runStatistics(const TensorProgramResidentStatistics &s) {
+  return {s.compilation.libraryCompilations,
+          s.compilation.pipelineCreations,
+          s.compilation.commandQueueCreations,
+          uint64_t(s.metal.bufferAllocations),
+          uint64_t(s.metal.allocatedBytes),
+          uint64_t(s.metal.retainedBufferBytes),
+          uint64_t(s.metal.uploadedBytes),
+          uint64_t(s.metal.readbackBytes),
+          uint64_t(s.metal.commandBuffers),
+          uint64_t(s.metal.dispatches)};
+}
 template <class F>
 sconeml_status node(sconeml_builder *b, size_t *out, sconeml_error *e,
                     F f) noexcept {
@@ -105,7 +145,9 @@ sconeml_status node(sconeml_builder *b, size_t *out, sconeml_error *e,
 }
 template <class T, class Arg, class Result>
 sconeml_result execute(const TensorProgram &p, const sconeml_tensor *a,
-                       size_t n, TensorProgramRunOptions o) {
+                       size_t n, TensorProgramRunOptions o,
+                       const TensorProgramMetalSession *session = nullptr,
+                       TensorProgramResidentStatistics *stats = nullptr) {
   std::vector<std::vector<T>> storage(n);
   std::vector<Arg> args;
   args.reserve(n);
@@ -119,9 +161,11 @@ sconeml_result execute(const TensorProgram &p, const sconeml_tensor *a,
   }
   Result result;
   if constexpr (std::is_same_v<T, float>)
-    result = executeTensorProgramF32(p, args, o);
+    result = session ? session->executeF32(args, stats)
+                     : executeTensorProgramF32(p, args, o);
   else
-    result = executeTensorProgramI32(p, args, o);
+    result = session ? session->executeI32(args, stats)
+                     : executeTensorProgramI32(p, args, o);
   sconeml_result out{std::is_same_v<T, float> ? SCONEML_F32 : SCONEML_I32,
                      std::move(result.shape),
                      {}};
@@ -232,22 +276,7 @@ sconeml_status sconeml_program_execute(const sconeml_program *p,
     require(p && out, "program and output are required");
     auto opts = options(o);
     verifyTensorProgram(p->value);
-    require(n == p->value.arguments().size(), "input binding count mismatch");
-    checkArray(a, n);
-    std::vector<bool> seen(n, false);
-    for (size_t i = 0; i < n; ++i) {
-      auto s = spec(a[i].spec);
-      checkArray(a[i].bits, s.elementCount);
-      auto found =
-          std::find_if(p->value.arguments().begin(), p->value.arguments().end(),
-                       [&](const auto &v) { return v.name == s.name; });
-      require(found != p->value.arguments().end(), "unknown input binding");
-      auto index = size_t(found - p->value.arguments().begin());
-      require(!seen[index] && found->shape == s.shape &&
-                  found->elementCount == s.elementCount,
-              "input binding signature mismatch");
-      seen[index] = true;
-    }
+    validateBindings(p->value, a, n);
     auto value =
         p->value.dtype() == TensorDType::F32
             ? execute<float, ShapedTensorF32Argument, ShapedTensorF32Result>(
@@ -258,6 +287,69 @@ sconeml_status sconeml_program_execute(const sconeml_program *p,
   });
 }
 void sconeml_program_release(sconeml_program *p) noexcept { delete p; }
+sconeml_status sconeml_session_create(const sconeml_program *p,
+                                      const sconeml_run_options *o,
+                                      sconeml_session **out,
+                                      sconeml_compilation_statistics *stats,
+                                      sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  if (stats)
+    *stats = {};
+  return call(e, [&] {
+    require(p && out, "program and session output are required");
+    auto opts =
+        o ? options(o)
+          : TensorProgramRunOptions{TensorProgramBackend::MetalResident};
+    auto session = std::make_unique<sconeml_session>(
+        sconeml_session{compileTensorProgramMetal(p->value, opts)});
+    auto created =
+        compilationStatistics(session->value.compilationStatistics());
+    *out = session.release();
+    if (stats)
+      *stats = created;
+  });
+}
+sconeml_status
+sconeml_session_compilation_statistics(const sconeml_session *session,
+                                       sconeml_compilation_statistics *out,
+                                       sconeml_error *e) noexcept {
+  if (out)
+    *out = {};
+  return call(e, [&] {
+    require(session && out, "session and statistics output are required");
+    *out = compilationStatistics(session->value.compilationStatistics());
+  });
+}
+sconeml_status sconeml_session_execute(const sconeml_session *session,
+                                       const sconeml_tensor *a, size_t n,
+                                       sconeml_result **out,
+                                       sconeml_session_run_statistics *stats,
+                                       sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  if (stats)
+    *stats = {};
+  return call(e, [&] {
+    require(session && out, "session and result output are required");
+    const auto &p = session->value.program();
+    validateBindings(p, a, n);
+    TensorProgramResidentStatistics measured;
+    auto value =
+        p.dtype() == TensorDType::F32
+            ? execute<float, ShapedTensorF32Argument, ShapedTensorF32Result>(
+                  p, a, n, session->value.options(), &session->value, &measured)
+            : execute<int32_t, ShapedTensorArgument, ShapedTensorResult>(
+                  p, a, n, session->value.options(), &session->value,
+                  &measured);
+    *out = new sconeml_result(std::move(value));
+    if (stats)
+      *stats = runStatistics(measured);
+  });
+}
+void sconeml_session_release(sconeml_session *session) noexcept {
+  delete session;
+}
 sconeml_status sconeml_result_get_view(const sconeml_result *r,
                                        sconeml_result_view *out,
                                        sconeml_error *e) noexcept {

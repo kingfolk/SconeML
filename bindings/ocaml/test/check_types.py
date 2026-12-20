@@ -13,6 +13,9 @@ cases = {
     'mixed_add': ('let a = Scone.create Scone.I32 [||]\nlet b = Scone.create Scone.F32 [||]\nlet _ = Scone.add (Scone.i32 a 1l) (Scone.f32 b 1.)\n', ('Scone.i32', 'Scone.f32')),
     'owner_kind': ('let b = Scone.create Scone.I32 [||]\nlet _ = Scone.close_program b\n', ('Scone.builder', 'Scone.program')),
     'mixed_input': ('let b = Scone.create Scone.F32 [|"a",[|1|]|]\nlet p = Scone.finish (Scone.input b 0)\nlet _ = Scone.execute p [|"a", Scone.tensor_i32 ~shape:[|1|] [|1l|]|]\n', ('Scone.i32', 'Scone.f32')),
+    'session_input': ('let b = Scone.create Scone.I32 [|"a",[|1|]|]\nlet p = Scone.finish (Scone.input b 0)\nlet s = Scone.Session.create p\nlet _ = Scone.Session.run s [|"a",Scone.tensor_f32 ~shape:[|1|] [|1.|]|]\n', ('Scone.i32', 'Scone.f32')),
+    'session_owner': ('let b = Scone.create Scone.I32 [||]\nlet p = Scone.finish (Scone.i32 b 1l)\nlet s = Scone.Session.create p\nlet _ = Scone.close_program s\n', ('Scone.Session.t', 'Scone.program')),
+
 }
 with tempfile.TemporaryDirectory(prefix='sconeml-types-') as directory:
     for name, (source, diagnostics) in cases.items():

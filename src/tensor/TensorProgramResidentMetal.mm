@@ -7,13 +7,22 @@
 #include <stdexcept>
 namespace sconeml::tensor::detail {
 namespace {
+thread_local MetalCompilationEvents compilationEvents;
+MetalCompilationEvents since(const MetalCompilationEvents &before) {
+  return {compilationEvents.libraryCompilations - before.libraryCompilations,
+          compilationEvents.pipelineCreations - before.pipelineCreations,
+          compilationEvents.commandQueueCreations -
+              before.commandQueueCreations};
+}
 std::runtime_error failure(const char *stage, NSError *error) {
   const char *message = [error.localizedDescription UTF8String];
   return std::runtime_error(std::string(stage) + ": " +
                             (message ? message : "unknown Metal error"));
 }
 id<MTLComputePipelineState> compile(id<MTLDevice> device,
-                                    const ProgramMetalStage &stage) {
+                                    const ProgramMetalStage &stage,
+                                    NSMutableArray *libraries,
+                                    NSMutableArray *functions) {
   std::string source, entry;
   if (const auto *map = std::get_if<ShapedMetalProgram>(&stage)) {
     source = map->source;
@@ -33,6 +42,7 @@ id<MTLComputePipelineState> compile(id<MTLDevice> device,
   } else
     options.fastMathEnabled = NO;
   NSError *error = nil;
+  ++compilationEvents.libraryCompilations;
   auto library = [device
       newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()]
                    options:options
@@ -43,10 +53,13 @@ id<MTLComputePipelineState> compile(id<MTLDevice> device,
       newFunctionWithName:[NSString stringWithUTF8String:entry.c_str()]];
   if (!function)
     throw std::runtime_error("resident Metal entrypoint missing");
+  ++compilationEvents.pipelineCreations;
   auto pipeline = [device newComputePipelineStateWithFunction:function
                                                         error:&error];
   if (!pipeline)
     throw failure("resident Metal pipeline", error);
+  [libraries addObject:library];
+  [functions addObject:function];
   return pipeline;
 }
 struct Geometry {
@@ -86,7 +99,216 @@ Geometry launch(const ProgramMetalStage &stage, size_t pass,
           MTLSizeMake(p.output.threadsPerThreadgroup, 1, 1)};
 }
 } // namespace
+namespace {
+class CompiledResidentMetal final : public ResidentMetalExecutor {
+  std::shared_ptr<const TensorProgramResidentPlan> plan_;
+  __strong id<MTLDevice> device_ = nil;
+  __strong id<MTLCommandQueue> queue_ = nil;
+  __strong NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>>
+      *pipelines_ = nil;
+  __strong NSMutableArray *libraries_ = nil;
+  __strong NSMutableArray *functions_ = nil;
+  std::vector<Geometry> geometry_;
+  TensorProgramMetalCompilationStatistics statistics_;
+
+public:
+  explicit CompiledResidentMetal(
+      std::shared_ptr<const TensorProgramResidentPlan> plan)
+      : plan_(std::move(plan)) {
+    const auto before = compilationEvents;
+    const auto phase = MetalClock::now();
+    @autoreleasepool {
+      device_ = MTLCreateSystemDefaultDevice();
+      if (!device_)
+        throw std::runtime_error("no Metal GPU for resident tensor program");
+      for (const auto &b : plan_->allocations())
+        if (b.elements > device_.maxBufferLength / 4)
+          throw std::invalid_argument("resident buffer exceeds device limit");
+      pipelines_ = [NSMutableDictionary new];
+      libraries_ = [NSMutableArray new];
+      functions_ = [NSMutableArray new];
+      geometry_.resize(plan_->steps().size());
+      for (size_t i = 0; i < plan_->steps().size(); ++i) {
+        const auto &step = plan_->steps()[i];
+        if (step.kind != ResidentTensorStep::Kind::Compute)
+          continue;
+        auto key = @(step.value);
+        auto pipeline = pipelines_[key];
+        if (!pipeline) {
+          pipeline = compile(device_, plan_->shaders().stages[step.value],
+                             libraries_, functions_);
+          pipelines_[key] = pipeline;
+        }
+        geometry_[i] = launch(plan_->shaders().stages[step.value], step.sumPass,
+                              pipeline, device_);
+      }
+      ++compilationEvents.commandQueueCreations;
+      queue_ = [device_ newCommandQueue];
+      if (!queue_)
+        throw std::runtime_error(
+            "resident Metal command queue creation failed");
+    }
+    statistics_.events = since(before);
+    statistics_.prepareMs = metalElapsed(phase);
+  }
+  ~CompiledResidentMetal() override {
+    // C/C++ callers and OCaml finalizers need not supply an autorelease pool.
+    @autoreleasepool {
+      queue_ = nil;
+      pipelines_ = nil;
+      functions_ = nil;
+      libraries_ = nil;
+      device_ = nil;
+    }
+  }
+  const TensorProgramMetalCompilationStatistics &
+  compilationStatistics() const override {
+    return statistics_;
+  }
+  void execute(std::span<const MetalByteInput> inputs,
+               std::span<std::byte> output,
+               TensorProgramResidentStatistics *stats) const override {
+    if (stats)
+      *stats = {};
+    const auto before = compilationEvents;
+    auto phase = MetalClock::now();
+    const auto &plan = *plan_;
+    validateResidentTensorBytes(plan, inputs, output);
+    @autoreleasepool {
+      TensorProgramResidentStatistics measured;
+      measured.metal.prepareMs = metalElapsed(phase);
+      auto device = device_;
+      auto pipelines = pipelines_;
+      phase = MetalClock::now();
+      const auto &graph = plan.program();
+      __attribute__((objc_precise_lifetime))
+      NSMutableDictionary<NSNumber *, id<MTLBuffer>> *buffers =
+          [NSMutableDictionary new];
+      NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
+      for (const auto &b : plan.allocations()) {
+        auto mode = b.hostVisible ? MTLResourceStorageModeShared
+                                  : MTLResourceStorageModePrivate;
+        auto buffer = [device newBufferWithLength:b.elements * 4 options:mode];
+        if (!buffer)
+          throw std::runtime_error("resident Metal buffer allocation failed");
+        [physical addObject:buffer];
+        ++measured.metal.bufferAllocations;
+        measured.metal.allocatedBytes += b.elements * 4;
+      }
+      for (size_t i = 0; i < plan.buffers().size(); ++i)
+        if (plan.buffers()[i].needed)
+          buffers[@(i)] = physical[plan.allocationForBuffers()[i]];
+      measured.metal.allocationMs = metalElapsed(phase);
+      phase = MetalClock::now();
+      for (size_t i = 0; i < graph.values().size(); ++i)
+        if (plan.buffers()[i].needed) {
+          const auto &n = graph.values()[i];
+          auto buffer = buffers[@(i)];
+          if (n.op == TensorOp::Input) {
+            auto in = inputs[n.input];
+            std::memcpy(buffer.contents, in.data(), in.size());
+            measured.metal.uploadedBytes += in.size();
+          } else if (n.op == TensorOp::Constant) {
+            std::memcpy(buffer.contents, &n.literal, 4);
+            measured.metal.uploadedBytes += 4;
+            measured.constantUploadBytes += 4;
+          }
+        }
+      measured.metal.uploadMs = metalElapsed(phase);
+      phase = MetalClock::now();
+      auto command = [queue_ commandBuffer];
+      if (!command)
+        throw std::runtime_error("resident Metal command creation failed");
+      for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
+        const auto &step = plan.steps()[stepIndex];
+        auto dest = buffers[@(step.output)];
+        if (!dest)
+          throw std::runtime_error("resident output buffer missing");
+        if (step.kind == ResidentTensorStep::Kind::Zero) {
+          auto encoder = [command blitCommandEncoder];
+          if (!encoder)
+            throw std::runtime_error("resident zero encoder creation failed");
+          [encoder fillBuffer:dest
+                        range:NSMakeRange(
+                                  0, plan.buffers()[step.output].elements * 4)
+                        value:0];
+          [encoder endEncoding];
+          ++measured.zeroInitializations;
+          continue;
+        }
+        const auto &stage = plan.shaders().stages[step.value];
+        auto pipeline = pipelines[@(step.value)];
+        auto encoder = [command computeCommandEncoder];
+        if (!encoder)
+          throw std::runtime_error("resident compute encoder creation failed");
+        [encoder setComputePipelineState:pipeline];
+        for (size_t i = 0; i < step.inputs.size(); ++i) {
+          auto input = buffers[@(step.inputs[i])];
+          if (!input)
+            throw std::runtime_error("resident input buffer missing");
+          [encoder setBuffer:input offset:0 atIndex:i];
+        }
+        [encoder setBuffer:dest offset:0 atIndex:step.inputs.size()];
+        if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
+          const auto &d = sum->dispatches[step.sumPass];
+          uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
+                               uint32_t(d.baseStride), uint32_t(d.inputStride)};
+          for (size_t i = 0; i < 4; ++i)
+            [encoder setBytes:&params[i] length:4 atIndex:i + 2];
+        } else {
+          uint32_t count = uint32_t(plan.buffers()[step.output].elements);
+          [encoder setBytes:&count length:4 atIndex:step.inputs.size() + 1];
+        }
+        const auto &geometry = geometry_[stepIndex];
+        [encoder dispatchThreadgroups:geometry.groups
+                threadsPerThreadgroup:geometry.threads];
+        [encoder endEncoding];
+        ++measured.metal.dispatches;
+      }
+      measured.metal.encodeMs = metalElapsed(phase);
+      phase = MetalClock::now();
+      [command commit];
+      [command waitUntilCompleted];
+      if (command.status != MTLCommandBufferStatusCompleted)
+        throw failure("resident Metal execution", command.error);
+      measured.metal.waitMs = metalElapsed(phase);
+      measured.metal.gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
+      measured.metal.commandBuffers = 1;
+      phase = MetalClock::now();
+      const auto &result = graph.values()[graph.result()];
+      if (!output.empty()) {
+        if (result.op == TensorOp::Input)
+          std::memcpy(output.data(), inputs[result.input].data(),
+                      output.size());
+        else if (result.op == TensorOp::Constant)
+          std::memcpy(output.data(), &result.literal, 4);
+        else {
+          auto buffer = buffers[@(graph.result())];
+          if (!buffer.contents)
+            throw std::runtime_error("resident final shared buffer missing");
+          std::memcpy(output.data(), buffer.contents, output.size());
+          measured.metal.readbackBytes = output.size();
+        }
+      }
+      measured.metal.readbackMs = metalElapsed(phase);
+      measured.compilation = since(before);
+      if (stats)
+        *stats = measured;
+      (void)buffers;
+    }
+  }
+};
+} // namespace
 bool residentMetalAvailable() { return metalIsAvailable(); }
+std::unique_ptr<ResidentMetalExecutor> compileResidentTensorMetal(
+    std::shared_ptr<const TensorProgramResidentPlan> plan) {
+  if (!plan || !plan->needsMetal())
+    throw std::invalid_argument(
+        "native resident compilation requires a device plan");
+  @autoreleasepool {
+    return std::make_unique<CompiledResidentMetal>(std::move(plan));
+  }
+}
 void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,
                                 std::span<const MetalByteInput> inputs,
                                 std::span<std::byte> output,
@@ -94,147 +316,18 @@ void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,
   if (stats)
     *stats = {};
   validateResidentTensorBytes(plan, inputs, output);
-  @autoreleasepool {
-    TensorProgramResidentStatistics measured;
-    auto phase = MetalClock::now();
-    auto device = MTLCreateSystemDefaultDevice();
-    if (!device)
-      throw std::runtime_error("no Metal GPU for resident tensor program");
-    for (const auto &b : plan.allocations())
-      if (b.elements > device.maxBufferLength / 4)
-        throw std::invalid_argument("resident buffer exceeds device limit");
-    __attribute__((objc_precise_lifetime))
-    NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *pipelines =
-        [NSMutableDictionary new];
-    // Compile and check every actual pipeline before any native buffer
-    // allocation.
-    for (const auto &step : plan.steps())
-      if (step.kind == ResidentTensorStep::Kind::Compute) {
-        auto key = @(step.value);
-        auto pipeline = pipelines[key];
-        if (!pipeline) {
-          pipeline = compile(device, plan.shaders().stages[step.value]);
-          pipelines[key] = pipeline;
-        }
-        launch(plan.shaders().stages[step.value], step.sumPass, pipeline,
-               device);
-      }
-    measured.metal.prepareMs = metalElapsed(phase);
-    phase = MetalClock::now();
-    const auto &graph = plan.program();
-    __attribute__((objc_precise_lifetime))
-    NSMutableDictionary<NSNumber *, id<MTLBuffer>> *buffers =
-        [NSMutableDictionary new];
-    NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
-    for (const auto &b : plan.allocations()) {
-      auto mode = b.hostVisible ? MTLResourceStorageModeShared
-                                : MTLResourceStorageModePrivate;
-      auto buffer = [device newBufferWithLength:b.elements * 4 options:mode];
-      if (!buffer)
-        throw std::runtime_error("resident Metal buffer allocation failed");
-      [physical addObject:buffer];
-      ++measured.metal.bufferAllocations;
-      measured.metal.allocatedBytes += b.elements * 4;
-    }
-    for (size_t i = 0; i < plan.buffers().size(); ++i)
-      if (plan.buffers()[i].needed)
-        buffers[@(i)] = physical[plan.allocationForBuffers()[i]];
-    measured.metal.allocationMs = metalElapsed(phase);
-    phase = MetalClock::now();
-    for (size_t i = 0; i < graph.values().size(); ++i)
-      if (plan.buffers()[i].needed) {
-        const auto &n = graph.values()[i];
-        auto buffer = buffers[@(i)];
-        if (n.op == TensorOp::Input) {
-          auto in = inputs[n.input];
-          std::memcpy(buffer.contents, in.data(), in.size());
-          measured.metal.uploadedBytes += in.size();
-        } else if (n.op == TensorOp::Constant) {
-          std::memcpy(buffer.contents, &n.literal, 4);
-          measured.metal.uploadedBytes += 4;
-          measured.constantUploadBytes += 4;
-        }
-      }
-    measured.metal.uploadMs = metalElapsed(phase);
-    phase = MetalClock::now();
-    auto queue = [device newCommandQueue];
-    auto command = [queue commandBuffer];
-    if (!queue || !command)
-      throw std::runtime_error("resident Metal command creation failed");
-    for (const auto &step : plan.steps()) {
-      auto dest = buffers[@(step.output)];
-      if (!dest)
-        throw std::runtime_error("resident output buffer missing");
-      if (step.kind == ResidentTensorStep::Kind::Zero) {
-        auto encoder = [command blitCommandEncoder];
-        if (!encoder)
-          throw std::runtime_error("resident zero encoder creation failed");
-        [encoder
-            fillBuffer:dest
-                 range:NSMakeRange(0, plan.buffers()[step.output].elements * 4)
-                 value:0];
-        [encoder endEncoding];
-        ++measured.zeroInitializations;
-        continue;
-      }
-      const auto &stage = plan.shaders().stages[step.value];
-      auto pipeline = pipelines[@(step.value)];
-      auto encoder = [command computeCommandEncoder];
-      if (!encoder)
-        throw std::runtime_error("resident compute encoder creation failed");
-      [encoder setComputePipelineState:pipeline];
-      for (size_t i = 0; i < step.inputs.size(); ++i) {
-        auto input = buffers[@(step.inputs[i])];
-        if (!input)
-          throw std::runtime_error("resident input buffer missing");
-        [encoder setBuffer:input offset:0 atIndex:i];
-      }
-      [encoder setBuffer:dest offset:0 atIndex:step.inputs.size()];
-      if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-        const auto &d = sum->dispatches[step.sumPass];
-        uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
-                             uint32_t(d.baseStride), uint32_t(d.inputStride)};
-        for (size_t i = 0; i < 4; ++i)
-          [encoder setBytes:&params[i] length:4 atIndex:i + 2];
-      } else {
-        uint32_t count = uint32_t(plan.buffers()[step.output].elements);
-        [encoder setBytes:&count length:4 atIndex:step.inputs.size() + 1];
-      }
-      auto geometry = launch(stage, step.sumPass, pipeline, device);
-      [encoder dispatchThreadgroups:geometry.groups
-              threadsPerThreadgroup:geometry.threads];
-      [encoder endEncoding];
-      ++measured.metal.dispatches;
-    }
-    measured.metal.encodeMs = metalElapsed(phase);
-    phase = MetalClock::now();
-    [command commit];
-    [command waitUntilCompleted];
-    if (command.status != MTLCommandBufferStatusCompleted)
-      throw failure("resident Metal execution", command.error);
-    measured.metal.waitMs = metalElapsed(phase);
-    measured.metal.gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
-    measured.metal.commandBuffers = 1;
-    phase = MetalClock::now();
-    const auto &result = graph.values()[graph.result()];
-    if (!output.empty()) {
-      if (result.op == TensorOp::Input)
-        std::memcpy(output.data(), inputs[result.input].data(), output.size());
-      else if (result.op == TensorOp::Constant)
-        std::memcpy(output.data(), &result.literal, 4);
-      else {
-        auto buffer = buffers[@(graph.result())];
-        if (!buffer.contents)
-          throw std::runtime_error("resident final shared buffer missing");
-        std::memcpy(output.data(), buffer.contents, output.size());
-        measured.metal.readbackBytes = output.size();
-      }
-    }
-    measured.metal.readbackMs = metalElapsed(phase);
-    if (stats)
-      *stats = measured;
-    (void)buffers;
-    (void)pipelines;
-  }
+  auto compiled = compileResidentTensorMetal(
+      std::make_shared<const TensorProgramResidentPlan>(plan));
+  TensorProgramResidentStatistics measured;
+  compiled->execute(inputs, output, &measured);
+  const auto &creation = compiled->compilationStatistics();
+  measured.metal.prepareMs += creation.prepareMs;
+  measured.compilation.libraryCompilations +=
+      creation.events.libraryCompilations;
+  measured.compilation.pipelineCreations += creation.events.pipelineCreations;
+  measured.compilation.commandQueueCreations +=
+      creation.events.commandQueueCreations;
+  if (stats)
+    *stats = measured;
 }
 } // namespace sconeml::tensor::detail

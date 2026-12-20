@@ -39,6 +39,7 @@ typedef int32_t sconeml_status;
 typedef struct sconeml_builder sconeml_builder;
 typedef struct sconeml_program sconeml_program;
 typedef struct sconeml_result sconeml_result;
+typedef struct sconeml_session sconeml_session;
 /* Optional per-call error destination. Reset on success; messages are UTF-8
  * byte strings, NUL-terminated and possibly truncated to fit this fixed buffer.
  */
@@ -80,6 +81,17 @@ typedef struct {
   const uint32_t *bits;
   size_t count;
 } sconeml_result_view;
+/* Additive ABI 1 session API. Creation retains compiled resources, never input
+ * or device buffers. Counts measure actual native API invocations. */
+typedef struct {
+  uint64_t library_compilations, pipeline_creations, command_queue_creations;
+  double prepare_ms;
+} sconeml_compilation_statistics;
+typedef struct {
+  uint64_t library_compilations, pipeline_creations, command_queue_creations;
+  uint64_t buffer_allocations, allocated_bytes, retained_buffer_bytes;
+  uint64_t uploaded_bytes, readback_bytes, command_buffers, dispatches;
+} sconeml_session_run_statistics;
 uint32_t sconeml_abi_version(void) SCONEML_NOEXCEPT;
 int32_t sconeml_metal_available(void) SCONEML_NOEXCEPT;
 void sconeml_run_options_default(sconeml_run_options *) SCONEML_NOEXCEPT;
@@ -120,6 +132,24 @@ sconeml_status sconeml_program_execute(const sconeml_program *,
                                        sconeml_result **out,
                                        sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_program_release(sconeml_program *) SCONEML_NOEXCEPT;
+/* NULL options select Resident. Only Resident/Optimized policies are accepted.
+ * The session owns a graph snapshot and survives program_release. Outputs and
+ * optional statistics are cleared on failure; serialize use and release. */
+sconeml_status sconeml_session_create(const sconeml_program *,
+                                      const sconeml_run_options *,
+                                      sconeml_session **out,
+                                      sconeml_compilation_statistics *,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status
+sconeml_session_compilation_statistics(const sconeml_session *,
+                                       sconeml_compilation_statistics *,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_session_execute(const sconeml_session *,
+                                       const sconeml_tensor *, size_t count,
+                                       sconeml_result **out,
+                                       sconeml_session_run_statistics *,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_session_release(sconeml_session *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_result_get_view(const sconeml_result *,
                                        sconeml_result_view *,
                                        sconeml_error *) SCONEML_NOEXCEPT;

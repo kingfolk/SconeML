@@ -16,6 +16,10 @@ static void program_final(value v) {
   sconeml_program_release(OWNER(v));
   OWNER(v) = NULL;
 }
+static void session_final(value v) {
+  sconeml_session_release(OWNER(v));
+  OWNER(v) = NULL;
+}
 static void result_final(value v) {
   sconeml_result_release(OWNER(v));
   OWNER(v) = NULL;
@@ -29,6 +33,7 @@ static void result_final(value v) {
 OPS(builder_ops, builder_final);
 OPS(program_ops, program_final);
 OPS(result_ops, result_final);
+OPS(session_ops, session_final);
 static value new_owner(struct custom_operations *ops) {
   value v = caml_alloc_custom_mem(ops, sizeof(void *), 1024);
   OWNER(v) = NULL;
@@ -186,16 +191,11 @@ CAMLprim value scone_verify(value v) {
   check(s, &e);
   CAMLreturn(Val_unit);
 }
-CAMLprim value scone_execute(value v, value input, value backend,
-                             value kernel) {
-  CAMLparam4(v, input, backend, kernel);
-  CAMLlocal1(out);
+static size_t tensor_inputs(value input, sconeml_tensor args[64],
+                            int64_t shapes[64][2]) {
   size_t count = Wosize_val(input);
   if (count > 64)
     caml_invalid_argument("SconeML input limit exceeded");
-  out = new_owner(&result_ops);
-  sconeml_tensor args[64];
-  int64_t shapes[64][2];
   for (size_t i = 0; i < count; ++i) {
     value a = Field(input, i), data = Field(a, 2);
     struct caml_ba_array *ba = Caml_ba_array_val(data);
@@ -207,6 +207,19 @@ CAMLprim value scone_execute(value v, value input, value backend,
       caml_invalid_argument("tensor storage count does not match shape");
     args[i].bits = (const uint32_t *)ba->data;
   }
+  return count;
+}
+CAMLprim value scone_execute(value v, value input, value backend,
+                             value kernel) {
+  CAMLparam4(v, input, backend, kernel);
+  CAMLlocal1(out);
+  size_t count = Wosize_val(input);
+  if (count > 64)
+    caml_invalid_argument("SconeML input limit exceeded");
+  out = new_owner(&result_ops);
+  sconeml_tensor args[64];
+  int64_t shapes[64][2];
+  tensor_inputs(input, args, shapes);
   sconeml_run_options opts;
   sconeml_run_options_default(&opts);
   opts.backend = Int_val(backend);
@@ -240,4 +253,92 @@ CAMLprim value scone_read_result(value v) {
   Store_field(out, 1, shape);
   Store_field(out, 2, bits);
   CAMLreturn(out);
+}
+
+static value compilation_statistics(const sconeml_compilation_statistics *s) {
+  CAMLparam0();
+  CAMLlocal2(out, item);
+  out = caml_alloc_tuple(4);
+  for (int i = 0; i < 4; ++i)
+    Store_field(out, i, Val_unit);
+  uint64_t values[] = {s->library_compilations, s->pipeline_creations,
+                       s->command_queue_creations};
+  for (int i = 0; i < 3; ++i) {
+    item = caml_copy_int64((int64_t)values[i]);
+    Store_field(out, i, item);
+  }
+  item = caml_copy_double(s->prepare_ms);
+  Store_field(out, 3, item);
+  CAMLreturn(out);
+}
+static value session_run_statistics(const sconeml_session_run_statistics *s) {
+  CAMLparam0();
+  CAMLlocal2(out, item);
+  uint64_t values[] = {s->library_compilations,    s->pipeline_creations,
+                       s->command_queue_creations, s->buffer_allocations,
+                       s->allocated_bytes,         s->retained_buffer_bytes,
+                       s->uploaded_bytes,          s->readback_bytes,
+                       s->command_buffers,         s->dispatches};
+  out = caml_alloc_tuple(10);
+  for (int i = 0; i < 10; ++i)
+    Store_field(out, i, Val_unit);
+  for (int i = 0; i < 10; ++i) {
+    item = caml_copy_int64((int64_t)values[i]);
+    Store_field(out, i, item);
+  }
+  CAMLreturn(out);
+}
+CAMLprim value scone_session_create(value program, value backend, value kernel,
+                                    value fuse, value reuse) {
+  CAMLparam5(program, backend, kernel, fuse, reuse);
+  CAMLlocal1(out);
+  out = new_owner(&session_ops);
+  sconeml_run_options options;
+  sconeml_run_options_default(&options);
+  options.backend = Int_val(backend);
+  options.kernel = Int_val(kernel);
+  options.fuse_maps = Bool_val(fuse);
+  options.reuse_temporaries = Bool_val(reuse);
+  sconeml_session *raw = NULL;
+  sconeml_error e;
+  sconeml_status status = sconeml_session_create(owner(program, &program_ops),
+                                                 &options, &raw, NULL, &e);
+  OWNER(out) = raw;
+  check(status, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_session_close(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    session_final(v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_session_compilation_statistics(value v) {
+  CAMLparam1(v);
+  sconeml_compilation_statistics stats;
+  sconeml_error e;
+  sconeml_status status = sconeml_session_compilation_statistics(
+      owner(v, &session_ops), &stats, &e);
+  check(status, &e);
+  CAMLreturn(compilation_statistics(&stats));
+}
+CAMLprim value scone_session_execute(value v, value input) {
+  CAMLparam2(v, input);
+  CAMLlocal3(out, stats, result);
+  out = new_owner(&result_ops);
+  sconeml_tensor args[64];
+  int64_t shapes[64][2];
+  size_t count = tensor_inputs(input, args, shapes);
+  sconeml_result *raw = NULL;
+  sconeml_session_run_statistics measured;
+  sconeml_error e;
+  sconeml_status status = sconeml_session_execute(owner(v, &session_ops), args,
+                                                  count, &raw, &measured, &e);
+  OWNER(out) = raw;
+  check(status, &e);
+  stats = session_run_statistics(&measured);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, out);
+  Store_field(result, 1, stats);
+  CAMLreturn(result);
 }
