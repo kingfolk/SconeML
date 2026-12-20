@@ -30,6 +30,13 @@ verifies the graph, options and full binding signature before target planning
 and execution. Resident/optimized plans and native resources remain per call;
 retaining a program does not retain compiled pipelines or device buffers.
 
+M19 adds `sconeml_session_create/execute/compilation_statistics/release` for
+compiled resident/optimized execution. A session retains its own graph snapshot,
+libraries, pipelines and queue after program release. Per-run buffers remain
+fresh. NULL session-creation options select Resident, while the general options
+initializer still selects CPU. See the [session guide](metal-sessions.md) for
+ownership, additive ABI compatibility, counters and examples.
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

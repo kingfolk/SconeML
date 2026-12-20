@@ -30,6 +30,12 @@ python3 "$task_root/bindings/ocaml/test/check_ppx.py" \
   --cmi-dir "$task_root/bindings/ocaml/_build/default/lib/.scone.objs/byte" \
   --ocamlc "$(command -v ocamlc)"
 
+if [[ -n "$task_mode" ]]; then
+  dune exec --root "$task_root/bindings/ocaml" test/session_contracts.exe -- "$task_mode"
+else
+  dune exec --root "$task_root/bindings/ocaml" test/session_contracts.exe
+fi
+
 # A separate Dune project resolves installed public names, not private libraries.
 task_install="$task_build/ocaml-install"
 dune build --root "$task_root/bindings/ocaml" @install

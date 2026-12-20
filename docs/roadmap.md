@@ -64,10 +64,37 @@ new GPU backend or general SIMT kernel language.
 3. [x] Test sharing/order/hygiene, diagnostics, CPU/Metal results and an
    independent installed-package consumer. Delivery follows the shared CI gate.
 
+## M19: Reusable compiled Metal sessions
+
+1. [x] Add an owning C++ session for a fixed verified graph/signature, resident
+   or optimized plan, kernel policy and device. Retain compiled libraries,
+   pipelines, dispatch geometry and command queue across synchronous calls.
+2. [x] Keep per-call input uploads, device buffer allocation and owning outputs.
+   Validate all bindings before execution; preserve numerical/strict-work rules,
+   host-only identities and explicit unavailable-device errors.
+3. [x] Instrument actual library/pipeline/queue creation. Demonstrate nonzero
+   creation counts and zero repeated-execution compilations, with baseline
+   one-shot controls, changed inputs, rejection/recovery and owner lifetimes.
+4. [x] Expose additive C ABI session handles/counters and typed OCaml
+   Session.create/run/close, with synchronized close, GC fallback and independent
+   results. Exercise the installed C/C++/OCaml consumer boundaries.
+5. [x] Run full regression and strict Metal acceptance, document observations.
+   Delivery requires a PR and merge after CI under the shared delivery gate.
+
+The [session guide](metal-sessions.md) specifies API usage, ownership and counter
+semantics. Local Apple M1 acceptance passed all 76 CTest entries, 1,955 strict
+source runs (zero skips/failures), the OCaml/PPX suite and independent consumers.
+C++/C ABI/OCaml repeated-execution fixtures ran 160/64/160 calls with zero native
+library, pipeline or queue creation; one-shot controls recorded nonzero creation.
+
+## M20: Device buffer reuse (follow-on)
+
+- Retain bounded per-session device buffers separately from compiled resources;
+  verify warm device-buffer allocation counts are zero while returned host
+  results remain independent. M19 retains no buffers between executions.
+
 ## Further milestones
 
-- Design reusable compiled sessions separately from graph/plan lifetimes, with
-  explicit specialization keys, buffer ownership and completion semantics.
 - Evaluate a lower-level kernel representation for thread indices, address
   spaces and synchronization only when tensor operations cannot express the
   intended workloads. Add hardware backends against that explicit contract.

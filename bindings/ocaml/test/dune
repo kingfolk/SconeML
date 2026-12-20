@@ -14,3 +14,12 @@
 (rule
  (alias runtest)
  (action (run ./ppx_contracts.exe)))
+
+(executable
+ (name session_contracts)
+ (modules session_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./session_contracts.exe)))

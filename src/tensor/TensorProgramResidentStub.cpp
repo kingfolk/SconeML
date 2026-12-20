@@ -2,6 +2,10 @@
 #include <stdexcept>
 namespace sconeml::tensor::detail {
 bool residentMetalAvailable() { return false; }
+std::unique_ptr<ResidentMetalExecutor>
+compileResidentTensorMetal(std::shared_ptr<const TensorProgramResidentPlan>) {
+  throw std::runtime_error("resident Metal backend unavailable; no fallback");
+}
 void executeResidentTensorMetal(const TensorProgramResidentPlan &p,
                                 std::span<const MetalByteInput> inputs,
                                 std::span<std::byte> out,

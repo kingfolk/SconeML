@@ -59,6 +59,13 @@ is available only with the existing f32 Metal policy. Unavailable Metal fails;
 there is no CPU fallback. Builder/program owners retain graphs, not compiled
 pipelines or persistent device buffers.
 
+Use `Session.create` with Resident (default) or Optimized to retain compiled
+Metal resources across `Session.run` calls. It owns a program snapshot and
+survives `close_program`; `Session.close` is idempotent and synchronized with
+use across domains. `run_with_statistics` exposes native creation/allocation
+counters. See the [session guide](metal-sessions.md) for a PPX example, ownership
+and evidence that warm execution performs zero compilation calls.
+
 ## Ownership, GC and concurrency
 
 Abstract native owners use custom blocks with finalizers. `close_builder` and
@@ -98,3 +105,7 @@ is not claimed.
 Local acceptance on Apple M1 with OCaml 5.5.2/Dune 3.25.0 passed the full binding
 suite with required Metal, including all backends/kernels, concurrent operations
 and the four independent compile-time rejection cases.
+
+M19 adds two session-specific compile-time rejection cases (six in total),
+repeated real-device sessions, explicit close/GC and cross-domain session use.
+The installed public-package consumer also exercises `Session`.

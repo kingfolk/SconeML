@@ -39,5 +39,7 @@ if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/tensor_program_api_contracts" --require-metal
   "$task_build/tensor_program_builder_contracts" --require-metal
   "$task_build/c_api_contracts" --require-metal
+  "$task_build/tensor_program_session_contracts" --require-metal
+  "$task_build/c_api_session_contracts" --require-metal
   python3 "$task_root/test/runner/CLIChecks.py" --cli "$task_build/sconeml" --require-metal
 fi

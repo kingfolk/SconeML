@@ -1,5 +1,6 @@
 #include "src/tensor/TensorProgramAPI.h"
 #include "src/tensor/TensorProgramExecution.h"
+#include "src/tensor/TensorProgramSession.h"
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -20,5 +21,12 @@ int main() {
   auto built = executeTensorProgramI32CPU(program, inputs);
   if (built.values != result.values || built.shape != result.shape)
     throw std::runtime_error("independent builder consumer result differs");
+  auto identity = compileTensorProgramMetal(
+      prepareTensorProgram("a", signature, TensorDType::I32));
+  TensorProgramResidentStatistics stats;
+  auto copied = identity.executeI32(inputs, &stats);
+  if (copied.values != data || stats.compilation != MetalCompilationEvents{} ||
+      identity.compilationStatistics().events != MetalCompilationEvents{})
+    throw std::runtime_error("independent compiled-session consumer differs");
   std::cout << "SconeML " << TensorProgramVersion << ": sum(a+1) = 9\n";
 }

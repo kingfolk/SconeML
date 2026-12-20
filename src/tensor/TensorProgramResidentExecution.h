@@ -2,9 +2,21 @@
 #define SCONEML_TENSOR_PROGRAM_RESIDENT_EXECUTION_H
 #include "src/tensor/TensorProgramResident.h"
 namespace sconeml::tensor {
+// Counts calls to native library/pipeline/queue creation, not driver-internal
+// compilation passes. Warm execution measures the same instrumented call sites.
+struct MetalCompilationEvents {
+  uint64_t libraryCompilations = 0, pipelineCreations = 0,
+           commandQueueCreations = 0;
+  bool operator==(const MetalCompilationEvents &) const = default;
+};
+struct TensorProgramMetalCompilationStatistics {
+  MetalCompilationEvents events;
+  double prepareMs = 0;
+};
 struct TensorProgramResidentStatistics {
   MetalExecutionStats metal;
   size_t constantUploadBytes = 0, zeroInitializations = 0;
+  MetalCompilationEvents compilation;
 };
 bool residentTensorMetalIsAvailable();
 ShapedTensorF32Result
