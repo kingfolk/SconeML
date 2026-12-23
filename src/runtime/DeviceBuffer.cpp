@@ -17,6 +17,7 @@ struct Submission {
   std::string error;
   std::pair<double, double> interval;
   bool settled = false;
+  uint64_t order = 0;
 };
 using Submissions = std::vector<std::shared_ptr<Submission>>;
 } // namespace
@@ -34,7 +35,8 @@ struct Runtime {
   // while waiting for the device.
   std::mutex mutex;
   std::map<size_t, std::vector<std::unique_ptr<Memory>>> pool;
-  std::deque<std::shared_ptr<Submission>> recent;
+  std::deque<std::shared_ptr<Submission>> recent; // in order
+  uint64_t submissions = 0;
   std::string unreported;
   MemoryStatistics statistics;
 };
@@ -333,6 +335,7 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
     }
   if (auto recording = activeRecording.lock())
     recording->work.push_back(submission);
+  submission->order = r.submissions++;
   r.recent.push_back(std::move(submission));
   while (!r.recent.empty() && poll(*r.recent.front())) {
     if (r.unreported.empty())
@@ -355,14 +358,14 @@ void synchronize() {
   auto &r = runtime();
   Lock lock(r.mutex);
   const Submissions pending(r.recent.begin(), r.recent.end());
+  const auto end = r.submissions;
   auto error = std::exchange(r.unreported, {});
   finishAll(pending, lock);
   for (const auto &s : pending)
     if (error.empty())
       error = s->error;
-  std::erase_if(r.recent, [&](const auto &s) {
-    return std::find(pending.begin(), pending.end(), s) != pending.end();
-  });
+  while (!r.recent.empty() && r.recent.front()->order < end)
+    r.recent.pop_front();
   if (!error.empty())
     throw std::runtime_error(error);
 }
