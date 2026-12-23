@@ -98,8 +98,18 @@ Geometry launch(const ProgramMetalStage &stage, size_t pass,
   return {MTLSizeMake(p.output.threadgroupCount, 1, 1),
           MTLSizeMake(p.output.threadsPerThreadgroup, 1, 1)};
 }
-} // namespace
-namespace {
+// Metal aborts if an encoder is released while open, including on unwinding.
+struct ComputeEncoder {
+  __strong id<MTLComputeCommandEncoder> encoder = nil;
+  ComputeEncoder() = default;
+  ComputeEncoder(const ComputeEncoder &) = delete;
+  ComputeEncoder &operator=(const ComputeEncoder &) = delete;
+  ~ComputeEncoder() { end(); }
+  void end() {
+    [encoder endEncoding];
+    encoder = nil;
+  }
+};
 class CompiledResidentMetal final : public ResidentMetalExecutor {
   std::shared_ptr<const TensorProgramResidentPlan> plan_;
   __strong id<MTLDevice> device_ = nil;
@@ -110,11 +120,30 @@ class CompiledResidentMetal final : public ResidentMetalExecutor {
   __strong NSMutableArray *functions_ = nil;
   std::vector<Geometry> geometry_;
   TensorProgramMetalCompilationStatistics statistics_;
+  size_t maxRetainedBytes_;
+  // Published only as a complete set. Calls on one owner are serialized.
+  mutable __strong NSArray<id<MTLBuffer>> *retained_ = nil;
+
+  NSArray<id<MTLBuffer>> *allocate(MetalExecutionStats &stats) const {
+    NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
+    for (const auto &b : plan_->allocations()) {
+      auto mode = b.hostVisible ? MTLResourceStorageModeShared
+                                : MTLResourceStorageModePrivate;
+      auto buffer = [device_ newBufferWithLength:b.elements * 4 options:mode];
+      if (!buffer)
+        throw std::runtime_error("resident Metal buffer allocation failed");
+      [physical addObject:buffer];
+      ++stats.bufferAllocations;
+      stats.allocatedBytes += b.elements * 4;
+    }
+    return physical;
+  }
 
 public:
   explicit CompiledResidentMetal(
-      std::shared_ptr<const TensorProgramResidentPlan> plan)
-      : plan_(std::move(plan)) {
+      std::shared_ptr<const TensorProgramResidentPlan> plan,
+      size_t maxRetainedBytes)
+      : plan_(std::move(plan)), maxRetainedBytes_(maxRetainedBytes) {
     const auto before = compilationEvents;
     const auto phase = MetalClock::now();
     @autoreleasepool {
@@ -154,6 +183,7 @@ public:
   ~CompiledResidentMetal() override {
     // C/C++ callers and OCaml finalizers need not supply an autorelease pool.
     @autoreleasepool {
+      retained_ = nil;
       queue_ = nil;
       pipelines_ = nil;
       functions_ = nil;
@@ -173,28 +203,43 @@ public:
     const auto before = compilationEvents;
     auto phase = MetalClock::now();
     const auto &plan = *plan_;
+    // A rejected binding touches no device state and keeps retained buffers.
     validateResidentTensorBytes(plan, inputs, output);
+    try {
+      submit(plan, inputs, output, stats, before, phase);
+    } catch (...) {
+      @autoreleasepool {
+        retained_ = nil;
+      }
+      throw;
+    }
+  }
+
+private:
+  void submit(const TensorProgramResidentPlan &plan,
+              std::span<const MetalByteInput> inputs,
+              std::span<std::byte> output,
+              TensorProgramResidentStatistics *stats,
+              const MetalCompilationEvents &before,
+              MetalClock::time_point phase) const {
     @autoreleasepool {
       TensorProgramResidentStatistics measured;
       measured.metal.prepareMs = metalElapsed(phase);
-      auto device = device_;
       auto pipelines = pipelines_;
       phase = MetalClock::now();
       const auto &graph = plan.program();
       __attribute__((objc_precise_lifetime))
       NSMutableDictionary<NSNumber *, id<MTLBuffer>> *buffers =
           [NSMutableDictionary new];
-      NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
-      for (const auto &b : plan.allocations()) {
-        auto mode = b.hostVisible ? MTLResourceStorageModeShared
-                                  : MTLResourceStorageModePrivate;
-        auto buffer = [device newBufferWithLength:b.elements * 4 options:mode];
-        if (!buffer)
-          throw std::runtime_error("resident Metal buffer allocation failed");
-        [physical addObject:buffer];
-        ++measured.metal.bufferAllocations;
-        measured.metal.allocatedBytes += b.elements * 4;
+      __attribute__((objc_precise_lifetime)) NSArray<id<MTLBuffer>> *physical =
+          retained_;
+      if (!physical) {
+        physical = allocate(measured.metal);
+        if (plan.requestedBytes() <= maxRetainedBytes_)
+          retained_ = physical;
       }
+      if (retained_)
+        measured.metal.retainedBufferBytes = plan.requestedBytes();
       for (size_t i = 0; i < plan.buffers().size(); ++i)
         if (plan.buffers()[i].needed)
           buffers[@(i)] = physical[plan.allocationForBuffers()[i]];
@@ -219,26 +264,32 @@ public:
       auto command = [queue_ commandBuffer];
       if (!command)
         throw std::runtime_error("resident Metal command creation failed");
+      // Consecutive compute steps share one serial encoder: each dispatch
+      // observes every write of the preceding ones.
+      ComputeEncoder compute;
       for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
         const auto &step = plan.steps()[stepIndex];
         auto dest = buffers[@(step.output)];
         if (!dest)
           throw std::runtime_error("resident output buffer missing");
         if (step.kind == ResidentTensorStep::Kind::Zero) {
-          auto encoder = [command blitCommandEncoder];
-          if (!encoder)
+          compute.end();
+          auto blit = [command blitCommandEncoder];
+          if (!blit)
             throw std::runtime_error("resident zero encoder creation failed");
-          [encoder fillBuffer:dest
-                        range:NSMakeRange(
-                                  0, plan.buffers()[step.output].elements * 4)
-                        value:0];
-          [encoder endEncoding];
+          [blit fillBuffer:dest
+                     range:NSMakeRange(0,
+                                       plan.buffers()[step.output].elements * 4)
+                     value:0];
+          [blit endEncoding];
           ++measured.zeroInitializations;
           continue;
         }
         const auto &stage = plan.shaders().stages[step.value];
         auto pipeline = pipelines[@(step.value)];
-        auto encoder = [command computeCommandEncoder];
+        if (!compute.encoder)
+          compute.encoder = [command computeCommandEncoder];
+        auto encoder = compute.encoder;
         if (!encoder)
           throw std::runtime_error("resident compute encoder creation failed");
         [encoder setComputePipelineState:pipeline];
@@ -262,9 +313,9 @@ public:
         const auto &geometry = geometry_[stepIndex];
         [encoder dispatchThreadgroups:geometry.groups
                 threadsPerThreadgroup:geometry.threads];
-        [encoder endEncoding];
         ++measured.metal.dispatches;
       }
+      compute.end();
       measured.metal.encodeMs = metalElapsed(phase);
       phase = MetalClock::now();
       [command commit];
@@ -301,12 +352,14 @@ public:
 } // namespace
 bool residentMetalAvailable() { return metalIsAvailable(); }
 std::unique_ptr<ResidentMetalExecutor> compileResidentTensorMetal(
-    std::shared_ptr<const TensorProgramResidentPlan> plan) {
+    std::shared_ptr<const TensorProgramResidentPlan> plan,
+    size_t maxRetainedBufferBytes) {
   if (!plan || !plan->needsMetal())
     throw std::invalid_argument(
         "native resident compilation requires a device plan");
   @autoreleasepool {
-    return std::make_unique<CompiledResidentMetal>(std::move(plan));
+    return std::make_unique<CompiledResidentMetal>(std::move(plan),
+                                                   maxRetainedBufferBytes);
   }
 }
 void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,

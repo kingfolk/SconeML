@@ -134,14 +134,18 @@ int main(int argc, char **argv) {
                   "changed input independent session result");
           require(stats.compilation == MetalCompilationEvents{},
                   "repeat execution must not compile or create queues");
-          require(stats.metal.dispatches == pipelines &&
-                      stats.metal.commandBuffers == 1 &&
-                      stats.metal.uploadedBytes == 88 &&
-                      stats.metal.readbackBytes == 8 &&
-                      stats.metal.retainedBufferBytes == 0 &&
-                      stats.metal.bufferAllocations ==
-                          session.plan().allocations().size(),
-                  "fresh per-call buffers and resident resources");
+          require(
+              stats.metal.dispatches == pipelines &&
+                  stats.metal.commandBuffers == 1 &&
+                  stats.metal.uploadedBytes == 88 &&
+                  stats.metal.readbackBytes == 8 &&
+                  stats.metal.retainedBufferBytes ==
+                      session.plan().requestedBytes() &&
+                  stats.metal.bufferAllocations ==
+                      (iteration ? 0 : session.plan().allocations().size()) &&
+                  stats.metal.allocatedBytes ==
+                      (iteration ? 0 : session.plan().requestedBytes()),
+              "only the first call allocates; warm calls retain buffers");
           if (iteration == 0)
             saved = result;
         }
@@ -165,6 +169,38 @@ int main(int argc, char **argv) {
         require(another.executeF32(args).values == std::vector<float>(2, 3062),
                 "move retains pipelines");
       }
+    // Limits are inclusive and apply to the complete allocation set. Policies
+    // below it allocate per call, with identical results.
+    const auto bytes = planTensorProgramResident(program).requestedBytes();
+    for (size_t limit : {size_t(0), bytes - 1, bytes}) {
+      TensorProgramRunOptions bounded{TensorProgramBackend::MetalResident};
+      bounded.maxRetainedBufferBytes = limit;
+      auto session = compileTensorProgramMetal(program, bounded);
+      std::fill(x.begin(), x.end(), 1.0f);
+      for (int i = 0; i < 3; ++i) {
+        require(session.executeF32(args, &stats).values ==
+                    std::vector<float>(2, 98),
+                "bounded retention result");
+        bool retained = limit == bytes;
+        require(stats.metal.retainedBufferBytes == (retained ? bytes : 0) &&
+                    (stats.metal.bufferAllocations == 0) == (retained && i),
+                "retention limit controls allocation");
+      }
+      // Raw signature-ordered bits; rejected sizes keep the owner usable.
+      std::array<std::span<const std::byte>, 3> raw{
+          std::as_bytes(std::span(x)), std::as_bytes(std::span(w)),
+          std::as_bytes(std::span(bias))};
+      std::vector<float> direct(2, -1);
+      auto out = std::as_writable_bytes(std::span(direct));
+      session.executeBytes(raw, out, &stats);
+      require(direct == std::vector<float>(2, 98), "direct byte execution");
+      rejects([&] { session.executeBytes(raw, out.first(4)); });
+      rejects([&] { session.executeBytes(std::span(raw).first(2), out); });
+      std::swap(raw[0], raw[1]);
+      rejects([&] { session.executeBytes(raw, out); });
+      require(direct == std::vector<float>(2, 98),
+              "rejection preserves output");
+    }
     // One-shot control uses the same instrumented native creation sites.
     auto plan = planTensorProgramResident(program);
     for (int i = 0; i < 2; ++i) {
@@ -192,6 +228,11 @@ int main(int argc, char **argv) {
                     std::vector<float>{3, 3} &&
                 stats.zeroInitializations == 1,
             "zero producers initialized per execution");
+    require(zeroProducer.executeF32(emptyArgs, &stats).values ==
+                    std::vector<float>{3, 3} &&
+                stats.zeroInitializations == 1 &&
+                stats.metal.bufferAllocations == 0,
+            "retained zero producers are initialized again");
     std::array<ShapedTensorArgumentSpec, 1> integers{{{"a", 2, {2}}}};
     auto integer = compileTensorProgramMetal(
         prepareTensorProgram("sum(a+1)", integers, TensorDType::I32));

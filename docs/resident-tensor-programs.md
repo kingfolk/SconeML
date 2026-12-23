@@ -43,8 +43,8 @@ when source/export planning should be retained; native pipelines/buffers remain
 per call. The existing materialized APIs remain available for comparison.
 
 To also retain compiled libraries, pipelines, dispatch geometry and a command
-queue, use the [M19 compiled session API](metal-sessions.md). Device buffers
-remain per call in both paths.
+queue, use the [M19 compiled session API](metal-sessions.md). Sessions
+also keep device buffers between calls; the one-shot path does not.
 
 Every actual pipeline compiles with safe/precise floating options and passes
 its device/thread/shared-memory checks before native buffer allocation. Needed

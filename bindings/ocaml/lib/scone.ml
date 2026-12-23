@@ -108,7 +108,7 @@ module Session = struct
   external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
   external close_raw : session_owner -> unit = "scone_session_close"
   external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
-  external execute_raw : session_owner -> (string * int array * storage) array -> result_owner * run_statistics = "scone_session_execute"
+  external execute_raw : session_owner -> (string * int array * storage) array -> (int * int array * storage) * run_statistics = "scone_session_execute"
   type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
   let create ?(backend=Resident) ?(kernel=Baseline) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
     let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
@@ -119,11 +119,9 @@ module Session = struct
   let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
   let run_with_statistics session inputs =
     let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
-    let result,stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
-    Fun.protect ~finally:(fun () -> close_result result) (fun () ->
-      let dtype,dimensions,data=read_result result in
-      if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
-      { dimensions; data },stats)
+    let (dtype,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
+    if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
+    { dimensions; data },stats
   let run session inputs = fst (run_with_statistics session inputs)
 end
 

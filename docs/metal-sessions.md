@@ -1,4 +1,4 @@
-# Reusable compiled Metal sessions (M19)
+# Reusable compiled Metal sessions (M19, M20)
 
 A session owns a verified graph snapshot, its resident/optimized plan, generated
 shaders, selected Metal device, compiled libraries/functions/pipelines, dispatch
@@ -110,9 +110,18 @@ pointers must match the fixed signature. Inputs are borrowed only during that
 synchronous call. A failed binding does not invalidate the session; a later
 valid call can reuse it. No unavailable-device fallback is introduced.
 
-Device buffers, input/constant uploads, command buffers, encoders and host
-result storage are still allocated per call. Optimized plans can reuse
-temporaries *within* a call; sessions retain no device buffers between calls.
+The first successful execution allocates the plan's device buffers. Later calls
+reuse them, so warm `buffer_allocations` is zero and `retained_buffer_bytes`
+reports the retained total. Retention is bounded: the whole set is kept only if
+it fits `TensorProgramRunOptions::maxRetainedBufferBytes` (C++; default 1 GiB, 0
+disables). C and OCaml use the default. A plan above the limit allocates per
+call as before. A native failure discards the set; a rejected binding does not.
+
+Inputs and constants are still uploaded on every call and zero producers are
+still initialized. Command buffers and host results are per call, so results
+never alias session storage. Consecutive compute steps share one serial compute
+encoder, in which each dispatch observes the writes of preceding dispatches.
+
 Empty/identity outputs preserve the existing numerical rules and exact input
 bits. A host-only plan creates no Metal resources and works with the stub.
 Unused nonempty computations still obey strict-work rules and can require a
@@ -136,7 +145,7 @@ For the tested f32 `sum(matmul(x,w)+b+b, axis=1)` graph on Apple M1:
 | Optimized (map fusion) | 3 / 3 / 1 | 0 / 0 / 0 | 3 |
 
 Warm calls upload 88 bytes and read back 8 bytes for this fixture; buffer
-allocations remain nonzero and `retained_buffer_bytes` remains zero. That field
+allocations occur only in the first call. `retained_buffer_bytes`
 describes library-owned device buffers, not driver-internal caching. A
 multi-pass sum compiles one pipeline and reuses it for both dispatches. One-shot
 resident controls still create 4 libraries, 4 pipelines and 1 queue per call.
@@ -153,5 +162,30 @@ Run `tools/validate.sh build --require-metal` and
 The new contracts exercise 160 C++, 64 C ABI and 160 OCaml main fixture repeats,
 plus ownership, changed inputs, rejection/recovery, i32 wrapping, zero producers,
 multi-pass sums, explicit stub behavior and OCaml domain/GC use. Independent
-C++, C and installed OCaml consumers exercise the public boundaries. Cross-call
-device buffer reuse is tracked separately as M20 in the [roadmap](roadmap.md).
+C++, C and installed OCaml consumers exercise the public boundaries.
+
+## Host boundary (M20)
+
+`TensorProgramMetalSession::executeBytes` takes signature-ordered raw input bits
+and writes caller-owned output storage. The C ABI adds
+`sconeml_session_result_signature` and `sconeml_session_execute_into` on top of
+it, and `sconeml_session_execute` uses the same path. OCaml `Session.run` writes
+directly into the returned tensor. Each input and the output is therefore copied
+once, between host storage and the shared Metal buffer. Output storage must not
+overlap an input; its contents are unspecified after a native failure.
+
+Median warm latency on Apple M1 (21 samples, milliseconds, observational):
+
+| OCaml workload | Before M20 | M20 |
+| --- | ---: | ---: |
+| `a+b`, 1024x1024 | 6.65 | 1.48 |
+| `sum(a)`, 1024x1024 | 1.83 | 0.65 |
+| `matmul`, 1024x1024 | 47.87 | 38.57 |
+| `matmul`, 512x512 | 9.78 | 8.68 |
+| `sum(matmul(x,w))`, 2x3 by 3x4 | 0.18 | 0.26 |
+
+Small graphs are dominated by command submission and vary by about 0.1 ms
+between runs; M20 does not improve them. Reproduce with
+`build/session_benchmark 21` (C++, with phase times) and
+`dune exec --root bindings/ocaml bench/session_bench.exe -- 21`, setting the
+library variables as `tools/validate-ocaml.sh` does.

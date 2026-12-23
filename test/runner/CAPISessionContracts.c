@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
       assert(view.count == 1 && view.bits[0] == i + 8);
       assert(!run.library_compilations && !run.pipeline_creations &&
              !run.command_queue_creations);
-      assert(run.buffer_allocations > 0 && !run.retained_buffer_bytes &&
+      assert((run.buffer_allocations > 0) == !i && run.retained_buffer_bytes &&
              run.dispatches == 2 && run.command_buffers == 1);
       if (!i)
         saved = r;
@@ -121,6 +121,26 @@ int main(int argc, char **argv) {
     ok(sconeml_session_execute(session, &input, 1, &r, &run, &error));
     sconeml_result_release(r);
     r = NULL;
+    uint32_t direct = 99;
+    ok(sconeml_session_result_signature(session, &view, &error));
+    assert(view.dtype == SCONEML_I32 && !view.rank && view.count == 1 &&
+           !view.bits);
+    ok(sconeml_session_execute_into(session, &input, 1, &direct, 1, &run,
+                                    &error));
+    assert(direct == 39 && !run.buffer_allocations && run.dispatches == 2);
+    direct = 7;
+    bad(sconeml_session_execute_into(session, &input, 1, &direct, 2, &run,
+                                     &error));
+    assert(direct == 7 && !run.dispatches);
+    bad(sconeml_session_execute_into(session, &input, 1, NULL, 1, &run,
+                                     &error));
+    bad(sconeml_session_execute_into(session, &input, 0, &direct, 1, NULL,
+                                     &error));
+    bad(sconeml_session_execute_into(NULL, &input, 1, &direct, 1, NULL,
+                                     &error));
+    bad(sconeml_session_result_signature(session, NULL, &error));
+    bad(sconeml_session_result_signature(NULL, &view, &error));
+    assert(!view.shape && !view.count);
     ok(sconeml_session_compilation_statistics(session, &queried, &error));
     assert(queried.pipeline_creations == created.pipeline_creations &&
            queried.library_compilations == 2);

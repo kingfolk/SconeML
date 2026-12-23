@@ -5,7 +5,8 @@
 namespace sconeml::tensor {
 // Move-only owner of a fixed graph, resident/optimized plan, native device,
 // libraries, pipelines and command queue. Inputs are borrowed for each
-// synchronous call; outputs own their data. Buffers remain per call (M19).
+// synchronous call; outputs own their data. Device buffers are retained between
+// calls up to options().maxRetainedBufferBytes, and discarded on failure.
 // Serialize execute/use/move/destruction. A moved-from session rejects use.
 class TensorProgramMetalSession {
 public:
@@ -22,6 +23,14 @@ public:
   ShapedTensorResult
   executeI32(std::span<const ShapedTensorArgument>,
              TensorProgramResidentStatistics * = nullptr) const;
+
+  // Copy-free host boundary: signature-ordered raw input bits and caller-owned
+  // output storage of exactly the result's byte size. Sizes are validated
+  // before native work. Output must not overlap an input. On failure its
+  // contents are unspecified.
+  void executeBytes(std::span<const std::span<const std::byte>>,
+                    std::span<std::byte> output,
+                    TensorProgramResidentStatistics * = nullptr) const;
 
 private:
   struct Impl;

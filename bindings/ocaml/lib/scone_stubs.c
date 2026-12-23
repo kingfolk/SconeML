@@ -322,23 +322,36 @@ CAMLprim value scone_session_compilation_statistics(value v) {
   check(status, &e);
   CAMLreturn(compilation_statistics(&stats));
 }
+/* Results are written straight into the returned bigarray. All OCaml
+   allocation precedes borrowing input names, so no pointer can move. */
 CAMLprim value scone_session_execute(value v, value input) {
   CAMLparam2(v, input);
-  CAMLlocal3(out, stats, result);
-  out = new_owner(&result_ops);
+  CAMLlocal5(stats, result, tensor, shape, bits);
+  sconeml_error e;
+  sconeml_result_view view;
+  check(sconeml_session_result_signature(owner(v, &session_ops), &view, &e),
+        &e);
+  uint32_t dtype = view.dtype;
+  shape = caml_alloc(view.rank, 0);
+  for (size_t i = 0; i < view.rank; ++i)
+    Store_field(shape, i, Val_long(view.shape[i]));
+  bits = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT, 1, NULL,
+                            (intnat)view.count);
   sconeml_tensor args[64];
   int64_t shapes[64][2];
   size_t count = tensor_inputs(input, args, shapes);
-  sconeml_result *raw = NULL;
   sconeml_session_run_statistics measured;
-  sconeml_error e;
-  sconeml_status status = sconeml_session_execute(owner(v, &session_ops), args,
-                                                  count, &raw, &measured, &e);
-  OWNER(out) = raw;
+  sconeml_status status = sconeml_session_execute_into(
+      owner(v, &session_ops), args, count, (uint32_t *)Caml_ba_data_val(bits),
+      view.count, &measured, &e);
   check(status, &e);
+  tensor = caml_alloc_tuple(3);
+  Store_field(tensor, 0, Val_int(dtype));
+  Store_field(tensor, 1, shape);
+  Store_field(tensor, 2, bits);
   stats = session_run_statistics(&measured);
   result = caml_alloc_tuple(2);
-  Store_field(result, 0, out);
+  Store_field(result, 0, tensor);
   Store_field(result, 1, stats);
   CAMLreturn(result);
 }

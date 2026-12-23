@@ -14,6 +14,10 @@ struct TensorProgramRunOptions {
   MatmulKernel kernel = MatmulKernel::Baseline;
   // Used only when MetalOptimized is explicitly selected.
   ResidentOptimizationOptions optimizations = {};
+  // Sessions only: device buffers are kept between calls when the plan's whole
+  // allocation set fits this limit; otherwise (or with 0) every call allocates
+  // and releases its own set. One-shot execution never retains buffers.
+  size_t maxRetainedBufferBytes = size_t(1) << 30;
 };
 struct TensorProgramRunStatistics {
   std::optional<MetalExecutionStats> metal;

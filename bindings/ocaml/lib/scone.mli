@@ -37,7 +37,8 @@ val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
 
 (** Compiled resident/optimized Metal resources. Shapes, dtype, device and
-    policy are fixed; each synchronous call allocates fresh device buffers.
+    policy are fixed. Device buffers are allocated by the first run and kept
+    for later runs when they total at most 1 GiB; results never share them.
     Creation copies the program. Close is idempotent; GC provides a fallback. *)
 module Session : sig
   type 'a t

@@ -82,7 +82,9 @@ typedef struct {
   size_t count;
 } sconeml_result_view;
 /* Additive ABI 1 session API. Creation retains compiled resources, never input
- * or device buffers. Counts measure actual native API invocations. */
+ * pointers. The first execution allocates device buffers; sessions keep them
+ * for later calls when their total size is at most 1 GiB (reported as
+ * retained_buffer_bytes). Counts measure actual native API invocations. */
 typedef struct {
   uint64_t library_compilations, pipeline_creations, command_queue_creations;
   double prepare_ms;
@@ -149,6 +151,21 @@ sconeml_status sconeml_session_execute(const sconeml_session *,
                                        sconeml_result **out,
                                        sconeml_session_run_statistics *,
                                        sconeml_error *) SCONEML_NOEXCEPT;
+/* Result dtype/shape/count fixed by the session; bits is always NULL. The
+ * shape pointer is borrowed until session_release. */
+sconeml_status
+sconeml_session_result_signature(const sconeml_session *, sconeml_result_view *,
+                                 sconeml_error *) SCONEML_NOEXCEPT;
+/* Execute directly into caller-owned storage of exactly the signature's count,
+ * without an intermediate result owner. Output must not overlap any input; it
+ * may be NULL only for a zero count. Its contents are unspecified on failure
+ * after validation. */
+sconeml_status sconeml_session_execute_into(const sconeml_session *,
+                                            const sconeml_tensor *,
+                                            size_t count, uint32_t *output,
+                                            size_t output_count,
+                                            sconeml_session_run_statistics *,
+                                            sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_session_release(sconeml_session *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_result_get_view(const sconeml_result *,
                                        sconeml_result_view *,
