@@ -453,13 +453,20 @@ void sconeml_result_release(sconeml_result *r) noexcept { delete r; }
 } // extern C
 
 namespace {
-void checkRange(const sconeml_buffer *buffer, size_t offset,
-                const uint32_t *bits, size_t count) {
+// A range of a buffer, in units of its elements.
+template <typename T>
+std::span<T> checkRange(const sconeml_buffer *buffer, size_t offset, T *data,
+                        size_t count) {
   require(buffer, "buffer handle is null");
-  checkArray(bits, count);
-  const auto size = buffer->value.size() / 4;
+  checkArray(data, count);
+  const auto size = buffer->value.size() / sizeof(T);
   require(offset <= size && count <= size - offset,
           "range is outside the buffer");
+  return {data, count};
+}
+void createBuffer(size_t bytes, sconeml_buffer **out) {
+  require(out, "output pointer is null");
+  *out = new sconeml_buffer{sconeml::runtime::DeviceBuffer(bytes)};
 }
 } // namespace
 extern "C" {
@@ -468,9 +475,17 @@ sconeml_status sconeml_buffer_create(size_t count, sconeml_buffer **out,
   if (out)
     *out = nullptr;
   return call(e, [&] {
-    require(out, "output pointer is null");
     require(count <= UINT32_MAX, "buffer exceeds 2^32 - 1 elements");
-    *out = new sconeml_buffer{sconeml::runtime::DeviceBuffer(count * 4)};
+    createBuffer(count * 4, out);
+  });
+}
+sconeml_status sconeml_buffer_create_bytes(size_t size, sconeml_buffer **out,
+                                           sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(size / 16 <= UINT32_MAX, "buffer exceeds 64 GiB");
+    createBuffer(size, out);
   });
 }
 sconeml_status sconeml_buffer_count(const sconeml_buffer *buffer, size_t *out,
@@ -484,17 +499,34 @@ sconeml_status sconeml_buffer_write(sconeml_buffer *buffer, size_t offset,
                                     const uint32_t *bits, size_t count,
                                     sconeml_error *e) noexcept {
   return call(e, [&] {
-    checkRange(buffer, offset, bits, count);
-    buffer->value.write(offset * 4, std::as_bytes(std::span(bits, count)));
+    const auto data = checkRange(buffer, offset, bits, count);
+    buffer->value.write(offset * 4, std::as_bytes(data));
   });
 }
 sconeml_status sconeml_buffer_read(const sconeml_buffer *buffer, size_t offset,
                                    uint32_t *bits, size_t count,
                                    sconeml_error *e) noexcept {
   return call(e, [&] {
-    checkRange(buffer, offset, bits, count);
-    buffer->value.read(offset * 4,
-                       std::as_writable_bytes(std::span(bits, count)));
+    const auto data = checkRange(buffer, offset, bits, count);
+    buffer->value.read(offset * 4, std::as_writable_bytes(data));
+  });
+}
+sconeml_status sconeml_buffer_write_bytes(sconeml_buffer *buffer, size_t offset,
+                                          const void *data, size_t size,
+                                          sconeml_error *e) noexcept {
+  return call(e, [&] {
+    buffer->value.write(
+        offset,
+        checkRange(buffer, offset, static_cast<const std::byte *>(data), size));
+  });
+}
+sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *buffer,
+                                         size_t offset, void *data, size_t size,
+                                         sconeml_error *e) noexcept {
+  return call(e, [&] {
+    buffer->value.read(
+        offset,
+        checkRange(buffer, offset, static_cast<std::byte *>(data), size));
   });
 }
 void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }

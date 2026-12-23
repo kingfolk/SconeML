@@ -152,10 +152,19 @@ end
 
 module Compute = struct
   type u32
+  type f16
+  type two
+  type four
+  type (!'a, !'width) vector
+  type 'a x2 = ('a, two) vector
+  type 'a x4 = ('a, four) vector
   type ('a, 'host) element =
     | I32 : (i32, int32) element
     | U32 : (u32, int) element
     | F32 : (f32, float) element
+    | F16 : (f16, float) element
+    | X2 : ('a, 'host) element -> ('a x2, 'host array) element
+    | X4 : ('a, 'host) element -> ('a x4, 'host array) element
   type _ kind = Bool : bool kind | Number : ('a, 'host) element -> 'a kind
   (* Expressions and statements are text of docs/kernels.md. *)
   type 'a exp = { text : string; kind : 'a kind }
@@ -166,36 +175,96 @@ module Compute = struct
   type 'a local = ('a, [ `read | `write ]) array
   type 'a var = { variable : string; content : 'a kind }
 
-  let element_name : type a h. (a, h) element -> string = function
-    | I32 -> "i32" | U32 -> "u32" | F32 -> "f32"
+  let rec element_name : type a h. (a, h) element -> string = function
+    | I32 -> "i32" | U32 -> "u32" | F32 -> "f32" | F16 -> "f16"
+    | X2 (X2 _ | X4 _) | X4 (X2 _ | X4 _) -> invalid_arg "the components of a vector are numbers"
+    | X2 e -> element_name e ^ "x2"
+    | X4 e -> element_name e ^ "x4"
+  let rec element_size : type a h. (a, h) element -> int = function
+    | F16 -> 2 | I32 | U32 | F32 -> 4
+    | X2 e -> 2 * element_size e
+    | X4 e -> 4 * element_size e
   let kind_name : type a. a kind -> string = function
     | Bool -> "bool" | Number e -> element_name e
   let u32_kind = Number U32
+  (* The nearest f16 value, or the even one of two. *)
+  let half_bits x =
+    let sign = if Float.sign_bit x then 0x8000 else 0 and a = Float.abs x in
+    if Float.is_nan a then sign lor 0x7e00
+    else if a >= 65520. then sign lor 0x7c00
+    else begin
+      let exponent = if a < 0x1p-14 then -14 else snd (Float.frexp a) - 1 in
+      let units = Float.ldexp a (10 - exponent) in
+      let below = Float.to_int units in
+      let rest = units -. Float.of_int below in
+      let n = if rest > 0.5 || (rest = 0.5 && below land 1 = 1) then below + 1 else below in
+      sign lor (((exponent + 14) lsl 10) + n)
+    end
+  let of_half_bits bits =
+    let exponent = (bits lsr 10) land 31 and fraction = Float.of_int (bits land 0x3ff) in
+    let magnitude =
+      if exponent = 31 then (if fraction = 0. then infinity else nan)
+      else if exponent = 0 then Float.ldexp fraction (-24)
+      else Float.ldexp (fraction +. 1024.) (exponent - 25) in
+    if bits land 0x8000 <> 0 then -.magnitude else magnitude
+  (* The 32 bits of a parameter. *)
   let bits_of : type a h. (a, h) element -> h -> int = fun element x ->
     match element with
+    | X2 _ | X4 _ -> invalid_arg "a parameter is a single number"
+    | F16 -> half_bits x
     | I32 -> Int32.to_int x land 0xffffffff
     | F32 -> Int32.to_int (Int32.bits_of_float x) land 0xffffffff
     | U32 ->
       if x < 0 || x > 0xffffffff then invalid_arg "value is outside the u32 range";
       x
-  let of_bits : type a h. (a, h) element -> int32 -> h = fun element x ->
+  (* Values in memory, at a byte offset. *)
+  type bytes = (char, int8_unsigned_elt, c_layout) Array1.t
+  external set16 : bytes -> int -> int -> unit = "%caml_bigstring_set16"
+  external set32 : bytes -> int -> int32 -> unit = "%caml_bigstring_set32"
+  external get16 : bytes -> int -> int = "%caml_bigstring_get16"
+  external get32 : bytes -> int -> int32 = "%caml_bigstring_get32"
+  let rec encode : type a h. (a, h) element -> bytes -> int -> h -> unit = fun element data at x ->
+    let components : type b k. (b, k) element -> int -> k Stdlib.Array.t -> unit = fun e width x ->
+      if Array.length x <> width then invalid_arg "a vector value has another number of components";
+      Array.iteri (fun i x -> encode e data (at + i * element_size e) x) x in
     match element with
-    | I32 -> x
-    | F32 -> Int32.float_of_bits x
-    | U32 -> Int32.to_int x land 0xffffffff
+    | I32 -> set32 data at x
+    | F32 -> set32 data at (Int32.bits_of_float x)
+    | U32 -> set32 data at (Int32.of_int (bits_of U32 x))
+    | F16 -> set16 data at (half_bits x)
+    | X2 e -> components e 2 x
+    | X4 e -> components e 4 x
+  let rec decode : type a h. (a, h) element -> bytes -> int -> h = fun element data at ->
+    match element with
+    | I32 -> get32 data at
+    | F32 -> Int32.float_of_bits (get32 data at)
+    | U32 -> Int32.to_int (get32 data at) land 0xffffffff
+    | F16 -> of_half_bits (get16 data at)
+    | X2 e -> Array.init 2 (fun i -> decode e data (at + i * element_size e))
+    | X4 e -> Array.init 4 (fun i -> decode e data (at + i * element_size e))
 
   module Buffer = struct
     type owner
     external create_raw : int -> owner = "scone_buffer_create"
     external close_raw : owner -> unit = "scone_buffer_close"
-    external write_raw : owner -> int -> storage -> unit = "scone_buffer_write"
-    external read_raw : owner -> int -> storage -> unit = "scone_buffer_read"
-    type memory = { handle : owner; id : int; guard : Mutex.t }
+    (* Offsets in bytes. *)
+    external write_raw : owner -> int -> ('x, 'y, c_layout) Array1.t -> unit = "scone_buffer_write"
+    external read_raw : owner -> int -> ('x, 'y, c_layout) Array1.t -> unit = "scone_buffer_read"
+    type memory = { handle : owner; id : int; size : int; guard : Mutex.t }
     type !'a t = { memory : memory; count : int }
     let ids = Atomic.make 0
-    let make count =
-      { memory = { handle = create_raw count; id = Atomic.fetch_and_add ids 1; guard = Mutex.create () }; count }
-    let create (_ : ('a, 'host) element) count : 'a t = make count
+    let make ~size count =
+      if count < 0 || count > 0xffffffff then invalid_arg "invalid buffer size";
+      let size = size * count in
+      { memory = { handle = create_raw size; id = Atomic.fetch_and_add ids 1; size; guard = Mutex.create () }; count }
+    let create (element : ('a, 'host) element) count : 'a t =
+      ignore (element_name element);
+      make ~size:(element_size element) count
+    let view (element : ('b, 'host) element) (b : 'a t) : 'b t =
+      ignore (element_name element);
+      let size = element_size element in
+      if b.memory.size mod size <> 0 then invalid_arg "buffer does not hold whole elements of the new type";
+      { memory = b.memory; count = b.memory.size / size }
     let using b f = with_lock b.memory.guard (fun () -> f b.memory.handle)
     (* In one global order, so concurrent launches cannot block each other. *)
     let with_all memories f =
@@ -203,20 +272,19 @@ module Compute = struct
       |> List.fold_left (fun f m () -> with_lock m.guard f) f |> fun f -> f ()
     let close b = using b close_raw
     let length b = b.count
-    let write_bits b offset data = using b (fun handle -> write_raw handle offset data)
-    let read_bits b offset count =
-      let data = Array1.create int32 c_layout count in
-      using b (fun handle -> read_raw handle offset data);
-      data
+    let copy_in b offset data = using b (fun handle -> write_raw handle offset data)
+    let copy_out b offset data = using b (fun handle -> read_raw handle offset data); data
     let write element ?(offset=0) (b : 'a t) values =
-      let data = Array1.init int32 c_layout (Array.length values) (fun i ->
-        Int32.of_int (bits_of element values.(i))) in
-      write_bits b offset data
+      let size = element_size element in
+      let data = Array1.create char c_layout (size * Array.length values) in
+      Array.iteri (fun i x -> encode element data (size * i) x) values;
+      copy_in b (size * offset) data
     let read element ?(offset=0) ?count (b : 'a t) =
       let count = match count with Some n -> n | None -> b.count - offset in
       if count < 0 then invalid_arg "negative buffer range";
-      let data = read_bits b offset count in
-      Array.init count (fun i -> of_bits element data.{i})
+      let size = element_size element in
+      let data = copy_out b (size * offset) (Array1.create char c_layout (size * count)) in
+      Array.init count (fun i -> decode element data (size * i))
     let of_array element values =
       let b = create element (Array.length values) in
       write element b values;
@@ -266,15 +334,21 @@ module Compute = struct
       (fun () -> let result = f () in result, Stdlib.Buffer.contents c.code)
   let nested name text = "(" ^ name ^ "\n" ^ text ^ ")"
 
-  let number : type a h. (a, h) element -> h -> a exp = fun element x ->
-    let text = match element with
-      | F32 -> Printf.sprintf "(f32 0x%08x)" (bits_of element x)
-      | I32 -> Printf.sprintf "(i32 %ld)" x
-      | U32 -> Printf.sprintf "(u32 %d)" (bits_of element x) in
-    { text; kind = Number element }
+  let rec literal : type a h. (a, h) element -> h -> string = fun element x ->
+    let components : type b k. (b, k) element -> k Stdlib.Array.t -> string = fun e x ->
+      apply "vector" (element_name element :: List.map (literal e) (Stdlib.Array.to_list x)) in
+    match element with
+    | F32 -> Printf.sprintf "(f32 0x%08x)" (bits_of element x)
+    | F16 -> Printf.sprintf "(f16 0x%04x)" (bits_of element x)
+    | I32 -> Printf.sprintf "(i32 %ld)" x
+    | U32 -> Printf.sprintf "(u32 %d)" (bits_of element x)
+    | X2 e -> components e x
+    | X4 e -> components e x
+  let number element x = { text = literal element x; kind = Number element }
   let u32 x = number U32 x
   let i32 x = number I32 x
   let f32 x = number F32 x
+  let f16 x = number F16 x
   let bool x = { text = Printf.sprintf "(bool %b)" x; kind = Bool }
 
   let same name a b = { a with text = apply name [a.text; b.text] }
@@ -302,25 +376,44 @@ module Compute = struct
   let both (a : bool exp) (b : bool exp) = same "and" a b
   let either (a : bool exp) (b : bool exp) = same "or" a b
   let not_ (a : bool exp) = map "not" a
-  let fma (a : f32 exp) (b : f32 exp) (c : f32 exp) =
-    { a with text = apply "fma" [a.text; b.text; c.text] }
-  let floor (a : f32 exp) = map "floor" a
-  let square_root (a : f32 exp) = map "sqrt" a
-  let exponential (a : f32 exp) = map "exp" a
-  let logarithm (a : f32 exp) = map "log" a
-  let hyperbolic_tangent (a : f32 exp) = map "tanh" a
+  let fma a b c = { a with text = apply "fma" [a.text; b.text; c.text] }
+  let floor a = map "floor" a
+  let square_root a = map "sqrt" a
+  let exponential a = map "exp" a
+  let logarithm a = map "log" a
+  let hyperbolic_tangent a = map "tanh" a
   let convert element a = { text = apply "convert" [element_name element; a.text]; kind = Number element }
   let reinterpret element a = { text = apply "bits" [element_name element; a.text]; kind = Number element }
   let to_i32 a = convert I32 a
   let to_u32 a = convert U32 a
   let to_f32 a = convert F32 a
+  let to_f16 a = convert F16 a
   let shift_left a (n : u32 exp) = { a with text = apply "shl" [a.text; n.text] }
-  let shift_as element a (n : u32 exp) =
-    { a with text = apply "bits" [kind_name a.kind;
-        apply "shr" [apply "bits" [element_name element; a.text]; n.text]] }
+  let shift_as : type a b h. (b, h) element -> a exp -> u32 exp -> a exp = fun element a n ->
+    let bits = element_name element ^ match a.kind with
+      | Number (X2 _) -> "x2" | Number (X4 _) -> "x4" | _ -> "" in
+    { a with text = apply "bits" [kind_name a.kind; apply "shr" [apply "bits" [bits; a.text]; n.text]] }
   let shift_right_logical a n = shift_as U32 a n
   let shift_right a n = shift_as I32 a n
   let select (c : bool exp) a b = { a with text = apply "select" [c.text; a.text; b.text] }
+
+  let vector (type a b) (widen : a kind -> b kind) (components : a exp list) =
+    let kind = widen (List.hd components).kind in
+    { text = apply "vector" (kind_name kind :: List.map (fun c -> c.text) components); kind }
+  let widen2 : type a. a kind -> a x2 kind = function
+    | Number e -> Number (X2 e) | Bool -> invalid_arg "the components of a vector are numbers"
+  let widen4 : type a. a kind -> a x4 kind = function
+    | Number e -> Number (X4 e) | Bool -> invalid_arg "the components of a vector are numbers"
+  let vec2 a b = vector widen2 [a; b]
+  let vec4 a b c d = vector widen4 [a; b; c; d]
+  let splat2 a = vector widen2 [a]
+  let splat4 a = vector widen4 [a]
+  let component : type a w. (a, w) vector exp -> int -> a exp = fun v i ->
+    let text = apply "component" [v.text; string_of_int i] in
+    match v.kind with
+    | Number (X2 e) -> { text; kind = Number e }
+    | Number (X4 e) -> { text; kind = Number e }
+    | _ -> assert false
 
   type axis = X | Y | Z
   let index name = { text = apply name []; kind = u32_kind }
@@ -369,11 +462,14 @@ module Compute = struct
     let (), yes = capture c f in
     let (), no = capture c g in
     emit c (apply "if" [condition.text; nested "then" yes; nested "else" no])
-  let zero_text : type a. a kind -> string = function
+  let rec zero_text : type a. a kind -> string = function
     | Bool -> "(bool false)"
     | Number F32 -> "(f32 0x0)"
+    | Number F16 -> "(f16 0x0)"
     | Number I32 -> "(i32 0)"
     | Number U32 -> "(u32 0)"
+    | Number (X2 e as vector) -> apply "vector" [element_name vector; zero_text (Number e)]
+    | Number (X4 e as vector) -> apply "vector" [element_name vector; zero_text (Number e)]
   let choose (condition : bool exp) f g =
     let c = context () in
     let a, yes = capture c f in
@@ -499,14 +595,15 @@ module Device = struct
     let allocations, live_bytes, pooled_bytes = statistics_raw () in
     { allocations; live_bytes; pooled_bytes }
   type !'a t = { shape : int array; buffer : 'a Compute.Buffer.t }
-  let make shape : 'a t = { shape; buffer = Compute.Buffer.make (elements shape) }
+  let make shape : 'a t = { shape; buffer = Compute.Buffer.make ~size:4 (elements shape) }
   let create (_ : 'a dtype) ~shape : 'a t = make (Array.copy shape)
   let of_tensor (t : 'a tensor) : 'a t =
     let device = make t.dimensions in
-    Compute.Buffer.write_bits device.buffer 0 t.data;
+    Compute.Buffer.copy_in device.buffer 0 t.data;
     device
   let to_tensor (t : 'a t) : 'a tensor =
-    { dimensions = t.shape; data = Compute.Buffer.read_bits t.buffer 0 t.buffer.count }
+    let data = Array1.create int32 c_layout t.buffer.count in
+    { dimensions = t.shape; data = Compute.Buffer.copy_out t.buffer 0 data }
   let of_buffer ~shape buffer =
     if elements shape <> Compute.Buffer.length buffer then
       invalid_arg "buffer length does not match shape";

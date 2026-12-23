@@ -311,24 +311,269 @@ void known(bool metal) {
   check({text + ")", {Words(edges.size())}, {}, {1, 1, 1}, {expected}}, metal);
 }
 
-// Random typed expressions, identical on both backends. f32 leaves are small
-// integers and quotients are avoided, so no subnormal value appears.
+// f16 values, vectors, their arrays, and exchange between threads.
+void vectors(bool metal) {
+  // Halves in pairs: 1, 2 and the smallest subnormal, 0.
+  const Words pairs{0x40003c00, 0x00000001};
+  check({"(kernel layout (group 2 1 1) (input x f16x2) (input h f16)\n"
+         " (input f f32x4) (output y f16x2) (output z u32x4)\n"
+         " (let i (local_index))\n"
+         " (store y (add i (u32 1)) (load x i))\n"
+         " (store z i (vector u32x4 (length x) (length h) (length f)\n"
+         "   (bits u32 (component (load f (u32 0)) 3))))\n"
+         " (store z (add i (u32 2)) (bits u32x4 (load f i))))",
+         {pairs, pairs, words({1, 2, 3, 4}), Words(3), Words(16)},
+         {},
+         {1, 1, 1},
+         {pairs,
+          pairs,
+          words({1, 2, 3, 4}),
+          {0, pairs[0], pairs[1]},
+          {2, 4, 1, bits(4), 2, 4, 1, bits(4), bits(1), bits(2), bits(3),
+           bits(4), 0, 0, 0, 0}}},
+        metal, false);
+  // A shared and a private vector array, barriers and a guarded index.
+  check({"(kernel arrays (group 4 1 1) (output y f16x4) (shared s f16x4 4)\n"
+         " (let i (local_index))\n"
+         " (array t i32x2 3)\n"
+         " (store t (u32 1) (vector i32x2 (convert i32 i) (i32 -1)))\n"
+         " (store s i (convert f16x4 (vector u32x4 i (u32 7) (u32 8)\n"
+         "   (convert u32 (component (load t (u32 1)) 0)))))\n"
+         " (store s (add i (u32 4)) (vector f16x4 (f16 0x7e00)))\n"
+         " (barrier)\n"
+         " (store y i (add (load s (xor i (u32 1)))\n"
+         "   (add (load s (add i (u32 4)))\n"
+         "        (vector f16x4 (convert f16 (component (load t i) 1)))))))",
+         {Words(8)},
+         {},
+         {1, 1, 1},
+         {{// (i xor 1, 7, 8, i xor 1), minus 1 for thread 1
+           0x47003c00, 0x3c004800, 0x4600bc00, 0xbc004700, 0x47004200,
+           0x42004800, 0x47004000, 0x40004800}}},
+        metal, false);
+  // Over the four threads: i, i + 1 in an integer vector, i in f16.
+  check({"(kernel across (group 4 1 1) (output y u32x2)\n"
+         " (let i (local_index))\n"
+         " (let v (vector u32x2 i (add i (u32 1))))\n"
+         " (let h (vector f16x2 (convert f16 i)))\n"
+         " (let sum (subgroup_sum v)) (let before (subgroup_prefix_sum v))\n"
+         " (let most (subgroup_max h)) (let least (subgroup_min v))\n"
+         " (let first (subgroup_broadcast h (u32 1)))\n"
+         " (let other (subgroup_shuffle v (xor (lane) (u32 3))))\n"
+         " (let n (mul i (u32 6)))\n"
+         " (store y n sum) (store y (add n (u32 1)) before)\n"
+         " (store y (add n (u32 2)) (convert u32x2 most))\n"
+         " (store y (add n (u32 3)) least)\n"
+         " (store y (add n (u32 4)) (convert u32x2 first))\n"
+         " (store y (add n (u32 5)) other))",
+         {Words(48)},
+         {},
+         {1, 1, 1},
+         {{6, 10, 0, 0, 3, 3, 0, 1, 1, 1, 3, 4, //
+           6, 10, 0, 1, 3, 3, 0, 1, 1, 1, 2, 3, //
+           6, 10, 1, 3, 3, 3, 0, 1, 1, 1, 1, 2, //
+           6, 10, 3, 6, 3, 3, 0, 1, 1, 1, 0, 1}}},
+        metal);
+  const std::vector<std::pair<std::string, uint32_t>> edges{
+      // Rounded once, to even: 1 + 2^-11, and with a bit below the f32 range.
+      {"(bits u32 (vector f16x2 (convert f16 " + literal(0x1.002p0f) +
+           ") (convert f16 " + literal(0x1.002002p0f) + ")))",
+       0x3c013c00},
+      {"(bits u32 (vector f16x2 (convert f16 (i32 65519)) (convert f16 (u32 "
+       "65520))))",
+       0x7c007bff},
+      {"(bits u32 (vector f16x2 (convert f16 (u32 4294967295)) (convert f16 "
+       "(bool true))))",
+       0x3c007c00},
+      {"(bits u32 (vector f16x2 (convert f16 " + literal(0x1p-25f) +
+           ") (convert f16 " + literal(-0x1.8p-25f) + ")))",
+       0x80010000},
+      {"(convert u32 (f16 0x7e00))", 0},
+      {"(convert i32 (f16 0xfc00))", 0x80000000},
+      {"(convert u32 (f16 0x7bff))", 65504},
+      {"(bits u32 (convert f32 (f16 0x0001)))", bits(0x1p-24f)},
+      // 2^-14 / 2 is subnormal and kept; 65504 + 16 overflows.
+      {"(bits u32 (mul (vector f16x2 (f16 0x0400)) (bits f16x2 (u32 "
+       "939538432))))",
+       0x02000200},
+      {"(bits u32 (vector f16x2 (add (f16 0x7bff) (f16 0x4c00)) (exp (f16 "
+       "0x3c00))))",
+       0x41707c00},
+      {"(component (bits u32x2 (vector f16x4 (f16 0x1) (f16 0x2) (f16 0x3) "
+       "(f16 0x4))) 1)",
+       0x00040003},
+      {"(component (shl (vector u32x4 (u32 1) (u32 2) (u32 3) (u32 4)) (u32 "
+       "33)) 2)",
+       6},
+      {"(component (div (vector i32x2 (i32 7) (i32 -2147483648)) (vector "
+       "i32x2 (i32 0) (i32 -1))) 1)",
+       0x80000000},
+      {"(component (div (vector i32x2 (i32 7) (i32 1)) (vector i32x2 (i32 0) "
+       "(i32 -1))) 0)",
+       0},
+      {"(component (min (vector f32x2 " + literal(2) + ") (vector f32x2 " +
+           literal(NAN) + literal(1) + ")) 0)",
+       bits(2)}};
+  std::string text = "(kernel edges (group 1 1 1) (output y u32)\n";
+  Words expected;
+  for (const auto &[expression, value] : edges) {
+    text += "(store y (u32 " + std::to_string(expected.size()) +
+            ") (bits u32 " + expression + "))\n";
+    expected.push_back(value);
+  }
+  check({text + ")", {Words(edges.size())}, {}, {1, 1, 1}, {expected}}, metal);
+}
+
+// Programs for which the Metal compiler gave other results than the operations
+// specify, before the exported source avoided it.
+void compilerDefects(bool metal) {
+  // Rounding of an integer parameter that is also used unrounded.
+  check({"(kernel rounded (group 1 1 1) (output y f32) (parameter n u32)\n"
+         " (parameter m i32)\n"
+         " (let x (convert f32 n))\n"
+         " (let v (convert f32x2 (vector i32x2 m (i32 7))))\n"
+         " (store y (u32 0) (convert f32 (convert f16 x)))\n"
+         " (store y (u32 1) x)\n"
+         " (store y (u32 2) (component (convert f32x2 (convert f16x2 v)) 0))\n"
+         " (store y (u32 3) (component v 0))\n"
+         " (store y (u32 4) (convert f32 (convert f16 n)))\n"
+         " (store y (u32 5) (convert f32 (convert f16 m))))",
+         {Words(6)},
+         {45000 + 1, uint32_t(-226946082)},
+         {1, 1, 1},
+         {words({44992, 45001, -INFINITY, -226946082.0f, 44992, -INFINITY})}},
+        metal);
+  // Saturation of an infinite f16 value, and its way back.
+  check({"(kernel saturated (group 4 1 1) (input x f16x2) (output y i32x2)\n"
+         " (output z f16x2) (output w u32x2)\n"
+         " (let i (local_index)) (let v (load x i))\n"
+         " (let q (mul v v)) (let n (convert i32x2 (fma v q v)))\n"
+         " (store y i n) (store z i (convert f16x2 n))\n"
+         " (store w i (convert u32x2 (mul v q))))",
+         // (256, -256), (1, -1), (inf, -inf), (NaN, 40)
+         {{0xdc005c00, 0xbc003c00, 0xfc007c00, 0x51007e00},
+          Words(8),
+          Words(4),
+          Words(8)},
+         {},
+         {1, 1, 1},
+         {{0xdc005c00, 0xbc003c00, 0xfc007c00, 0x51007e00},
+          {0x7fffffff, 0x80000000, 2, uint32_t(-2), 0x7fffffff, 0x80000000, 0,
+           64032},
+          {0xfc007c00, 0xc0004000, 0xfc007c00, 0x7bd10000},
+          {0xffffffff, 0, 1, 0, 0xffffffff, 0, 0, 64000}}},
+        metal);
+  // Division by a quotient of zero, in vectors.
+  const Words a{6, 8, 0xffffffef, 90}, b{0, 7, 0, 60}, c{0, 9, 5, 20};
+  check({"(kernel quotients (group 4 1 1) (input a u32) (input b u32)\n"
+         " (input c u32) (output y u32x2) (output z i32x2)\n"
+         " (let i (local_index))\n"
+         " (let v (vector u32x2 (load a i) (load b i)))\n"
+         " (let q (div (vector u32x2 (load b i) (load c i))\n"
+         "   (vector u32x2 (load c i) (load a i))))\n"
+         " (store y i (div v q))\n"
+         " (store z i (div (bits i32x2 v) (sub (bits i32x2 q) (vector i32x2 "
+         "(i32 1))))))",
+         {a, b, c, Words(8), Words(8)},
+         {},
+         {1, 1, 1},
+         {a,
+          b,
+          c,
+          {0, 0, 0, 7, 0, 0, 30, 0},
+          {uint32_t(-6), 0, uint32_t(-8), 0, 17, 0, 45, uint32_t(-60)}}},
+        metal);
+}
+
+// Every f16 value as an operand, subnormal ones included, gives equal bits on
+// both backends.
+void halves(bool metal) {
+  constexpr uint32_t n = 1 << 16;
+  Words x(n);
+  std::mt19937 random(16);
+  for (uint32_t i = 0; i < n; ++i) {
+    // Second and third operands, half of them near the first in magnitude.
+    const uint32_t near = (i & 0x7c00) | (random() & 0x83ff),
+                   other = i % 2 ? near : random() & 0xffff;
+    x[i] = other | (random() & 0xffff) << 16;
+  }
+  const std::vector<std::string> results{
+      "(add a b)",   "(sub a b)",
+      "(mul a b)",   "(div a b)",
+      "(fma a b c)", "(add (mul a b) c)",
+      "(min a b)",   "(max a b)",
+      "(abs a)",     "(neg a)",
+      "(floor a)",   "(sqrt a)",
+      "(exp a)",     "(log a)",
+      "(tanh a)",    "(convert f16 (convert f32 a))"};
+  std::string text =
+      "(kernel halves (group 64 1 1) (input x f16x2) (output y f32)\n"
+      "(let i (global_id 0))\n"
+      "(let a (component (bits f16x2 i) 0))\n"
+      "(let p (load x i)) (let b (component p 0)) (let c (component p 1))\n";
+  for (size_t r = 0; r < results.size(); ++r)
+    text += "(store y (add (mul i (u32 16)) (u32 " + std::to_string(r) +
+            ")) (convert f32 " + results[r] + "))\n";
+  const auto kernel = parseKernel(text + ")");
+  const std::vector<Words> inputs{x, Words(size_t(n) * 16)};
+  const auto cpu = run(kernel, inputs, {}, {n / 64, 1, 1}, nullptr)[1];
+  // The host rounds the same operations by itself.
+  auto half = [](uint32_t v) {
+    return double(std::bit_cast<_Float16>(uint16_t(v)));
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    const double product = half(i) * half(x[i]);
+    const float expected = float(_Float16(product)),
+                actual = number(cpu[16 * i + 2]);
+    require((std::isnan(expected) && std::isnan(actual)) || expected == actual,
+            "f16 product " + std::to_string(i));
+  }
+  if (!metal)
+    return;
+  KernelMetal compiled(kernel);
+  const auto gpu = run(kernel, inputs, {}, {n / 64, 1, 1}, &compiled)[1];
+  for (size_t i = 0; i < cpu.size(); ++i)
+    require(cpu[i] == gpu[i] ||
+                (std::isnan(number(cpu[i])) && std::isnan(number(gpu[i]))),
+            results[i % 16] + " of f16 " + std::to_string(i / 16) + ": CPU " +
+                std::to_string(cpu[i]) + ", Metal " + std::to_string(gpu[i]));
+}
+
+// Random typed expressions, identical on both backends. Floating-point leaves
+// are small integers and quotients are avoided, so no subnormal f32 appears.
 struct Generator {
   std::mt19937 random;
+  static std::string name(Type type) {
+    const char *elements[] = {"bool", "i32", "u32", "f32", "f16"};
+    return elements[size_t(type.element)] +
+           (type.width > 1 ? "x" + std::to_string(type.width) : "");
+  }
   std::string leaf(Type type) {
-    switch (type) {
-    case Type::Bool:
+    if (type.width > 1) {
+      if (type == Type{Element::F32, 4} && random() % 2)
+        return "(load fv (and i (u32 7)))";
+      if (type == Type{Element::F16, 2} && random() % 2)
+        return "(load hv i)";
+      std::string text = "(vector " + name(type);
+      for (size_t c = 0, n = random() % 4 ? type.width : 1; c < n; ++c)
+        text += " " + leaf({type.element});
+      return text + ")";
+    }
+    switch (type.element) {
+    case Element::Bool:
       return random() % 2 ? "(eq (load u i) (load u (u32 3)))" : "(bool true)";
-    case Type::U32:
+    case Element::U32:
       return std::array<std::string, 5>{
           "i", "(load u i)", "(load u (add i (u32 5)))", "p",
           "(u32 " + std::to_string(random()) + ")"}[random() % 5];
-    case Type::I32:
+    case Element::I32:
       return std::array<std::string, 4>{
           "(load s i)", "(load s (add i (u32 9)))", "(i32 -1)",
           "(i32 " + std::to_string(int32_t(random())) + ")"}[random() % 4];
-    case Type::F32:
+    case Element::F32:
       return random() % 2 ? "(load f i)" : "(load f (add i (u32 2)))";
+    case Element::F16:
+      return random() % 2 ? "(load h i)" : "(load h (add i (u32 2)))";
     }
     return "";
   }
@@ -336,13 +581,15 @@ struct Generator {
     if (depth == 0 || random() % 6 == 0)
       return leaf(type);
     auto of = [&](Type t) { return " " + make(t, depth - 1); };
-    auto any = [&] {
-      return std::array{Type::U32, Type::I32, Type::F32}[random() % 3];
+    auto any = [&](uint8_t width) {
+      return Type{std::array{Element::U32, Element::I32, Element::F32,
+                             Element::F16}[random() % 4],
+                  width};
     };
     if (random() % 8 == 0)
       return "(select" + of(Type::Bool) + of(type) + of(type) + ")";
     if (type == Type::Bool) {
-      const auto operand = any();
+      const auto operand = any(1);
       switch (random() % 3) {
       case 0:
         return "(not" + of(Type::Bool) + ")";
@@ -356,10 +603,21 @@ struct Generator {
                of(operand) + ")";
       }
     }
-    if (type == Type::F32)
+    if (type.width == 1 && random() % 6 == 0) {
+      const uint8_t width = random() % 2 ? 2 : 4;
+      return "(component" + of({type.element, width}) + " " +
+             std::to_string(random() % width) + ")";
+    }
+    if (type.width > 1 && random() % 6 == 0) {
+      std::string text = "(vector " + name(type);
+      for (size_t c = 0, n = random() % 2 ? type.width : 1; c < n; ++c)
+        text += " " + make({type.element}, std::min(depth - 1, 2));
+      return text + ")";
+    }
+    if (type.isFloat())
       switch (random() % 5) {
       case 0:
-        return "(convert f32" + of(any()) + ")";
+        return "(convert " + name(type) + of(any(type.width)) + ")";
       case 1:
         return std::string("(") +
                std::array{"abs", "neg", "floor"}[random() % 3] + of(type) + ")";
@@ -372,13 +630,12 @@ struct Generator {
       }
     switch (random() % 6) {
     case 0:
-      return std::string("(convert ") + (type == Type::U32 ? "u32" : "i32") +
-             of(any()) + ")";
+      return "(convert " + name(type) + of(any(type.width)) + ")";
     case 1:
       return std::string("(") + std::array{"shl", "shr"}[random() % 2] +
              of(type) + of(Type::U32) + ")";
     case 2:
-      return type == Type::I32
+      return type.element == Element::I32
                  ? std::string("(") + (random() % 2 ? "neg" : "abs") +
                        of(type) + ")"
                  : "(not" + of(type) + ")";
@@ -394,36 +651,49 @@ void fuzz(bool metal, int kernels) {
   Generator g{std::mt19937(2525)};
   constexpr size_t n = 48, results = 12;
   for (int round = 0; round < kernels; ++round) {
-    Words u(n), s(n), f(n);
+    Words u(n), s(n), f(n), h(n / 2);
     for (size_t i = 0; i < n; ++i) {
       u[i] = i % 3 ? g.random() : g.random() % 8;
       s[i] = i % 3 ? g.random() : uint32_t(int32_t(g.random() % 8) - 4);
       f[i] = bits(float(int(g.random() % 2001) - 1000));
+      h[i / 2] |= uint32_t(std::bit_cast<uint16_t>(
+                      _Float16(int(g.random() % 201) - 100)))
+                  << (i % 2 * 16);
     }
-    std::string text = "(kernel random (group 16 1 1) (input u u32) (input s "
-                       "i32) (input f f32) (output y u32) (parameter p u32)\n"
-                       "(let i (global_id 0))\n";
-    std::vector<Type> types;
+    std::string text =
+        "(kernel random (group 16 1 1) (input u u32) (input s i32)\n"
+        "(input f f32) (input fv f32x4) (input h f16) (input hv f16x2)\n"
+        "(output y u32) (parameter p u32)\n(let i (global_id 0))\n";
+    std::vector<bool> floats;
     for (size_t r = 0; r < results; ++r) {
-      types.push_back(
-          std::array{Type::U32, Type::I32, Type::F32, Type::Bool}[r % 4]);
-      const auto expression = g.make(types.back(), 5);
+      auto element = std::array{Element::U32, Element::I32, Element::F32,
+                                Element::F16, Element::Bool}[g.random() % 5];
+      const uint8_t width = element == Element::Bool || r % 2 ? 1
+                            : g.random() % 2                  ? 2
+                                                              : 4;
+      auto value = g.make({element, width}, 5);
+      if (width > 1)
+        value = "(component " + value + " " +
+                std::to_string(g.random() % width) + ")";
+      floats.push_back(element == Element::F32 || element == Element::F16);
+      if (element == Element::F16)
+        value = "(convert f32 " + value + ")";
       text += "(store y (add (mul i (u32 12)) (u32 " + std::to_string(r) +
               ")) " +
-              (types.back() == Type::Bool ? "(convert u32 " : "(bits u32 ") +
-              expression + "))\n";
+              (element == Element::Bool ? "(convert u32 " : "(bits u32 ") +
+              value + "))\n";
     }
     const auto kernel = parseKernel(text + ")");
-    const std::vector<Words> inputs{u, s, f, Words(n * results)};
+    const std::vector<Words> inputs{u, s, f, f, h, h, Words(n * results)};
     const Words parameters{uint32_t(g.random())};
-    const auto cpu = run(kernel, inputs, parameters, {3, 1, 1}, nullptr)[3];
+    const auto cpu = run(kernel, inputs, parameters, {3, 1, 1}, nullptr)[6];
     if (!metal)
       continue;
     KernelMetal compiled(kernel);
-    const auto gpu = run(kernel, inputs, parameters, {3, 1, 1}, &compiled)[3];
+    const auto gpu = run(kernel, inputs, parameters, {3, 1, 1}, &compiled)[6];
     for (size_t i = 0; i < cpu.size(); ++i)
       if (cpu[i] != gpu[i] &&
-          !(types[i % results] == Type::F32 && std::isnan(number(cpu[i])) &&
+          !(floats[i % results] && std::isnan(number(cpu[i])) &&
             std::isnan(number(gpu[i]))))
         throw std::runtime_error("random kernel result " + std::to_string(i) +
                                  ": CPU " + std::to_string(cpu[i]) +
@@ -516,6 +786,27 @@ void rejected() {
        "(barrier)))",
        "kernel b.ml:2:2: a barrier"},
       {"(let a p)))", "unexpected text"},
+      {"(array t f64 2)", "or a vector such as f32x4"},
+      {"(array t f32x3 2)", "or a vector such as f32x4"},
+      {"(let a (f16 0x10000))", "binary16 bits"},
+      {"(let a (add (f16 0x0) (f32 0x0)))", "expected f16, found f32"},
+      {"(let a (vector f32x4 (f32 0x0) (f32 0x0)))", "one component or all"},
+      {"(let a (vector f32x4 (f16 0x0)))", "expected f32, found f16"},
+      {"(let a (vector f32 (f32 0x0)))", "expected a vector type"},
+      {"(let a (component (vector u32x2 p) 2))", "u32x2 has no component 2"},
+      {"(let a (component p 0))", "u32 has no component 0"},
+      {"(let v (vector u32x2 p)) (let a (add v p))",
+       "expected u32x2, found u32"},
+      {"(let v (vector u32x2 p)) (let a (lt v v))", "lt is not defined for "
+                                                    "u32x2"},
+      {"(let v (vector u32x2 p)) (let a (eq v v))", "eq is not defined for "
+                                                    "u32x2"},
+      {"(let v (vector u32x2 p)) (let a (exp v))", "exp is not defined for "
+                                                   "u32x2"},
+      {"(let v (vector u32x2 p)) (let a (shl v v))",
+       "expected u32, found u32x2"},
+      {"(let a (convert f32x2 p))", "u32 and f32x2 differ in width"},
+      {"(let a (bits f16 p))", "u32 and f16 differ in size"},
       // Barriers need uniform control flow.
       {"(if (eq (local_index) (u32 0)) (then (barrier)))", "every thread"},
       {"(for i (u32 0) (lane) (barrier))", "every thread"},
@@ -540,6 +831,10 @@ void rejected() {
            {"(kernel k (group 1 1 1) (subgroup 12))", "power of two"},
            {"(kernel k (group 1 1 1) (shared s u32 1) (input x u32))",
             "must precede"},
+           {"(kernel k (group 1 1 1) (shared s u32x2 4)\n"
+            "(let a (atomic_add s (u32 0) (vector u32x2 (u32 1)))))",
+            "atomics need"},
+           {"(kernel k (group 1 1 1) (parameter p f32x4))", "single number"},
            {std::string(1000, '('), "too deeply"}})
     require(message([&] { parseKernel(text); }).find(expected) !=
                 std::string::npos,
@@ -618,6 +913,18 @@ void launches(bool metal) {
         launch({&a, &odd}, p, {1, 1, 1}),
         launch({&a, &b}, p, {65536, 65536, 1})})
     require(!text.empty(), "accepted invalid launch");
+  // Six bytes are three f16 values, but no whole u32.
+  const auto halves =
+      parseKernel("(kernel k (group 4 1 1) (output y f16)\n"
+                  " (store y (local_index) (convert f16 (length y))))");
+  const std::vector<DeviceBuffer *> bound{&odd};
+  runKernelCPU(halves, {bound, {}, {1, 1, 1}});
+  if (metal)
+    KernelMetal(halves).launch({bound, {}, {1, 1, 1}});
+  std::array<uint16_t, 3> values;
+  odd.read(0, std::as_writable_bytes(std::span(values)));
+  require(values == std::array<uint16_t, 3>{0x4200, 0x4200, 0x4200},
+          "f16 buffer with an odd length");
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -632,6 +939,9 @@ int main(int argc, char **argv) {
     schedules();
     launches(metal);
     known(metal);
+    vectors(metal);
+    compilerDefects(metal);
+    halves(metal);
     fuzz(metal, 60);
     std::cout << "Kernels: known results, random expressions, diagnostics, "
                  "race detection and launches passed; Metal="

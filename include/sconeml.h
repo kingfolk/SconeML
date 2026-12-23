@@ -228,8 +228,9 @@ sconeml_status sconeml_result_get_view(const sconeml_result *,
                                        sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_result_release(sconeml_result *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Compute kernels over explicit threads and groups.
- * docs/kernels.md defines the text form and its semantics. Buffers hold 32-bit
- * elements, start as zero and are reached only by copies. Launches return after
+ * docs/kernels.md defines the text form and its semantics. Buffers start as
+ * zero and are reached only by copies; offsets and counts are in 32-bit
+ * elements, and in bytes for the _bytes functions. Launches return after
  * submission and those of one thread take effect in order: reads, writes and
  * later launches see earlier results, and reads wait for them. A failure of the
  * device is reported by reads of the results that depend on it, or that were
@@ -244,6 +245,16 @@ sconeml_status sconeml_buffer_write(sconeml_buffer *, size_t offset,
 sconeml_status sconeml_buffer_read(const sconeml_buffer *, size_t offset,
                                    uint32_t *bits, size_t count,
                                    sconeml_error *) SCONEML_NOEXCEPT;
+/* For elements of another size, such as f16 and vectors. sconeml_buffer_count
+ * rounds down. */
+sconeml_status sconeml_buffer_create_bytes(size_t size, sconeml_buffer **out,
+                                           sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_buffer_write_bytes(sconeml_buffer *, size_t offset,
+                                          const void *data, size_t size,
+                                          sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *, size_t offset,
+                                         void *data, size_t size,
+                                         sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Sessions over device memory, without host copies. The call
  * returns after submission and orders like a kernel launch. The output has the

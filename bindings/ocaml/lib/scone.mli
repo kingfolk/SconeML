@@ -104,14 +104,28 @@ end
 module Compute : sig
   type u32
 
-  (** Element types, with the host type of their values. *)
+  (** Half precision. Host values are rounded to it. *)
+  type f16
+  type two
+  type four
+
+  (** Two or four numbers that operations take together. *)
+  type (!'a, !'width) vector
+  type 'a x2 = ('a, two) vector
+  type 'a x4 = ('a, four) vector
+
+  (** Element types, with the host type of their values. The components of a
+      vector are numbers. *)
   type ('a, 'host) element =
     | I32 : (i32, int32) element
     | U32 : (u32, int) element
     | F32 : (f32, float) element
+    | F16 : (f16, float) element
+    | X2 : ('a, 'host) element -> ('a x2, 'host array) element
+    | X4 : ('a, 'host) element -> ('a x4, 'host array) element
 
-  (** Device memory of 32-bit elements, initially zero. Reads and writes copy,
-      and see the results of earlier launches. *)
+  (** Device memory, initially zero. Reads and writes copy, and see the results
+      of earlier launches. *)
   module Buffer : sig
     type !'a t
     val create : ('a, 'host) element -> int -> 'a t
@@ -120,18 +134,25 @@ module Compute : sig
     val write : ('a, 'host) element -> ?offset:int -> 'a t -> 'host array -> unit
     val read : ('a, 'host) element -> ?offset:int -> ?count:int -> 'a t -> 'host array
     val length : 'a t -> int
+
+    (** The same memory with another element type, such as four times fewer
+        [X4 F32] in place of [F32]. Its size must fit. *)
+    val view : ('b, 'host) element -> 'a t -> 'b t
     val close : 'a t -> unit
   end
 
   (** {1 Values}
       One value per thread. Arithmetic is total: integers wrap, division by zero
-      gives 0, shift counts are taken modulo 32, conversions saturate. *)
+      gives 0, shift counts are taken modulo 32, conversions saturate. It works on
+      each component of vectors. The checker of [compile] rejects operations that
+      an element type does not have. *)
 
   type !'a exp
   val number : ('a, 'host) element -> 'host -> 'a exp
   val u32 : int -> u32 exp
   val i32 : int32 -> i32 exp
   val f32 : float -> f32 exp
+  val f16 : float -> f16 exp
   val bool : bool -> bool exp
   val add : 'a exp -> 'a exp -> 'a exp
   val sub : 'a exp -> 'a exp -> 'a exp
@@ -141,7 +162,7 @@ module Compute : sig
   (** i32 and u32. *)
   val rem : 'a exp -> 'a exp -> 'a exp
 
-  (** i32 and f32. *)
+  (** Not u32. *)
   val neg : 'a exp -> 'a exp
   val abs : 'a exp -> 'a exp
 
@@ -159,6 +180,8 @@ module Compute : sig
 
   (** Repeats the sign bit. *)
   val shift_right : 'a exp -> u32 exp -> 'a exp
+
+  (** Comparisons are not for vectors. *)
   val less : 'a exp -> 'a exp -> bool exp
   val less_equal : 'a exp -> 'a exp -> bool exp
   val greater : 'a exp -> 'a exp -> bool exp
@@ -171,23 +194,36 @@ module Compute : sig
   val either : bool exp -> bool exp -> bool exp
   val not_ : bool exp -> bool exp
 
-  (** Rounded once. *)
-  val fma : f32 exp -> f32 exp -> f32 exp -> f32 exp
-  val floor : f32 exp -> f32 exp
-  val square_root : f32 exp -> f32 exp
-  val exponential : f32 exp -> f32 exp
-  val logarithm : f32 exp -> f32 exp
-  val hyperbolic_tangent : f32 exp -> f32 exp
+  (** f32, f16 and their vectors. [fma] is rounded once. *)
+  val fma : 'a exp -> 'a exp -> 'a exp -> 'a exp
+  val floor : 'a exp -> 'a exp
+  val square_root : 'a exp -> 'a exp
+  val exponential : 'a exp -> 'a exp
+  val logarithm : 'a exp -> 'a exp
+  val hyperbolic_tangent : 'a exp -> 'a exp
+
+  (** Between numbers, or vectors of the same length. *)
   val convert : ('b, 'host) element -> 'a exp -> 'b exp
   val to_i32 : 'a exp -> i32 exp
   val to_u32 : 'a exp -> u32 exp
   val to_f32 : 'a exp -> f32 exp
+  val to_f16 : 'a exp -> f16 exp
 
-  (** The same 32 bits. *)
+  (** The same bits as another type of that size. *)
   val reinterpret : ('b, 'host) element -> 'a exp -> 'b exp
 
   (** Evaluates one of the two values. *)
   val select : bool exp -> 'a exp -> 'a exp -> 'a exp
+
+  val vec2 : 'a exp -> 'a exp -> 'a x2 exp
+  val vec4 : 'a exp -> 'a exp -> 'a exp -> 'a exp -> 'a x4 exp
+
+  (** One number in every component. *)
+  val splat2 : 'a exp -> 'a x2 exp
+  val splat4 : 'a exp -> 'a x4 exp
+
+  (** Counted from 0. *)
+  val component : ('a, 'width) vector exp -> int -> 'a exp
 
   (** {1 Positions} *)
 
@@ -245,7 +281,7 @@ module Compute : sig
   val barrier : unit -> unit
   val storage_barrier : unit -> unit
 
-  (** i32 and u32, returning the previous value. *)
+  (** Single i32 and u32, returning the previous value. *)
   val atomic_add : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
   val atomic_min : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
   val atomic_max : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp

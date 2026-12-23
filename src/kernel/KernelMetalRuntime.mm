@@ -76,8 +76,9 @@ void KernelMetal::launch(const KernelLaunch &launch) const {
     return;
   @autoreleasepool {
     std::vector<uint32_t> arguments;
-    for (auto *buffer : launch.buffers)
-      arguments.push_back(uint32_t(buffer->size() / 4));
+    for (size_t i = 0; i < launch.buffers.size(); ++i)
+      arguments.push_back(
+          uint32_t(launch.buffers[i]->size() / kernel.arrays[i].type.bytes()));
     arguments.insert(arguments.end(), launch.parameters.begin(),
                      launch.parameters.end());
     arguments.push_back(0); // Metal rejects an empty argument

@@ -15,8 +15,22 @@ let thunk ~loc body = B.pexp_fun ~loc Nolabel None (B.punit ~loc) body
 let named ~loc name f args =
   B.pexp_apply ~loc (compute ~loc f)
     ((Labelled "name",B.estring ~loc name)::List.map (fun e -> Nolabel,e) args)
-let element_constructor = function
-  | "f32" -> Some "F32" | "i32" -> Some "I32" | "u32" -> Some "U32" | _ -> None
+let compute_name ~loc name = {txt=Longident.parse ("Scone.Compute."^name);loc}
+(* Element types: a number type, or a vector of two or four, such as f16x4. *)
+let elements = List.concat_map (fun n -> [n,(n,None);n^"x2",(n,Some "x2");n^"x4",(n,Some "x4")])
+  ["f32";"f16";"i32";"u32"]
+let expected_element = "expected an element type: f32, f16, i32, u32 or a vector such as f32x4"
+let element_expression ~loc name =
+  let construct name = B.pexp_construct ~loc (compute_name ~loc (String.uppercase_ascii name)) in
+  let number,vector = List.assoc name elements in
+  let number = construct number None in
+  match vector with None -> number | Some v -> construct v (Some number)
+let element_type ~loc name =
+  let number,vector = List.assoc name elements in
+  let number = B.ptyp_constr ~loc (match number with
+    | "f32" | "i32" -> {txt=Longident.parse ("Scone."^number);loc}
+    | _ -> compute_name ~loc number) [] in
+  match vector with None -> number | Some v -> B.ptyp_constr ~loc (compute_name ~loc v) [number]
 
 (* Names of the body: kernel values, functions, arrays and references are used as
    they are; host values only inside compile-time code, except loop counters. *)
@@ -31,9 +45,12 @@ let pure = [
   "=","equal";"<>","not_equal";"not","not_";
   "min","min";"max","max";"abs","abs";"fma","fma";"floor","floor";
   "sqrt","square_root";"exp","exponential";"log","logarithm";"tanh","hyperbolic_tangent";
-  "to_f32","to_f32";"to_i32","to_i32";"to_u32","to_u32"]
+  "vec2","vec2";"vec4","vec4";"splat2","splat2";"splat4","splat4"]
 let dotted = ["+.","add";"-.","sub";"*.","mul";"/.","div";"~-.","neg"]
-let reinterpretations = ["bits_f32","F32";"bits_i32","I32";"bits_u32","U32"]
+(* to_T and bits_T for every element type T. *)
+let conversions = List.concat_map (fun (n,_) ->
+  ["to_"^n,("convert",n);"bits_"^n,("reinterpret",n)]) elements
+let components = ["x",0;"y",1;"z",2;"w",3]
 let atomics = ["atomic_add";"atomic_min";"atomic_max"]
 let subgroups = ["subgroup_sum";"subgroup_min";"subgroup_max";"subgroup_prefix_sum";
   "subgroup_any";"subgroup_all";"subgroup_shuffle"]
@@ -52,7 +69,8 @@ let is_array_operation name = function
 let builtin env name = not (List.mem_assoc name env)
 
 let rec quiet env e = match e.pexp_desc with
-  | Pexp_ident _ | Pexp_constant _ | Pexp_construct (_,None) | Pexp_field _ -> true
+  | Pexp_ident _ | Pexp_constant _ | Pexp_construct (_,None) -> true
+  | Pexp_field (e,_) -> quiet env e
   | Pexp_constraint (e,_) -> quiet env e
   | Pexp_extension ({txt="host";_},_) -> true
   | Pexp_extension ({txt="comptime";_},_) ->
@@ -63,7 +81,7 @@ let rec quiet env e = match e.pexp_desc with
     (match f.pexp_desc with
      | Pexp_ident {txt=Lident n;_} ->
        builtin env n && (List.mem_assoc n pure || List.mem_assoc n dotted ||
-         List.mem_assoc n reinterpretations || List.mem n ["!";"&&";"||"])
+         List.mem_assoc n conversions || List.mem n ["!";"&&";"||"])
      | _ -> is_array_operation "get" f || is_array_operation "length" f)
     && List.for_all (fun (_,a) -> quiet env a) args
   | _ -> false
@@ -84,8 +102,7 @@ let rec kernel_type t =
   let loc = t.ptyp_loc in
   let constr name args = B.ptyp_constr ~loc {txt=Longident.parse name;loc} args in
   let scalar = function
-    | {ptyp_desc=Ptyp_constr ({txt=Lident ("f32"|"i32" as n);_},[]);_} -> Some (constr ("Scone."^n) [])
-    | {ptyp_desc=Ptyp_constr ({txt=Lident "u32";_},[]);_} -> Some (constr "Scone.Compute.u32" [])
+    | {ptyp_desc=Ptyp_constr ({txt=Lident n;_},[]);_} when List.mem_assoc n elements -> Some (element_type ~loc n)
     | {ptyp_desc=Ptyp_constr ({txt=Lident "bool";_},[]);_} -> Some (constr "bool" [])
     | {ptyp_desc=Ptyp_var _;_} as t -> Some t
     | _ -> None in
@@ -97,17 +114,15 @@ let rec kernel_type t =
     | Ptyp_constr ({txt=Lident n;_},[a]) when List.mem n ["input";"output";"shared";"local";"ref"] ->
       (match scalar a with
        | Some a -> constr ("Scone.Compute."^if n = "ref" then "var" else n) [a]
-       | None -> fail ~loc:a.ptyp_loc "expected f32, i32, u32 or a type variable")
+       | None -> fail ~loc:a.ptyp_loc expected_element)
     | Ptyp_tuple items -> {t with ptyp_desc=Ptyp_tuple (List.map kernel_type items)}
-    | _ -> fail ~loc "expected f32, i32, u32, bool or an array, such as f32 input"
+    | _ -> fail ~loc "expected an element type such as f32, bool or an array such as f32 input"
 
 let element e = match e.pexp_desc with
-  | Pexp_ident {txt=Lident n;_} when element_constructor n <> None ->
-    let loc = e.pexp_loc in
-    B.pexp_construct ~loc {txt=Longident.parse ("Scone.Compute."^Option.get (element_constructor n));loc} None
+  | Pexp_ident {txt=Lident n;_} when List.mem_assoc n elements -> element_expression ~loc:e.pexp_loc n
   | _ -> match host_payload e with
     | Some e -> e
-    | None -> fail ~loc:e.pexp_loc "expected f32, i32, u32 or [%host element]"
+    | None -> fail ~loc:e.pexp_loc (expected_element^", or [%host element]")
 
 let at ~loc e =
   let p = loc.loc_start in
@@ -152,6 +167,8 @@ let rec value env e =
      | _ -> fail ~loc "integer literal outside the u32 range")
   | Pexp_constant (Pconst_integer (_,Some 'l')) -> op ~loc "i32" [e]
   | Pexp_constant (Pconst_float (_,None)) -> op ~loc "f32" [e]
+  | Pexp_constant (Pconst_float (text,Some 'h')) ->
+    op ~loc "f16" [B.pexp_constant ~loc (Pconst_float (text,None))]
   | Pexp_construct ({txt=Lident ("true"|"false");_},None) -> op ~loc "bool" [e]
   | Pexp_constraint (inner,t) -> {e with pexp_desc=Pexp_constraint (value env inner,kernel_type t)}
   | Pexp_tuple items ->
@@ -167,6 +184,14 @@ let rec value env e =
      | "x" | "y" | "z" -> op ~loc n
        [B.pexp_construct ~loc {txt=Longident.parse ("Scone.Compute."^String.uppercase_ascii axis);loc} None]
      | _ -> fail ~loc "the axes are x, y and z")
+  | Pexp_field (v,{txt=Lident n;_}) when List.mem_assoc n components ->
+    let index = List.assoc n components and v = value env v in
+    let v = if index < 2 then v else
+      let any = B.ptyp_any ~loc in
+      let four = B.ptyp_constr ~loc (compute_name ~loc "x4") [any] in
+      B.pexp_constraint ~loc v (B.ptyp_constr ~loc (compute_name ~loc "exp") [four]) in
+    op ~loc "component" [v;B.eint ~loc index]
+  | Pexp_field _ -> fail ~loc "the components of a vector are x, y, z and w"
   | Pexp_extension ({txt="host";_},_) ->
     (match host_payload e with Some e -> e | None -> fail ~loc "[%host] expects an expression")
   | Pexp_extension ({txt="comptime";_},_) ->
@@ -213,7 +238,7 @@ and call env ~loc f args =
     | [] -> assert false in
   match f.pexp_desc with
   | Pexp_ident {txt=Lident n;_} when builtin env n &&
-      (List.mem_assoc n pure || List.mem_assoc n dotted || List.mem_assoc n reinterpretations ||
+      (List.mem_assoc n pure || List.mem_assoc n dotted || List.mem_assoc n conversions ||
        List.mem n atomics || List.mem n subgroups ||
        List.mem n ["!";"&&";"||";"subgroup_broadcast";":=";"ref";"shared";"local";"barrier";"storage_barrier";"ignore"]) ->
     (match n with
@@ -236,14 +261,13 @@ and call env ~loc f args =
      | _ when List.mem n atomics -> array 3 (op ~loc n)
      | _ when List.mem n subgroups -> values (if n = "subgroup_shuffle" then 2 else 1) (op ~loc n)
      | _ ->
-       match List.assoc_opt n reinterpretations with
-       | Some element -> values 1 (fun args -> op ~loc "reinterpret"
-           (B.pexp_construct ~loc {txt=Longident.parse ("Scone.Compute."^element);loc} None::args))
+       match List.assoc_opt n conversions with
+       | Some (f,element) -> values 1 (fun args -> op ~loc f (element_expression ~loc element::args))
        | None ->
          let count = match n with
            | "~-" | "~-." | "lnot" | "not" | "abs" | "floor" | "sqrt" | "exp" | "log" | "tanh"
-           | "to_f32" | "to_i32" | "to_u32" -> 1
-           | "fma" -> 3 | _ -> 2 in
+           | "splat2" | "splat4" -> 1
+           | "fma" -> 3 | "vec4" -> 4 | _ -> 2 in
          match List.assoc_opt n dotted with
          | None -> values count (op ~loc (List.assoc n pure))
          | Some name -> values count (fun args ->
@@ -423,10 +447,10 @@ let definition name e =
         if not (String.for_all (function 'a'..'z'|'A'..'Z'|'0'..'9'|'_' -> true | _ -> false) n.txt) then
           fail ~loc:n.loc "parameter names use ASCII letters, digits and underscores";
         let element t = match t.ptyp_desc with
-          | Ptyp_constr ({txt=Lident name;_},[]) when element_constructor name <> None ->
-            B.pexp_construct ~loc:t.ptyp_loc {txt=Longident.parse ("Scone.Compute."^Option.get (element_constructor name));loc=t.ptyp_loc} None
+          | Ptyp_constr ({txt=Lident name;_},[]) when List.mem_assoc name elements ->
+            element_expression ~loc:t.ptyp_loc name
           | Ptyp_extension ({txt="host";_},PStr [{pstr_desc=Pstr_eval (e,_);_}]) -> e
-          | _ -> fail ~loc:t.ptyp_loc "expected f32, i32, u32 or [%host element]" in
+          | _ -> fail ~loc:t.ptyp_loc (expected_element^", or [%host element]") in
         Some (n,match t.ptyp_desc with
           | Ptyp_constr ({txt=Lident "input";_},[t]) -> "Input",element t
           | Ptyp_constr ({txt=Lident "output";_},[t]) -> "Output",element t
