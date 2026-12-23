@@ -11,6 +11,8 @@
 namespace sconeml::tensor {
 
 bool metalIsAvailable();
+// Whether kernels can use 8x8 matrices of a SIMD group.
+bool metalHasMatrixInstructions();
 std::string metalDeviceName();
 using MetalInput = std::span<const int32_t>;
 

@@ -3,8 +3,8 @@ type i32
 type f32
 type _ dtype = I32 : i32 dtype | F32 : f32 dtype
 type backend = CPU | Metal | Resident | Optimized
-type kernel = Baseline | Tiled16 | Blocked | Auto | Measured
-let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3 | Measured -> 4
+type kernel = Baseline | Tiled16 | Blocked | Auto | Measured | Fast
+let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3 | Measured -> 4 | Fast -> 5
 exception Error of int * string
 let () = Callback.register_exception "sconeml.error" (Error (0, ""))
 type builder_owner

@@ -10,11 +10,13 @@ type 'a expr
 type 'a program
 type 'a tensor
 type backend = CPU | Metal | Resident | Optimized
-(** Matmul kernels produce identical bits. [Auto], the default, selects one from
-    the shape. [Measured] is for sessions: [Session.create] times the kernels on
-    the device, once for each shape, and selects the fastest. [Tiled16] and
-    [Blocked] require an f32 Metal backend. *)
-type kernel = Baseline | Tiled16 | Blocked | Auto | Measured
+(** Matmul kernels but [Fast] produce identical bits. [Auto], the default,
+    selects one from the shape. [Measured] is for sessions: [Session.create]
+    times the kernels on the device, once for each shape, and selects the
+    fastest. [Tiled16] and [Blocked] require an f32 Metal backend. [Fast] is
+    valid wherever [Auto] is. It permits f32 matmuls on Metal to round
+    differently from the CPU, which makes most of them faster. *)
+type kernel = Baseline | Tiled16 | Blocked | Auto | Measured | Fast
 exception Error of int * string
 val abi_version : unit -> int
 val metal_available : unit -> bool

@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
         llvm::outs()
             << "usage: sconeml --program SOURCE --inputs JSON [--backend "
                "cpu|metal|resident|optimized] [--kernel "
-               "auto|baseline|tiled|blocked] "
+               "auto|baseline|tiled|blocked|fast] "
                "[--optimizations none|fuse|reuse|both] [--explain] "
                "[--dump-plan PATH]\nUse --capabilities to inspect device "
                "availability.\nf32 JSON values use exact 0xXXXXXXXX bit "
@@ -287,6 +287,8 @@ int main(int argc, char **argv) {
       options.kernel = MatmulKernel::Blocked;
     else if (kernel == "auto")
       options.kernel = MatmulKernel::Auto;
+    else if (kernel == "fast")
+      options.kernel = MatmulKernel::Fast;
     else
       bad("unknown kernel: " + kernel);
     if (optimization == "none")

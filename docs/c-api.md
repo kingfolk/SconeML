@@ -55,6 +55,8 @@ those buffers to a session, with `sconeml_synchronize` and
 M27 adds `SCONEML_MEASURED` for sessions, `sconeml_tuner_create/next/release` and
 `sconeml_tuning_load/save`. See [measured selection](autotune.md).
 
+M29 adds the kernel `SCONEML_FAST`; see [fast matmul](fast-matmul.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

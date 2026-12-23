@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
             [&] { exportMatmulMetal(plan(3, 5, 7), blocked(3, 4)); });
     rejects("1, 2, 4 or 8",
             [&] { exportMatmulMetal(plan(3, 5, 7), blocked(4, 16)); });
-    rejects("has blocks", [&] {
+    rejects("have blocks", [&] {
       exportMatmulMetal(plan(3, 5, 7),
                         MatmulVariant{MatmulKernel::Tiled16, {2, 2}});
     });

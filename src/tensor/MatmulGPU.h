@@ -4,10 +4,16 @@
 #include "src/tensor/MetalRuntime.h"
 #include <optional>
 namespace sconeml::tensor {
-// All kernels produce identical bits under MatmulF32Profile. Auto selects one
-// from the shape alone. Measured, for sessions only, selects the fastest one on
-// the device.
-enum class MatmulKernel { Baseline, Tiled16, Blocked, Auto, Measured };
+// All kernels but Fast produce identical bits under MatmulF32Profile. Auto
+// selects one of them from the shape alone. Measured, for sessions only,
+// selects the fastest one on the device. Fast permits fused operations and any
+// order of terms, and uses the matrix instructions of the device where they
+// apply; other matmuls behave as under Auto.
+enum class MatmulKernel { Baseline, Tiled16, Blocked, Auto, Measured, Fast };
+// Tested, since Metal does not specify the rounding of matrix instructions:
+// every output is within (K+1) * 2^-24 * sum |a||b| of the exact result if
+// neither tiny values nor overflow are involved.
+inline constexpr const char *MatmulF32FastProfile = "f32-fast-1";
 // Whether a kernel applies outside sessions.
 bool matmulKernelIsKnown(MatmulKernel);
 // Outputs that one thread of the blocked kernel computes: 1, 2, 4 or 8 in each
@@ -19,7 +25,8 @@ struct MatmulBlock {
 };
 struct MatmulVariant {
   MatmulKernel kernel = MatmulKernel::Baseline; // not Auto or Measured
-  MatmulBlock block = {};                       // of the blocked kernel
+  // Of the blocked kernel, or for a SIMD group of the fast kernel: 8, 16 or 32.
+  MatmulBlock block = {};
   bool operator==(const MatmulVariant &) const = default;
 };
 MatmulVariant resolveMatmulKernel(MatmulKernel, const MatmulPlan &);
@@ -81,6 +88,9 @@ MatmulTileLaunch planMatmulTiled(const MatmulPlan &, MetalLaunchOptions = {},
 // outputs. Launch options accept only 0 (default) or 32 total threads.
 MatmulTileLaunch planMatmulBlocked(const MatmulPlan &, MetalLaunchOptions = {},
                                    MatmulTileLimits = {}, MatmulBlock = {});
+// Register-blocked: a group of 32 threads for each block of outputs.
+MatmulTileLaunch planMatmulFast(const MatmulPlan &, MetalLaunchOptions,
+                                MatmulTileLimits, MatmulBlock);
 struct MatmulGrid {
   MatmulTileLaunch launch;
   size_t threadsX, threadsY;
@@ -93,6 +103,11 @@ std::optional<MatmulGrid> planMatmulGrid(const MatmulVariant &,
 namespace detail {
 MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
 MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &, MatmulBlock);
+MatmulMetalProgram exportMatmulFast(const MatmulPlan &, MatmulBlock);
+// Auto in place of Fast if the device lacks matrix instructions.
+MatmulKernel supportedMatmulKernel(MatmulKernel);
+// The block of the fast kernel, or nothing if the result is too small for it.
+std::optional<MatmulBlock> fastMatmulBlock(const MatmulPlan &);
 // MSL declarations of element offsets leftBase, rightBase and outputBase for a
 // batch index expression.
 std::string matmulBatchOffsets(const MatmulPlan &, const std::string &batch);

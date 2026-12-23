@@ -1,0 +1,175 @@
+#include "src/tensor/MatmulGPU.h"
+#include <algorithm>
+#include <stdexcept>
+namespace sconeml::tensor {
+namespace {
+constexpr size_t Lanes = 32, Fragment = 8;
+// Fewer SIMD groups leave much of the device idle.
+constexpr size_t EnoughGroups = 96;
+size_t ceilDivide(size_t a, size_t b) { return a / b + (a % b != 0); }
+void validateBlock(const MatmulPlan &p, MatmulBlock block) {
+  for (size_t extent : {block.rows, block.columns})
+    if (extent != 8 && extent != 16 && extent != 32)
+      throw std::invalid_argument("fast matmul blocks extend 8, 16 or 32");
+  if (p.outputCount && (block.rows > p.m || block.columns > p.n))
+    throw std::invalid_argument("fast matmul block exceeds the result");
+}
+} // namespace
+MatmulTileLaunch planMatmulFast(const MatmulPlan &p, MetalLaunchOptions options,
+                                MatmulTileLimits limits, MatmulBlock block) {
+  validateMatmulPlan(p);
+  validateBlock(p, block);
+  if (options.threadsPerThreadgroup != 0 &&
+      options.threadsPerThreadgroup != Lanes)
+    throw std::invalid_argument("fast matmul requires 32 threads");
+  if (!p.outputCount || !p.k)
+    return {};
+  const size_t shared = Fragment * Fragment * 4;
+  if (limits.maxThreads < Lanes || limits.maxWidth < Lanes ||
+      limits.maxSharedBytes < shared)
+    throw std::invalid_argument("fast matmul exceeds threadgroup limits");
+  for (size_t count : {p.leftCount, p.rightCount, p.outputCount})
+    planMetalLaunch(count, count, count, {1},
+                    std::numeric_limits<uint32_t>::max(),
+                    limits.maxBufferBytes);
+  return {ceilDivide(p.n, block.columns), ceilDivide(p.m, block.rows),
+          ceilDivide(p.k, Fragment), shared, p.batch};
+}
+std::optional<MatmulBlock> detail::fastMatmulBlock(const MatmulPlan &p) {
+  if (p.m < Fragment || p.n < Fragment)
+    return std::nullopt;
+  // Larger blocks load less per output. Wide ones come before tall ones.
+  constexpr MatmulBlock blocks[] = {{32, 32}, {16, 32}, {32, 16},
+                                    {16, 16}, {8, 32},  {32, 8},
+                                    {8, 16},  {16, 8},  {8, 8}};
+  for (auto block : blocks)
+    if (block.rows <= p.m && block.columns <= p.n) {
+      const size_t groups =
+          ceilDivide(p.m, block.rows) * ceilDivide(p.n, block.columns);
+      if (groups * p.batch >= EnoughGroups)
+        return block;
+    }
+  return MatmulBlock{Fragment, Fragment};
+}
+// Each SIMD group owns a block of 8x8 fragments in registers. Blocks that would
+// pass the end of the result move back inside, so that operands load directly;
+// they store only outputs that no other block owns. The last K % 8 terms are
+// padded with zeros in both operands. The source is unrolled, because compilers
+// keep arrays of matrices in memory.
+MatmulMetalProgram detail::exportMatmulFast(const MatmulPlan &plan,
+                                            MatmulBlock block) {
+  planMatmulFast(plan, {}, {}, block);
+  auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
+  p.variant = {MatmulKernel::Fast, block};
+  p.profile = MatmulF32FastProfile;
+  p.entrypoint = "matmul_fast";
+  if (!plan.k || !plan.outputCount)
+    return p;
+  const size_t rows = block.rows / Fragment, columns = block.columns / Fragment;
+  const bool partial = plan.k % Fragment,
+             shifted = plan.m % block.rows || plan.n % block.columns;
+  auto text = [](size_t v) { return std::to_string(v); };
+  auto constant = [&](const char *name, size_t value) {
+    return std::string("constant uint ") + name + " = " + text(value) + "u;\n";
+  };
+  auto each = [&](auto f) {
+    std::string result;
+    for (size_t i = 0; i < rows; ++i)
+      for (size_t j = 0; j < columns; ++j)
+        result += f(text(i), text(j), text(i * Fragment) + "u",
+                    text(j * Fragment) + "u");
+    return result;
+  };
+  p.source = R"(#include <metal_stdlib>
+#include <metal_simdgroup_matrix>
+using namespace metal;
+)";
+  p.source += constant("Rows", plan.m) + constant("Columns", plan.n) +
+              constant("Inner", plan.k) + constant("R", block.rows) +
+              constant("C", block.columns);
+  p.source += R"(kernel void matmul_fast(device const float *a [[buffer(0)]],
+                        device const float *b [[buffer(1)]],
+                        device float *output [[buffer(2)]],
+                        uint3 group [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+  const uint firstRow = group.y * R, firstColumn = group.x * C;
+  const uint row = min(firstRow, Rows - R), column = min(firstColumn, Columns - C);
+)";
+  p.source += matmulBatchOffsets(plan, "group.z");
+  p.source += R"(  device const float *left = a + leftBase + row * Inner;
+  device const float *right = b + rightBase + column;
+  device float *result = output + outputBase;
+)";
+  if (partial || shifted)
+    p.source += "  threadgroup float scratch[64];\n";
+  const std::string barrier =
+      "simdgroup_barrier(mem_flags::mem_threadgroup);\n";
+  const std::string elements = "for (uint z = lane; z < 64u; z += 32u)";
+  p.source += each([](auto i, auto j, auto, auto) {
+    return "  simdgroup_float8x8 sum" + i + j +
+           " = simdgroup_float8x8(0.0f);\n";
+  });
+  const auto accumulate = each([](auto i, auto j, auto, auto) {
+    const auto sum = "sum" + i + j;
+    return "    simdgroup_multiply_accumulate(" + sum + ", x" + i + ", y" + j +
+           ", " + sum + ");\n";
+  });
+  std::string declare = "    simdgroup_float8x8 ";
+  for (size_t i = 0; i < rows; ++i)
+    declare += (i ? ", x" : "x") + text(i);
+  for (size_t j = 0; j < columns; ++j)
+    declare += ", y" + text(j);
+  declare += ";\n";
+  if (plan.k >= Fragment) {
+    p.source += "  for (uint k = 0u; k < " +
+                text(plan.k / Fragment * Fragment) + "u; k += 8u) {\n" +
+                declare;
+    for (size_t i = 0; i < rows; ++i)
+      p.source += "    simdgroup_load(x" + text(i) + ", left + " +
+                  text(i * Fragment) + "u * Inner + k, Inner);\n";
+    for (size_t j = 0; j < columns; ++j)
+      p.source += "    simdgroup_load(y" + text(j) +
+                  ", right + k * Columns + " + text(j * Fragment) +
+                  "u, Columns);\n";
+    p.source += accumulate + "  }\n";
+  }
+  if (partial) {
+    p.source +=
+        "  {\n    const uint k = " + text(plan.k / Fragment * Fragment) +
+        "u;\n" + declare;
+    auto load = [&](const std::string &name, const std::string &term,
+                    const std::string &element) {
+      p.source += "    " + barrier + "    " + elements + " scratch[z] = k + " +
+                  term + " < Inner ? " + element + " : 0.0f;\n    " + barrier +
+                  "    simdgroup_load(" + name + ", scratch, 8);\n";
+    };
+    for (size_t i = 0; i < rows; ++i)
+      load("x" + text(i), "z % 8u",
+           "left[(" + text(i * Fragment) + "u + z / 8u) * Inner + k + z % 8u]");
+    for (size_t j = 0; j < columns; ++j)
+      load("y" + text(j), "z / 8u",
+           "right[(k + z / 8u) * Columns + " + text(j * Fragment) +
+               "u + z % 8u]");
+    p.source += accumulate + "  }\n";
+  }
+  if (shifted)
+    p.source += "  if (row == firstRow && column == firstColumn) {\n";
+  p.source += each([](auto i, auto j, auto y, auto x) {
+    return "    simdgroup_store(sum" + i + j + ", result + (row + " + y +
+           ") * Columns + column + " + x + ", Columns);\n";
+  });
+  if (shifted)
+    p.source +=
+        "    return;\n  }\n" + each([&](auto i, auto j, auto y, auto x) {
+          return "  " + barrier + "  simdgroup_store(sum" + i + j +
+                 ", scratch, 8);\n  " + barrier + "  " + elements +
+                 " {\n    const uint r = row + " + y +
+                 " + z / 8u, c = column + " + x +
+                 " + z % 8u;\n    if (r >= firstRow && c >= "
+                 "firstColumn) result[r * Columns + c] = scratch[z];\n"
+                 "  }\n";
+        });
+  p.source += "}\n";
+  return p;
+}
+} // namespace sconeml::tensor

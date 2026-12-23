@@ -19,7 +19,7 @@ let () =
       let created = now () -. start in
       let result = Device.create F32 ~shape:[|m;n|] in
       name, session, result, created, Array.make samples 0.)
-      ["blocked",Blocked;"auto",Auto;"measured",Measured] in
+      ["blocked",Blocked;"auto",Auto;"measured",Measured;"fast",Fast] in
     (* Policies take turns, so changes of the device clock affect all of them. *)
     for sample = -1 to samples - 1 do
       List.iter (fun (_,session,result,_,times) ->
@@ -30,9 +30,13 @@ let () =
     done;
     let expected = ref None in
     List.iter (fun (name,session,result,created,times) ->
-      let bits = bits (Device.to_tensor result) in
-      if Option.value ~default:bits !expected <> bits then failwith (name ^ ": result differs");
-      expected := Some bits;
+      let result = Device.to_tensor result in
+      let first = Option.value ~default:result !expected in
+      expected := Some first;
+      (* Terms have magnitudes up to 4. *)
+      let close x y = Float.abs (x -. y) <= 8. *. float_of_int (k+1) *. float_of_int k *. 0x1p-24 in
+      if not (if name = "fast" then Array.for_all2 close (values_f32 first) (values_f32 result)
+              else bits first = bits result) then failwith (name ^ ": result differs");
       Array.sort compare times;
       Printf.printf "%d,%d,%d,%s,%d,%d,%.4f,%.1f\n%!" m k n name launches samples times.(samples / 2) created;
       Session.close session) policies;

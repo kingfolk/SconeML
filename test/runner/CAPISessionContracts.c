@@ -129,8 +129,11 @@ int main(int argc, char **argv) {
   bad(sconeml_session_create(p, &options, &session, &created, &error));
   options.kernel = SCONEML_BLOCKED;
   bad(sconeml_session_create(p, &options, &session, &created, &error));
-  options.kernel = SCONEML_MEASURED + 1;
+  options.kernel = SCONEML_FAST + 1;
   bad(sconeml_session_create(p, &options, &session, &created, &error));
+  options.kernel = SCONEML_FAST;
+  ok(sconeml_session_create(p, &options, &session, &created, &error));
+  sconeml_session_release(session);
   options.kernel = SCONEML_MEASURED;
   sconeml_result *unmeasured = NULL;
   bad(sconeml_program_execute(p, NULL, 0, &options, &unmeasured, &error));

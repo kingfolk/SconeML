@@ -50,6 +50,12 @@ std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
          declare("rightBase", plan.rightBatch(), plan.k * plan.n) +
          declare("outputBase", {IndexTerm{}}, plan.m * plan.n);
 }
+MatmulKernel detail::supportedMatmulKernel(MatmulKernel kernel) {
+  return kernel == MatmulKernel::Fast && metalIsAvailable() &&
+                 !metalHasMatrixInstructions()
+             ? MatmulKernel::Auto
+             : kernel;
+}
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
                                      MatmulKernel kernel) {
   return exportMatmulMetal(plan, resolveMatmulKernel(kernel, plan));
@@ -58,8 +64,11 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
                                      const MatmulVariant &variant) {
   if (variant.kernel == MatmulKernel::Blocked)
     return detail::exportMatmulBlocked(plan, variant.block);
+  if (variant.kernel == MatmulKernel::Fast)
+    return detail::exportMatmulFast(plan, variant.block);
   if (variant.block != MatmulBlock{})
-    throw std::invalid_argument("only the blocked matmul kernel has blocks");
+    throw std::invalid_argument(
+        "only blocked and fast matmul kernels have blocks");
   if (variant.kernel == MatmulKernel::Tiled16)
     return detail::exportMatmulTiled(plan);
   if (variant.kernel != MatmulKernel::Baseline)
@@ -205,7 +214,8 @@ compileMatmulF32GPU(const std::string &source,
     throw std::invalid_argument("unsupported matmul buffer policy");
   auto state = std::make_unique<CompiledMatmulF32GPU::Impl>();
   state->signature = detail::compileMatmulSignature(source, specs);
-  state->program = exportMatmulMetal(state->signature.prepared.plan, kernel);
+  state->program = exportMatmulMetal(state->signature.prepared.plan,
+                                     detail::supportedMatmulKernel(kernel));
   if (state->program.plan.k && state->program.plan.outputCount)
     state->executor = detail::compileMatmulMetal(state->program, policy);
   return CompiledMatmulF32GPU(std::move(state));

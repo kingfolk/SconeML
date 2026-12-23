@@ -32,7 +32,8 @@ libraries/pipelines through C++, C ABI and typed OCaml sessions.
 [Device tensors](docs/device-tensors.md) chain sessions and kernels in device
 memory, asynchronously and without host copies.
 [Measured selection](docs/autotune.md) runs competing kernels on the device and
-keeps the fastest.
+keeps the fastest. [Fast matmul](docs/fast-matmul.md) uses the matrix
+instructions of Apple GPUs where results may round differently from the CPU.
 
 ## Earlier language experiments
 

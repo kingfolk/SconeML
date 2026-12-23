@@ -18,6 +18,12 @@ bool metalIsAvailable() {
   }
 }
 
+bool metalHasMatrixInstructions() {
+  @autoreleasepool {
+    return [MTLCreateSystemDefaultDevice() supportsFamily:MTLGPUFamilyApple7];
+  }
+}
+
 std::string metalDeviceName() {
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();

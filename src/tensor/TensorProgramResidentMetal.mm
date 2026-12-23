@@ -79,7 +79,10 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
     return {MTLSizeMake(sum->dispatches[pass].groupCount, 1, 1),
             MTLSizeMake(256, 1, 1)};
   }
-  if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage))
+  if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage)) {
+    if (mat->variant.kernel == MatmulKernel::Fast &&
+        pipeline.threadExecutionWidth != 32)
+      throw std::runtime_error("fast matmul requires 32 lanes");
     if (auto grid = planMatmulGrid(mat->variant, mat->plan, {},
                                    {pipeline.maxTotalThreadsPerThreadgroup,
                                     device.maxThreadsPerThreadgroup.width,
@@ -89,6 +92,7 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
       return {MTLSizeMake(grid->launch.groupsX, grid->launch.groupsY,
                           grid->launch.groupsZ),
               MTLSizeMake(grid->threadsX, grid->threadsY, 1)};
+  }
   const auto &layout = std::holds_alternative<ShapedMetalProgram>(stage)
                            ? std::get<ShapedMetalProgram>(stage).layout
                            : std::get<MatmulMetalProgram>(stage).layout;

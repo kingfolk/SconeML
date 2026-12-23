@@ -154,6 +154,11 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
   return p;
 }
 MatmulVariant resolveMatmulKernel(MatmulKernel kernel, const MatmulPlan &plan) {
+  if (kernel == MatmulKernel::Fast) {
+    if (const auto block = detail::fastMatmulBlock(plan))
+      return {MatmulKernel::Fast, *block};
+    kernel = MatmulKernel::Auto;
+  }
   if (kernel != MatmulKernel::Auto)
     return {kernel};
   // Few 4x4 blocks leave most of the device idle.
@@ -167,6 +172,7 @@ bool matmulKernelIsKnown(MatmulKernel kernel) {
   case MatmulKernel::Tiled16:
   case MatmulKernel::Blocked:
   case MatmulKernel::Auto:
+  case MatmulKernel::Fast:
     return true;
   case MatmulKernel::Measured:
     break;
@@ -183,6 +189,9 @@ std::optional<MatmulGrid> planMatmulGrid(const MatmulVariant &variant,
   case MatmulKernel::Blocked:
     return MatmulGrid{planMatmulBlocked(plan, options, limits, variant.block),
                       BlockThreadsX, BlockThreadsY};
+  case MatmulKernel::Fast:
+    return MatmulGrid{planMatmulFast(plan, options, limits, variant.block), 32,
+                      1};
   default:
     return std::nullopt;
   }
