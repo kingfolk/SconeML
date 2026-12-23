@@ -345,3 +345,16 @@ select bounded exact-tree map fusion and disjoint private temporary reuse.
 Unoptimized resident APIs remain the default reference. See
 [optimization proof rules and APIs](docs/tensor-program-optimizations.md) and
 [independent policy/performance acceptance](docs/m13-acceptance.md).
+
+### Tensor language summary
+
+| Area | Supported |
+| --- | --- |
+| Shapes | Dense, rank 0 to 8, trailing-axis broadcasting |
+| Elementwise | `+ - * /`, unary minus, `min`, `max`, comparisons, `if` — see [elementwise operations](docs/elementwise-operations.md) |
+| Shape changes | `transpose`, `reshape`, mostly without a copy — see [shapes and views](docs/shapes-and-views.md) |
+| Linear algebra | `matmul` with batches, `sum` over one or all axes |
+| Interfaces | C++, [C](docs/c-api.md), [OCaml](docs/ocaml-binding.md) and its [`[%scone ...]` syntax](docs/ocaml-ppx.md) |
+| Execution | CPU JIT and Metal, including [reusable sessions](docs/metal-sessions.md) |
+
+The [roadmap](docs/roadmap.md) lists what comes next.

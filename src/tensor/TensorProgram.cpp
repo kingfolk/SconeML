@@ -134,7 +134,7 @@ struct Parser {
         return a;
     }
   }
-  // min and max are not reserved: they are operations only before "(".
+  // Newer operations are not reserved names: they are calls only before "(".
   bool callee(std::string_view token) {
     auto start = pos;
     if (eat(token)) {
@@ -153,6 +153,55 @@ struct Parser {
     need(")");
     return binary(op, a, b);
   }
+  int64_t integer(const char *message) {
+    space();
+    auto start = pos;
+    if (pos < source.size() && (source[pos] == '-' || source[pos] == '+'))
+      ++pos;
+    while (pos < source.size() && digit(source[pos]))
+      ++pos;
+    int64_t parsed = 0;
+    auto text = source.substr(start, pos - start);
+    if (!text.empty() && text[0] == '+')
+      text.remove_prefix(1);
+    auto r = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (r.ec != std::errc{} || r.ptr != text.data() + text.size())
+      error(message);
+    return parsed;
+  }
+  std::vector<int64_t> integers(const char *message) {
+    std::vector<int64_t> values;
+    need("[");
+    if (eat("]"))
+      return values;
+    do
+      values.push_back(integer(message));
+    while (eat(","));
+    need("]");
+    return values;
+  }
+  size_t transpose() {
+    need("(");
+    auto a = expression();
+    std::optional<std::vector<int64_t>> axes;
+    if (eat(",")) {
+      need("axes");
+      need("=");
+      axes = integers("invalid transpose axis");
+    }
+    need(")");
+    return axes ? builder.transpose(a, *axes) : builder.transpose(a);
+  }
+  size_t reshape() {
+    need("(");
+    auto a = expression();
+    need(",");
+    need("shape");
+    need("=");
+    auto shape = integers("invalid reshape extent");
+    need(")");
+    return builder.reshape(a, shape);
+  }
   size_t atom() {
     if (eat("(")) {
       auto a = expression();
@@ -165,6 +214,10 @@ struct Parser {
       return call(TensorOp::Minimum);
     if (callee("max"))
       return call(TensorOp::Maximum);
+    if (callee("transpose"))
+      return transpose();
+    if (callee("reshape"))
+      return reshape();
     if (eat("sum")) {
       need("(");
       auto a = expression();
@@ -172,21 +225,7 @@ struct Parser {
       if (eat(",")) {
         need("axis");
         need("=");
-        space();
-        auto start = pos;
-        if (pos < source.size() && (source[pos] == '-' || source[pos] == '+'))
-          ++pos;
-        while (pos < source.size() && digit(source[pos]))
-          ++pos;
-        int64_t parsed = 0;
-        auto text = source.substr(start, pos - start);
-        if (!text.empty() && text[0] == '+')
-          text.remove_prefix(1);
-        auto r =
-            std::from_chars(text.data(), text.data() + text.size(), parsed);
-        if (r.ec != std::errc{} || r.ptr != text.data() + text.size())
-          error("invalid sum axis");
-        axis = parsed;
+        axis = integer("invalid sum axis");
       }
       need(")");
       return builder.sum(a, axis);
@@ -278,9 +317,10 @@ prepareTensorProgram(const std::string &source,
 }
 std::string TensorProgram::dump() const {
   std::ostringstream s;
-  constexpr const char *ops[] = {
-      "input",  "constant", "add",     "subtract", "multiply", "matmul", "sum",
-      "divide", "minimum",  "maximum", "less",     "equal",    "select"};
+  constexpr const char *ops[] = {"input",    "constant",  "add",    "subtract",
+                                 "multiply", "matmul",    "sum",    "divide",
+                                 "minimum",  "maximum",   "less",   "equal",
+                                 "select",   "transpose", "reshape"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "
@@ -299,6 +339,13 @@ std::string TensorProgram::dump() const {
       s << " bits=" << n.literal;
     if (n.axis)
       s << " axis=" << *n.axis;
+    if (n.op == TensorOp::Transpose) {
+      const char *separator = " axes=";
+      for (auto axis : transposeAxes(n)) {
+        s << separator << axis;
+        separator = ",";
+      }
+    }
     s << '\n';
   }
   s << "return %" << output << '\n';

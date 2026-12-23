@@ -68,6 +68,23 @@ let () =
       require (values_f32 (execute ~backend p (f32_inputs [|0.;0.;0.;0.;0.;0.|])) = [|10.;10.|]) "Metal changed inputs"
     end else rejects (fun () -> execute ~backend p args)) [Metal;Resident;Optimized];
   close_program p;
+  let b = create I32 [|"x",[|2;1;3|]|] in
+  let x = input b 0 in
+  let y = add (transpose x) (reshape ~shape:[|1;-1;1|] (transpose ~axes:[|1;0;2|] (sum ~axis:2 x |> reshape ~shape:[|1;2;1|]))
+    |> transpose ~axes:[|0;2;1|]) in
+  rejects (fun () -> transpose ~axes:[|0;1|] x);
+  rejects (fun () -> transpose ~axes:[|0;1;1|] x);
+  rejects (fun () -> transpose ~axes:[||] x);
+  rejects (fun () -> reshape ~shape:[|4;-1|] x);
+  rejects (fun () -> reshape ~shape:(Array.make 9 1) x);
+  rejects (fun () -> tensor_i32 ~shape:(Array.make 9 1) [|1l|]);
+  let p = finish y in
+  close_builder b;
+  List.iter (fun backend ->
+    let r = execute ~backend p [|"x",tensor_i32 ~shape:[|2;1;3|] [|1l;2l;3l;4l;5l;6l|]|] in
+    require (shape r = [|3;1;2|] && bits r = [|7l;19l;8l;20l;9l;21l|]) "rank-3 movement")
+    (if available then [CPU;Metal;Resident;Optimized] else [CPU]);
+  close_program p;
   Gc.full_major (); Gc.compact ();
   require (values_f32 saved = expected) "result owns data after GC";
   (* Repeated explicit close and GC-only fallback exercise owner finalizers. *)

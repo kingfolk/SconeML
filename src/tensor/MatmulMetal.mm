@@ -196,7 +196,8 @@ public:
         // All groups have the same width, including the padded final group.
         // This matches group_id.x * group_size.x + local_id.x in exported MSL.
         MTLSize groups =
-            tiled ? MTLSizeMake(tile->launch.groupsX, tile->launch.groupsY, 1)
+            tiled ? MTLSizeMake(tile->launch.groupsX, tile->launch.groupsY,
+                                tile->launch.groupsZ)
                   : MTLSizeMake(launch.threadgroupCount, 1, 1);
         MTLSize group = tiled ? MTLSizeMake(tile->threadsX, tile->threadsY, 1)
                               : MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);

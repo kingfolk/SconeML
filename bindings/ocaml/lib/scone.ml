@@ -20,6 +20,8 @@ external constant_raw : builder_owner -> int32 -> int = "scone_constant"
 external binary_raw : builder_owner -> int -> int -> int -> int = "scone_binary"
 external select_raw : builder_owner -> int -> int -> int -> int = "scone_select"
 external sum_raw : builder_owner -> int -> int option -> int = "scone_sum"
+external transpose_raw : builder_owner -> int -> int array option -> int = "scone_transpose"
+external reshape_raw : builder_owner -> int -> int array -> int = "scone_reshape"
 external finish_raw : builder_owner -> int -> program_owner = "scone_finish"
 external verify_raw : program_owner -> unit = "scone_verify"
 external close_program_raw : program_owner -> unit = "scone_close_program"
@@ -74,11 +76,15 @@ let neg a = let minus_one = constant_like a (-1l) in mul a minus_one
 let less_equal a b = let l = less a b in let e = equal a b in maximum l e
 let not_equal a b = let e = equal a b in let one = constant_like a 1l in sub one e
 let sum ?axis a = with_lock a.owner.mutex (fun () -> { owner = a.owner; id = sum_raw a.owner.raw a.id axis })
+let transpose ?axes a =
+  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = transpose_raw a.owner.raw a.id axes })
+let reshape ~shape a =
+  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = reshape_raw a.owner.raw a.id shape })
 let finish a = with_lock a.owner.mutex (fun () -> { program = finish_raw a.owner.raw a.id; dtype = a.owner.dtype; mutex = Mutex.create () })
 let verify p = with_lock p.mutex (fun () -> verify_raw p.program)
 let close_program p = with_lock p.mutex (fun () -> close_program_raw p.program)
 let elements shape =
-  if Array.length shape > 2 then invalid_arg "tensor rank must be 0, 1 or 2";
+  if Array.length shape > 8 then invalid_arg "tensor rank must be at most 8";
   Array.iter (fun d -> if d < 0 || Int64.of_int d > 0xffffffffL then invalid_arg "invalid tensor extent") shape;
   Array.fold_right (fun d count ->
     if d <> 0 && count > Int64.div 0xffffffffL (Int64.of_int d) then invalid_arg "tensor count exceeds u32";

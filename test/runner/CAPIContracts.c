@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
   bad(sconeml_builder_create(SCONEML_I32, NULL, 1, &b, &e));
   bad(sconeml_builder_create(SCONEML_I32, &arg, 65, &b, &e));
   sconeml_argument invalid = arg;
-  invalid.rank = 3;
+  invalid.rank = SCONEML_MAX_RANK + 1;
   bad(sconeml_builder_create(SCONEML_I32, &invalid, 1, &b, &e));
   invalid = arg;
   invalid.count = 2;
@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
   selection[3].operand_count = 4;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
   selection[3].operand_count = 3;
-  selection[3].op = SCONEML_SELECT + 1;
+  selection[3].op = SCONEML_RESHAPE + 1;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
   ok(sconeml_builder_create(SCONEML_I32, &arg, 1, &b, &e));
   ok(sconeml_builder_input(b, 0, &a, &e));
@@ -148,6 +148,45 @@ int main(int argc, char **argv) {
   ok(sconeml_builder_select(b, id, one, a, &id, &e));
   sconeml_builder_release(b);
   b = NULL;
+  /* Rank-3 transpose and reshape, built and imported */
+  int64_t cube[] = {2, 1, 3}, turned[] = {3, 2, 1}, flat[] = {-1},
+          axes[] = {2, 0, 1}, repeated[] = {2, 2, 1};
+  sconeml_argument volume = {"a", cube, 3, 6};
+  ok(sconeml_builder_create(SCONEML_I32, &volume, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &a, &e));
+  bad(sconeml_builder_transpose(b, a, repeated, 3, &id, &e));
+  bad(sconeml_builder_transpose(b, a, axes, 2, &id, &e));
+  bad(sconeml_builder_transpose(b, a, NULL, 3, &id, &e));
+  bad(sconeml_builder_transpose(b, SIZE_MAX, NULL, 0, &id, &e));
+  bad(sconeml_builder_reshape(b, a, NULL, 0, &id, &e));
+  bad(sconeml_builder_reshape(b, a, axes, 3, &id, &e));
+  bad(sconeml_builder_reshape(b, a, turned, SCONEML_MAX_RANK + 1, &id, &e));
+  assert(id == SIZE_MAX);
+  ok(sconeml_builder_transpose(b, a, NULL, 0, &id, &e));
+  ok(sconeml_builder_transpose(b, a, axes, 3, &id, &e));
+  ok(sconeml_builder_reshape(b, id, flat, 1, &id, &e));
+  ok(sconeml_builder_finish(b, id, &p, &e));
+  sconeml_builder_release(b);
+  b = NULL;
+  uint32_t cells[] = {1, 2, 3, 4, 5, 6}, moved[] = {1, 4, 2, 5, 3, 6};
+  sconeml_tensor cell = {volume, cells};
+  ok(sconeml_program_execute(p, &cell, 1, NULL, &r, &e));
+  ok(sconeml_result_get_view(r, &view, &e));
+  assert(view.rank == 1 && view.count == 6 &&
+         memcmp(view.bits, moved, sizeof(moved)) == 0);
+  sconeml_result_release(r);
+  r = NULL;
+  sconeml_program_release(p);
+  p = NULL;
+  size_t source[] = {0};
+  sconeml_node turn[] = {
+      {SCONEML_INPUT, SCONEML_I32, cube, 3, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_TRANSPOSE, SCONEML_I32, turned, 3, source, 1, 0, 0, 0x102, 0}};
+  ok(sconeml_program_import(SCONEML_I32, &volume, 1, turn, 2, 1, &p, &e));
+  sconeml_program_release(p);
+  p = NULL;
+  turn[1].literal = 0x012;
+  bad(sconeml_program_import(SCONEML_I32, &volume, 1, turn, 2, 1, &p, &e));
   /* f32 composed graph, reordered inputs, source-independent execution */
   int64_t xs[] = {2, 3}, ws[] = {3, 4}, bs[] = {4};
   sconeml_argument signature[] = {

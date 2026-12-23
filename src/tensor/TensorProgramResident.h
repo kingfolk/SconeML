@@ -1,6 +1,7 @@
 #ifndef SCONEML_TENSOR_PROGRAM_RESIDENT_H
 #define SCONEML_TENSOR_PROGRAM_RESIDENT_H
 #include "src/tensor/TensorProgramMetalStages.h"
+#include "src/tensor/TensorProgramValidation.h"
 namespace sconeml::tensor {
 struct ResidentTensorBuffer {
   size_t elements = 0;
@@ -42,6 +43,10 @@ public:
   const std::vector<size_t> &allocationForBuffers() const { return placement; }
   const std::vector<ResidentMapFusion> &fusions() const { return fused; }
   bool isOptimized() const { return optimized; }
+  // Buffer holding the program result: an input, a constant or a computed one.
+  size_t resultBuffer() const {
+    return detail::tensorValueStorage(graph, graph.result());
+  }
 
 private:
   explicit TensorProgramResidentPlan(const TensorProgram &p) : graph(p) {}

@@ -26,7 +26,7 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
   const size_t spanX = BlockThreadsX * std::min(p.n, BlockExtent),
                spanY = BlockThreadsY * std::min(p.m, BlockExtent);
   MatmulTileLaunch result{ceilDivide(p.n, spanX), ceilDivide(p.m, spanY),
-                          ceilDivide(p.k, BlockChunk), 0};
+                          ceilDivide(p.k, BlockChunk), 0, p.batch};
   // Padded coordinates cannot wrap: a span is either a power of two, dividing
   // 2^32, or belongs to an extent below the block size.
   return result;
@@ -90,12 +90,14 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
                            device const float *b [[buffer(1)]],
                            device float *output [[buffer(2)]],
                            constant uint &count [[buffer(3)]],
-                           uint2 position [[thread_position_in_grid]]) {
+                           uint3 position [[thread_position_in_grid]]) {
   const uint row = position.y * R, column = position.x * C;
   if (row >= Rows || column >= Columns) return;
-  uint left[R], right[C];
-  for (uint i = 0u; i < R; ++i) left[i] = min(row + i, Rows - 1u) * Inner;
-  for (uint j = 0u; j < C; ++j) right[j] = min(column + j, Columns - 1u);
+)";
+  p.source += matmulBatchOffsets(plan, "position.z");
+  p.source += R"(  uint left[R], right[C];
+  for (uint i = 0u; i < R; ++i) left[i] = leftBase + min(row + i, Rows - 1u) * Inner;
+  for (uint j = 0u; j < C; ++j) right[j] = rightBase + min(column + j, Columns - 1u);
   float acc[R][C];
   for (uint i = 0u; i < R; ++i)
     for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
@@ -138,7 +140,7 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
   }
   for (uint i = 0u; i < R; ++i)
     for (uint j = 0u; j < C; ++j) {
-      const uint index = (row + i) * Columns + column + j;
+      const uint index = outputBase + (row + i) * Columns + column + j;
       if (row + i < Rows && column + j < Columns && index < count)
         output[index] = acc[i][j];
     }

@@ -33,7 +33,8 @@ struct ScalarNode {
 struct ScalarProgram {
   std::vector<ScalarNode> nodes;
 };
-// Largest number of distinct buffers read by one map kernel.
+// Largest number of buffer views read by one map kernel.
 inline constexpr size_t MaxMapInputs = 8;
+inline constexpr size_t MaxTensorRank = 8;
 } // namespace sconeml::tensor
 #endif

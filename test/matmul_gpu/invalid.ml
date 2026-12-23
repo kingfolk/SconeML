@@ -182,7 +182,7 @@ runs:
 *)
 (* @assert:metal:error
 stage: frontend
-message: "input rank must be 2"
+message: "input rank must be between 2 and 8"
 *)
 matmul(a,b)
 

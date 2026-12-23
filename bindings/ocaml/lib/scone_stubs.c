@@ -64,10 +64,10 @@ static const char *name(value v) {
     caml_invalid_argument("SconeML name contains NUL");
   return String_val(v);
 }
-static size_t dimensions(value v, int64_t shape[2]) {
+static size_t dimensions(value v, int64_t shape[SCONEML_MAX_RANK]) {
   mlsize_t rank = Wosize_val(v);
-  if (rank > 2)
-    caml_invalid_argument("tensor rank must be 0, 1 or 2");
+  if (rank > SCONEML_MAX_RANK)
+    caml_invalid_argument("tensor rank must be at most 8");
   for (mlsize_t i = 0; i < rank; ++i) {
     intnat d = Long_val(Field(v, i));
     if (d < 0 || (uint64_t)d > UINT32_MAX)
@@ -82,7 +82,8 @@ static size_t dimensions(value v, int64_t shape[2]) {
   }
   return count;
 }
-static sconeml_argument argument(value n, value s, int64_t shape[2]) {
+static sconeml_argument argument(value n, value s,
+                                 int64_t shape[SCONEML_MAX_RANK]) {
   size_t count = dimensions(s, shape);
   return (sconeml_argument){name(n), shape, Wosize_val(s), count};
 }
@@ -102,7 +103,7 @@ CAMLprim value scone_create(value type, value signature) {
     caml_invalid_argument("SconeML input limit exceeded");
   out = new_owner(&builder_ops);
   sconeml_argument args[64];
-  int64_t shapes[64][2];
+  int64_t shapes[64][SCONEML_MAX_RANK];
   for (size_t i = 0; i < count; ++i) {
     value a = Field(signature, i);
     args[i] = argument(Field(a, 0), Field(a, 1), shapes[i]);
@@ -182,6 +183,38 @@ CAMLprim value scone_sum(value v, value a, value axis) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
+static size_t extents(value v, int64_t out[SCONEML_MAX_RANK]) {
+  size_t rank = Wosize_val(v);
+  if (rank > SCONEML_MAX_RANK)
+    caml_invalid_argument("tensor rank must be at most 8");
+  for (size_t i = 0; i < rank; ++i)
+    out[i] = (int64_t)Long_val(Field(v, i));
+  return rank;
+}
+CAMLprim value scone_transpose(value v, value a, value axes) {
+  CAMLparam3(v, a, axes);
+  size_t id;
+  sconeml_error e;
+  int64_t order[SCONEML_MAX_RANK];
+  int has = Is_block(axes);
+  size_t rank = has ? extents(Field(axes, 0), order) : 0;
+  sconeml_status s =
+      sconeml_builder_transpose(owner(v, &builder_ops), (size_t)Long_val(a),
+                                has ? order : NULL, rank, &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_reshape(value v, value a, value shape) {
+  CAMLparam3(v, a, shape);
+  size_t id;
+  sconeml_error e;
+  int64_t to[SCONEML_MAX_RANK];
+  size_t rank = extents(shape, to);
+  sconeml_status s = sconeml_builder_reshape(
+      owner(v, &builder_ops), (size_t)Long_val(a), to, rank, &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
 CAMLprim value scone_finish(value v, value result) {
   CAMLparam2(v, result);
   CAMLlocal1(out);
@@ -202,7 +235,7 @@ CAMLprim value scone_verify(value v) {
   CAMLreturn(Val_unit);
 }
 static size_t tensor_inputs(value input, sconeml_tensor args[64],
-                            int64_t shapes[64][2]) {
+                            int64_t shapes[64][SCONEML_MAX_RANK]) {
   size_t count = Wosize_val(input);
   if (count > 64)
     caml_invalid_argument("SconeML input limit exceeded");
@@ -228,7 +261,7 @@ CAMLprim value scone_execute(value v, value input, value backend,
     caml_invalid_argument("SconeML input limit exceeded");
   out = new_owner(&result_ops);
   sconeml_tensor args[64];
-  int64_t shapes[64][2];
+  int64_t shapes[64][SCONEML_MAX_RANK];
   tensor_inputs(input, args, shapes);
   sconeml_run_options opts;
   sconeml_run_options_default(&opts);
@@ -348,7 +381,7 @@ CAMLprim value scone_session_execute(value v, value input) {
   bits = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT, 1, NULL,
                             (intnat)view.count);
   sconeml_tensor args[64];
-  int64_t shapes[64][2];
+  int64_t shapes[64][SCONEML_MAX_RANK];
   size_t count = tensor_inputs(input, args, shapes);
   sconeml_session_run_statistics measured;
   sconeml_status status = sconeml_session_execute_into(

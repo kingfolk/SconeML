@@ -38,6 +38,7 @@ if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/resident_tensor_acceptance" --optimized --require-metal \
     "$task_root/test/acceptance_m13/numerics.ml"
   "$task_build/elementwise_contracts" --require-metal
+  "$task_build/shape_contracts" --require-metal
   "$task_build/tensor_program_api_contracts" --require-metal
   "$task_build/tensor_program_builder_contracts" --require-metal
   "$task_build/c_api_contracts" --require-metal

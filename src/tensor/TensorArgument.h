@@ -13,8 +13,8 @@ struct TensorArgument {
   std::string name;
   std::span<const int32_t> values;
 };
-// Dense row-major rank-1/rank-2 input. Shapes are copied into the result;
-// values are borrowed for the duration of the synchronous call.
+// Dense row-major input of rank 1 to MaxTensorRank. Shapes are copied into the
+// result; values are borrowed for the duration of the synchronous call.
 struct ShapedTensorArgument {
   std::string name;
   std::span<const int32_t> values;

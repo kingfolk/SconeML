@@ -14,20 +14,34 @@
 #include <stdexcept>
 
 namespace sconeml {
+namespace {
+struct InputViews {
+  std::vector<std::vector<int64_t>> shapes, strides;
+};
+// Validation established static strided layouts.
+InputViews inputViews(mlir::linalg::GenericOp map) {
+  InputViews views;
+  for (auto input : map.getInputs()) {
+    auto type = mlir::cast<mlir::MemRefType>(input.getType());
+    auto strides =
+        mlir::cast<mlir::StridedLayoutAttr>(type.getLayout()).getStrides();
+    views.shapes.emplace_back(type.getShape().begin(), type.getShape().end());
+    views.strides.emplace_back(strides.begin(), strides.end());
+  }
+  return views;
+}
+} // namespace
 tensor::MetalKernelLayout validateShapedTensorGPU(mlir::ModuleOp module) {
   tensor::validateShapedTensorExpression(module);
   auto function = *module.getOps<mlir::func::FuncOp>().begin();
   auto map = *function.getOps<mlir::linalg::GenericOp>().begin();
   auto outputType =
       mlir::cast<mlir::MemRefType>(map.getOutputs().front().getType());
-  std::vector<std::vector<int64_t>> shapes;
-  for (auto input : map.getInputs()) {
-    auto shape = mlir::cast<mlir::MemRefType>(input.getType()).getShape();
-    shapes.emplace_back(shape.begin(), shape.end());
-  }
+  const auto views = inputViews(map);
   auto shape = outputType.getShape();
-  auto layout =
-      makeBroadcastIndexPlan(shapes, {shape.begin(), shape.end()}).layout;
+  auto layout = makeBroadcastIndexPlan(views.shapes, views.strides,
+                                       {shape.begin(), shape.end()})
+                    .layout;
   if (outputType.getElementType().isF32()) {
     layout.elementType = tensor::MetalElementType::F32;
     layout.floatProfile = tensor::MetalFloatProfile::SignedFTZ;
@@ -37,10 +51,11 @@ tensor::MetalKernelLayout validateShapedTensorGPU(mlir::ModuleOp module) {
 
 namespace {
 mlir::FailureOr<mlir::OwningOpRef<mlir::ModuleOp>>
-lowerBroadcast(mlir::linalg::GenericOp generic,
-               const std::vector<std::vector<int64_t>> &shapes,
-               const std::vector<int64_t> &outputShape,
-               const BroadcastIndexPlan &plan) {
+lowerBroadcast(mlir::linalg::GenericOp generic, const InputViews &views,
+               const std::vector<int64_t> &outputShape) {
+  const auto &shapes = views.shapes;
+  const auto plan =
+      makeBroadcastIndexPlan(views.shapes, views.strides, outputShape);
   auto *context = generic.getContext();
   context->getOrLoadDialect<mlir::gpu::GPUDialect>();
   context->getOrLoadDialect<mlir::scf::SCFDialect>();
@@ -86,20 +101,33 @@ lowerBroadcast(mlir::linalg::GenericOp generic,
         mlir::IRMapping mapping;
         auto &source = generic.getRegion().front();
         for (size_t i = 0; i < k; ++i) {
-          mlir::Value inputIndex = index;
-          if (plan.inputs[i] == BroadcastIndex::Zero)
-            inputIndex = mlir::arith::ConstantIndexOp::create(body, bodyLoc, 0);
-          else if (plan.inputs[i] == BroadcastIndex::Row ||
-                   plan.inputs[i] == BroadcastIndex::Column) {
-            auto columns = mlir::arith::ConstantIndexOp::create(
-                body, bodyLoc, outputShape.back());
-            if (plan.inputs[i] == BroadcastIndex::Row)
-              inputIndex =
-                  mlir::arith::DivUIOp::create(body, bodyLoc, index, columns);
-            else
-              inputIndex =
-                  mlir::arith::RemUIOp::create(body, bodyLoc, index, columns);
+          // The exporter accepts exactly this operation sequence.
+          mlir::Value inputIndex;
+          auto constant = [&](uint64_t value) -> mlir::Value {
+            return mlir::arith::ConstantIndexOp::create(body, bodyLoc, value);
+          };
+          for (const auto &term : plan.inputs[i]) {
+            mlir::Value value = index;
+            if (term.divisor != 1) {
+              auto divisor = constant(term.divisor);
+              value =
+                  mlir::arith::DivUIOp::create(body, bodyLoc, value, divisor);
+            }
+            if (term.modulus) {
+              auto modulus = constant(term.modulus);
+              value =
+                  mlir::arith::RemUIOp::create(body, bodyLoc, value, modulus);
+            }
+            if (term.stride != 1) {
+              auto stride = constant(term.stride);
+              value = mlir::arith::MulIOp::create(body, bodyLoc, value, stride);
+            }
+            inputIndex = inputIndex ? mlir::Value(mlir::arith::AddIOp::create(
+                                          body, bodyLoc, inputIndex, value))
+                                    : value;
           }
+          if (!inputIndex)
+            inputIndex = constant(0);
           auto element =
               mlir::memref::LoadOp::create(body, bodyLoc, entry.getArgument(i),
                                            mlir::ValueRange{inputIndex});
@@ -114,10 +142,14 @@ lowerBroadcast(mlir::linalg::GenericOp generic,
         mlir::scf::YieldOp::create(body, bodyLoc);
       });
   mlir::gpu::ReturnOp::create(builder, loc);
-  llvm::SmallVector<mlir::Attribute> shapeAttrs;
+  llvm::SmallVector<mlir::Attribute> shapeAttrs, strideAttrs;
   llvm::SmallVector<int64_t> counts;
-  for (const auto &shape : shapes)
-    shapeAttrs.push_back(builder.getDenseI64ArrayAttr(shape));
+  bool permuted = false;
+  for (size_t i = 0; i < k; ++i) {
+    shapeAttrs.push_back(builder.getDenseI64ArrayAttr(shapes[i]));
+    strideAttrs.push_back(builder.getDenseI64ArrayAttr(views.strides[i]));
+    permuted |= views.strides[i] != tensor::rowMajorStrides(shapes[i]);
+  }
   for (auto count : plan.layout.inputElementCounts)
     counts.push_back(count);
   (*module)->setAttr(
@@ -132,6 +164,9 @@ lowerBroadcast(mlir::linalg::GenericOp generic,
            builder.getNamedAttr(
                "output_count",
                builder.getI64IntegerAttr(plan.layout.outputElementCount))}));
+  if (permuted)
+    (*module)->setAttr("sconeml.input_strides",
+                       builder.getArrayAttr(strideAttrs));
   if (elementType.isF32()) {
     (*module)->setAttr("sconeml.element_type",
                        mlir::TypeAttr::get(elementType));
@@ -160,16 +195,15 @@ lowerShapedTensorToGPU(mlir::ModuleOp module) {
       mlir::cast<mlir::MemRefType>(generic.getOutputs().front().getType())
           .getShape();
   std::vector<int64_t> outputShape(shape.begin(), shape.end());
-  std::vector<std::vector<int64_t>> inputShapes;
+  const auto views = inputViews(generic);
+  const auto canonicalStrides = tensor::rowMajorStrides(outputShape);
   bool identical = true;
-  for (auto input : generic.getInputs()) {
-    auto inputShape = mlir::cast<mlir::MemRefType>(input.getType()).getShape();
-    inputShapes.emplace_back(inputShape.begin(), inputShape.end());
-    identical &= inputShape == shape;
-  }
+  for (size_t i = 0; i < views.shapes.size(); ++i)
+    identical &=
+        views.shapes[i] == outputShape && views.strides[i] == canonicalStrides;
   // The letalg map form covers one to three inputs and add/sub/mul only.
   const bool elementary =
-      inputShapes.size() <= 3 &&
+      views.shapes.size() <= 3 &&
       llvm::none_of(generic.getRegion().front(), [](mlir::Operation &op) {
         return mlir::isa<mlir::arith::CmpIOp, mlir::arith::SelectOp>(op);
       });
@@ -177,8 +211,7 @@ lowerShapedTensorToGPU(mlir::ModuleOp module) {
       mlir::cast<mlir::MemRefType>(generic.getOutputs().front().getType())
           .getElementType()
           .isF32())
-    return lowerBroadcast(generic, inputShapes, outputShape,
-                          makeBroadcastIndexPlan(inputShapes, outputShape));
+    return lowerBroadcast(generic, views, outputShape);
   auto *context = module.getContext();
   context->getOrLoadDialect<letalg::LetAlgDialect>();
   mlir::OpBuilder builder(context);

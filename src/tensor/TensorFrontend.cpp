@@ -1,5 +1,6 @@
 #include "src/tensor/TensorFrontend.h"
 #include "src/tensor/F32Support.h"
+#include "src/tensor/TensorIndexing.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -94,8 +95,8 @@ struct DenseShape {
   llvm::SmallVector<int64_t> strides;
 };
 DenseShape checkedDenseShape(llvm::ArrayRef<int64_t> shape) {
-  if (shape.empty() || shape.size() > 2)
-    throw std::invalid_argument("shaped tensor rank must be 1 or 2");
+  if (shape.empty() || shape.size() > MaxTensorRank)
+    throw std::invalid_argument("shaped tensor rank must be between 1 and 8");
   for (auto extent : shape)
     if (extent < 0)
       throw std::invalid_argument("shaped tensor extents must be nonnegative");
@@ -273,7 +274,8 @@ mlir::Value translateScalarProgram(mlir::OpBuilder &b, mlir::Location loc,
 // normalized elements.
 std::vector<int64_t> translateShaped(
     mlir::ModuleOp module, std::span<const ShapedTensorArgumentSpec> arguments,
-    bool f32, size_t maxInputs, llvm::function_ref<void()> prepare,
+    bool f32, size_t maxInputs, bool allowViews,
+    llvm::function_ref<void()> prepare,
     llvm::function_ref<mlir::Value(mlir::OpBuilder &, mlir::Location,
                                    mlir::ValueRange)>
         translate) {
@@ -294,6 +296,10 @@ std::vector<int64_t> translateShaped(
     if (static_cast<uint64_t>(layout.count) != argument.elementCount)
       throw std::invalid_argument(
           "shaped tensor storage count does not match shape product");
+    if (!argument.strides.empty() &&
+        (!allowViews || !isPermutedView(argument.shape, argument.strides)))
+      throw std::invalid_argument(
+          "shaped tensor strides must permute dense row-major storage");
   }
   llvm::SmallVector<llvm::ArrayRef<int64_t>> inputShapes;
   for (const auto &argument : arguments)
@@ -322,14 +328,16 @@ std::vector<int64_t> translateShaped(
   auto *entry = function.addEntryBlock();
   builder.setInsertionPointToStart(entry);
   llvm::SmallVector<mlir::Value> views;
-  for (auto [buffer, viewShape] :
-       llvm::zip(entry->getArguments(), viewShapes)) {
-    auto layout = checkedDenseShape(viewShape);
+  for (size_t i = 0; i < viewShapes.size(); ++i) {
+    auto strides = checkedDenseShape(viewShapes[i]).strides;
+    if (i < arguments.size() && !arguments[i].strides.empty())
+      strides.assign(arguments[i].strides.begin(), arguments[i].strides.end());
     auto viewType = mlir::MemRefType::get(
-        viewShape, elementType,
-        mlir::StridedLayoutAttr::get(module.getContext(), 0, layout.strides));
+        viewShapes[i], elementType,
+        mlir::StridedLayoutAttr::get(module.getContext(), 0, strides));
     views.push_back(mlir::memref::ReinterpretCastOp::create(
-        builder, loc, viewType, buffer, 0, viewShape, layout.strides));
+        builder, loc, viewType, entry->getArgument(i), 0, viewShapes[i],
+        strides));
   }
   llvm::SmallVector<mlir::AffineMap> maps;
   for (auto inputShape : inputShapes)
@@ -360,7 +368,7 @@ translateShapedSource(mlir::ModuleOp module, const std::string &source,
                       bool f32) {
   auto expression = std::unique_ptr<ExprNode>{};
   return translateShaped(
-      module, arguments, f32, 3,
+      module, arguments, f32, 3, false,
       [&] {
         std::set<std::string> names;
         for (const auto &argument : arguments)
@@ -385,7 +393,7 @@ translateShapedTensorMap(mlir::ModuleOp module, const ScalarProgram &program,
                          std::span<const ShapedTensorArgumentSpec> arguments,
                          bool f32) {
   return translateShaped(
-      module, arguments, f32, MaxMapInputs, [] {},
+      module, arguments, f32, MaxMapInputs, true, [] {},
       [&](mlir::OpBuilder &body, mlir::Location loc,
           mlir::ValueRange elements) {
         return translateScalarProgram(body, loc, program, elements, f32);
@@ -460,18 +468,22 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
                       !type.getMemorySpace(),
                   "expected homogeneous static host i32/f32 views");
     auto layout = checkedDenseShape(type.getShape());
-    auto expected = mlir::MemRefType::get(
-        type.getShape(), type.getElementType(),
-        mlir::StridedLayoutAttr::get(module.getContext(), 0, layout.strides));
-    shapedRequire(type == expected, "noncanonical view");
+    // Inputs may permute axes; the output is always written in storage order.
+    auto strided = mlir::dyn_cast<mlir::StridedLayoutAttr>(type.getLayout());
+    shapedRequire(
+        strided && strided.getOffset() == 0 &&
+            (i + 1 == arity
+                 ? strided.getStrides() ==
+                       llvm::ArrayRef<int64_t>(layout.strides)
+                 : isPermutedView(type.getShape(), strided.getStrides())),
+        "noncanonical view");
     if (i + 1 == arity)
       outputShape = type.getShape();
     else
       inputShapes.push_back(type.getShape());
     shapedRequire(view.getStaticOffsets() == llvm::ArrayRef<int64_t>{0} &&
                       view.getStaticSizes() == type.getShape() &&
-                      view.getStaticStrides() ==
-                          llvm::ArrayRef<int64_t>(layout.strides) &&
+                      view.getStaticStrides() == strided.getStrides() &&
                       view.getOffsets().empty() && view.getSizes().empty() &&
                       view.getStrides().empty(),
                   "expected static zero-offset canonical view");

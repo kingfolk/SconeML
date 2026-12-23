@@ -135,7 +135,8 @@ int main(int argc, char **argv) {
           if (mode == 4)
             fields.set("output_count", b.getI64IntegerAttr(7));
           if (mode == 5)
-            fields.set("shape", b.getDenseI64ArrayAttr({1, 2, 3}));
+            fields.set("shape",
+                       b.getDenseI64ArrayAttr({1, 1, 1, 1, 1, 1, 1, 2, 3}));
           if (mode == 6)
             fields.set("extra", b.getUnitAttr());
           if (mode == 7)

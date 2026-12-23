@@ -1,13 +1,14 @@
 #include "src/tensor/Matmul.h"
 #include "src/tensor/Sum.h"
+#include "src/tensor/TensorIndexing.h"
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
 namespace sconeml::tensor {
 size_t tensorProgramElements(std::span<const int64_t> shape) {
-  if (shape.size() > 2)
-    throw std::invalid_argument("tensor program rank must be 0, 1 or 2");
+  if (shape.size() > MaxTensorRank)
+    throw std::invalid_argument("tensor program rank must be at most 8");
   for (auto d : shape)
     if (d < 0 || uint64_t(d) > UINT32_MAX)
       throw std::invalid_argument(
@@ -69,6 +70,8 @@ void verifyTensorProgramSignature(
     throw std::invalid_argument("tensor program input limit exceeded");
   std::set<std::string> names;
   for (const auto &a : args) {
+    if (!a.strides.empty())
+      throw std::invalid_argument("tensor program inputs must be row-major");
     if (!tensorProgramIdentifier(a.name) || !names.insert(a.name).second)
       throw std::invalid_argument(
           "invalid or duplicate tensor program input name");
@@ -89,6 +92,8 @@ std::vector<int64_t> inferTensorValueShape(
     arity = 0;
     break;
   case TensorOp::Sum:
+  case TensorOp::Transpose:
+  case TensorOp::Reshape:
     arity = 1;
     break;
   case TensorOp::Add:
@@ -115,7 +120,8 @@ std::vector<int64_t> inferTensorValueShape(
       throw std::invalid_argument(
           "tensor program operand must precede its user");
   if ((n.op != TensorOp::Sum && n.axis) ||
-      (n.op != TensorOp::Constant && n.literal != 0) ||
+      (n.op != TensorOp::Constant && n.op != TensorOp::Transpose &&
+       n.literal != 0) ||
       (n.op != TensorOp::Input && n.input != 0))
     throw std::invalid_argument("tensor program noncanonical node fields");
   if (n.op == TensorOp::Input) {
@@ -137,12 +143,31 @@ std::vector<int64_t> inferTensorValueShape(
   const auto &a = previous[n.operands[0]].shape;
   if (n.op == TensorOp::Sum)
     return makeSumPlan(a, n.axis).outputShape;
+  if (n.op == TensorOp::Transpose) {
+    std::vector<int64_t> shape;
+    uint32_t seen = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+      const auto axis = n.literal >> (4 * i) & 15u;
+      if (axis >= a.size() || seen >> axis & 1u)
+        throw std::invalid_argument(
+            "transpose axes must be a permutation of the operand axes");
+      seen |= 1u << axis;
+      shape.push_back(a[axis]);
+    }
+    if (a.size() < MaxTensorRank && n.literal >> (4 * a.size()))
+      throw std::invalid_argument("tensor program noncanonical node fields");
+    return shape;
+  }
+  if (n.op == TensorOp::Reshape) {
+    if (tensorProgramElements(n.shape) != tensorProgramElements(a))
+      throw std::invalid_argument("reshape must preserve the element count");
+    return n.shape;
+  }
   const auto &b = previous[n.operands[1]].shape;
   if (n.op == TensorOp::Matmul) {
     if (dtype != TensorDType::F32)
       throw std::invalid_argument("matmul requires f32");
-    auto plan = makeMatmulPlan(a, b);
-    return {int64_t(plan.m), int64_t(plan.n)};
+    return makeMatmulPlan(a, b).outputShape();
   }
   if (n.op == TensorOp::Divide && dtype != TensorDType::F32)
     throw std::invalid_argument("division requires f32");
@@ -151,7 +176,35 @@ std::vector<int64_t> inferTensorValueShape(
              ? broadcast(shape, previous[n.operands[2]].shape)
              : shape;
 }
+bool transposeMovesData(std::span<const TensorValue> nodes,
+                        const TensorValue &n) {
+  const auto strides = transposeStrides(nodes, n);
+  return tensorProgramElements(n.shape) && !isContiguousView(n.shape, strides);
+}
+std::vector<int64_t> transposeStrides(std::span<const TensorValue> nodes,
+                                      const TensorValue &n) {
+  const auto operand = rowMajorStrides(nodes[n.operands[0]].shape);
+  std::vector<int64_t> strides;
+  for (auto axis : transposeAxes(n))
+    strides.push_back(operand[axis]);
+  return strides;
+}
+size_t tensorValueStorage(const TensorProgram &p, size_t id) {
+  while (true) {
+    const auto &n = p.values()[id];
+    if (n.op != TensorOp::Reshape &&
+        (n.op != TensorOp::Transpose || transposeMovesData(p.values(), n)))
+      return id;
+    id = n.operands[0];
+  }
+}
 } // namespace detail
+std::vector<int64_t> transposeAxes(const TensorValue &n) {
+  std::vector<int64_t> axes;
+  for (size_t i = 0; i < n.shape.size(); ++i)
+    axes.push_back(n.literal >> (4 * i) & 15u);
+  return axes;
+}
 std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
   switch (op) {
   case TensorOp::Add:

@@ -55,6 +55,7 @@ struct MatmulTileLimits {
 };
 struct MatmulTileLaunch {
   size_t groupsX = 0, groupsY = 0, innerTiles = 0, sharedBytes = 0;
+  size_t groupsZ = 1; // one layer of groups per batch
   bool operator==(const MatmulTileLaunch &) const = default;
 };
 // Pure checked geometry. Zero/K=0 identities require no device resources.
@@ -76,6 +77,9 @@ std::optional<MatmulGrid> planMatmulGrid(MatmulKernel, const MatmulPlan &,
 namespace detail {
 MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
 MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &);
+// MSL declarations of element offsets leftBase, rightBase and outputBase for a
+// batch index expression.
+std::string matmulBatchOffsets(const MatmulPlan &, const std::string &batch);
 } // namespace detail
 // Returns count/bytes/total groups; use planMatmulTiled for tiled x/y geometry.
 MetalLaunch

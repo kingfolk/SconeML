@@ -14,9 +14,12 @@ double median(std::vector<double> v) {
   std::sort(v.begin(), v.end());
   return v[v.size() / 2];
 }
+const char *selected = nullptr;
 void run(const char *name, const std::string &source,
          std::vector<std::pair<std::string, std::vector<int64_t>>> inputs,
          TensorProgramRunOptions options, size_t samples) {
+  if (selected && std::strcmp(selected, name))
+    return;
   std::mt19937 random(7);
   std::normal_distribution<float> normal;
   std::vector<std::vector<float>> storage;
@@ -65,6 +68,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   size_t samples = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 21;
+  selected = argc > 2 ? argv[2] : nullptr;
   if (!samples)
     return 2;
   std::puts("workload,samples,dispatches,allocations,total_ms,allocation_ms,"
@@ -76,6 +80,11 @@ int main(int argc, char **argv) {
       samples);
   run("matmul_1024", "matmul(a,b)", {{"a", {1024, 1024}}, {"b", {1024, 1024}}},
       o, samples);
+  run("matmul_batch64x64", "matmul(a,b)",
+      {{"a", {64, 64, 64}}, {"b", {64, 64, 64}}}, o, samples);
+  run("transpose_1m", "transpose(a)", {{"a", {1024, 1024}}}, o, samples);
+  run("map_add_transpose_1m", "a+transpose(b)",
+      {{"a", {1024, 1024}}, {"b", {1024, 1024}}}, o, samples);
   run("map_add_1m", "a+b", {{"a", {1024, 1024}}, {"b", {1024, 1024}}}, o,
       samples);
   run("map_poly_1m", "a*b+a*a-b", {{"a", {1024, 1024}}, {"b", {1024, 1024}}}, o,

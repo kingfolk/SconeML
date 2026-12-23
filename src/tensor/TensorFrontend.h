@@ -25,10 +25,14 @@ struct TensorArgumentSpec {
 void translateTensorExpression(mlir::ModuleOp module,
                                const std::string &expression,
                                std::span<const TensorArgumentSpec> arguments);
+// Rank 1 to MaxTensorRank. Storage is dense; empty strides mean row-major
+// order, other strides describe an axis permutation of that storage and are
+// accepted only by translateShapedTensorMap.
 struct ShapedTensorArgumentSpec {
   std::string name;
   std::size_t elementCount;
   std::vector<int64_t> shape;
+  std::vector<int64_t> strides = {};
 };
 // Infers trailing-axis broadcasting over every declared input, validates names,
 // shapes and storage, and returns the checked output shape. Builds flat C-ABI

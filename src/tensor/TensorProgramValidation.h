@@ -12,5 +12,13 @@ std::vector<int64_t>
 inferTensorValueShape(const TensorValue &,
                       std::span<const TensorValue> previous,
                       std::span<const ShapedTensorArgumentSpec>, TensorDType);
+// Operand strides of a verified Transpose node's axes.
+std::vector<int64_t> transposeStrides(std::span<const TensorValue>,
+                                      const TensorValue &);
+// Whether a verified Transpose node reorders its operand's elements.
+bool transposeMovesData(std::span<const TensorValue>, const TensorValue &);
+// The value whose storage a verified value shares: reshapes, and transposes
+// that keep element order, own no storage.
+size_t tensorValueStorage(const TensorProgram &, size_t);
 } // namespace sconeml::tensor::detail
 #endif

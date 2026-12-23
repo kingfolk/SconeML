@@ -8,12 +8,13 @@ extern "C" {
 #else
 #define SCONEML_NOEXCEPT
 #endif
-/* ABI 1: synchronous, dense rank 0/1/2 tensors. Numeric values cross the ABI
- * as IEEE binary32 / two's-complement i32 bits, never implicitly converted.
- * Counts describe accessible storage; pointers must be valid for those counts.
- * Handles must be live owners returned by this library; release(NULL) is safe.
- * Serialize operations on the same builder/owner and its release. Independent
- * owners may be used independently. No C++ exception crosses this boundary. */
+/* ABI 1: synchronous, dense tensors of rank 0 to SCONEML_MAX_RANK. Numeric
+ * values cross the ABI as IEEE binary32 / two's-complement i32 bits, never
+ * implicitly converted. Counts describe accessible storage; pointers must be
+ * valid for those counts. Handles must be live owners returned by this library;
+ * release(NULL) is safe. Serialize operations on the same builder/owner and its
+ * release. Independent owners may be used independently. No C++ exception
+ * crosses this boundary. */
 #define SCONEML_ABI_VERSION 1u
 #define SCONEML_I32 0u
 #define SCONEML_F32 1u
@@ -33,6 +34,12 @@ extern "C" {
 #define SCONEML_LESS 10u
 #define SCONEML_EQUAL 11u
 #define SCONEML_SELECT 12u
+/* Additive to ABI 1. Data movement that keeps every bit pattern. In an imported
+ * TRANSPOSE node, literal holds the operand axis of result axis i in bits
+ * 4i..4i+3. MATMUL multiplies the last two axes and broadcasts the others. */
+#define SCONEML_TRANSPOSE 13u
+#define SCONEML_RESHAPE 14u
+#define SCONEML_MAX_RANK 8u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -132,6 +139,17 @@ sconeml_status sconeml_builder_select(sconeml_builder *, size_t condition,
 sconeml_status sconeml_builder_sum(sconeml_builder *, size_t operand,
                                    int32_t has_axis, int64_t axis, size_t *out,
                                    sconeml_error *) SCONEML_NOEXCEPT;
+/* Result axis i is operand axis axes[i]; rank must equal the operand's. NULL
+ * axes with zero rank reverse all axes. */
+sconeml_status sconeml_builder_transpose(sconeml_builder *, size_t operand,
+                                         const int64_t *axes, size_t rank,
+                                         size_t *out,
+                                         sconeml_error *) SCONEML_NOEXCEPT;
+/* Row-major reinterpretation; one extent may be -1 and is inferred. */
+sconeml_status sconeml_builder_reshape(sconeml_builder *, size_t operand,
+                                       const int64_t *shape, size_t rank,
+                                       size_t *out,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_finish(sconeml_builder *, size_t result,
                                       sconeml_program **out,
                                       sconeml_error *) SCONEML_NOEXCEPT;

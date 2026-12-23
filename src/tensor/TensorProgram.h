@@ -21,7 +21,9 @@ enum class TensorOp {
   Maximum,
   Less,
   Equal,
-  Select
+  Select,
+  Transpose,
+  Reshape
 };
 // The element operation of a broadcasting map; empty for all other nodes.
 std::optional<ScalarOp> elementwiseOperation(TensorOp);
@@ -33,6 +35,8 @@ struct TensorValue {
   std::vector<int64_t> shape;
   std::vector<size_t> operands;
   std::optional<int64_t> axis;
+  // Constant bits, or for Transpose the operand axis of result axis i in bits
+  // 4i..4i+3. Zero otherwise.
   uint32_t literal = 0;
   size_t input = 0;
 };
@@ -94,6 +98,11 @@ public:
   size_t lessEqual(size_t left, size_t right);
   size_t notEqual(size_t left, size_t right);
   size_t sum(size_t operand, std::optional<int64_t> axis = {});
+  // Result axis i is operand axis axes[i]; all axes are reversed by default.
+  size_t transpose(size_t operand,
+                   std::optional<std::span<const int64_t>> axes = {});
+  // Reinterprets row-major elements. One extent may be -1 and is inferred.
+  size_t reshape(size_t operand, std::span<const int64_t> shape);
   TensorProgram build(size_t result) const;
 
 private:
@@ -103,12 +112,16 @@ private:
   std::vector<ShapedTensorArgumentSpec> inputs;
   std::vector<TensorValue> nodes;
 };
-// Homogeneous rank 0/1/2, dense row-major, checked u32 indexing/counts.
-// Sum operands remain rank 1/2; matmul is rank-2 f32. No implicit promotion.
+// Homogeneous rank 0 to MaxTensorRank, dense row-major, checked u32
+// indexing/counts. Sum requires rank 1 or more; matmul is f32 over the last two
+// axes and broadcasts the others. Transpose and reshape move bits unchanged. No
+// implicit promotion.
 // At most 64 inputs, 4096 nodes, 128 nested expressions, 1MiB source.
 TensorProgram prepareTensorProgram(const std::string &,
                                    std::span<const ShapedTensorArgumentSpec>,
                                    TensorDType = TensorDType::F32);
 size_t tensorProgramElements(std::span<const int64_t>);
+// Operand axes of a verified Transpose node.
+std::vector<int64_t> transposeAxes(const TensorValue &);
 } // namespace sconeml::tensor
 #endif

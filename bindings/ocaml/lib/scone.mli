@@ -1,4 +1,5 @@
 (** Synchronous typed graph construction over SconeML C ABI 1.
+    Tensors are dense, row-major and of rank 0 to 8.
     Inputs/results contain explicit binary32/i32 bits. Owners are abstract;
     close releases eagerly, GC finalizers provide a fallback. *)
 type i32
@@ -24,6 +25,8 @@ val f32 : f32 builder -> float -> f32 expr
 val add : 'a expr -> 'a expr -> 'a expr
 val sub : 'a expr -> 'a expr -> 'a expr
 val mul : 'a expr -> 'a expr -> 'a expr
+
+(** Products over the last two axes; leading axes broadcast. *)
 val matmul : f32 expr -> f32 expr -> f32 expr
 
 (** Correctly rounded f32 quotient under the signed-FTZ profile. *)
@@ -48,6 +51,14 @@ val select : 'a expr -> 'a expr -> 'a expr -> 'a expr
 val neg : 'a expr -> 'a expr
 
 val sum : ?axis:int -> 'a expr -> 'a expr
+
+(** Result axis [i] is operand axis [axes.(i)]; all axes are reversed by
+    default. Bits are unchanged. *)
+val transpose : ?axes:int array -> 'a expr -> 'a expr
+
+(** Same row-major elements in another shape. One extent may be [-1] and is
+    inferred. *)
+val reshape : shape:int array -> 'a expr -> 'a expr
 val finish : 'a expr -> 'a program
 val verify : 'a program -> unit
 val close_program : 'a program -> unit

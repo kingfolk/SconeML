@@ -74,7 +74,7 @@ def invalid(pipelines=('cpu',)):
         ('duplicate-operands','matmul(a,a)',base,'two distinct operand'),
         ('missing-binding','matmul(a,b)',base[:1],'exactly two argument'),
         ('duplicate-binding','matmul(a,b)',[base[0],base[0]],'duplicate matmul argument'),
-        ('rank','matmul(a,b)',[('a',[0],[]),base[1]],'input rank must be 2'),
+        ('rank','matmul(a,b)',[('a',[0],[]),base[1]],'input rank must be between 2 and 8'),
         ('storage','matmul(a,b)',[('a',[0,2],[0]),base[1]],'storage count'),
         ('contracting','matmul(a,b)',[base[0],('b',[3,2],numbers(range(6)))],'contracting dimensions'),
     ]:
@@ -122,7 +122,7 @@ def acceptance_invalid():
     for name,sa,sb,message in [
         ('output-overflow',[65536,0],[0,65536],'supported range'),
         ('hidden-invalid-extent',[0,4294967296],[4294967296,0],'nonnegative u32'),
-        ('rank-three-empty',[0,1,1],[1,1],'input rank'),
+        ('rank-nine-empty',[0]+[1]*8,[1,1],'input rank'),
     ]:
         out+=f'(* @case {name} *)\n(* @test\nversion: 1\ninput: source\nruns:\n'
         for run in ('cpu','metal'):

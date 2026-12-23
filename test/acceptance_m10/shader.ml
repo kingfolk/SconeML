@@ -40,10 +40,11 @@ kernel void matmul_tiled16(device const float *a [[buffer(0)]],
                            device const float *b [[buffer(1)]],
                            device float *output [[buffer(2)]],
                            constant uint &count [[buffer(3)]],
-                           uint2 group [[threadgroup_position_in_grid]],
-                           uint2 lane [[thread_position_in_threadgroup]]) {
+                           uint3 group [[threadgroup_position_in_grid]],
+                           uint3 lane [[thread_position_in_threadgroup]]) {
   threadgroup float leftTile[16][16];
   threadgroup float rightTile[16][16];
+  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;
   const uint rows = 17u;
   const uint columns = 23u;
   const uint inner = 19u;
@@ -55,9 +56,9 @@ kernel void matmul_tiled16(device const float *a [[buffer(0)]],
     const uint base = tile * 16u;
     const uint leftK = base + lane.x, rightK = base + lane.y;
     leftTile[lane.y][lane.x] = (row < rows && leftK < inner)
-        ? matmul_input(a[row * inner + leftK]) : 0.0f;
+        ? matmul_input(a[leftBase + row * inner + leftK]) : 0.0f;
     rightTile[lane.y][lane.x] = (rightK < inner && column < columns)
-        ? matmul_input(b[rightK * columns + column]) : 0.0f;
+        ? matmul_input(b[rightBase + rightK * columns + column]) : 0.0f;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (row < rows && column < columns) {
       const uint valid = min(16u, inner - base);
@@ -69,7 +70,7 @@ kernel void matmul_tiled16(device const float *a [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   if (row < rows && column < columns) {
-    const uint index = row * columns + column;
+    const uint index = outputBase + row * columns + column;
     if (index < count) output[index] = acc;
   }
 }

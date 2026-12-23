@@ -6,8 +6,9 @@
 #include <optional>
 
 namespace sconeml::tensor {
-// Scalar output is explicit: shape {} owns exactly one element. Input ranks
-// remain 1/2. Sum uses a fixed 256-lane adjacent-pair tree on both backends.
+// Scalar output is explicit: shape {} owns exactly one element. Inputs have
+// rank 1 to MaxTensorRank. Both backends use a fixed 256-lane adjacent-pair
+// tree.
 template <typename T> struct SumResult {
   std::vector<T> values;
   std::vector<int64_t> shape;
@@ -18,6 +19,10 @@ struct SumExpression {
   std::string map;
   std::optional<int64_t> axis;
 };
+// Output row r reduces elements
+//   (r / inputStride) * baseStride + r % inputStride + k * inputStride
+// for ascending k < length. inputStride is the product of the extents inside
+// the reduced axis.
 struct SumPlan {
   std::vector<int64_t> inputShape, outputShape;
   std::optional<int64_t> axis;

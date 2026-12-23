@@ -60,8 +60,8 @@ SumExpression parseSumExpression(const std::string &source) {
 }
 SumPlan makeSumPlan(std::span<const int64_t> shape,
                     std::optional<int64_t> axis) {
-  if (shape.empty() || shape.size() > 2)
-    throw std::invalid_argument("sum input rank must be 1 or 2");
+  if (shape.empty() || shape.size() > MaxTensorRank)
+    throw std::invalid_argument("sum input rank must be between 1 and 8");
   if (axis && static_cast<uint64_t>(*axis) >= shape.size())
     throw std::invalid_argument("sum axis is outside input rank");
   SumPlan p;
@@ -76,9 +76,11 @@ SumPlan makeSumPlan(std::span<const int64_t> shape,
     p.outputShape = p.inputShape;
     p.outputShape.erase(p.outputShape.begin() + *axis);
     p.outputCount = count(p.outputShape);
-    if (shape.size() == 2) {
-      p.baseStride = *axis == 0 ? 1 : shape[1];
-      p.inputStride = *axis == 0 ? shape[1] : 1;
+    // Empty results need no addressing.
+    if (p.outputCount) {
+      for (size_t i = *axis + 1; i < shape.size(); ++i)
+        p.inputStride *= shape[i];
+      p.baseStride = p.length * p.inputStride;
     }
   }
   // Padding/scratch sizes are bounded before allocation, including empty cases.

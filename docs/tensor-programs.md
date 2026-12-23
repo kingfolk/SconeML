@@ -13,18 +13,19 @@ builder, shape inference and complete graph verification.
 The grammar supports lexical `let name = expression in expression`, grouping,
 left-associative `+`/`-`, higher-precedence `*` and `/`, unary minus,
 `min`/`max`, one comparison per level, `if`/`then`/`else`,
-`matmul(expression, expression)` and `sum(expression[, axis=nonnegative-integer])`.
+`matmul(expression, expression)`, `sum(expression[, axis=nonnegative-integer])`,
+`transpose(expression[, axes=[...]])` and `reshape(expression, shape=[...])`.
 [Elementwise operations](elementwise-operations.md) defines the operators added
-in M22. Signed finite decimal/scientific f32 literals and signed decimal i32
-literals are supported. User-defined functions, recursion, casts, mixed dtypes,
-layouts and batching are excluded.
+in M22, [shapes and views](shapes-and-views.md) those added in M23. Signed finite
+decimal/scientific f32 literals and signed decimal i32 literals are supported. User-defined functions, recursion, casts and mixed
+dtypes are excluded.
 Input/let names cannot be keywords or operator names. Shadowing is lexical;
 self/forward references fail. Existing single-operator APIs are unchanged.
 
-Inputs and map results have rank 0/1/2. Rank 0 has shape `{}` and one element.
+Inputs and results have rank 0 to 8. Rank 0 has shape `{}` and one element.
 Broadcasting aligns trailing axes, including scalar values; 0 with 1 stays 0.
-Sum operands remain rank 1/2 with the existing fixed 256-lane adjacent-pair tree.
-Matmul remains rank-2 f32 with its ascending-k, separately rounded FTZ profile.
+Sum operands have at least rank 1 and use the fixed 256-lane adjacent-pair tree.
+Matmul is f32, needs at least rank 2, broadcasts leading axes and keeps its ascending-k, separately rounded FTZ profile.
 Every operand/result shape, including unused bindings and empty dimensions,
 is validated. Extents and counts fit u32 indexing and host byte/capacity ranges;
 sum additionally checks padded scratch. The source/input/node/nesting limits

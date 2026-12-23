@@ -2,22 +2,23 @@
 #define SCONEML_SHAPED_GPU_INDEXING_H
 #include "src/tensor/MetalRuntime.h"
 #include "src/tensor/ScalarProgram.h"
+#include "src/tensor/TensorIndexing.h"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
 namespace sconeml {
-// The only flattened load forms supported for dense rank-1/rank-2 broadcast.
-// This describes target indexing, not a general affine/view execution API.
-enum class BroadcastIndex { Identity, Zero, Row, Column };
+// Flattened loads of broadcast and axis-permuted dense inputs. An input without
+// terms always loads element zero. This describes target indexing, not a
+// general affine/view execution API.
 struct BroadcastIndexPlan {
   tensor::MetalKernelLayout layout;
-  std::vector<BroadcastIndex> inputs;
+  std::vector<std::vector<tensor::IndexTerm>> inputs;
 };
 inline size_t checkedGPUShapeCount(const std::vector<int64_t> &shape) {
-  if (shape.empty() || shape.size() > 2)
-    throw std::invalid_argument("GPU shape rank must be 1 or 2");
+  if (shape.empty() || shape.size() > tensor::MaxTensorRank)
+    throw std::invalid_argument("GPU shape rank must be between 1 and 8");
   for (auto extent : shape)
     if (extent < 0)
       throw std::invalid_argument("GPU shape extents must be nonnegative");
@@ -39,8 +40,10 @@ inline size_t checkedGPUShapeCount(const std::vector<int64_t> &shape) {
 }
 inline BroadcastIndexPlan
 makeBroadcastIndexPlan(const std::vector<std::vector<int64_t>> &inputs,
+                       const std::vector<std::vector<int64_t>> &strides,
                        const std::vector<int64_t> &output) {
-  if (inputs.empty() || inputs.size() > tensor::MaxMapInputs)
+  if (inputs.empty() || inputs.size() > tensor::MaxMapInputs ||
+      strides.size() != inputs.size())
     throw std::invalid_argument("GPU broadcast input count outside limit");
   BroadcastIndexPlan plan;
   plan.layout.outputElementCount = checkedGPUShapeCount(output);
@@ -64,21 +67,16 @@ makeBroadcastIndexPlan(const std::vector<std::vector<int64_t>> &inputs,
     throw std::invalid_argument(
         "GPU output shape does not match broadcast inputs");
   for (size_t i = 0; i < inputs.size(); ++i) {
-    const auto count = plan.layout.inputElementCounts[i];
-    if (!plan.layout.outputElementCount)
-      plan.inputs.push_back(BroadcastIndex::Zero);
-    else if (count == plan.layout.outputElementCount)
-      plan.inputs.push_back(BroadcastIndex::Identity);
-    else if (count == 1)
-      plan.inputs.push_back(BroadcastIndex::Zero);
-    else if (inputs[i].size() == 2 && inputs[i].back() == 1)
-      plan.inputs.push_back(BroadcastIndex::Row);
+    if (!tensor::isPermutedView(inputs[i], strides[i]))
+      throw std::invalid_argument("GPU input strides do not permute storage");
+    // Terms sum to an in-bounds index and every divisor, modulus and stride is
+    // positive and at most the u32 output count. Empty output never loads.
+    if (plan.layout.outputElementCount)
+      plan.inputs.push_back(
+          tensor::makeIndexTerms(inputs[i], strides[i], output));
     else
-      plan.inputs.push_back(BroadcastIndex::Column);
+      plan.inputs.emplace_back();
   }
-  // For nonempty output C is positive and <= outputCount <= UINT32_MAX.
-  // Identity < inputCount; zero < singleton count; i/C < R; i%C < C.
-  // Empty output emits neither division nor remainder and never loads.
   return plan;
 }
 } // namespace sconeml
