@@ -2,8 +2,13 @@
 #define SCONEML_MATMUL_GPU_H
 #include "src/tensor/Matmul.h"
 #include "src/tensor/MetalRuntime.h"
+#include <optional>
 namespace sconeml::tensor {
-enum class MatmulKernel { Baseline, Tiled16 };
+// All kernels produce identical bits under MatmulF32Profile. Auto selects the
+// preferred kernel for the target (currently Blocked).
+enum class MatmulKernel { Baseline, Tiled16, Blocked, Auto };
+MatmulKernel resolveMatmulKernel(MatmulKernel);
+bool matmulKernelIsKnown(MatmulKernel);
 enum class MatmulBufferPolicy { FreshPerCall, Reuse };
 // Explicit, move-only pipeline owner. Calls are synchronous and must be
 // serialized.
@@ -56,9 +61,22 @@ struct MatmulTileLaunch {
 // Tiled launch options accept only 0 (default) or 256 total threads.
 MatmulTileLaunch planMatmulTiled(const MatmulPlan &, MetalLaunchOptions = {},
                                  MatmulTileLimits = {});
+// Register-blocked: 8x4 threads per group, each owning up to 4x4 outputs.
+// Launch options accept only 0 (default) or 32 total threads.
+MatmulTileLaunch planMatmulBlocked(const MatmulPlan &, MetalLaunchOptions = {},
+                                   MatmulTileLimits = {});
+struct MatmulGrid {
+  MatmulTileLaunch launch;
+  size_t threadsX, threadsY;
+};
+// Two-dimensional geometry; empty for the linear baseline kernel.
+std::optional<MatmulGrid> planMatmulGrid(MatmulKernel, const MatmulPlan &,
+                                         MetalLaunchOptions = {},
+                                         MatmulTileLimits = {});
 namespace detail {
 MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
-}
+MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &);
+} // namespace detail
 // Returns count/bytes/total groups; use planMatmulTiled for tiled x/y geometry.
 MetalLaunch
 validateMatmulMetal(const MatmulMetalProgram &, MetalElementType actual,

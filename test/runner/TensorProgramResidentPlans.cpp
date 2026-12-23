@@ -20,7 +20,8 @@ int main() {
     std::array<ShapedTensorArgumentSpec, 3> args{
         {{"x", 6, {2, 3}}, {"w", 12, {3, 4}}, {"b", 4, {4}}}};
     auto p = prepareTensorProgram("let y=matmul(x,w)+b in sum(y,axis=1)", args);
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
+    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                        MatmulKernel::Blocked, MatmulKernel::Auto}) {
       auto plan = planTensorProgramResident(p, kernel);
       require(plan.needsMetal() && plan.steps().size() == 3 &&
                   plan.buffers().size() == 6 && plan.requestedBytes() == 160,

@@ -24,6 +24,7 @@ ctest --test-dir "$task_build" --output-on-failure
 if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/tester" --require-metal
   "$task_build/matmul_tile_compile" --require-metal
+  "$task_build/matmul_blocked_contracts" --require-metal
   "$task_build/compiled_matmul_acceptance" --require-metal \
     "$task_root/test/matmul_cpu/semantics.ml" \
     "$task_root/test/acceptance_m7/numerics.ml" \

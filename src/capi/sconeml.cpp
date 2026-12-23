@@ -88,7 +88,7 @@ TensorProgramRunOptions options(const sconeml_run_options *o) {
   TensorProgramRunOptions r;
   if (!o)
     return r;
-  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_TILED16,
+  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_AUTO,
           "unknown backend or kernel");
   require(o->fuse_maps <= 1 && o->reuse_temporaries <= 1,
           "optimization flags must be 0 or 1");
@@ -199,7 +199,7 @@ int32_t sconeml_metal_available(void) noexcept {
 }
 void sconeml_run_options_default(sconeml_run_options *o) noexcept {
   if (o)
-    *o = {SCONEML_CPU, SCONEML_BASELINE, 1, 1};
+    *o = {SCONEML_CPU, SCONEML_AUTO, 1, 1};
 }
 sconeml_status sconeml_builder_create(uint32_t t, const sconeml_argument *a,
                                       size_t n, sconeml_builder **out,

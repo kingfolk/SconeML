@@ -55,7 +55,8 @@ size_t run(const TestCase &c, bool optimized) {
   size_t calls = 0;
   for (auto kernel :
        (f32 ? std::vector<MatmulKernel>{MatmulKernel::Baseline,
-                                        MatmulKernel::Tiled16}
+                                        MatmulKernel::Tiled16,
+                                        MatmulKernel::Blocked}
             : std::vector<MatmulKernel>{MatmulKernel::Baseline})) {
     for (auto policy :
          (optimized

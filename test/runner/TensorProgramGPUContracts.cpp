@@ -58,7 +58,8 @@ int main(int argc, char **argv) {
       return 0;
     }
     size_t calls = 0;
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
+    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                        MatmulKernel::Blocked, MatmulKernel::Auto}) {
       auto r = runTensorProgramF32GPU(source, args, kernel, &stats);
       ++calls;
       require(r.shape == std::vector<int64_t>{2} &&

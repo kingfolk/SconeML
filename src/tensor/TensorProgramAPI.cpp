@@ -17,12 +17,13 @@ void validate(TensorProgramRunOptions o, bool f32) {
   };
   if (!known(o.backend))
     throw std::invalid_argument("unknown tensor program backend");
-  if (o.kernel != MatmulKernel::Baseline && o.kernel != MatmulKernel::Tiled16)
+  if (!matmulKernelIsKnown(o.kernel))
     throw std::invalid_argument("unknown tensor program matmul kernel");
-  if (o.kernel == MatmulKernel::Tiled16 &&
+  if ((o.kernel == MatmulKernel::Tiled16 ||
+       o.kernel == MatmulKernel::Blocked) &&
       (!f32 || o.backend == TensorProgramBackend::CPU))
     throw std::invalid_argument(
-        "tiled matmul kernel requires an explicit f32 Metal backend");
+        "tiled/blocked matmul kernel requires an explicit f32 Metal backend");
 }
 void add(MetalExecutionStats &s, const MetalExecutionStats &v) {
   s.prepareMs += v.prepareMs;

@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     assert plan['needsMetal'] and plan['requestedBytes']==160 and len(plan['steps'])==3 and json.loads(dump.read_text())==plan
     if available:
         for backend in ('metal','resident','optimized'):
-            for kernel in ('baseline','tiled'):
+            for kernel in ('auto','baseline','tiled','blocked'):
                 result=json.loads(command(base+['--backend',backend,'--kernel',kernel]).stdout)
                 assert result['values']==['0x43460000','0x43d80000'] and result['shape']==[2]
                 stats=result['statistics'];assert stats['dispatches']==3 and stats['commandBuffers']==(3 if backend=='metal' else 1)

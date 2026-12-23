@@ -3,7 +3,8 @@ type i32
 type f32
 type _ dtype = I32 : i32 dtype | F32 : f32 dtype
 type backend = CPU | Metal | Resident | Optimized
-type kernel = Baseline | Tiled16
+type kernel = Baseline | Tiled16 | Blocked | Auto
+let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3
 exception Error of int * string
 let () = Callback.register_exception "sconeml.error" (Error (0, ""))
 type builder_owner
@@ -75,10 +76,10 @@ let tensor_f32 ~shape values = tensor_bits F32 ~shape (Array.map Int32.bits_of_f
 let shape t = Array.copy t.dimensions
 let bits t = Array.init (Array1.dim t.data) (Array1.get t.data)
 let values_f32 (t : f32 tensor) = Array.map Int32.float_of_bits (bits t)
-let execute ?(backend=CPU) ?(kernel=Baseline) p inputs =
+let execute ?(backend=CPU) ?(kernel=Auto) p inputs =
   let args = Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
   let backend = match backend with CPU -> 0 | Metal -> 1 | Resident -> 2 | Optimized -> 3 in
-  let kernel = match kernel with Baseline -> 0 | Tiled16 -> 1 in
+  let kernel = kernel_code kernel in
   let result = with_lock p.mutex (fun () -> execute_raw p.program args backend kernel) in
   Fun.protect ~finally:(fun () -> close_result result) (fun () ->
     let dtype,dimensions,data = read_result result in
@@ -110,9 +111,9 @@ module Session = struct
   external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
   external execute_raw : session_owner -> (string * int array * storage) array -> (int * int array * storage) * run_statistics = "scone_session_execute"
   type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
-  let create ?(backend=Resident) ?(kernel=Baseline) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
+  let create ?(backend=Resident) ?(kernel=Auto) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
     let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
-    let kernel=match kernel with Baseline->0 | Tiled16->1 in
+    let kernel=kernel_code kernel in
     let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
     { handle; dtype=p.dtype; lock=Mutex.create () }
   let close session = with_lock session.lock (fun () -> close_raw session.handle)

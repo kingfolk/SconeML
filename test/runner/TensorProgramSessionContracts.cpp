@@ -109,7 +109,8 @@ int main(int argc, char **argv) {
     size_t executions = 0;
     for (auto backend : {TensorProgramBackend::MetalResident,
                          TensorProgramBackend::MetalOptimized})
-      for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
+      for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                          MatmulKernel::Blocked, MatmulKernel::Auto}) {
         // The compiler and source graph die before execution of this owner.
         auto session = [&] {
           auto local = program;

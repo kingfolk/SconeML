@@ -121,10 +121,15 @@ The goal is an OCaml frontend with Metal execution, designed along the lines of
 
 ## M21: Exact blocked matmul and kernel selection
 
-- Add a register-blocked f32 matmul with bits identical to the k-order,
-  separately rounded, signed-FTZ contract. Skip per-operation normalization only
-  where operand exponents prove it redundant; otherwise recompute exactly.
-- Add an `Auto` kernel policy that selects it, and make it the session default.
+1. [x] Add a register-blocked f32 matmul with bits identical to the k-order,
+   separately rounded, signed-FTZ contract. Skip per-operation normalization
+   only where operand exponents prove it redundant; otherwise recompute exactly.
+2. [x] Add an `Auto` kernel policy that selects it, and make it the default of
+   `TensorProgramRunOptions`, the C options initializer, OCaml and the CLI.
+3. [x] Check it against the independent rational fixtures, the CPU JIT and the
+   baseline kernel, including operands around the fast-path boundary.
+
+See the [blocked matmul guide](blocked-matmul.md).
 
 ## M22: Elementwise operations, OCaml syntax and grouped fusion
 

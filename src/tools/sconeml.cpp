@@ -220,7 +220,7 @@ int main(int argc, char **argv) {
       return 0;
     }
     std::string programPath, inputPath, dumpPath,
-        backend = "cpu", kernel = "baseline", optimization = "both";
+        backend = "cpu", kernel = "auto", optimization = "both";
     bool inspect = false, optFlag = false;
     std::set<std::string> seen;
     for (int i = 1; i < argc; ++i) {
@@ -228,7 +228,8 @@ int main(int argc, char **argv) {
       if (arg == "--help") {
         llvm::outs()
             << "usage: sconeml --program SOURCE --inputs JSON [--backend "
-               "cpu|metal|resident|optimized] [--kernel baseline|tiled] "
+               "cpu|metal|resident|optimized] [--kernel "
+               "auto|baseline|tiled|blocked] "
                "[--optimizations none|fuse|reuse|both] [--explain] "
                "[--dump-plan PATH]\nUse --capabilities to inspect device "
                "availability.\nf32 JSON values use exact 0xXXXXXXXX bit "
@@ -282,6 +283,10 @@ int main(int argc, char **argv) {
       options.kernel = MatmulKernel::Baseline;
     else if (kernel == "tiled")
       options.kernel = MatmulKernel::Tiled16;
+    else if (kernel == "blocked")
+      options.kernel = MatmulKernel::Blocked;
+    else if (kernel == "auto")
+      options.kernel = MatmulKernel::Auto;
     else
       bad("unknown kernel: " + kernel);
     if (optimization == "none")
@@ -297,9 +302,10 @@ int main(int argc, char **argv) {
     stage = "input";
     auto source = readFile(programPath, 1024 * 1024);
     auto input = decode(readFile(inputPath, 64 * 1024 * 1024));
-    if (options.kernel == MatmulKernel::Tiled16 &&
+    if ((options.kernel == MatmulKernel::Tiled16 ||
+         options.kernel == MatmulKernel::Blocked) &&
         (!input.f32 || options.backend == TensorProgramBackend::CPU))
-      bad("tiled kernel requires an explicit f32 Metal backend");
+      bad(kernel + " kernel requires an explicit f32 Metal backend");
     stage = "frontend";
     auto p = prepareTensorProgram(
         source, input.specs, input.f32 ? TensorDType::F32 : TensorDType::I32);

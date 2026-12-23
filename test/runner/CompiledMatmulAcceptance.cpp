@@ -101,7 +101,8 @@ int main(int argc, char **argv) {
           expect(c, cpu.execute(args));
           ++executions;
           if (gpu)
-            for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16})
+            for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                                MatmulKernel::Blocked, MatmulKernel::Auto})
               for (auto policy : {MatmulBufferPolicy::FreshPerCall,
                                   MatmulBufferPolicy::Reuse}) {
                 auto metal =
@@ -109,6 +110,8 @@ int main(int argc, char **argv) {
                 size_t invocation = 0;
                 auto widths = kernel == MatmulKernel::Tiled16
                                   ? std::vector<size_t>{256}
+                              : kernel != MatmulKernel::Baseline
+                                  ? std::vector<size_t>{32}
                                   : std::vector<size_t>{1, 4, 64, 256};
                 for (size_t width : widths) {
                   MetalExecutionStats stats;

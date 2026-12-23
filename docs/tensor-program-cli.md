@@ -59,9 +59,10 @@ pollutes library or CLI output; source-language semantics are unchanged.
 | `--backend optimized` | Explicit bounded map fusion/private reuse |
 
 GPU selection never falls back to CPU, another kernel or an unoptimized path.
-Whole host-only identities still succeed without a device. Baseline matmul is
-the default; `--kernel tiled` explicitly selects Tiled16 for an f32 Metal
-backend. CPU/i32 reject that kernel setting. `--optimizations
+Whole host-only identities still succeed without a device. `--kernel
+auto` is the default and selects [blocked matmul](blocked-matmul.md);
+`baseline`, `tiled` and `blocked` select one kernel. All give identical bits.
+CPU/i32 reject explicit `tiled` and `blocked`. `--optimizations
 none|fuse|reuse|both` applies only to the optimized backend; default both is an
 explicit consequence of selecting that backend. Ordinary resident remains
 unoptimized. See the acceptance documents for performance scopes/limitations.

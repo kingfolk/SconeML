@@ -121,11 +121,12 @@ compileTensorProgramMetal(const TensorProgram &p,
       options.backend != TensorProgramBackend::MetalOptimized)
     throw std::invalid_argument(
         "Metal session requires resident or optimized backend");
-  if (options.kernel != MatmulKernel::Baseline &&
-      options.kernel != MatmulKernel::Tiled16)
+  if (!matmulKernelIsKnown(options.kernel))
     throw std::invalid_argument("unknown Metal session kernel");
-  if (options.kernel == MatmulKernel::Tiled16 && p.dtype() != TensorDType::F32)
-    throw std::invalid_argument("tiled session requires f32");
+  if ((options.kernel == MatmulKernel::Tiled16 ||
+       options.kernel == MatmulKernel::Blocked) &&
+      p.dtype() != TensorDType::F32)
+    throw std::invalid_argument("tiled/blocked session requires f32");
   auto state = std::make_unique<TensorProgramMetalSession::Impl>();
   auto plan = planTensorProgramResident(p, options.kernel);
   if (options.backend == TensorProgramBackend::MetalOptimized)

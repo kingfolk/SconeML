@@ -40,7 +40,8 @@ int main(int argc, char **argv) {
     struct Shape {
       int m, k, n;
     };
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16})
+    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                        MatmulKernel::Blocked, MatmulKernel::Auto})
       for (auto shape : std::array<Shape, 6>{{{2, 3, 2},
                                               {1, 3, 257},
                                               {17, 7, 19},
@@ -104,8 +105,9 @@ int main(int argc, char **argv) {
                 }
                 auto result = compiled.execute(
                     args,
-                    {kernel == MatmulKernel::Tiled16
-                         ? size_t(256)
+                    {kernel == MatmulKernel::Tiled16 ? size_t(256)
+                     : kernel != MatmulKernel::Baseline
+                         ? size_t(32)
                          : std::array<size_t, 4>{1, 4, 64, 256}[iteration % 4]},
                     &stats);
                 expect(result, expected, m, n);
@@ -138,7 +140,7 @@ int main(int argc, char **argv) {
               // destroyed.
             expect(saved, savedExpected, m, n);
           }
-    require(calls == 2304 && owners == 72 && allocationCalls == 2376,
+    require(calls == 4608 && owners == 144 && allocationCalls == 4752,
             "long-run coverage/footprint changed");
     std::cout << "Buffer acceptance: " << calls << " independent executions, "
               << owners << " owner lifetimes, " << allocationCalls

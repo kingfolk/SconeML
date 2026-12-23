@@ -47,6 +47,10 @@ int main(int argc, char **argv) {
   options.backend = SCONEML_RESIDENT;
   options.kernel = SCONEML_TILED16;
   bad(sconeml_session_create(p, &options, &session, &created, &error));
+  options.kernel = SCONEML_BLOCKED;
+  bad(sconeml_session_create(p, &options, &session, &created, &error));
+  options.kernel = SCONEML_AUTO + 1;
+  bad(sconeml_session_create(p, &options, &session, &created, &error));
   ok(sconeml_session_create(p, NULL, &session, &created, &error));
   sconeml_program_release(p);
   ok(sconeml_session_compilation_statistics(session, &queried, &error));

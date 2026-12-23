@@ -79,16 +79,15 @@ Geometry launch(const ProgramMetalStage &stage, size_t pass,
     return {MTLSizeMake(sum->dispatches[pass].groupCount, 1, 1),
             MTLSizeMake(256, 1, 1)};
   }
-  if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage);
-      mat && mat->kernel == MatmulKernel::Tiled16) {
-    auto tile = planMatmulTiled(mat->plan, {},
-                                {pipeline.maxTotalThreadsPerThreadgroup,
-                                 device.maxThreadsPerThreadgroup.width,
-                                 device.maxThreadsPerThreadgroup.height,
-                                 device.maxThreadgroupMemoryLength,
-                                 device.maxBufferLength});
-    return {MTLSizeMake(tile.groupsX, tile.groupsY, 1), MTLSizeMake(16, 16, 1)};
-  }
+  if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage))
+    if (auto grid = planMatmulGrid(mat->kernel, mat->plan, {},
+                                   {pipeline.maxTotalThreadsPerThreadgroup,
+                                    device.maxThreadsPerThreadgroup.width,
+                                    device.maxThreadsPerThreadgroup.height,
+                                    device.maxThreadgroupMemoryLength,
+                                    device.maxBufferLength}))
+      return {MTLSizeMake(grid->launch.groupsX, grid->launch.groupsY, 1),
+              MTLSizeMake(grid->threadsX, grid->threadsY, 1)};
   const auto &layout = std::holds_alternative<ShapedMetalProgram>(stage)
                            ? std::get<ShapedMetalProgram>(stage).layout
                            : std::get<MatmulMetalProgram>(stage).layout;

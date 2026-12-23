@@ -9,7 +9,9 @@ type 'a expr
 type 'a program
 type 'a tensor
 type backend = CPU | Metal | Resident | Optimized
-type kernel = Baseline | Tiled16
+(** Matmul kernels produce identical bits. [Auto], the default, selects the
+    preferred one; [Tiled16] and [Blocked] require an f32 Metal backend. *)
+type kernel = Baseline | Tiled16 | Blocked | Auto
 exception Error of int * string
 val abi_version : unit -> int
 val metal_available : unit -> bool
