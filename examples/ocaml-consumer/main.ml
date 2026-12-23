@@ -28,4 +28,12 @@ let () =
   Compute.launch double ~groups:(1,1,1) values;
   if Compute.Buffer.to_array Compute.I32 values <> [|2l;4l;6l|] then
     failwith "independent compute kernel differs";
+  if strict then begin
+    let program = Kernel.compile I32 [|"a",[|3|]|] [%scone fun a -> a * a + 1] in
+    let session = Session.create program in close_program program;
+    let result = Session.launch session [|"a",Device.of_buffer ~shape:[|3|] values|] in
+    Compute.launch double ~groups:(1,1,1) (Device.buffer result);
+    if bits (Device.to_tensor result) <> [|10l;34l;74l|] then
+      failwith "independent device tensors differ"
+  end;
   print_endline "Installed OCaml library/PPX/session consumer passed"

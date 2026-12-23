@@ -5,6 +5,7 @@
 #include <caml/fail.h>
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
+#include <caml/signals.h>
 #include <sconeml.h>
 #include <string.h>
 #define OWNER(v) (*(void **)Data_custom_val(v))
@@ -459,9 +460,14 @@ CAMLprim value scone_buffer_write(value v, value at, value data) {
 CAMLprim value scone_buffer_read(value v, value at, value data) {
   CAMLparam3(v, at, data);
   sconeml_error e;
-  sconeml_status s = sconeml_buffer_read(
-      owner(v, &buffer_ops), offset(at), Caml_ba_data_val(data),
-      (size_t)Caml_ba_array_val(data)->dim[0], &e);
+  const sconeml_buffer *buffer = owner(v, &buffer_ops);
+  uint32_t *bits = Caml_ba_data_val(data);
+  const size_t from = offset(at),
+               count = (size_t)Caml_ba_array_val(data)->dim[0];
+  /* May wait for the device. Both owners stay alive and in place. */
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_buffer_read(buffer, from, bits, count, &e);
+  caml_leave_blocking_section();
   check(s, &e);
   CAMLreturn(Val_unit);
 }
@@ -522,4 +528,62 @@ CAMLprim value scone_kernel_launch_bytecode(value *argv, int argc) {
   (void)argc;
   return scone_kernel_launch(argv[0], argv[1], argv[2], argv[3], argv[4],
                              argv[5]);
+}
+
+/* Device tensors. */
+CAMLprim value scone_session_result_shape(value v) {
+  CAMLparam1(v);
+  CAMLlocal1(shape);
+  sconeml_result_view view;
+  sconeml_error e;
+  check(sconeml_session_result_signature(owner(v, &session_ops), &view, &e),
+        &e);
+  shape = caml_alloc(view.rank, 0);
+  for (size_t i = 0; i < view.rank; ++i)
+    Store_field(shape, i, Val_long(view.shape[i]));
+  CAMLreturn(shape);
+}
+CAMLprim value scone_session_launch(value v, value inputs, value output) {
+  CAMLparam3(v, inputs, output);
+  const size_t count = Wosize_val(inputs);
+  if (count > 64)
+    caml_invalid_argument("SconeML input limit exceeded");
+  sconeml_device_tensor args[64];
+  int64_t shapes[64][SCONEML_MAX_RANK];
+  for (size_t i = 0; i < count; ++i) {
+    value a = Field(inputs, i);
+    args[i].spec = argument(Field(a, 0), Field(a, 1), shapes[i]);
+    args[i].buffer = owner(Field(a, 2), &buffer_ops);
+  }
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_session_launch(owner(v, &session_ops), args, count,
+                             owner(output, &buffer_ops), NULL, &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_synchronize(value unit) {
+  CAMLparam1(unit);
+  sconeml_error e;
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_synchronize(&e);
+  caml_leave_blocking_section();
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_memory_statistics(value unit) {
+  CAMLparam1(unit);
+  CAMLlocal1(out);
+  sconeml_memory_statistics s;
+  sconeml_memory_get_statistics(&s);
+  out = caml_alloc_tuple(3);
+  Store_field(out, 0, Val_long(s.allocations));
+  Store_field(out, 1, Val_long(s.live_bytes));
+  Store_field(out, 2, Val_long(s.pooled_bytes));
+  CAMLreturn(out);
+}
+CAMLprim value scone_memory_trim(value unit) {
+  (void)unit;
+  sconeml_memory_trim();
+  return Val_unit;
 }

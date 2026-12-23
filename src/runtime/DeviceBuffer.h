@@ -1,12 +1,25 @@
 #ifndef SCONEML_DEVICE_BUFFER_H
 #define SCONEML_DEVICE_BUFFER_H
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 namespace sconeml::runtime {
+// How device work uses a buffer. Write replaces the whole contents.
+enum class Access { Read, Write, ReadWrite };
+struct Memory;
+class Work;
+struct BufferUse;
+
 // Memory shared by the host and the default Metal device, or host memory where
-// there is none. Contents are zero at creation. Host access must not overlap
-// device work on the same buffer.
+// there is none. New buffers read as zero; memory comes from a process-wide
+// pool at the first use and returns to it at destruction, also while device
+// work still uses it.
+//
+// Device work is asynchronous. Host access waits for the work that it depends
+// on, and throws if the work that produced the contents failed. Calls on
+// different buffers may run in parallel; serialize calls on one buffer.
 class DeviceBuffer {
 public:
   explicit DeviceBuffer(size_t bytes);
@@ -14,14 +27,63 @@ public:
   DeviceBuffer(const DeviceBuffer &) = delete;
   DeviceBuffer &operator=(const DeviceBuffer &) = delete;
   size_t size() const { return bytes; }
-  std::span<std::byte> contents() const;
-  // The id<MTLBuffer>, or null.
-  void *native() const;
+  // Ranges must lie inside the buffer.
+  void read(size_t offset, std::span<std::byte>) const;
+  // Replacing the whole contents never waits.
+  void write(size_t offset, std::span<const std::byte>);
+  void clear();
+  // Direct host access until the next device use, after waiting for all uses.
+  std::span<std::byte> contents();
+  // The id<MTLBuffer> for device work that is then passed to submit. If that
+  // never happens, contents prepared for Write stay unreadable until replaced.
+  void *prepare(Access);
 
 private:
-  struct Impl;
+  friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
   size_t bytes;
-  std::unique_ptr<Impl> impl;
+  std::unique_ptr<Memory> memory; // null: all zero
 };
+
+// One command that the device executes in submission order where it shares
+// buffers with others.
+class Work {
+public:
+  virtual ~Work() = default;
+  virtual void start() = 0;
+  virtual bool finished() const = 0;
+  // Blocks until finished. Returns an error message, or an empty string.
+  virtual std::string wait() = 0;
+};
+struct BufferUse {
+  DeviceBuffer *buffer;
+  Access access;
+};
+// Starts work that uses the memory given by prepare. If it fails, or if work
+// that produced its operands failed, so do later reads of its results.
+void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
+// Copies whole buffers of equal size on the device.
+void copy(DeviceBuffer &from, DeviceBuffer &to);
+// Waits for all submitted work. Throws if any failed since the last call.
+void synchronize();
+
+struct MemoryStatistics {
+  uint64_t allocations = 0; // native allocations since the process started
+  size_t liveBytes = 0, pooledBytes = 0;
+};
+MemoryStatistics memoryStatistics();
+// Frees pooled memory. The pool also stays below MaxPooledBytes by itself.
+void releasePooledMemory();
+inline constexpr size_t MaxPooledBytes = size_t(1) << 30;
+
+// Platform part: MetalContext.mm or MetalContextStub.cpp.
+struct NativeMemory {
+  std::shared_ptr<void> handle; // null on failure
+  std::byte *contents = nullptr;
+  void *native = nullptr; // id<MTLBuffer>, or null
+};
+NativeMemory allocateNative(size_t bytes);
+size_t maxNativeBytes();
+bool deviceAvailable();
+bool copyNative(DeviceBuffer &from, DeviceBuffer &to); // false: no device
 } // namespace sconeml::runtime
 #endif

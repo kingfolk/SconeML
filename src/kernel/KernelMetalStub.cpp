@@ -8,6 +8,6 @@ KernelMetal::KernelMetal(const Kernel &, bool) {
 KernelMetal::~KernelMetal() = default;
 KernelMetal::KernelMetal(KernelMetal &&) noexcept = default;
 KernelMetal &KernelMetal::operator=(KernelMetal &&) noexcept = default;
-void KernelMetal::run(const KernelLaunch &, KernelStatistics *) const {}
+void KernelMetal::launch(const KernelLaunch &) const {}
 size_t KernelMetal::laneCount() const { return 0; }
 } // namespace sconeml::kernel

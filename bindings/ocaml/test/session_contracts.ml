@@ -32,11 +32,14 @@ let () =
   let available = metal_available () in
   require (not strict || available) "actual session Metal required";
   if available then begin
+    (* The process shares the queue that its first session creates. *)
+    let queues = ref 1L in
     List.iter (fun backend -> List.iter (fun kernel ->
       let owner = Session.create ~backend ~kernel p in
       let initial = Session.compilation_statistics owner in
       let count = if backend=Resident then 4L else 3L in
-      require (initial.library_compilations=count && initial.pipeline_creations=count && initial.command_queue_creations=1L) "compiled stage counts";
+      require (initial.library_compilations=count && initial.pipeline_creations=count && initial.command_queue_creations= !queues) "compiled stage counts";
+      queues := 0L;
       let saved = ref None in
       for i=0 to 39 do
         let result,stats = Session.run_with_statistics owner (args (float_of_int i)) in

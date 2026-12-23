@@ -107,6 +107,8 @@ int main(int argc, char **argv) {
     std::array<ShapedTensorF32Argument, 3> args{
         {{"b", bias, {4}}, {"w", w, {3, 4}}, {"x", x, {2, 3}}}};
     size_t executions = 0;
+    // The process shares the queue that its first session creates.
+    uint64_t queues = 1;
     for (auto backend : {TensorProgramBackend::MetalResident,
                          TensorProgramBackend::MetalOptimized})
       for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
@@ -120,7 +122,8 @@ int main(int argc, char **argv) {
         uint64_t pipelines =
             backend == TensorProgramBackend::MetalResident ? 4 : 3;
         require(initial.events ==
-                    MetalCompilationEvents{pipelines, pipelines, 1},
+                    MetalCompilationEvents{pipelines, pipelines,
+                                           std::exchange(queues, 0)},
                 "creation records actual pipeline/queue calls");
         require(session.options().backend == backend &&
                     session.options().kernel == kernel,
@@ -206,7 +209,7 @@ int main(int argc, char **argv) {
     auto plan = planTensorProgramResident(program);
     for (int i = 0; i < 2; ++i) {
       executeTensorProgramF32ResidentGPU(plan, args, &stats);
-      require(stats.compilation == MetalCompilationEvents{4, 4, 1},
+      require(stats.compilation == MetalCompilationEvents{4, 4, 0},
               "one-shot control must observe real compilation");
     }
     std::vector<float> longValues(514, 1);
@@ -216,7 +219,7 @@ int main(int argc, char **argv) {
         "sum(a,axis=1)",
         std::array<ShapedTensorArgumentSpec, 1>{{{"a", 514, {2, 257}}}}));
     require(reduction.compilationStatistics().events ==
-                MetalCompilationEvents{1, 1, 1},
+                MetalCompilationEvents{1, 1, 0},
             "multi-pass sum compiles once per stage");
     require(reduction.executeF32(longArgs, &stats).values ==
                     std::vector<float>{257, 257} &&

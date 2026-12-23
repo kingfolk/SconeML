@@ -50,7 +50,7 @@ std::vector<Words> run(const Kernel &kernel, const std::vector<Words> &inputs,
   }
   const KernelLaunch launch{buffers, parameters, groups};
   if (metal)
-    metal->run(launch);
+    metal->launch(launch);
   else
     runKernelCPU(kernel, launch);
   std::vector<Words> result;
@@ -607,7 +607,7 @@ void launches(bool metal) {
     return message([&] {
       runKernelCPU(kernel, {buffers, parameters, groups});
       if (metal)
-        KernelMetal(kernel).run({buffers, parameters, groups});
+        KernelMetal(kernel).launch({buffers, parameters, groups});
     });
   };
   require(launch({&a, &b}, p, {1, 1, 1}).empty(), "valid launch");
@@ -625,7 +625,7 @@ int main(int argc, char **argv) {
     const bool strict =
         argc == 2 && std::string_view(argv[1]) == "--require-metal";
     require(argc == 1 || strict, "kernel contracts [--require-metal]");
-    const bool metal = DeviceBuffer(4).native() != nullptr;
+    const bool metal = sconeml::runtime::deviceAvailable();
     require(metal || !strict, "real Metal required");
     rejected();
     boundsChecks();

@@ -1,7 +1,7 @@
 #include "src/tensor/TensorProgramResidentMetal.h"
+#include "src/runtime/MetalContext.h"
 #include "src/tensor/MetalTiming.h"
 #import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -65,8 +65,8 @@ id<MTLComputePipelineState> compile(id<MTLDevice> device,
 struct Geometry {
   MTLSize groups, threads;
 };
-Geometry launch(const ProgramMetalStage &stage, size_t pass,
-                id<MTLComputePipelineState> pipeline, id<MTLDevice> device) {
+Geometry geometry(const ProgramMetalStage &stage, size_t pass,
+                  id<MTLComputePipelineState> pipeline, id<MTLDevice> device) {
   if (pipeline.staticThreadgroupMemoryLength >
       device.maxThreadgroupMemoryLength)
     throw std::runtime_error(
@@ -112,8 +112,6 @@ struct ComputeEncoder {
 };
 class CompiledResidentMetal final : public ResidentMetalExecutor {
   std::shared_ptr<const TensorProgramResidentPlan> plan_;
-  __strong id<MTLDevice> device_ = nil;
-  __strong id<MTLCommandQueue> queue_ = nil;
   __strong NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>>
       *pipelines_ = nil;
   __strong NSMutableArray *libraries_ = nil;
@@ -121,22 +119,42 @@ class CompiledResidentMetal final : public ResidentMetalExecutor {
   std::vector<Geometry> geometry_;
   TensorProgramMetalCompilationStatistics statistics_;
   size_t maxRetainedBytes_;
-  // Published only as a complete set. Calls on one owner are serialized.
-  mutable __strong NSArray<id<MTLBuffer>> *retained_ = nil;
+  // Physical buffers by allocation, nil until first used. Calls on one owner
+  // are serialized, and the queue orders runs that are still in flight.
+  mutable std::vector<__strong id<MTLBuffer>> retained_;
 
-  NSArray<id<MTLBuffer>> *allocate(MetalExecutionStats &stats) const {
-    NSMutableArray<id<MTLBuffer>> *physical = [NSMutableArray new];
-    for (const auto &b : plan_->allocations()) {
-      auto mode = b.hostVisible ? MTLResourceStorageModeShared
-                                : MTLResourceStorageModePrivate;
-      auto buffer = [device_ newBufferWithLength:b.elements * 4 options:mode];
-      if (!buffer)
-        throw std::runtime_error("resident Metal buffer allocation failed");
-      [physical addObject:buffer];
-      ++stats.bufferAllocations;
-      stats.allocatedBytes += b.elements * 4;
-    }
-    return physical;
+  bool retains() const { return plan_->requestedBytes() <= maxRetainedBytes_; }
+  std::vector<__strong id<MTLBuffer>> takeBuffers() const {
+    auto taken = std::move(retained_);
+    retained_.clear();
+    taken.resize(plan_->allocations().size());
+    return taken;
+  }
+  void keepBuffers(std::vector<__strong id<MTLBuffer>> physical,
+                   MetalExecutionStats &stats) const {
+    if (!retains())
+      return;
+    for (size_t i = 0; i < physical.size(); ++i)
+      if (physical[i])
+        stats.retainedBufferBytes += plan_->allocations()[i].elements * 4;
+    retained_ = std::move(physical);
+  }
+  // The buffer of a plan value, allocated when nil. Returns whether it is new.
+  bool allocate(std::vector<__strong id<MTLBuffer>> &physical, size_t value,
+                MetalExecutionStats &stats) const {
+    const auto slot = plan_->allocationForBuffers()[value];
+    if (physical[slot])
+      return false;
+    const auto &b = plan_->allocations()[slot];
+    physical[slot] = [runtime::metalContext().device
+        newBufferWithLength:b.elements * 4
+                    options:b.hostVisible ? MTLResourceStorageModeShared
+                                          : MTLResourceStorageModePrivate];
+    if (!physical[slot])
+      throw std::runtime_error("resident Metal buffer allocation failed");
+    ++stats.bufferAllocations;
+    stats.allocatedBytes += b.elements * 4;
+    return true;
   }
 
 public:
@@ -147,11 +165,13 @@ public:
     const auto before = compilationEvents;
     const auto phase = MetalClock::now();
     @autoreleasepool {
-      device_ = MTLCreateSystemDefaultDevice();
-      if (!device_)
+      bool created;
+      auto device = runtime::metalContext(&created).device;
+      compilationEvents.commandQueueCreations += created;
+      if (!device)
         throw std::runtime_error("no Metal GPU for resident tensor program");
       for (const auto &b : plan_->allocations())
-        if (b.elements > device_.maxBufferLength / 4)
+        if (b.elements > device.maxBufferLength / 4)
           throw std::invalid_argument("resident buffer exceeds device limit");
       pipelines_ = [NSMutableDictionary new];
       libraries_ = [NSMutableArray new];
@@ -164,18 +184,13 @@ public:
         auto key = @(step.value);
         auto pipeline = pipelines_[key];
         if (!pipeline) {
-          pipeline = compile(device_, plan_->shaders().stages[step.value],
+          pipeline = compile(device, plan_->shaders().stages[step.value],
                              libraries_, functions_);
           pipelines_[key] = pipeline;
         }
-        geometry_[i] = launch(plan_->shaders().stages[step.value], step.sumPass,
-                              pipeline, device_);
+        geometry_[i] = geometry(plan_->shaders().stages[step.value],
+                                step.sumPass, pipeline, device);
       }
-      ++compilationEvents.commandQueueCreations;
-      queue_ = [device_ newCommandQueue];
-      if (!queue_)
-        throw std::runtime_error(
-            "resident Metal command queue creation failed");
     }
     statistics_.events = since(before);
     statistics_.prepareMs = metalElapsed(phase);
@@ -183,139 +198,53 @@ public:
   ~CompiledResidentMetal() override {
     // C/C++ callers and OCaml finalizers need not supply an autorelease pool.
     @autoreleasepool {
-      retained_ = nil;
-      queue_ = nil;
+      retained_.clear();
       pipelines_ = nil;
       functions_ = nil;
       libraries_ = nil;
-      device_ = nil;
     }
   }
   const TensorProgramMetalCompilationStatistics &
   compilationStatistics() const override {
     return statistics_;
   }
+  // Retained buffers leave their owner for a run and return only on success.
   void execute(std::span<const MetalByteInput> inputs,
                std::span<std::byte> output,
                TensorProgramResidentStatistics *stats) const override {
     if (stats)
       *stats = {};
+    TensorProgramResidentStatistics measured;
     const auto before = compilationEvents;
     auto phase = MetalClock::now();
     const auto &plan = *plan_;
-    // A rejected binding touches no device state and keeps retained buffers.
     validateResidentTensorBytes(plan, inputs, output);
-    try {
-      submit(plan, inputs, output, stats, before, phase);
-    } catch (...) {
-      @autoreleasepool {
-        retained_ = nil;
-      }
-      throw;
-    }
-  }
-
-private:
-  void submit(const TensorProgramResidentPlan &plan,
-              std::span<const MetalByteInput> inputs,
-              std::span<std::byte> output,
-              TensorProgramResidentStatistics *stats,
-              const MetalCompilationEvents &before,
-              MetalClock::time_point phase) const {
     @autoreleasepool {
-      TensorProgramResidentStatistics measured;
       measured.metal.prepareMs = metalElapsed(phase);
-      auto pipelines = pipelines_;
       phase = MetalClock::now();
       const auto &graph = plan.program();
-      __attribute__((objc_precise_lifetime))
-      NSMutableDictionary<NSNumber *, id<MTLBuffer>> *buffers =
-          [NSMutableDictionary new];
-      __attribute__((objc_precise_lifetime)) NSArray<id<MTLBuffer>> *physical =
-          retained_;
-      if (!physical) {
-        physical = allocate(measured.metal);
-        if (plan.requestedBytes() <= maxRetainedBytes_)
-          retained_ = physical;
-      }
-      if (retained_)
-        measured.metal.retainedBufferBytes = plan.requestedBytes();
-      for (size_t i = 0; i < plan.buffers().size(); ++i)
-        if (plan.buffers()[i].needed)
-          buffers[@(i)] = physical[plan.allocationForBuffers()[i]];
+      auto physical = takeBuffers();
+      Buffers buffers(plan.buffers().size());
+      for (size_t i = 0; i < buffers.size(); ++i)
+        if (plan.buffers()[i].needed) {
+          allocate(physical, i, measured.metal);
+          buffers[i] = physical[plan.allocationForBuffers()[i]];
+        }
       measured.metal.allocationMs = metalElapsed(phase);
       phase = MetalClock::now();
       for (size_t i = 0; i < graph.values().size(); ++i)
         if (plan.buffers()[i].needed) {
           const auto &n = graph.values()[i];
-          auto buffer = buffers[@(i)];
           if (n.op == TensorOp::Input) {
             auto in = inputs[n.input];
-            std::memcpy(buffer.contents, in.data(), in.size());
+            std::memcpy(buffers[i].contents, in.data(), in.size());
             measured.metal.uploadedBytes += in.size();
-          } else if (n.op == TensorOp::Constant) {
-            std::memcpy(buffer.contents, &n.literal, 4);
-            measured.metal.uploadedBytes += 4;
-            measured.constantUploadBytes += 4;
-          }
+          } else if (n.op == TensorOp::Constant)
+            uploadConstant(buffers[i], n, measured);
         }
       measured.metal.uploadMs = metalElapsed(phase);
       phase = MetalClock::now();
-      auto command = [queue_ commandBuffer];
-      if (!command)
-        throw std::runtime_error("resident Metal command creation failed");
-      // Consecutive compute steps share one serial encoder: each dispatch
-      // observes every write of the preceding ones.
-      ComputeEncoder compute;
-      for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
-        const auto &step = plan.steps()[stepIndex];
-        auto dest = buffers[@(step.output)];
-        if (!dest)
-          throw std::runtime_error("resident output buffer missing");
-        if (step.kind == ResidentTensorStep::Kind::Zero) {
-          compute.end();
-          auto blit = [command blitCommandEncoder];
-          if (!blit)
-            throw std::runtime_error("resident zero encoder creation failed");
-          [blit fillBuffer:dest
-                     range:NSMakeRange(0,
-                                       plan.buffers()[step.output].elements * 4)
-                     value:0];
-          [blit endEncoding];
-          ++measured.zeroInitializations;
-          continue;
-        }
-        const auto &stage = plan.shaders().stages[step.value];
-        auto pipeline = pipelines[@(step.value)];
-        if (!compute.encoder)
-          compute.encoder = [command computeCommandEncoder];
-        auto encoder = compute.encoder;
-        if (!encoder)
-          throw std::runtime_error("resident compute encoder creation failed");
-        [encoder setComputePipelineState:pipeline];
-        for (size_t i = 0; i < step.inputs.size(); ++i) {
-          auto input = buffers[@(step.inputs[i])];
-          if (!input)
-            throw std::runtime_error("resident input buffer missing");
-          [encoder setBuffer:input offset:0 atIndex:i];
-        }
-        [encoder setBuffer:dest offset:0 atIndex:step.inputs.size()];
-        if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-          const auto &d = sum->dispatches[step.sumPass];
-          uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
-                               uint32_t(d.baseStride), uint32_t(d.inputStride)};
-          for (size_t i = 0; i < 4; ++i)
-            [encoder setBytes:&params[i] length:4 atIndex:i + 2];
-        } else {
-          uint32_t count = uint32_t(plan.buffers()[step.output].elements);
-          [encoder setBytes:&count length:4 atIndex:step.inputs.size() + 1];
-        }
-        const auto &geometry = geometry_[stepIndex];
-        [encoder dispatchThreadgroups:geometry.groups
-                threadsPerThreadgroup:geometry.threads];
-        ++measured.metal.dispatches;
-      }
-      compute.end();
+      auto command = encode(buffers, measured);
       measured.metal.encodeMs = metalElapsed(phase);
       phase = MetalClock::now();
       [command commit];
@@ -324,7 +253,6 @@ private:
         throw failure("resident Metal execution", command.error);
       measured.metal.waitMs = metalElapsed(phase);
       measured.metal.gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
-      measured.metal.commandBuffers = 1;
       phase = MetalClock::now();
       const auto &result = graph.values()[plan.resultBuffer()];
       if (!output.empty()) {
@@ -334,7 +262,7 @@ private:
         else if (result.op == TensorOp::Constant)
           std::memcpy(output.data(), &result.literal, 4);
         else {
-          auto buffer = buffers[@(plan.resultBuffer())];
+          auto buffer = buffers[plan.resultBuffer()];
           if (!buffer.contents)
             throw std::runtime_error("resident final shared buffer missing");
           std::memcpy(output.data(), buffer.contents, output.size());
@@ -342,11 +270,132 @@ private:
         }
       }
       measured.metal.readbackMs = metalElapsed(phase);
-      measured.compilation = since(before);
-      if (stats)
-        *stats = measured;
-      (void)buffers;
+      keepBuffers(std::move(physical), measured.metal);
     }
+    measured.compilation = since(before);
+    if (stats)
+      *stats = measured;
+  }
+  // Binds the caller's buffers directly and returns after submission.
+  void launch(std::span<runtime::DeviceBuffer *const> inputs,
+              runtime::DeviceBuffer &output,
+              TensorProgramResidentStatistics *stats) const override {
+    if (stats)
+      *stats = {};
+    TensorProgramResidentStatistics measured;
+    const auto before = compilationEvents;
+    auto phase = MetalClock::now();
+    const auto &plan = *plan_;
+    validateResidentTensorBuffers(plan, inputs, output);
+    @autoreleasepool {
+      measured.metal.prepareMs = metalElapsed(phase);
+      phase = MetalClock::now();
+      const auto &graph = plan.program();
+      const auto &result = graph.values()[plan.resultBuffer()];
+      const bool leaf =
+          result.op == TensorOp::Input || result.op == TensorOp::Constant;
+      auto physical = takeBuffers();
+      std::vector<runtime::BufferUse> uses;
+      Buffers buffers(plan.buffers().size());
+      for (size_t i = 0; i < buffers.size(); ++i) {
+        if (!plan.buffers()[i].needed)
+          continue;
+        const auto *value =
+            i < graph.values().size() ? &graph.values()[i] : nullptr;
+        if (value && value->op == TensorOp::Input) {
+          uses.push_back({inputs[value->input], runtime::Access::Read});
+          buffers[i] = runtime::prepareMetal(uses.back());
+        } else if (i == plan.resultBuffer() && !leaf) {
+          uses.push_back({&output, runtime::Access::Write});
+          buffers[i] = runtime::prepareMetal(uses.back());
+        } else {
+          const bool fresh = allocate(physical, i, measured.metal);
+          buffers[i] = physical[plan.allocationForBuffers()[i]];
+          if (fresh && value && value->op == TensorOp::Constant)
+            uploadConstant(buffers[i], *value, measured);
+        }
+      }
+      measured.metal.allocationMs = metalElapsed(phase);
+      phase = MetalClock::now();
+      runtime::submitMetal(encode(buffers, measured), uses);
+      if (leaf)
+        storeLeafResult(plan, inputs, output);
+      measured.metal.encodeMs = metalElapsed(phase);
+      keepBuffers(std::move(physical), measured.metal);
+    }
+    measured.compilation = since(before);
+    if (stats)
+      *stats = measured;
+  }
+
+private:
+  using Buffers = std::vector<__strong id<MTLBuffer>>;
+  static void uploadConstant(id<MTLBuffer> buffer, const TensorValue &constant,
+                             TensorProgramResidentStatistics &measured) {
+    std::memcpy(buffer.contents, &constant.literal, 4);
+    measured.metal.uploadedBytes += 4;
+    measured.constantUploadBytes += 4;
+  }
+  id<MTLCommandBuffer> encode(const Buffers &buffers,
+                              TensorProgramResidentStatistics &measured) const {
+    const auto &plan = *plan_;
+    auto command = [runtime::metalContext().queue commandBuffer];
+    if (!command)
+      throw std::runtime_error("resident Metal command creation failed");
+    // Consecutive compute steps share one serial encoder: each dispatch
+    // observes every write of the preceding ones.
+    ComputeEncoder compute;
+    for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
+      const auto &step = plan.steps()[stepIndex];
+      auto dest = buffers[step.output];
+      if (!dest)
+        throw std::runtime_error("resident output buffer missing");
+      if (step.kind == ResidentTensorStep::Kind::Zero) {
+        compute.end();
+        auto blit = [command blitCommandEncoder];
+        if (!blit)
+          throw std::runtime_error("resident zero encoder creation failed");
+        [blit
+            fillBuffer:dest
+                 range:NSMakeRange(0, plan.buffers()[step.output].elements * 4)
+                 value:0];
+        [blit endEncoding];
+        ++measured.zeroInitializations;
+        continue;
+      }
+      const auto &stage = plan.shaders().stages[step.value];
+      auto pipeline = pipelines_[@(step.value)];
+      if (!compute.encoder)
+        compute.encoder = [command computeCommandEncoder];
+      auto encoder = compute.encoder;
+      if (!encoder)
+        throw std::runtime_error("resident compute encoder creation failed");
+      [encoder setComputePipelineState:pipeline];
+      for (size_t i = 0; i < step.inputs.size(); ++i) {
+        auto input = buffers[step.inputs[i]];
+        if (!input)
+          throw std::runtime_error("resident input buffer missing");
+        [encoder setBuffer:input offset:0 atIndex:i];
+      }
+      [encoder setBuffer:dest offset:0 atIndex:step.inputs.size()];
+      if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
+        const auto &d = sum->dispatches[step.sumPass];
+        uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
+                             uint32_t(d.baseStride), uint32_t(d.inputStride)};
+        for (size_t i = 0; i < 4; ++i)
+          [encoder setBytes:&params[i] length:4 atIndex:i + 2];
+      } else {
+        uint32_t count = uint32_t(plan.buffers()[step.output].elements);
+        [encoder setBytes:&count length:4 atIndex:step.inputs.size() + 1];
+      }
+      const auto &launch = geometry_[stepIndex];
+      [encoder dispatchThreadgroups:launch.groups
+              threadsPerThreadgroup:launch.threads];
+      ++measured.metal.dispatches;
+    }
+    compute.end();
+    measured.metal.commandBuffers = 1;
+    return command;
   }
 };
 } // namespace

@@ -107,14 +107,18 @@ TensorProgramRunOptions options(const sconeml_run_options *o) {
   return r;
 }
 // Returns the caller's binding index for each signature entry.
+template <class Tensor>
 std::vector<size_t> validateBindings(const TensorProgram &program,
-                                     const sconeml_tensor *a, size_t n) {
+                                     const Tensor *a, size_t n) {
   require(n == program.arguments().size(), "input binding count mismatch");
   checkArray(a, n);
   std::vector<size_t> order(n, SIZE_MAX);
   for (size_t i = 0; i < n; ++i) {
     auto s = spec(a[i].spec);
-    checkArray(a[i].bits, s.elementCount);
+    if constexpr (std::is_same_v<Tensor, sconeml_tensor>)
+      checkArray(a[i].bits, s.elementCount);
+    else
+      require(a[i].buffer, "buffer handle is null");
     auto found =
         std::find_if(program.arguments().begin(), program.arguments().end(),
                      [&](const auto &v) { return v.name == s.name; });
@@ -445,16 +449,13 @@ void sconeml_result_release(sconeml_result *r) noexcept { delete r; }
 } // extern C
 
 namespace {
-std::span<uint32_t> bufferRange(const sconeml_buffer *buffer, size_t offset,
-                                const uint32_t *bits, size_t count) {
+void checkRange(const sconeml_buffer *buffer, size_t offset,
+                const uint32_t *bits, size_t count) {
   require(buffer, "buffer handle is null");
   checkArray(bits, count);
-  const auto contents = buffer->value.contents();
-  const std::span<uint32_t> all(reinterpret_cast<uint32_t *>(contents.data()),
-                                contents.size() / 4);
-  require(offset <= all.size() && count <= all.size() - offset,
+  const auto size = buffer->value.size() / 4;
+  require(offset <= size && count <= size - offset,
           "range is outside the buffer");
-  return all.subspan(offset, count);
 }
 } // namespace
 extern "C" {
@@ -479,18 +480,50 @@ sconeml_status sconeml_buffer_write(sconeml_buffer *buffer, size_t offset,
                                     const uint32_t *bits, size_t count,
                                     sconeml_error *e) noexcept {
   return call(e, [&] {
-    const auto range = bufferRange(buffer, offset, bits, count);
-    std::copy_n(bits, count, range.begin());
+    checkRange(buffer, offset, bits, count);
+    buffer->value.write(offset * 4, std::as_bytes(std::span(bits, count)));
   });
 }
 sconeml_status sconeml_buffer_read(const sconeml_buffer *buffer, size_t offset,
                                    uint32_t *bits, size_t count,
                                    sconeml_error *e) noexcept {
   return call(e, [&] {
-    std::ranges::copy(bufferRange(buffer, offset, bits, count), bits);
+    checkRange(buffer, offset, bits, count);
+    buffer->value.read(offset * 4,
+                       std::as_writable_bytes(std::span(bits, count)));
   });
 }
 void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }
+sconeml_status sconeml_session_launch(const sconeml_session *session,
+                                      const sconeml_device_tensor *inputs,
+                                      size_t count, sconeml_buffer *output,
+                                      sconeml_session_run_statistics *stats,
+                                      sconeml_error *e) noexcept {
+  if (stats)
+    *stats = {};
+  return call(e, [&] {
+    require(session && output, "session or output handle is null");
+    std::vector<sconeml::runtime::DeviceBuffer *> bound;
+    for (auto index : validateBindings(session->value.program(), inputs, count))
+      bound.push_back(&inputs[index].buffer->value);
+    TensorProgramResidentStatistics measured;
+    session->value.launch(bound, output->value, &measured);
+    if (stats)
+      *stats = runStatistics(measured);
+  });
+}
+sconeml_status sconeml_synchronize(sconeml_error *e) noexcept {
+  return call(e, [] { sconeml::runtime::synchronize(); });
+}
+void sconeml_memory_get_statistics(sconeml_memory_statistics *out) noexcept {
+  if (!out)
+    return;
+  const auto s = sconeml::runtime::memoryStatistics();
+  *out = {s.allocations, s.liveBytes, s.pooledBytes};
+}
+void sconeml_memory_trim(void) noexcept {
+  sconeml::runtime::releasePooledMemory();
+}
 sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
                                      int32_t checked, sconeml_kernel **out,
                                      sconeml_error *e) noexcept {
@@ -540,7 +573,7 @@ sconeml_kernel_launch(const sconeml_kernel *kernel,
     const KernelLaunch launch{
         bound, {parameters, parameterCount}, {groups[0], groups[1], groups[2]}};
     if (kernel->metal)
-      kernel->metal->run(launch);
+      kernel->metal->launch(launch);
     else
       runKernelCPU(kernel->program, launch);
   });

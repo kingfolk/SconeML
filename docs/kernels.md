@@ -95,8 +95,10 @@ be written or generated without the PPX.
 - **Barriers** must be reached by all threads of a group. The compiler rejects
   them where a condition or a loop bound depends on a thread or on written memory.
 - **Laziness.** `&&`, `||` and `if` evaluate only what they need.
-- **Order.** Launches take effect in order, and buffer reads see earlier
-  launches.
+- **Order.** A launch returns after submission. Launches take effect in order,
+  and buffer reads wait for the launches they depend on. See
+  [device tensors](device-tensors.md) for failures, memory and sessions that
+  share buffers with kernels.
 
 Shared arrays start undefined, and two threads must not access an element without
 a barrier between them if one of them writes. The `CPU` backend checks this: it

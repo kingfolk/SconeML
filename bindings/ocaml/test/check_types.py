@@ -15,6 +15,10 @@ cases = {
     'mixed_input': ('let b = Scone.create Scone.F32 [|"a",[|1|]|]\nlet p = Scone.finish (Scone.input b 0)\nlet _ = Scone.execute p [|"a", Scone.tensor_i32 ~shape:[|1|] [|1l|]|]\n', ('Scone.i32', 'Scone.f32')),
     'session_input': ('let b = Scone.create Scone.I32 [|"a",[|1|]|]\nlet p = Scone.finish (Scone.input b 0)\nlet s = Scone.Session.create p\nlet _ = Scone.Session.run s [|"a",Scone.tensor_f32 ~shape:[|1|] [|1.|]|]\n', ('Scone.i32', 'Scone.f32')),
     'session_owner': ('let b = Scone.create Scone.I32 [||]\nlet p = Scone.finish (Scone.i32 b 1l)\nlet s = Scone.Session.create p\nlet _ = Scone.close_program s\n', ('Scone.Session.t', 'Scone.program')),
+    'device_input': ('let f (s : Scone.f32 Scone.Session.t) (t : Scone.i32 Scone.Device.t) = Scone.Session.launch s [|"a",t|]\n', ('Scone.i32', 'Scone.f32')),
+    'device_host_tensor': ('let f (s : Scone.f32 Scone.Session.t) (t : Scone.f32 Scone.tensor) = Scone.Session.launch s [|"a",t|]\n', ('Scone.tensor', 'Scone.Device.t')),
+    'device_buffer': ('let f (t : Scone.i32 Scone.Device.t) = Scone.Compute.Buffer.to_array Scone.Compute.F32 (Scone.Device.buffer t)\n', ('Scone.i32', 'Scone.f32')),
+    'device_unsigned': ('let f b : Scone.Compute.u32 Scone.Device.t = Scone.Device.create Scone.I32 ~shape:[|b|]\n', ('Scone.i32', 'u32')),
 
 }
 with tempfile.TemporaryDirectory(prefix='sconeml-types-') as directory:
