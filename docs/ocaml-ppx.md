@@ -98,6 +98,8 @@ errors during `Kernel.compile` become source-located `Scone.Error` messages.
 This does not attach a location map to native code or promise source locations
 for later device/driver execution failures.
 
+`let%kernel` and `let%cube` of the same PPX define [compute kernels](kernels.md).
+
 ## Build and acceptance
 
 Add `ppxlib >=0.39` to the binding's OCaml environment, then use:

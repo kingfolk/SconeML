@@ -25,6 +25,8 @@ through a C11 header and shared library.
 The [OCaml binding](docs/ocaml-binding.md) builds typed graphs over that C ABI
 and executes them on the same CPU and Metal backends. The
 [restricted OCaml PPX](docs/ocaml-ppx.md) adds `[%scone ...]` tensor expressions.
+[Compute kernels](docs/kernels.md) are written in OCaml with `let%kernel`, with
+explicit threads, shared memory, barriers and compile-time specialization.
 The [compiled Metal session guide](docs/metal-sessions.md) covers reusable
 libraries/pipelines/queues through C++, C ABI and typed OCaml sessions.
 

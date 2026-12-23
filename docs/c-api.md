@@ -40,6 +40,11 @@ writes caller-owned storage without a result owner. NULL session-creation option
 initializer still selects CPU. See the [session guide](metal-sessions.md) for
 ownership, additive ABI compatibility, counters and examples.
 
+M25 adds device buffers and [compute kernels](kernels.md):
+`sconeml_buffer_create/count/write/read/release` and
+`sconeml_kernel_create/source/launch/release`. Kernels are text in the form that
+guide defines. `c_api_kernel_contracts` covers them.
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

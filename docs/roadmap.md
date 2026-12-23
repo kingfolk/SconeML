@@ -181,12 +181,21 @@ See [shapes and views](shapes-and-views.md).
 
 See [elementary functions](elementary-functions.md).
 
+## M25: Compute kernels in OCaml
+
+1. [x] Define a verified kernel form with thread indices, address spaces,
+   barriers, atomics and SIMD-group operations, and total semantics.
+2. [x] Execute it on Metal, and on an interpreter that reports data races with
+   source lines and serves as the reference for further backends.
+3. [x] Add `let%kernel` and `let%cube` with typed launches, unrolling and
+   compile-time parameters, over a public OCaml module and the C ABI.
+4. [x] Omit bounds checks where the index provably stays inside the array.
+
+See [compute kernels](kernels.md).
+
 ## Further milestones
 
-- M25: a kernel-level OCaml language for explicit thread indices, address
-  spaces, synchronization and SIMD-group operations, with compile-time
-  specialization.
 - M26: asynchronous execution, device-resident tensors across calls and a shared
   memory pool, avoiding upload/readback between dependent programs.
 - M27: measured kernel selection (autotune) once several kernels compete.
-- Further hardware backends against the M25 contract.
+- Further hardware backends against the M25 kernel form.

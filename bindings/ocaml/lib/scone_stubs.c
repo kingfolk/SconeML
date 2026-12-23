@@ -24,6 +24,14 @@ static void result_final(value v) {
   sconeml_result_release(OWNER(v));
   OWNER(v) = NULL;
 }
+static void kernel_final(value v) {
+  sconeml_kernel_release(OWNER(v));
+  OWNER(v) = NULL;
+}
+static void buffer_final(value v) {
+  sconeml_buffer_release(OWNER(v));
+  OWNER(v) = NULL;
+}
 #define OPS(name, final)                                                       \
   static struct custom_operations name = {                                     \
       "sconeml." #name ".v1",     final,                                       \
@@ -34,6 +42,8 @@ OPS(builder_ops, builder_final);
 OPS(program_ops, program_final);
 OPS(result_ops, result_final);
 OPS(session_ops, session_final);
+OPS(kernel_ops, kernel_final);
+OPS(buffer_ops, buffer_final);
 static value new_owner(struct custom_operations *ops) {
   value v = caml_alloc_custom_mem(ops, sizeof(void *), 1024);
   OWNER(v) = NULL;
@@ -407,4 +417,109 @@ CAMLprim value scone_session_execute(value v, value input) {
   Store_field(result, 0, tensor);
   Store_field(result, 1, stats);
   CAMLreturn(result);
+}
+
+/* Compute kernels. Sizes and parameter bits are nonnegative OCaml integers. */
+CAMLprim value scone_buffer_create(value count) {
+  CAMLparam1(count);
+  CAMLlocal1(out);
+  if (Long_val(count) < 0 || (uint64_t)Long_val(count) > UINT32_MAX)
+    caml_invalid_argument("invalid buffer size");
+  size_t n = (size_t)Long_val(count);
+  /* The collector sees the device memory, so unused buffers are reclaimed. */
+  out = caml_alloc_custom_mem(&buffer_ops, sizeof(void *), 4 * n + 1024);
+  OWNER(out) = NULL;
+  sconeml_buffer *raw = NULL;
+  sconeml_error e;
+  sconeml_status s = sconeml_buffer_create(n, &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_buffer_close(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    buffer_final(v);
+  CAMLreturn(Val_unit);
+}
+static size_t offset(value v) {
+  if (Long_val(v) < 0)
+    caml_invalid_argument("negative buffer offset");
+  return (size_t)Long_val(v);
+}
+CAMLprim value scone_buffer_write(value v, value at, value data) {
+  CAMLparam3(v, at, data);
+  sconeml_error e;
+  sconeml_status s = sconeml_buffer_write(
+      owner(v, &buffer_ops), offset(at), Caml_ba_data_val(data),
+      (size_t)Caml_ba_array_val(data)->dim[0], &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_buffer_read(value v, value at, value data) {
+  CAMLparam3(v, at, data);
+  sconeml_error e;
+  sconeml_status s = sconeml_buffer_read(
+      owner(v, &buffer_ops), offset(at), Caml_ba_data_val(data),
+      (size_t)Caml_ba_array_val(data)->dim[0], &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_kernel_create(value text, value backend, value checked) {
+  CAMLparam3(text, backend, checked);
+  CAMLlocal1(out);
+  out = new_owner(&kernel_ops);
+  sconeml_kernel *raw = NULL;
+  sconeml_error e;
+  sconeml_status s = sconeml_kernel_create(
+      name(text), (uint32_t)Long_val(backend), Bool_val(checked), &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_kernel_close(value v) {
+  CAMLparam1(v);
+  if (OWNER(v))
+    kernel_final(v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_kernel_source(value v) {
+  CAMLparam1(v);
+  const char *source;
+  sconeml_error e;
+  sconeml_status s = sconeml_kernel_source(owner(v, &kernel_ops), &source, &e);
+  check(s, &e);
+  CAMLreturn(caml_copy_string(source));
+}
+static uint32_t word(value v) {
+  if (Long_val(v) < 0 || (uint64_t)Long_val(v) > UINT32_MAX)
+    caml_invalid_argument("kernel argument is outside the u32 range");
+  return (uint32_t)Long_val(v);
+}
+CAMLprim value scone_kernel_launch(value v, value buffers, value parameters,
+                                   value x, value y, value z) {
+  CAMLparam5(v, buffers, parameters, x, y);
+  CAMLxparam1(z);
+  sconeml_buffer *bound[64];
+  uint32_t bits[64];
+  const uint32_t groups[3] = {word(x), word(y), word(z)};
+  const size_t buffer_count = Wosize_val(buffers),
+               parameter_count = Wosize_val(parameters);
+  if (buffer_count > 64 || parameter_count > 64)
+    caml_invalid_argument("too many kernel arguments");
+  for (size_t i = 0; i < buffer_count; ++i)
+    bound[i] = owner(Field(buffers, i), &buffer_ops);
+  for (size_t i = 0; i < parameter_count; ++i)
+    bits[i] = word(Field(parameters, i));
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_kernel_launch(owner(v, &kernel_ops), bound, buffer_count, bits,
+                            parameter_count, groups, &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_kernel_launch_bytecode(value *argv, int argc) {
+  (void)argc;
+  return scone_kernel_launch(argv[0], argv[1], argv[2], argv[3], argv[4],
+                             argv[5]);
 }

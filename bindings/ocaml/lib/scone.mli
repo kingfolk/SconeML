@@ -122,3 +122,209 @@ module Kernel : sig
   (** PPX support: attach a construction expression's source position. *)
   val at : string -> int -> int -> (unit -> 'a) -> 'a
 end
+
+(** Compute kernels over explicit threads, groups and address spaces, written as
+    OCaml functions. [let%kernel] of [sconeml.ppx] translates ordinary OCaml
+    syntax to these functions; docs/kernels.md defines the language.
+
+    A definition is an OCaml function over kernel values. Running it builds the
+    kernel, so OCaml code around the kernel operations specializes it. *)
+module Compute : sig
+  type u32
+
+  (** Element types, with the host type of their values. *)
+  type ('a, 'host) element =
+    | I32 : (i32, int32) element
+    | U32 : (u32, int) element
+    | F32 : (f32, float) element
+
+  (** Device memory of 32-bit elements, initially zero. Reads and writes copy,
+      and see the results of earlier launches. *)
+  module Buffer : sig
+    type !'a t
+    val create : ('a, 'host) element -> int -> 'a t
+    val of_array : ('a, 'host) element -> 'host array -> 'a t
+    val to_array : ('a, 'host) element -> 'a t -> 'host array
+    val write : ('a, 'host) element -> ?offset:int -> 'a t -> 'host array -> unit
+    val read : ('a, 'host) element -> ?offset:int -> ?count:int -> 'a t -> 'host array
+    val length : 'a t -> int
+    val close : 'a t -> unit
+  end
+
+  (** {1 Values}
+      One value per thread. Arithmetic is total: integers wrap, division by zero
+      gives 0, shift counts are taken modulo 32, conversions saturate. *)
+
+  type !'a exp
+  val number : ('a, 'host) element -> 'host -> 'a exp
+  val u32 : int -> u32 exp
+  val i32 : int32 -> i32 exp
+  val f32 : float -> f32 exp
+  val bool : bool -> bool exp
+  val add : 'a exp -> 'a exp -> 'a exp
+  val sub : 'a exp -> 'a exp -> 'a exp
+  val mul : 'a exp -> 'a exp -> 'a exp
+  val div : 'a exp -> 'a exp -> 'a exp
+
+  (** i32 and u32. *)
+  val rem : 'a exp -> 'a exp -> 'a exp
+
+  (** i32 and f32. *)
+  val neg : 'a exp -> 'a exp
+  val abs : 'a exp -> 'a exp
+
+  (** [min a b] is [if b < a then b else a]. *)
+  val min : 'a exp -> 'a exp -> 'a exp
+  val max : 'a exp -> 'a exp -> 'a exp
+
+  (** Bitwise, or logical on bool. *)
+  val logand : 'a exp -> 'a exp -> 'a exp
+  val logor : 'a exp -> 'a exp -> 'a exp
+  val logxor : 'a exp -> 'a exp -> 'a exp
+  val lognot : 'a exp -> 'a exp
+  val shift_left : 'a exp -> u32 exp -> 'a exp
+  val shift_right_logical : 'a exp -> u32 exp -> 'a exp
+
+  (** Repeats the sign bit. *)
+  val shift_right : 'a exp -> u32 exp -> 'a exp
+  val less : 'a exp -> 'a exp -> bool exp
+  val less_equal : 'a exp -> 'a exp -> bool exp
+  val greater : 'a exp -> 'a exp -> bool exp
+  val greater_equal : 'a exp -> 'a exp -> bool exp
+  val equal : 'a exp -> 'a exp -> bool exp
+  val not_equal : 'a exp -> 'a exp -> bool exp
+
+  (** Lazy in the second operand. *)
+  val both : bool exp -> bool exp -> bool exp
+  val either : bool exp -> bool exp -> bool exp
+  val not_ : bool exp -> bool exp
+
+  (** Rounded once. *)
+  val fma : f32 exp -> f32 exp -> f32 exp -> f32 exp
+  val floor : f32 exp -> f32 exp
+  val square_root : f32 exp -> f32 exp
+  val exponential : f32 exp -> f32 exp
+  val logarithm : f32 exp -> f32 exp
+  val hyperbolic_tangent : f32 exp -> f32 exp
+  val convert : ('b, 'host) element -> 'a exp -> 'b exp
+  val to_i32 : 'a exp -> i32 exp
+  val to_u32 : 'a exp -> u32 exp
+  val to_f32 : 'a exp -> f32 exp
+
+  (** The same 32 bits. *)
+  val reinterpret : ('b, 'host) element -> 'a exp -> 'b exp
+
+  (** Evaluates one of the two values. *)
+  val select : bool exp -> 'a exp -> 'a exp -> 'a exp
+
+  (** {1 Positions} *)
+
+  type axis = X | Y | Z
+  val global_id : axis -> u32 exp
+  val local_id : axis -> u32 exp
+  val group_id : axis -> u32 exp
+  val group_count : axis -> u32 exp
+  val local_index : u32 exp
+  val lane : u32 exp
+  val lane_count : u32 exp
+  val subgroup_id : u32 exp
+
+  (** {1 Memory}
+      The second parameter lists what an array permits. By default a load
+      outside an array gives 0 and a store there does nothing. *)
+
+  type (!'a, !'access) array
+  type 'a input = ('a, [ `read ]) array
+  type 'a output = ('a, [ `read | `write | `atomic ]) array
+
+  (** One per group, undefined until written. *)
+  type 'a shared = 'a output
+
+  (** One per thread, initially zero. *)
+  type 'a local = ('a, [ `read | `write ]) array
+  val shared : ?name:string -> ('a, 'host) element -> int -> 'a shared
+  val local : ?name:string -> ('a, 'host) element -> int -> 'a local
+  val length : ('a, 'access) array -> u32 exp
+  val load : ('a, 'access) array -> u32 exp -> 'a exp
+  val store : ('a, [> `write ]) array -> u32 exp -> 'a exp -> unit
+
+  (** {1 Statements}
+      Valid only while a definition is being built. *)
+
+  (** Evaluates the value once. *)
+  val bind : ?name:string -> 'a exp -> 'a exp
+  type !'a var
+  val var : ?name:string -> 'a exp -> 'a var
+  val get : 'a var -> 'a exp
+  val assign : 'a var -> 'a exp -> unit
+  val when_ : bool exp -> (unit -> unit) -> unit
+  val if_ : bool exp -> (unit -> unit) -> (unit -> unit) -> unit
+
+  (** The value of the branch taken, whose statements alone run. *)
+  val choose : bool exp -> (unit -> 'a exp) -> (unit -> 'a exp) -> 'a exp
+
+  (** Both bounds are included and are compared as signed integers. *)
+  val for_ : ?name:string -> u32 exp -> u32 exp -> (u32 exp -> unit) -> unit
+  val for_down : ?name:string -> u32 exp -> u32 exp -> (u32 exp -> unit) -> unit
+  val while_ : (unit -> bool exp) -> (unit -> unit) -> unit
+
+  (** Every thread of the group waits, then sees earlier writes to shared
+      arrays, or with [storage_barrier] also to device buffers. *)
+  val barrier : unit -> unit
+  val storage_barrier : unit -> unit
+
+  (** i32 and u32, returning the previous value. *)
+  val atomic_add : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
+  val atomic_min : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
+  val atomic_max : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
+
+  (** Over the threads of a subgroup that execute the statement. *)
+  val subgroup_sum : 'a exp -> 'a exp
+  val subgroup_min : 'a exp -> 'a exp
+  val subgroup_max : 'a exp -> 'a exp
+
+  (** Excludes the thread itself. *)
+  val subgroup_prefix_sum : 'a exp -> 'a exp
+  val subgroup_any : bool exp -> bool exp
+  val subgroup_all : bool exp -> bool exp
+  val subgroup_broadcast : 'a exp -> int -> 'a exp
+  val subgroup_shuffle : 'a exp -> u32 exp -> 'a exp
+
+  (** {1 Definitions and launches}
+      A signature lists the parameters once and gives two function types: the
+      body over kernel values and the launch over buffers and numbers. *)
+
+  type ('body, 'launch) signature =
+    | Returning : (unit, unit) signature
+    | Input : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a input -> 'body, 'a Buffer.t -> 'launch) signature
+    | Output : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a output -> 'body, 'a Buffer.t -> 'launch) signature
+    | Parameter : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a exp -> 'body, 'host -> 'launch) signature
+  type 'launch definition
+  val define : string -> ('body, 'launch) signature -> 'body -> 'launch definition
+
+  (** The kernel in the text form of docs/kernels.md. *)
+  val text : ?group:int * int * int -> ?subgroup:int -> 'launch definition -> string
+  type 'launch t
+
+  (** Builds, verifies and compiles. [Metal], the default, or [CPU], which
+      interprets the kernel and reports data races. [~checked:false] removes the
+      bounds checks. [subgroup] requires that number of lanes. *)
+  val compile : ?backend:backend -> ?checked:bool -> ?group:int * int * int ->
+    ?subgroup:int -> 'launch definition -> 'launch t
+
+  (** Starts [groups] groups per axis once all arguments are given. *)
+  val launch : 'launch t -> groups:int * int * int -> 'launch
+
+  (** The fewest groups with at least that many threads per axis. *)
+  val groups_for : 'launch t -> threads:int * int * int -> int * int * int
+
+  (** The generated Metal source. *)
+  val source : 'launch t -> string
+  val close : 'launch t -> unit
+
+  (** PPX support: attach a source position to later statements. *)
+  val at : string -> int -> int -> unit
+end

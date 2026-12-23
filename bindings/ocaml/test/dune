@@ -23,3 +23,12 @@
 (rule
  (alias runtest)
  (action (run ./session_contracts.exe)))
+
+(executable
+ (name kernel_contracts)
+ (modules kernel_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./kernel_contracts.exe)))

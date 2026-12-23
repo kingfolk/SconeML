@@ -1,0 +1,478 @@
+#include "ElementaryF32Source.h"
+#include "src/kernel/KernelProgram.h"
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+namespace sconeml::kernel {
+namespace {
+// Every operation is total: C++ undefined behavior never reaches the shader.
+constexpr char Support[] = R"(
+inline int k_int(uint x) { return as_type<int>(x); }
+inline uint k_uint(int x) { return as_type<uint>(x); }
+inline float k_flush(float x) {
+  const uint bits = as_type<uint>(x);
+  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u
+                                                           : bits);
+}
+// The Metal compiler divides before it tests a condition and then assumes that
+// the divisor was valid, so the division itself never gets an invalid one.
+inline uint k_div(uint a, uint b) {
+  const uint d = b == 0u ? 1u : b;
+  return b == 0u ? 0u : a / d;
+}
+inline uint k_rem(uint a, uint b) {
+  const uint d = b == 0u ? 1u : b;
+  return a % d;
+}
+inline int k_div(int a, int b) {
+  const int d = b == 0 || b == -1 ? 1 : b;
+  return b == 0 ? 0 : b == -1 ? k_int(0u - k_uint(a)) : a / d;
+}
+inline int k_abs(int a) { return a < 0 ? k_int(0u - k_uint(a)) : a; }
+inline int k_rem(int a, int b) {
+  const int d = b == 0 || b == -1 ? 1 : b;
+  return a % d;
+}
+template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
+template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
+inline int k_to_int(float x) {
+  return x != x ? 0
+         : x >= 2147483648.0f ? 2147483647
+         : x <= -2147483648.0f ? k_int(0x80000000u)
+                               : int(x);
+}
+inline uint k_to_uint(float x) {
+  return !(x > 0.0f) ? 0u : x >= 4294967296.0f ? 0xffffffffu : uint(x);
+}
+)";
+constexpr char Checked[] = R"(
+template <typename P> inline auto k_load(P p, uint n, uint i)
+    -> remove_cv_t<remove_reference_t<decltype(p[0])>> {
+  using T = remove_cv_t<remove_reference_t<decltype(p[0])>>;
+  return i < n ? T(p[i]) : T(0);
+}
+template <typename P, typename T>
+inline void k_store(P p, uint n, uint i, T value) {
+  if (i < n)
+    p[i] = value;
+}
+)";
+const char *name(Type type) {
+  switch (type) {
+  case Type::Bool:
+    return "bool";
+  case Type::I32:
+    return "int";
+  case Type::U32:
+    return "uint";
+  case Type::F32:
+    return "float";
+  }
+  return "";
+}
+class Exporter {
+public:
+  Exporter(const Kernel &kernel, bool checked)
+      : kernel(kernel), checked(checked),
+        bounds(kernel.variables.size(), Unbounded) {}
+  KernelMetalSource run() {
+    statements(kernel.body, 1);
+    std::string out = "#include <metal_stdlib>\nusing namespace metal;\n"
+                      "#pragma STDC FP_CONTRACT OFF\n";
+    out += Support;
+    if (checked)
+      out += Checked;
+    if (elementary)
+      out += std::string("inline uint elementary_bits(float x) { return "
+                         "as_type<uint>(x); }\ninline float "
+                         "elementary_float(uint x) { return as_type<float>(x); "
+                         "}\n") +
+             tensor::ElementaryF32Source + "\n";
+    // Buffers, then one block of buffer lengths followed by parameter bits.
+    out += "kernel void compute_kernel(\n";
+    const auto buffers = kernel.bufferCount();
+    for (size_t i = 0; i < buffers; ++i) {
+      const auto &array = kernel.arrays[i];
+      out += std::string("    device ") +
+             (array.space == Space::Input ? "const " : "") + name(array.type) +
+             " *" + arrayName(i) + " [[buffer(" + std::to_string(i) + ")]],\n";
+    }
+    out += "    constant uint *arguments [[buffer(" + std::to_string(buffers) +
+           ")]],\n"
+           "    uint3 global_id [[thread_position_in_grid]],\n"
+           "    uint3 local_id [[thread_position_in_threadgroup]],\n"
+           "    uint3 group_id [[threadgroup_position_in_grid]],\n"
+           "    uint3 group_count [[threadgroups_per_grid]],\n"
+           "    uint local_index [[thread_index_in_threadgroup]]";
+    // Requested only when used: the device may lack subgroups.
+    if (used.contains(Op::Lane))
+      out += ",\n    uint lane [[thread_index_in_simdgroup]]";
+    if (used.contains(Op::LaneCount))
+      out += ",\n    uint lane_count [[threads_per_simdgroup]]";
+    if (used.contains(Op::SubgroupId))
+      out += ",\n    uint subgroup_id [[simdgroup_index_in_threadgroup]]";
+    out += ") {\n";
+    for (size_t i = buffers; i < kernel.arrays.size(); ++i)
+      if (kernel.arrays[i].space == Space::Shared)
+        out += "  threadgroup " + declaration(i) + ";\n";
+    out += code + "}\n";
+    return {std::move(out), "compute_kernel"};
+  }
+
+private:
+  const Kernel &kernel;
+  bool checked, elementary = false;
+  std::string code;
+  std::set<Op> used;
+  static constexpr uint64_t Unbounded = 0xffffffff;
+  std::vector<uint64_t> bounds; // largest values of the variables seen so far
+
+  // An upper bound of a u32 value, which removes checks of array indices.
+  uint64_t bound(const Expression &e) const {
+    if (e.type != Type::U32)
+      return Unbounded;
+    const auto operand = [&](size_t i) { return bound(e.operands[i]); };
+    const auto literal = [&](size_t i) -> uint64_t {
+      return e.operands[i].op == Op::Literal ? e.operands[i].literal : 0;
+    };
+    uint64_t result = Unbounded;
+    switch (e.op) {
+    case Op::Literal:
+      return e.literal;
+    case Op::Variable:
+      return bounds[e.reference];
+    case Op::LocalId:
+      return kernel.group[e.literal] - 1;
+    case Op::LocalIndex:
+    case Op::SubgroupId:
+      return kernel.groupThreads() - 1;
+    case Op::Lane:
+      return (kernel.subgroup ? kernel.subgroup : 128) - 1;
+    case Op::Add:
+      result = operand(0) + operand(1);
+      break;
+    case Op::Multiply:
+      result = operand(0) * operand(1);
+      break;
+    case Op::Divide:
+      if (literal(1))
+        result = operand(0) / literal(1);
+      break;
+    case Op::Remainder:
+      result = operand(0);
+      if (literal(1))
+        result = std::min(result, literal(1) - 1);
+      break;
+    case Op::And:
+    case Op::Minimum:
+      result = std::min(operand(0), operand(1));
+      break;
+    case Op::Maximum:
+      result = std::max(operand(0), operand(1));
+      break;
+    case Op::Select:
+      result = std::max(operand(1), operand(2));
+      break;
+    case Op::ShiftRight:
+      result = operand(0) >> (literal(1) & 31);
+      break;
+    case Op::Convert:
+      if (e.operands[0].type == Type::Bool)
+        result = 1;
+      else if (e.operands[0].type == Type::U32)
+        result = operand(0);
+      break;
+    default:
+      break;
+    }
+    // A sum or product beyond u32 wraps, so nothing is known about it.
+    return std::min(result, Unbounded);
+  }
+  bool guarded(size_t array, const Expression &index) const {
+    const auto count = kernel.arrays[array].count;
+    return checked && !(count && bound(index) < count);
+  }
+
+  static std::string arrayName(size_t i) { return "a" + std::to_string(i); }
+  static std::string variableName(size_t i) { return "v" + std::to_string(i); }
+  std::string declaration(size_t i) const {
+    return std::string(name(kernel.arrays[i].type)) + " " + arrayName(i) + "[" +
+           std::to_string(kernel.arrays[i].count) + "]";
+  }
+  std::string length(size_t array) const {
+    const auto count = kernel.arrays[array].count;
+    return count ? std::to_string(count) + "u"
+                 : "arguments[" + std::to_string(array) + "]";
+  }
+  static std::string cast(Type to, const std::string &bits) {
+    if (to == Type::U32)
+      return bits;
+    return std::string("as_type<") + name(to) + ">(" + bits + ")";
+  }
+  // Signed arithmetic wraps, so it is computed on the unsigned bits.
+  std::string wrap(const Expression &e, const char *symbol) {
+    const auto a = value(e.operands[0]), b = value(e.operands[1]);
+    if (e.type != Type::I32)
+      return "(" + a + symbol + b + ")";
+    return "k_int(k_uint(" + a + ")" + symbol + "k_uint(" + b + "))";
+  }
+  std::string infix(const Expression &e, const char *symbol) {
+    return "(" + value(e.operands[0]) + symbol + value(e.operands[1]) + ")";
+  }
+  std::string call(const char *function, const Expression &e) {
+    std::string result = std::string(function) + "(";
+    for (size_t i = 0; i < e.operands.size(); ++i)
+      result += (i ? ", " : "") + value(e.operands[i]);
+    return result + ")";
+  }
+  std::string flushed(const char *function, const Expression &e) {
+    elementary = true;
+    return std::string(function) + "(k_flush(" + value(e.operands[0]) + "))";
+  }
+  std::string axis(const char *base, uint32_t axis) {
+    return std::string(base) + "." + "xyz"[axis];
+  }
+  std::string value(const Expression &e) {
+    if (e.op == Op::Lane || e.op == Op::LaneCount || e.op == Op::SubgroupId)
+      used.insert(e.op);
+    switch (e.op) {
+    case Op::Literal:
+      if (e.type == Type::Bool)
+        return e.literal ? "true" : "false";
+      return cast(e.type, std::to_string(e.literal) + "u");
+    case Op::Variable:
+      return variableName(e.reference);
+    case Op::Parameter:
+      return cast(e.type,
+                  "arguments[" +
+                      std::to_string(kernel.bufferCount() + e.reference) + "]");
+    case Op::Length:
+      return length(e.reference);
+    case Op::Load: {
+      const auto index = value(e.operands[0]);
+      return guarded(e.reference, e.operands[0])
+                 ? "k_load(" + arrayName(e.reference) + ", " +
+                       length(e.reference) + ", " + index + ")"
+                 : arrayName(e.reference) + "[" + index + "]";
+    }
+    case Op::GlobalId:
+      return axis("global_id", e.literal);
+    case Op::LocalId:
+      return axis("local_id", e.literal);
+    case Op::GroupId:
+      return axis("group_id", e.literal);
+    case Op::GroupCount:
+      return axis("group_count", e.literal);
+    case Op::LocalIndex:
+      return "local_index";
+    case Op::Lane:
+      return "lane";
+    case Op::LaneCount:
+      return "lane_count";
+    case Op::SubgroupId:
+      return "subgroup_id";
+    case Op::Add:
+      return wrap(e, " + ");
+    case Op::Subtract:
+      return wrap(e, " - ");
+    case Op::Multiply:
+      return wrap(e, " * ");
+    case Op::Divide:
+      return e.type == Type::F32 ? infix(e, " / ") : call("k_div", e);
+    case Op::Remainder:
+      return call("k_rem", e);
+    case Op::Negate:
+      return e.type == Type::F32
+                 ? "(-" + value(e.operands[0]) + ")"
+                 : "k_int(0u - k_uint(" + value(e.operands[0]) + "))";
+    case Op::Minimum:
+      return call("k_min", e);
+    case Op::Maximum:
+      return call("k_max", e);
+    case Op::And:
+      return infix(e, e.type == Type::Bool ? " && " : " & ");
+    case Op::Or:
+      return infix(e, e.type == Type::Bool ? " || " : " | ");
+    case Op::Xor:
+      return infix(e, e.type == Type::Bool ? " != " : " ^ ");
+    case Op::Not:
+      return (e.type == Type::Bool ? "(!" : "(~") + value(e.operands[0]) + ")";
+    case Op::ShiftLeft: {
+      const auto a = value(e.operands[0]),
+                 shift = " << (" + value(e.operands[1]) + " & 31u)";
+      return e.type == Type::I32 ? "k_int(k_uint(" + a + ")" + shift + ")"
+                                 : "(" + a + shift + ")";
+    }
+    case Op::ShiftRight:
+      return "(" + value(e.operands[0]) + " >> (" + value(e.operands[1]) +
+             " & 31u))";
+    case Op::Less:
+      return infix(e, " < ");
+    case Op::LessEqual:
+      return infix(e, " <= ");
+    case Op::Equal:
+      return infix(e, " == ");
+    case Op::NotEqual:
+      return infix(e, " != ");
+    case Op::Select:
+      return "(" + value(e.operands[0]) + " ? " + value(e.operands[1]) + " : " +
+             value(e.operands[2]) + ")";
+    case Op::Convert: {
+      const auto from = e.operands[0].type;
+      const auto a = value(e.operands[0]);
+      if (from == e.type)
+        return a;
+      if (from == Type::F32)
+        return (e.type == Type::I32 ? "k_to_int(" : "k_to_uint(") + a + ")";
+      if (from == Type::Bool || e.type == Type::F32)
+        return std::string(name(e.type)) + "(" + a + ")";
+      return cast(e.type, from == Type::I32 ? "k_uint(" + a + ")" : a);
+    }
+    case Op::Bits:
+      return std::string("as_type<") + name(e.type) + ">(" +
+             value(e.operands[0]) + ")";
+    case Op::FusedMultiplyAdd:
+      return call("fma", e);
+    case Op::SquareRoot:
+      return flushed("elementary_sqrt", e);
+    case Op::Exponential:
+      return flushed("elementary_exp", e);
+    case Op::Logarithm:
+      return flushed("elementary_log", e);
+    case Op::HyperbolicTangent:
+      return flushed("elementary_tanh", e);
+    case Op::Absolute:
+      return call(e.type == Type::F32 ? "fabs" : "k_abs", e);
+    case Op::Floor:
+      return call("floor", e);
+    case Op::SubgroupSum:
+      return call("simd_sum", e);
+    case Op::SubgroupMinimum:
+      return call("simd_min", e);
+    case Op::SubgroupMaximum:
+      return call("simd_max", e);
+    case Op::SubgroupPrefixSum:
+      return call("simd_prefix_exclusive_sum", e);
+    case Op::SubgroupBroadcast:
+      return "simd_broadcast(" + value(e.operands[0]) + ", ushort(" +
+             value(e.operands[1]) + "))";
+    case Op::SubgroupShuffle:
+      used.insert(Op::LaneCount);
+      return "simd_shuffle(" + value(e.operands[0]) + ", ushort(min(" +
+             value(e.operands[1]) + ", lane_count - 1u)))";
+    case Op::SubgroupAny:
+      return call("simd_any", e);
+    case Op::SubgroupAll:
+      return call("simd_all", e);
+    case Op::AtomicAdd:
+    case Op::AtomicMinimum:
+    case Op::AtomicMaximum:
+      break;
+    }
+    throw std::logic_error("effect in a kernel expression");
+  }
+  void line(int indent, const std::string &text) {
+    code += std::string(2 * indent, ' ') + text + "\n";
+  }
+  void atomic(const std::string &target, const Expression &e, int indent) {
+    const auto &array = kernel.arrays[e.reference];
+    const char *function = e.op == Op::AtomicAdd ? "atomic_fetch_add_explicit"
+                           : e.op == Op::AtomicMinimum
+                               ? "atomic_fetch_min_explicit"
+                               : "atomic_fetch_max_explicit";
+    const std::string index = target + "_index";
+    line(indent, "const uint " + index + " = " + value(e.operands[0]) + ";");
+    line(indent, std::string(name(e.type)) + " " + target + " = 0;");
+    const auto operation =
+        target + " = " + function + "((" +
+        (array.space == Space::Shared ? "threadgroup" : "device") + " atomic_" +
+        name(e.type) + " *)&" + arrayName(e.reference) + "[" + index + "], " +
+        value(e.operands[1]) + ", memory_order_relaxed);";
+    line(indent,
+         guarded(e.reference, e.operands[0])
+             ? "if (" + index + " < " + length(e.reference) + ") " + operation
+             : operation);
+  }
+  void statements(const std::vector<Statement> &list, int indent) {
+    using Kind = Statement::Kind;
+    for (const auto &s : list)
+      switch (s.kind) {
+      case Kind::Let: {
+        const auto &variable = kernel.variables[s.reference];
+        const auto target = variableName(s.reference);
+        const auto op = s.values[0].op;
+        if (!variable.isMutable)
+          bounds[s.reference] = bound(s.values[0]);
+        if (op == Op::AtomicAdd || op == Op::AtomicMinimum ||
+            op == Op::AtomicMaximum)
+          atomic(target, s.values[0], indent);
+        else
+          line(indent, (variable.isMutable ? "" : "const ") +
+                           std::string(name(variable.type)) + " " + target +
+                           " = " + value(s.values[0]) + ";");
+        break;
+      }
+      case Kind::Set:
+        line(indent,
+             variableName(s.reference) + " = " + value(s.values[0]) + ";");
+        break;
+      case Kind::Array:
+        line(indent, declaration(s.reference) + " = {};");
+        break;
+      case Kind::Store: {
+        const auto array = arrayName(s.reference);
+        const auto index = value(s.values[0]), stored = value(s.values[1]);
+        line(indent, guarded(s.reference, s.values[0])
+                         ? "k_store(" + array + ", " + length(s.reference) +
+                               ", " + index + ", " + stored + ");"
+                         : array + "[" + index + "] = " + stored + ";");
+        break;
+      }
+      case Kind::If:
+        line(indent, "if (" + value(s.values[0]) + ") {");
+        statements(s.body, indent + 1);
+        if (!s.otherwise.empty()) {
+          line(indent, "} else {");
+          statements(s.otherwise, indent + 1);
+        }
+        line(indent, "}");
+        break;
+      case Kind::For: {
+        // Counting to the last value avoids overflow at the i32 maximum.
+        const auto i = variableName(s.reference), last = i + "_last";
+        // Bounds compare as signed: with a last value below 2^31 a counter that
+        // starts at 2^31 or more is negative and runs up through zero.
+        if (bound(s.values[0]) < 0x80000000 && bound(s.values[1]) < 0x80000000)
+          bounds[s.reference] = bound(s.values[1]);
+        line(indent, "const uint " + last + " = " + value(s.values[1]) + ";");
+        line(indent, "for (uint " + i + " = " + value(s.values[0]) +
+                         ", more = k_int(" + i + ") <= k_int(" + last +
+                         "); more; more = " + i + " != " + last + ", " + i +
+                         " += more) {");
+        statements(s.body, indent + 1);
+        line(indent, "}");
+        break;
+      }
+      case Kind::While:
+        line(indent, "while (true) {");
+        statements(s.otherwise, indent + 1);
+        line(indent + 1, "if (!" + value(s.values[0]) + ") break;");
+        statements(s.body, indent + 1);
+        line(indent, "}");
+        break;
+      case Kind::GroupBarrier:
+        line(indent, "threadgroup_barrier(mem_flags::mem_threadgroup);");
+        break;
+      case Kind::StorageBarrier:
+        line(indent, "threadgroup_barrier(mem_flags::mem_device | "
+                     "mem_flags::mem_threadgroup);");
+        break;
+      }
+  }
+};
+} // namespace
+KernelMetalSource exportKernelMetal(const Kernel &kernel, bool checked) {
+  return Exporter(kernel, checked).run();
+}
+} // namespace sconeml::kernel

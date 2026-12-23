@@ -1,5 +1,6 @@
 open Scone
 let kernel = [%scone fun a -> sum (a+1)]
+let%kernel double (x : i32 output) = x.(global_id.x) <- 2l * x.(global_id.x)
 let input value = [|"a",tensor_i32 ~shape:[|3|] [|value;2l;3l|]|]
 let () =
   let strict = Array.exists ((=) "--require-metal") Sys.argv in
@@ -22,4 +23,9 @@ let () =
     (fun () -> Session.run_with_statistics session (input 1l)) in
   if bits result <> [|1l;2l;3l|] || stats.pipeline_creations <> 0L then
     failwith "independent host-only session differs";
+  let double = Compute.compile ~backend:(if strict then Metal else CPU) ~group:(3,1,1) double in
+  let values = Compute.Buffer.of_array Compute.I32 [|1l;2l;3l|] in
+  Compute.launch double ~groups:(1,1,1) values;
+  if Compute.Buffer.to_array Compute.I32 values <> [|2l;4l;6l|] then
+    failwith "independent compute kernel differs";
   print_endline "Installed OCaml library/PPX/session consumer passed"

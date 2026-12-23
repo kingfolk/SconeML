@@ -66,6 +66,8 @@ typedef struct sconeml_builder sconeml_builder;
 typedef struct sconeml_program sconeml_program;
 typedef struct sconeml_result sconeml_result;
 typedef struct sconeml_session sconeml_session;
+typedef struct sconeml_buffer sconeml_buffer;
+typedef struct sconeml_kernel sconeml_kernel;
 /* Optional per-call error destination. Reset on success; messages are UTF-8
  * byte strings, NUL-terminated and possibly truncated to fit this fixed buffer.
  */
@@ -217,6 +219,40 @@ sconeml_status sconeml_result_get_view(const sconeml_result *,
                                        sconeml_result_view *,
                                        sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_result_release(sconeml_result *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Compute kernels over explicit threads and groups.
+ * docs/kernels.md defines the text form and its semantics. Buffers hold 32-bit
+ * elements, start as zero and are reached only by copies. Launches of one
+ * thread take effect in order: reads, writes and later launches see earlier
+ * results. A failure of the device may be reported by a later call on a buffer
+ * it used. */
+sconeml_status sconeml_buffer_create(size_t count, sconeml_buffer **out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_buffer_count(const sconeml_buffer *, size_t *out,
+                                    sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_buffer_write(sconeml_buffer *, size_t offset,
+                                    const uint32_t *bits, size_t count,
+                                    sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_buffer_read(const sconeml_buffer *, size_t offset,
+                                   uint32_t *bits, size_t count,
+                                   sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
+/* The backend is CPU, a reference interpreter that reports data races, or
+ * METAL. With checked=1 loads outside an array give 0 and stores do nothing;
+ * with 0 they are undefined on METAL. */
+sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
+                                     int32_t checked, sconeml_kernel **out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+/* The Metal source, for either backend. Borrowed until kernel_release. */
+sconeml_status sconeml_kernel_source(const sconeml_kernel *, const char **out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+/* Buffers and parameter bits follow the kernel's declarations. A buffer bound
+ * as an output must not be bound twice. */
+sconeml_status
+sconeml_kernel_launch(const sconeml_kernel *, sconeml_buffer *const *buffers,
+                      size_t buffer_count, const uint32_t *parameters,
+                      size_t parameter_count, const uint32_t groups[3],
+                      sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_kernel_release(sconeml_kernel *) SCONEML_NOEXCEPT;
 #ifdef __cplusplus
 }
 #endif

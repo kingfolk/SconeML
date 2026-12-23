@@ -1,0 +1,14 @@
+workload,samples,total_ms
+one_thread,41,0.2231
+saxpy_1m,41,0.3989
+partial_sums_1m,41,0.3059
+matmul_512_tile8,41,1.2241
+matmul_512_tile16,41,1.0337
+matmul_1024_tile8,41,6.0710
+matmul_1024_tile16,41,6.3042
+saxpy_1m_unchecked,41,0.5330
+partial_sums_1m_unchecked,41,0.2590
+matmul_512_tile8_unchecked,41,1.1401
+matmul_512_tile16_unchecked,41,1.0007
+matmul_1024_tile8_unchecked,41,5.6931
+matmul_1024_tile16_unchecked,41,5.3831

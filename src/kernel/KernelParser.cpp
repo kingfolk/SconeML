@@ -1,0 +1,676 @@
+#include "src/kernel/KernelProgram.h"
+#include <algorithm>
+#include <charconv>
+#include <map>
+#include <span>
+#include <stdexcept>
+namespace sconeml::kernel {
+namespace {
+struct Node {
+  size_t offset = 0;
+  std::string_view atom; // empty for lists
+  std::vector<Node> items;
+  bool list = false;
+};
+struct Signature {
+  Op op;
+  size_t arity;
+  enum class Rule {
+    Same,       // number -> number
+    Float,      // f32 -> f32
+    Integer,    // u32/i32
+    Bitwise,    // u32/i32/bool
+    Comparison, // number -> bool
+    Equality,   // any -> bool
+    Shift
+  } rule;
+};
+using Rule = Signature::Rule;
+const std::map<std::string_view, Signature> operations{
+    {"add", {Op::Add, 2, Rule::Same}},
+    {"sub", {Op::Subtract, 2, Rule::Same}},
+    {"mul", {Op::Multiply, 2, Rule::Same}},
+    {"div", {Op::Divide, 2, Rule::Same}},
+    {"rem", {Op::Remainder, 2, Rule::Integer}},
+    {"neg", {Op::Negate, 1, Rule::Same}},
+    {"min", {Op::Minimum, 2, Rule::Same}},
+    {"max", {Op::Maximum, 2, Rule::Same}},
+    {"and", {Op::And, 2, Rule::Bitwise}},
+    {"or", {Op::Or, 2, Rule::Bitwise}},
+    {"xor", {Op::Xor, 2, Rule::Bitwise}},
+    {"not", {Op::Not, 1, Rule::Bitwise}},
+    {"shl", {Op::ShiftLeft, 2, Rule::Shift}},
+    {"shr", {Op::ShiftRight, 2, Rule::Shift}},
+    {"lt", {Op::Less, 2, Rule::Comparison}},
+    {"le", {Op::LessEqual, 2, Rule::Comparison}},
+    {"eq", {Op::Equal, 2, Rule::Equality}},
+    {"ne", {Op::NotEqual, 2, Rule::Equality}},
+    {"fma", {Op::FusedMultiplyAdd, 3, Rule::Float}},
+    {"sqrt", {Op::SquareRoot, 1, Rule::Float}},
+    {"exp", {Op::Exponential, 1, Rule::Float}},
+    {"log", {Op::Logarithm, 1, Rule::Float}},
+    {"tanh", {Op::HyperbolicTangent, 1, Rule::Float}},
+    {"abs", {Op::Absolute, 1, Rule::Same}},
+    {"floor", {Op::Floor, 1, Rule::Float}},
+    {"subgroup_sum", {Op::SubgroupSum, 1, Rule::Same}},
+    {"subgroup_min", {Op::SubgroupMinimum, 1, Rule::Same}},
+    {"subgroup_max", {Op::SubgroupMaximum, 1, Rule::Same}},
+    {"subgroup_prefix_sum", {Op::SubgroupPrefixSum, 1, Rule::Same}}};
+const std::map<std::string_view, Op> axes{{"global_id", Op::GlobalId},
+                                          {"local_id", Op::LocalId},
+                                          {"group_id", Op::GroupId},
+                                          {"group_count", Op::GroupCount}};
+const std::map<std::string_view, Op> values{{"local_index", Op::LocalIndex},
+                                            {"lane", Op::Lane},
+                                            {"lane_count", Op::LaneCount},
+                                            {"subgroup_id", Op::SubgroupId}};
+bool isEffect(Op op) { return op >= Op::AtomicAdd; }
+
+class Parser {
+public:
+  explicit Parser(std::string_view text) : text(text) {}
+  Kernel parse() {
+    if (text.size() > 1u << 20)
+      throw std::invalid_argument("kernel text exceeds 1 MiB");
+    auto root = read(0);
+    skip();
+    if (position != text.size())
+      fail(position, "unexpected text after the kernel");
+    expect(root, "kernel");
+    if (root.items.size() < 3)
+      fail(root.offset, "kernel requires a name and a group size");
+    kernel.name = identifier(root.items[1]);
+    size_t i = 2;
+    header(root.items, i);
+    kernel.body = block({root.items.begin() + i, root.items.end()});
+    findUniformity();
+    checkBarriers(kernel.body, true);
+    return std::move(kernel);
+  }
+
+private:
+  struct Binding {
+    enum class Kind { Variable, Parameter, Array } kind;
+    size_t index;
+  };
+  std::string_view text;
+  size_t position = 0, nodes = 0, depth = 0;
+  Kernel kernel;
+  std::map<std::string, Binding, std::less<>> scope;
+
+  // Start offsets of lines, and of comments that name a source position.
+  std::vector<size_t> lines{0};
+  std::vector<std::pair<size_t, std::string>> labels;
+
+  std::string place(size_t offset) const {
+    auto label = std::upper_bound(
+        labels.begin(), labels.end(), offset,
+        [](size_t offset, const auto &l) { return offset < l.first; });
+    if (label != labels.begin())
+      return std::prev(label)->second;
+    auto line = std::upper_bound(lines.begin(), lines.end(), offset);
+    return std::to_string(line - lines.begin()) + ":" +
+           std::to_string(offset - *std::prev(line) + 1);
+  }
+  [[noreturn]] static void failAt(const std::string &place,
+                                  const std::string &message) {
+    throw std::invalid_argument("kernel " + place + ": " + message);
+  }
+  [[noreturn]] void fail(size_t offset, const std::string &message) const {
+    failAt(place(offset), message);
+  }
+
+  // Structure.
+  void skip() {
+    while (position < text.size()) {
+      const char c = text[position];
+      if (c == ';') {
+        const auto begin = position;
+        position = std::min(text.find('\n', begin), text.size());
+        if (text.substr(begin, 3) == ";@ ")
+          labels.emplace_back(begin,
+                              text.substr(begin + 3, position - begin - 3));
+      } else if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+        if (c == '\n')
+          lines.push_back(position + 1);
+        ++position;
+      } else
+        return;
+    }
+  }
+  Node read(size_t level) {
+    skip();
+    if (position == text.size())
+      fail(position, "unexpected end of text");
+    if (++nodes > 200000)
+      fail(position, "kernel is too large");
+    Node node;
+    node.offset = position;
+    if (text[position] == ')')
+      fail(position, "unexpected )");
+    if (text[position] == '(') {
+      if (level > 200)
+        fail(position, "kernel is nested too deeply");
+      node.list = true;
+      ++position;
+      for (skip(); position < text.size() && text[position] != ')'; skip())
+        node.items.push_back(read(level + 1));
+      if (position == text.size())
+        fail(node.offset, "missing )");
+      ++position;
+      return node;
+    }
+    while (position < text.size() &&
+           std::string_view(" \n\t\r();").find(text[position]) ==
+               std::string_view::npos)
+      ++position;
+    node.atom = text.substr(node.offset, position - node.offset);
+    return node;
+  }
+  static std::string_view head(const Node &node) {
+    return node.list && !node.items.empty() ? node.items[0].atom
+                                            : std::string_view();
+  }
+  void expect(const Node &node, std::string_view name) const {
+    if (head(node) != name)
+      fail(node.offset, "expected (" + std::string(name) + " ...)");
+  }
+  void size(const Node &node, size_t count) const {
+    if (node.items.size() != count)
+      fail(node.offset, std::string(head(node)) + " expects " +
+                            std::to_string(count - 1) + " operands");
+  }
+  std::string identifier(const Node &node) const {
+    auto letter = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    bool ok = !node.list && letter(node.atom[0]) && node.atom.size() <= 128;
+    for (char c : node.atom)
+      ok = ok && (letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '\'');
+    if (!ok)
+      fail(node.offset, "expected a name");
+    return std::string(node.atom);
+  }
+  template <class T>
+  T number(const Node &node, const char *what, int base = 10) const {
+    T value{};
+    auto atom = node.atom;
+    if (base == 16 && atom.starts_with("0x"))
+      atom.remove_prefix(2);
+    else if (base == 16)
+      atom = {};
+    auto [end, status] =
+        std::from_chars(atom.data(), atom.data() + atom.size(), value, base);
+    if (atom.empty() || status != std::errc() ||
+        end != atom.data() + atom.size())
+      fail(node.offset, std::string("expected ") + what);
+    return value;
+  }
+  Type type(const Node &node) const {
+    if (node.atom == "u32")
+      return Type::U32;
+    if (node.atom == "i32")
+      return Type::I32;
+    if (node.atom == "f32")
+      return Type::F32;
+    fail(node.offset, "expected u32, i32 or f32");
+  }
+  void declare(const Node &name, Binding binding) {
+    if (!scope.emplace(identifier(name), binding).second)
+      fail(name.offset, "duplicate name " + std::string(name.atom));
+  }
+  size_t variable(const Node &name, Type type, bool isMutable) {
+    const auto index = kernel.variables.size();
+    declare(name, {Binding::Kind::Variable, index});
+    kernel.variables.push_back({std::string(name.atom), type, isMutable});
+    return index;
+  }
+
+  void header(const std::vector<Node> &items, size_t &i) {
+    expect(items[i], "group");
+    size(items[i], 4);
+    for (size_t axis = 0; axis < 3; ++axis) {
+      auto &extent = kernel.group[axis];
+      extent = number<uint32_t>(items[i].items[axis + 1], "a group extent");
+      if (extent < 1 || extent > MaxGroupThreads)
+        fail(items[i].offset, "group extents must be between 1 and 1024");
+    }
+    if (kernel.groupThreads() > MaxGroupThreads)
+      fail(items[i].offset, "a group has at most 1024 threads");
+    if (++i < items.size() && head(items[i]) == "subgroup") {
+      size(items[i], 2);
+      kernel.subgroup = number<uint32_t>(items[i].items[1], "a lane count");
+      if (kernel.subgroup < 4 || kernel.subgroup > 128 ||
+          kernel.subgroup & (kernel.subgroup - 1))
+        fail(items[i].offset, "subgroup size must be a power of two from 4 "
+                              "to 128");
+      ++i;
+    }
+    for (; i < items.size(); ++i) {
+      const auto &item = items[i];
+      const auto kind = head(item);
+      if (kind == "input" || kind == "output") {
+        size(item, 3);
+        if (kernel.arrays.size() != kernel.bufferCount())
+          fail(item.offset, "buffers must precede shared arrays");
+        if (kernel.arrays.size() == MaxKernelBuffers)
+          fail(item.offset, "a kernel has at most 16 buffers");
+        declare(item.items[1], {Binding::Kind::Array, kernel.arrays.size()});
+        kernel.arrays.push_back(
+            {std::string(item.items[1].atom), type(item.items[2]),
+             kind == "input" ? Space::Input : Space::Output});
+      } else if (kind == "parameter") {
+        size(item, 3);
+        if (kernel.parameters.size() == MaxKernelParameters)
+          fail(item.offset, "a kernel has at most 64 parameters");
+        declare(item.items[1],
+                {Binding::Kind::Parameter, kernel.parameters.size()});
+        kernel.parameters.push_back(
+            {std::string(item.items[1].atom), type(item.items[2])});
+      } else if (kind == "shared")
+        array(item, Space::Shared);
+      else
+        return;
+    }
+  }
+  size_t array(const Node &node, Space space) {
+    size(node, 4);
+    const auto index = kernel.arrays.size();
+    const auto element = type(node.items[2]);
+    const auto count = number<uint32_t>(node.items[3], "an element count");
+    if (count < 1 || count > 65536)
+      fail(node.items[3].offset, "array size must be between 1 and 65536");
+    declare(node.items[1], {Binding::Kind::Array, index});
+    kernel.arrays.push_back(
+        {std::string(node.items[1].atom), element, space, count});
+    return index;
+  }
+
+  // Expressions.
+  Expression literal(Type type, uint32_t bits) {
+    return {Op::Literal, type, bits, 0, {}};
+  }
+  const Array &arrayOperand(const Node &node, Expression &result) {
+    auto found = scope.find(node.atom);
+    if (found == scope.end() || found->second.kind != Binding::Kind::Array)
+      fail(node.offset, "expected an array");
+    result.reference = found->second.index;
+    return kernel.arrays[result.reference];
+  }
+  Expression typed(const Node &node, Type type) {
+    auto value = expression(node);
+    if (value.type != type)
+      fail(node.offset, std::string("expected ") + name(type) + ", found " +
+                            name(value.type));
+    return value;
+  }
+  static const char *name(Type type) {
+    switch (type) {
+    case Type::Bool:
+      return "bool";
+    case Type::I32:
+      return "i32";
+    case Type::U32:
+      return "u32";
+    case Type::F32:
+      return "f32";
+    }
+    return "";
+  }
+  Expression expression(const Node &node, bool effects = false) {
+    if (++depth > 200)
+      fail(node.offset, "expression is nested too deeply");
+    auto result = parseExpression(node, effects);
+    --depth;
+    if (isEffect(result.op) && !effects)
+      fail(node.offset, "atomic and subgroup operations must be the whole "
+                        "value of a let");
+    return result;
+  }
+  Expression parseExpression(const Node &node, bool) {
+    if (!node.list) {
+      auto found = scope.find(node.atom);
+      if (found == scope.end())
+        fail(node.offset, "unknown name " + std::string(node.atom));
+      const auto [kind, index] = found->second;
+      if (kind == Binding::Kind::Variable)
+        return {Op::Variable, kernel.variables[index].type, 0, index, {}};
+      if (kind == Binding::Kind::Parameter)
+        return {Op::Parameter, kernel.parameters[index].type, 0, index, {}};
+      fail(node.offset, "an array is not a value");
+    }
+    const auto op = head(node);
+    const auto &items = node.items;
+    if (op.empty())
+      fail(node.offset, "expected an operation");
+    if (op == "u32" || op == "i32" || op == "f32" || op == "bool") {
+      size(node, 2);
+      if (op == "u32")
+        return literal(Type::U32, number<uint32_t>(items[1], "a u32 value"));
+      if (op == "i32")
+        return literal(Type::I32,
+                       uint32_t(number<int32_t>(items[1], "an i32 value")));
+      if (op == "f32")
+        return literal(Type::F32, number<uint32_t>(
+                                      items[1], "binary32 bits as 0x...", 16));
+      if (items[1].atom != "true" && items[1].atom != "false")
+        fail(items[1].offset, "expected true or false");
+      return literal(Type::Bool, items[1].atom == "true");
+    }
+    if (auto found = axes.find(op); found != axes.end()) {
+      size(node, 2);
+      const auto axis = number<uint32_t>(items[1], "an axis");
+      if (axis > 2)
+        fail(items[1].offset, "axis must be 0, 1 or 2");
+      return {found->second, Type::U32, axis, 0, {}};
+    }
+    if (auto found = values.find(op); found != values.end()) {
+      size(node, 1);
+      return {found->second, Type::U32, 0, 0, {}};
+    }
+    if (op == "length") {
+      size(node, 2);
+      Expression result{Op::Length, Type::U32};
+      const auto &array = arrayOperand(items[1], result);
+      if (array.count)
+        return literal(Type::U32, array.count);
+      return result;
+    }
+    if (op == "load") {
+      size(node, 3);
+      Expression result{Op::Load, Type::U32};
+      result.type = arrayOperand(items[1], result).type;
+      result.operands.push_back(typed(items[2], Type::U32));
+      return result;
+    }
+    if (op == "atomic_add" || op == "atomic_min" || op == "atomic_max") {
+      size(node, 4);
+      Expression result{op == "atomic_add"   ? Op::AtomicAdd
+                        : op == "atomic_min" ? Op::AtomicMinimum
+                                             : Op::AtomicMaximum,
+                        Type::U32};
+      const auto &array = arrayOperand(items[1], result);
+      if ((array.space != Space::Output && array.space != Space::Shared) ||
+          array.type == Type::F32)
+        fail(items[1].offset,
+             "atomics need an i32 or u32 output or shared array");
+      result.type = array.type;
+      result.operands.push_back(typed(items[2], Type::U32));
+      result.operands.push_back(typed(items[3], array.type));
+      return result;
+    }
+    if (op == "select") {
+      size(node, 4);
+      Expression result{Op::Select, Type::U32};
+      result.operands.push_back(typed(items[1], Type::Bool));
+      result.operands.push_back(expression(items[2]));
+      result.type = result.operands[1].type;
+      result.operands.push_back(typed(items[3], result.type));
+      return result;
+    }
+    if (op == "convert" || op == "bits") {
+      size(node, 3);
+      const auto to = type(items[1]);
+      auto value = expression(items[2]);
+      if (op == "bits" && value.type == Type::Bool)
+        fail(items[2].offset, "bits expects a 32-bit value");
+      return {op == "bits" ? Op::Bits : Op::Convert, to, 0, 0, {value}};
+    }
+    if (op == "subgroup_broadcast" || op == "subgroup_shuffle") {
+      size(node, 3);
+      Expression result{op == "subgroup_shuffle" ? Op::SubgroupShuffle
+                                                 : Op::SubgroupBroadcast,
+                        Type::U32};
+      result.operands.push_back(expression(items[1]));
+      result.type = result.operands[0].type;
+      if (result.type == Type::Bool)
+        fail(items[1].offset, "expected a number");
+      result.operands.push_back(typed(items[2], Type::U32));
+      if (result.op == Op::SubgroupBroadcast &&
+          result.operands[1].op != Op::Literal)
+        fail(items[2].offset, "broadcast lane must be a literal");
+      return result;
+    }
+    if (op == "subgroup_any" || op == "subgroup_all") {
+      size(node, 2);
+      return {op == "subgroup_any" ? Op::SubgroupAny : Op::SubgroupAll,
+              Type::Bool,
+              0,
+              0,
+              {typed(items[1], Type::Bool)}};
+    }
+    auto found = operations.find(op);
+    if (found == operations.end())
+      fail(node.offset, "unknown operation " + std::string(op));
+    const auto &signature = found->second;
+    size(node, signature.arity + 1);
+    Expression result{signature.op, Type::Bool};
+    result.operands.push_back(expression(items[1]));
+    const auto operand = result.operands[0].type;
+    for (size_t i = 2; i < items.size(); ++i)
+      result.operands.push_back(
+          typed(items[i], signature.rule == Rule::Shift ? Type::U32 : operand));
+    const bool integer = operand == Type::I32 || operand == Type::U32;
+    bool ok = operand != Type::Bool;
+    switch (signature.rule) {
+    case Rule::Same:
+    case Rule::Comparison:
+      break;
+    case Rule::Float:
+      ok = operand == Type::F32;
+      break;
+    case Rule::Integer:
+    case Rule::Shift:
+      ok = integer;
+      break;
+    case Rule::Bitwise:
+      ok = operand != Type::F32;
+      break;
+    case Rule::Equality:
+      ok = true;
+      break;
+    }
+    if (signature.op == Op::Absolute || signature.op == Op::Negate)
+      ok = operand == Type::F32 || operand == Type::I32;
+    if (!ok)
+      fail(items[1].offset,
+           std::string(op) + " is not defined for " + name(operand));
+    result.type =
+        signature.rule == Rule::Comparison || signature.rule == Rule::Equality
+            ? Type::Bool
+            : operand;
+    return result;
+  }
+
+  // Statements.
+  std::vector<Statement> block(std::span<const Node> items) {
+    const auto outer = scope;
+    auto result = statements(items);
+    scope = outer;
+    return result;
+  }
+  std::vector<Statement> statements(std::span<const Node> items) {
+    if (++depth > 100)
+      fail(items.empty() ? 0 : items[0].offset,
+           "statements are nested too deeply");
+    std::vector<Statement> result;
+    for (const auto &item : items) {
+      result.push_back(statement(item));
+      result.back().location = place(item.offset);
+    }
+    --depth;
+    return result;
+  }
+  Statement statement(const Node &node) {
+    using Kind = Statement::Kind;
+    const auto op = head(node);
+    const auto &items = node.items;
+    std::span<const Node> all(items);
+    if (op == "let" || op == "var") {
+      size(node, 3);
+      auto value = expression(items[2], true);
+      const auto index = variable(items[1], value.type, op == "var");
+      return {Kind::Let, index, {std::move(value)}, {}, {}};
+    }
+    if (op == "set") {
+      size(node, 3);
+      auto found = scope.find(items[1].atom);
+      if (found == scope.end() ||
+          found->second.kind != Binding::Kind::Variable ||
+          !kernel.variables[found->second.index].isMutable)
+        fail(items[1].offset, "expected a mutable variable");
+      const auto index = found->second.index;
+      return {Kind::Set,
+              index,
+              {typed(items[2], kernel.variables[index].type)},
+              {},
+              {}};
+    }
+    if (op == "array")
+      return {Kind::Array, array(node, Space::Private), {}, {}, {}};
+    if (op == "store") {
+      size(node, 4);
+      Expression target{Op::Load, Type::U32};
+      const auto &array = arrayOperand(items[1], target);
+      if (array.space == Space::Input)
+        fail(items[1].offset, "an input buffer is read-only");
+      return {Kind::Store,
+              target.reference,
+              {typed(items[2], Type::U32), typed(items[3], array.type)},
+              {},
+              {}};
+    }
+    if (op == "if") {
+      if (items.size() != 3 && items.size() != 4)
+        fail(node.offset, "if expects a condition, (then ...) and an optional "
+                          "(else ...)");
+      Statement result{Kind::If, 0, {typed(items[1], Type::Bool)}, {}, {}};
+      expect(items[2], "then");
+      result.body = block(std::span(items[2].items).subspan(1));
+      if (items.size() == 4) {
+        expect(items[3], "else");
+        result.otherwise = block(std::span(items[3].items).subspan(1));
+      }
+      return result;
+    }
+    if (op == "for") {
+      if (items.size() < 4)
+        fail(node.offset, "for expects a name and two bounds");
+      Statement result{Kind::For,
+                       0,
+                       {typed(items[2], Type::U32), typed(items[3], Type::U32)},
+                       {},
+                       {}};
+      const auto outer = scope;
+      result.reference = variable(items[1], Type::U32, false);
+      result.body = statements(all.subspan(4));
+      scope = outer;
+      return result;
+    }
+    if (op == "while") {
+      if (items.size() < 2)
+        fail(node.offset, "while expects (test ... CONDITION)");
+      expect(items[1], "test");
+      std::span<const Node> test(items[1].items);
+      if (test.size() < 2)
+        fail(items[1].offset, "test expects a condition");
+      const auto outer = scope;
+      Statement result{Kind::While};
+      result.otherwise = statements(test.subspan(1, test.size() - 2));
+      result.values.push_back(typed(test.back(), Type::Bool));
+      // Names of the test are visible in the body.
+      result.body = statements(all.subspan(2));
+      scope = outer;
+      return result;
+    }
+    if (op == "barrier" || op == "storage_barrier") {
+      size(node, 1);
+      return {op == "barrier" ? Kind::GroupBarrier : Kind::StorageBarrier};
+    }
+    fail(node.offset, "expected a statement");
+  }
+
+  // A value is uniform if it is computed from uniform values, and a mutable
+  // variable also needs every assignment to be reached by all threads.
+  bool uniform(const Expression &e) const {
+    switch (e.op) {
+    case Op::Variable:
+      return kernel.variables[e.reference].uniform;
+    case Op::GlobalId:
+    case Op::LocalId:
+    case Op::LocalIndex:
+    case Op::Lane:
+    case Op::SubgroupId:
+      return false;
+    case Op::Load:
+      if (kernel.arrays[e.reference].space != Space::Input)
+        return false;
+      break;
+    default:
+      if (isEffect(e.op))
+        return false;
+    }
+    for (const auto &operand : e.operands)
+      if (!uniform(operand))
+        return false;
+    return true;
+  }
+  void findUniformity() {
+    while (propagate(kernel.body, true)) {
+    }
+  }
+  bool propagate(const std::vector<Statement> &statements, bool reached) {
+    using Kind = Statement::Kind;
+    bool changed = false;
+    for (const auto &s : statements) {
+      auto lower = [&](bool value) {
+        auto &variable = kernel.variables[s.reference];
+        if (variable.uniform && !value) {
+          variable.uniform = false;
+          changed = true;
+        }
+      };
+      bool inside = reached;
+      if (s.kind == Kind::Let)
+        lower(uniform(s.values[0]));
+      else if (s.kind == Kind::Set)
+        lower(reached && uniform(s.values[0]));
+      else if (s.kind == Kind::For) {
+        inside = reached && uniform(s.values[0]) && uniform(s.values[1]);
+        lower(inside);
+      } else if (s.kind == Kind::If || s.kind == Kind::While)
+        inside = reached && uniform(s.values[0]);
+      changed |= propagate(s.otherwise, inside);
+      changed |= propagate(s.body, inside);
+    }
+    return changed;
+  }
+  void checkBarriers(const std::vector<Statement> &statements, bool reached) {
+    using Kind = Statement::Kind;
+    for (const auto &s : statements) {
+      bool inside = reached;
+      if (s.kind == Kind::GroupBarrier || s.kind == Kind::StorageBarrier) {
+        if (!reached)
+          failAt(s.location,
+                 "a barrier must be reached by every thread of a group, so its "
+                 "conditions and loop bounds cannot depend on a thread or on "
+                 "written memory");
+      } else if (s.kind == Kind::For)
+        inside = reached && uniform(s.values[0]) && uniform(s.values[1]);
+      else if (s.kind == Kind::If || s.kind == Kind::While)
+        inside = reached && uniform(s.values[0]);
+      checkBarriers(s.otherwise, inside);
+      checkBarriers(s.body, inside);
+    }
+  }
+};
+} // namespace
+size_t Kernel::bufferCount() const {
+  size_t count = 0;
+  while (count < arrays.size() && (arrays[count].space == Space::Input ||
+                                   arrays[count].space == Space::Output))
+    ++count;
+  return count;
+}
+Kernel parseKernel(std::string_view text) { return Parser(text).parse(); }
+} // namespace sconeml::kernel
