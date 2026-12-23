@@ -122,6 +122,8 @@ class CompiledResidentMetal final : public ResidentMetalExecutor {
   // Physical buffers by allocation, nil until first used. Calls on one owner
   // are serialized, and the queue orders runs that are still in flight.
   mutable std::vector<__strong id<MTLBuffer>> retained_;
+  const std::shared_ptr<runtime::LaunchCost> cost_ =
+      std::make_shared<runtime::LaunchCost>();
 
   bool retains() const { return plan_->requestedBytes() <= maxRetainedBytes_; }
   std::vector<__strong id<MTLBuffer>> takeBuffers() const {
@@ -244,9 +246,15 @@ public:
         }
       measured.metal.uploadMs = metalElapsed(phase);
       phase = MetalClock::now();
-      auto command = encode(buffers, measured);
+      auto command = [runtime::metalContext().queue commandBuffer];
+      if (!command)
+        throw std::runtime_error("resident Metal command creation failed");
+      encode(command, buffers, measured);
+      measured.metal.commandBuffers = 1;
       measured.metal.encodeMs = metalElapsed(phase);
       phase = MetalClock::now();
+      // Launches before this call use the same intermediate buffers.
+      runtime::flushMetal();
       [command commit];
       [command waitUntilCompleted];
       if (command.status != MTLCommandBufferStatusCompleted)
@@ -317,7 +325,10 @@ public:
       }
       measured.metal.allocationMs = metalElapsed(phase);
       phase = MetalClock::now();
-      runtime::submitMetal(encode(buffers, measured), uses);
+      measured.metal.commandBuffers = runtime::launchMetal(
+          cost_, 1, uses, [&](id<MTLCommandBuffer> command) {
+            encode(command, buffers, measured);
+          });
       if (leaf)
         storeLeafResult(plan, inputs, output);
       measured.metal.encodeMs = metalElapsed(phase);
@@ -336,12 +347,9 @@ private:
     measured.metal.uploadedBytes += 4;
     measured.constantUploadBytes += 4;
   }
-  id<MTLCommandBuffer> encode(const Buffers &buffers,
-                              TensorProgramResidentStatistics &measured) const {
+  void encode(id<MTLCommandBuffer> command, const Buffers &buffers,
+              TensorProgramResidentStatistics &measured) const {
     const auto &plan = *plan_;
-    auto command = [runtime::metalContext().queue commandBuffer];
-    if (!command)
-      throw std::runtime_error("resident Metal command creation failed");
     // Consecutive compute steps share one serial encoder: each dispatch
     // observes every write of the preceding ones.
     ComputeEncoder compute;
@@ -393,9 +401,6 @@ private:
               threadsPerThreadgroup:launch.threads];
       ++measured.metal.dispatches;
     }
-    compute.end();
-    measured.metal.commandBuffers = 1;
-    return command;
   }
 };
 } // namespace

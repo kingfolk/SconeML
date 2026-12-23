@@ -5,6 +5,7 @@
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -42,8 +43,8 @@ struct FakeWork final : runtime::Work {
   std::string error;
   std::pair<double, double> ran;
   std::atomic<bool> done = false;
-  int started = 0, waits = 0;
-  void start() override { ++started; }
+  int flushes = 0, waits = 0;
+  void flush() override { ++flushes; }
   bool finished() const override { return done; }
   std::string wait() override {
     ++waits;
@@ -59,7 +60,6 @@ std::shared_ptr<FakeWork> launch(std::vector<BufferUse> uses,
   for (const auto &use : uses)
     use.buffer->prepare(use.access);
   runtime::submit(work, uses);
-  require(work->started == 1, "work starts at submission");
   return work;
 }
 void contents() {
@@ -145,6 +145,23 @@ void failures() {
   lost.prepare(Access::Write);
   lost.clear();
   require(read<uint32_t>(lost)[0] == 0, "undefined contents cleared");
+  // Launches in one command wait and fail together, but only once each.
+  const auto shared = std::make_shared<FakeWork>();
+  shared->error = "device lost";
+  for (auto *b : {&a, &lost}) {
+    const BufferUse use[] = {{b, Access::ReadWrite}};
+    b->prepare(Access::ReadWrite);
+    runtime::submit(shared, use);
+  }
+  for (auto *b : {&a, &lost})
+    require(message([&] { read<uint32_t>(*b); }) == "device lost" &&
+                shared->flushes == 1,
+            "launches of one command");
+  require(message([] { runtime::synchronize(); }) == "device lost" &&
+              message([] { runtime::synchronize(); }).empty(),
+          "one report for a shared command");
+  a.clear();
+  lost.clear();
   // A long chain keeps only the work in flight alive, here the last 64.
   std::vector<std::weak_ptr<FakeWork>> chain;
   size_t most = 0;
@@ -165,6 +182,16 @@ void failures() {
   runtime::synchronize();
   for (const auto &work : chain)
     require(work.expired(), "settled work was kept");
+  // Many dependent launches that finish at once need no deep stack.
+  const auto command = std::make_shared<FakeWork>();
+  for (int i = 0; i < 200000; ++i) {
+    const BufferUse use[] = {{&a, Access::ReadWrite}};
+    a.prepare(Access::ReadWrite);
+    runtime::submit(command, use);
+  }
+  command->done = true;
+  read<uint32_t>(a);
+  runtime::synchronize();
 }
 void pooling() {
   runtime::synchronize();
@@ -419,7 +446,7 @@ void device() {
       require(early == expected, "device chain equals host calls");
       require(!stats.metal.uploadedBytes == (retained != 0) &&
                   !stats.metal.readbackBytes && stats.metal.dispatches &&
-                  stats.metal.commandBuffers == 1 &&
+                  stats.metal.commandBuffers <= 1 &&
                   !stats.metal.bufferAllocations == (retained != 0) &&
                   stats.compilation == MetalCompilationEvents{},
               "device calls copy and compile nothing");
@@ -471,6 +498,146 @@ void device() {
   require(!message([&] { runtime::copy(x, wrong); }).empty(), "copy sizes");
   runtime::synchronize();
 }
+// Launches share commands while the device is busy.
+void commands() {
+  using kernel::KernelMetal;
+  using kernel::parseKernel;
+  const auto bump = parseKernel("(kernel bump (group 1 1 1) (output x u32) "
+                                "(store x (u32 0) (add (load x (u32 0)) "
+                                "(u32 1))))");
+  const auto spin = parseKernel(
+      "(kernel spin (group 1 1 1) (output x u32) (parameter n u32) "
+      "(var s (load x (u32 0))) (for i (u32 1) n (set s (add (mul s (u32 "
+      "1664525)) (u32 1013904223)))) (store x (u32 0) s))");
+  const KernelMetal add(bump), slow(spin), misjudged(spin);
+  DeviceBuffer busy(4), counter(4);
+  auto run = [](const KernelMetal &k, DeviceBuffer &b,
+                std::vector<uint32_t> parameters = {}) {
+    DeviceBuffer *bound[] = {&b};
+    k.launch({bound, parameters, {1, 1, 1}});
+  };
+  auto timed = [&](auto launches) {
+    runtime::DeviceTimer timer;
+    launches();
+    return timer.finish().value();
+  };
+  // Long enough to launch hundreds of kernels meanwhile.
+  uint32_t length = 1 << 16;
+  while (timed([&] { run(slow, busy, {length}); }) < 50 && length < 1u << 30)
+    length *= 2;
+  uint32_t expected = 0;
+  runtime::synchronize();
+  busy.clear();
+  run(slow, busy, {1000});
+  for (int i = 0; i < 1000; ++i)
+    expected = expected * 1664525 + 1013904223;
+  require(read<uint32_t>(busy)[0] == expected, "slow kernel");
+  timed([&] { run(slow, busy, {length}); });
+  timed([&] { run(add, counter); });
+  auto occupy = [&] {
+    for (int i = 0; i < 2; ++i)
+      run(slow, busy, {length});
+  };
+
+  auto before = runtime::deviceCommands();
+  occupy();
+  require(runtime::deviceCommands() == before + 2, "long launches run alone");
+  for (int i = 0; i < 300; ++i)
+    run(add, counter);
+  const auto created = runtime::deviceCommands() - before - 2;
+  require(created >= 3 && created <= 10,
+          "300 small launches took " + std::to_string(created) + " commands");
+  require(read<uint32_t>(counter)[0] == 301, "launches in one command");
+
+  // The device gets the last launches without further calls.
+  runtime::synchronize();
+  const volatile auto *value =
+      reinterpret_cast<const uint32_t *>(counter.contents().data());
+  occupy();
+  for (int i = 0; i < 10; ++i)
+    run(add, counter);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (*value != 311 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  require(*value == 311, "launches were never committed");
+
+  // A timer does not count work before it, also when that was expected to be
+  // short. The device then knows better.
+  timed([&] { run(misjudged, busy, {1}); });
+  occupy();
+  before = runtime::deviceCommands();
+  run(misjudged, busy, {length});
+  const auto after = timed([&] { run(add, counter); });
+  require(after < 25, "timer counted earlier work");
+  require(runtime::deviceCommands() == before + 2, "timed work shares nothing");
+  runtime::synchronize();
+  occupy();
+  before = runtime::deviceCommands();
+  for (int i = 0; i < 3; ++i)
+    run(misjudged, busy, {1});
+  require(runtime::deviceCommands() == before + 3, "costs are learned");
+  runtime::synchronize();
+
+  // More long launches than the queue accepts.
+  busy.clear();
+  expected = 0;
+  const uint32_t part = length / 32;
+  timed([&] { run(slow, busy, {part}); });
+  for (int i = 0; i < 80; ++i)
+    run(slow, busy, {part});
+  for (uint64_t i = 0; i < uint64_t(part) * 81; ++i)
+    expected = expected * 1664525 + 1013904223;
+  require(read<uint32_t>(busy)[0] == expected, "many long launches");
+
+  // A host call of a session after its launches that wait in a command.
+  using namespace tensor;
+  const std::vector<ShapedTensorArgumentSpec> signature{{"x", 4, {2, 2}}};
+  const auto session = compileTensorProgramMetal(
+      prepareTensorProgram("tanh(matmul(x, x) + 1) * sum(x, axis=1)",
+                           signature),
+      {TensorProgramBackend::MetalOptimized});
+  const std::vector<float> one{1, 2, -1, 0.5f}, two{0.1f, 0.2f, 0.3f, -0.4f};
+  auto host = [&](const std::vector<float> &x) {
+    const ShapedTensorF32Argument arguments[] = {{"x", x, {2, 2}}};
+    return session.executeF32(arguments).values;
+  };
+  const auto first = host(one), second = host(two);
+  DeviceBuffer x(16), y(16);
+  write(x, one);
+  DeviceBuffer *inputs[] = {&x};
+  session.launch(inputs, y);
+  read<float>(y);
+  for (int i = 0; i < 20; ++i) {
+    if (i % 5 == 0)
+      occupy();
+    session.launch(inputs, y);
+    require(host(two) == second, "host call after launches");
+    require(read<float>(y) == first, "launches before a host call");
+  }
+
+  std::vector<std::thread> threads;
+  std::atomic<int> wrong = 0;
+  for (uint32_t t = 0; t < 4; ++t)
+    threads.emplace_back([&, t] {
+      const KernelMetal mine(bump);
+      DeviceBuffer count(4), copied(4);
+      for (uint32_t i = 1; i <= 1000; ++i) {
+        run(mine, count);
+        if (i % (37 + t) == 0) {
+          runtime::copy(count, copied);
+          run(mine, copied);
+          wrong += read<uint32_t>(copied)[0] != i + 1;
+        }
+        if (i % 251 == 0)
+          runtime::synchronize();
+      }
+      wrong += read<uint32_t>(count)[0] != 1000;
+    });
+  for (auto &thread : threads)
+    thread.join();
+  require(!wrong, "launches from several threads");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -485,10 +652,12 @@ int main(int argc, char **argv) {
     pooling();
     timing();
     tuning();
-    if (metal)
+    if (metal) {
       device();
-    std::cout << "Runtime: contents, waiting, failures, pooling, tuning and "
-                 "device chains passed; Metal="
+      commands();
+    }
+    std::cout << "Runtime: contents, waiting, failures, pooling, tuning, "
+                 "device chains and shared commands passed; Metal="
               << metal << '\n';
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

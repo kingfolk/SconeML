@@ -7,6 +7,7 @@ NativeMemory allocateNative(size_t bytes) {
 }
 size_t maxNativeBytes() { return SIZE_MAX / 2; }
 bool deviceAvailable() { return false; }
+uint64_t deviceCommands() { return 0; }
 std::string deviceName() { return "host"; }
 bool copyNative(DeviceBuffer &, DeviceBuffer &) { return false; }
 } // namespace sconeml::runtime
