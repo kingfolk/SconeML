@@ -94,6 +94,10 @@ std::vector<int64_t> inferTensorValueShape(
   case TensorOp::Sum:
   case TensorOp::Transpose:
   case TensorOp::Reshape:
+  case TensorOp::SquareRoot:
+  case TensorOp::Exponential:
+  case TensorOp::Logarithm:
+  case TensorOp::HyperbolicTangent:
     arity = 1;
     break;
   case TensorOp::Add:
@@ -163,6 +167,11 @@ std::vector<int64_t> inferTensorValueShape(
       throw std::invalid_argument("reshape must preserve the element count");
     return n.shape;
   }
+  if (arity == 1) {
+    if (dtype != TensorDType::F32)
+      throw std::invalid_argument("elementary functions require f32");
+    return a;
+  }
   const auto &b = previous[n.operands[1]].shape;
   if (n.op == TensorOp::Matmul) {
     if (dtype != TensorDType::F32)
@@ -225,6 +234,14 @@ std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
     return ScalarOp::Equal;
   case TensorOp::Select:
     return ScalarOp::Select;
+  case TensorOp::SquareRoot:
+    return ScalarOp::SquareRoot;
+  case TensorOp::Exponential:
+    return ScalarOp::Exponential;
+  case TensorOp::Logarithm:
+    return ScalarOp::Logarithm;
+  case TensorOp::HyperbolicTangent:
+    return ScalarOp::HyperbolicTangent;
   default:
     return std::nullopt;
   }

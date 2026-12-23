@@ -2,6 +2,7 @@
 #define SCONEML_F32_SUPPORT_H
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/OperationSupport.h"
 #include "src/tensor/ScalarProgram.h"
 #include "llvm/ADT/APFloat.h"
@@ -189,9 +190,31 @@ inline mlir::Value emitF32Operation(mlir::OpBuilder &b, mlir::Location loc,
   }
   case ScalarOp::Select:
     return select(compare(arith::CmpFPredicate::UNE, x[0], x[1]), x[2], x[3]);
+  // Both targets replace these by the functions in ElementaryF32.inc.
+  case ScalarOp::SquareRoot:
+    return mlir::math::SqrtOp::create(b, loc, x[0]);
+  case ScalarOp::Exponential:
+    return mlir::math::ExpOp::create(b, loc, x[0]);
+  case ScalarOp::Logarithm:
+    return mlir::math::LogOp::create(b, loc, x[0]);
+  case ScalarOp::HyperbolicTangent:
+    return mlir::math::TanhOp::create(b, loc, x[0]);
   default:
     throw std::logic_error("no canonical f32 expansion for operation");
   }
+}
+
+// Name of the function that implements an elementary operation, or empty.
+inline llvm::StringRef elementaryF32Function(mlir::Operation *op) {
+  if (mlir::isa<mlir::math::SqrtOp>(op))
+    return "elementary_sqrt";
+  if (mlir::isa<mlir::math::ExpOp>(op))
+    return "elementary_exp";
+  if (mlir::isa<mlir::math::LogOp>(op))
+    return "elementary_log";
+  if (mlir::isa<mlir::math::TanhOp>(op))
+    return "elementary_tanh";
+  return {};
 }
 
 // Match a complete canonical expansion against a scratch block. No real IR is
@@ -310,6 +333,16 @@ inline bool validateF32Scalars(mlir::Block::iterator cursor,
           attr.getValue().isDenormal())
         return false;
       values.insert(c.getResult());
+      continue;
+    }
+    if (!elementaryF32Function(op).empty()) {
+      auto flags = mlir::cast<mlir::arith::ArithFastMathInterface>(op);
+      if (!op->getResult(0).getType().isF32() ||
+          !values.contains(op->getOperand(0)) ||
+          flags.getFastMathFlagsAttr().getValue() !=
+              mlir::arith::FastMathFlags::none)
+        return false;
+      values.insert(op->getResult(0)); // normalized by definition
       continue;
     }
     if (!mlir::isa<mlir::arith::AddFOp, mlir::arith::SubFOp,

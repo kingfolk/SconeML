@@ -214,6 +214,20 @@ struct Parser {
       return call(TensorOp::Minimum);
     if (callee("max"))
       return call(TensorOp::Maximum);
+    for (auto [name, op] : {std::pair{"sqrt", TensorOp::SquareRoot},
+                            {"exp", TensorOp::Exponential},
+                            {"log", TensorOp::Logarithm},
+                            {"tanh", TensorOp::HyperbolicTangent}})
+      if (callee(name)) {
+        need("(");
+        auto a = expression();
+        need(")");
+        try {
+          return builder.unary(op, a);
+        } catch (const std::invalid_argument &e) {
+          error(e.what());
+        }
+      }
     if (callee("transpose"))
       return transpose();
     if (callee("reshape"))
@@ -317,10 +331,11 @@ prepareTensorProgram(const std::string &source,
 }
 std::string TensorProgram::dump() const {
   std::ostringstream s;
-  constexpr const char *ops[] = {"input",    "constant",  "add",    "subtract",
-                                 "multiply", "matmul",    "sum",    "divide",
-                                 "minimum",  "maximum",   "less",   "equal",
-                                 "select",   "transpose", "reshape"};
+  constexpr const char *ops[] = {"input",    "constant",  "add",     "subtract",
+                                 "multiply", "matmul",    "sum",     "divide",
+                                 "minimum",  "maximum",   "less",    "equal",
+                                 "select",   "transpose", "reshape", "sqrt",
+                                 "exp",      "log",       "tanh"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "

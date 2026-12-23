@@ -171,10 +171,18 @@ fell from 3.90 ms to 0.97 ms, and a 256-wide two-layer graph from 1.73 ms to
 
 See [shapes and views](shapes-and-views.md).
 
+## M24: Elementary functions
+
+1. [x] Add sqrt, exp, log and tanh under their own profile: documented maximum
+   errors, and the same bits on the CPU and Metal.
+2. [x] Expose them through the builder, C ABI, source, CLI, OCaml and PPX, and
+   fuse them with other element operations.
+3. [x] Check error bounds and equality for all 2^32 arguments on Apple M1.
+
+See [elementary functions](elementary-functions.md).
+
 ## Further milestones
 
-- M24: approximate elementary functions (exp, log, tanh, sqrt) under a separate
-  documented accuracy profile, distinct from the exact one.
 - M25: a kernel-level OCaml language for explicit thread indices, address
   spaces, synchronization and SIMD-group operations, with compile-time
   specialization.

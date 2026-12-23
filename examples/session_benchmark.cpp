@@ -91,6 +91,11 @@ int main(int argc, char **argv) {
       samples);
   run("map_grouped_1m", "(a+b)*(a-b)*(a+0.5)",
       {{"a", {1024, 1024}}, {"b", {1024, 1024}}}, o, samples);
+  run("exp_1m", "exp(a)", {{"a", {1024, 1024}}}, o, samples);
+  run("log_1m", "log(a*a)", {{"a", {1024, 1024}}}, o, samples);
+  run("tanh_1m", "tanh(a)", {{"a", {1024, 1024}}}, o, samples);
+  run("softmax_1m", "let e=exp(a) in e/reshape(sum(e,axis=1),shape=[1024,1])",
+      {{"a", {1024, 1024}}}, o, samples);
   run("sum_1m", "sum(a)", {{"a", {1024, 1024}}}, o, samples);
   run("mlp_256",
       "let h = matmul(x,w)+b in let g = h*h in sum(matmul(g,v)+c, axis=1)",

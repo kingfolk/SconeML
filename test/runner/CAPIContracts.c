@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
   selection[3].operand_count = 4;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
   selection[3].operand_count = 3;
-  selection[3].op = SCONEML_RESHAPE + 1;
+  selection[3].op = SCONEML_TANH + 1;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
   ok(sconeml_builder_create(SCONEML_I32, &arg, 1, &b, &e));
   ok(sconeml_builder_input(b, 0, &a, &e));
@@ -187,6 +187,36 @@ int main(int argc, char **argv) {
   p = NULL;
   turn[1].literal = 0x012;
   bad(sconeml_program_import(SCONEML_I32, &volume, 1, turn, 2, 1, &p, &e));
+  /* Elementary functions: tanh(log(exp(a))), and rejected uses */
+  sconeml_argument scalar = {"a", NULL, 0, 1};
+  ok(sconeml_builder_create(SCONEML_F32, &scalar, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &a, &e));
+  bad(sconeml_builder_unary(b, SCONEML_ADD, a, &id, &e));
+  bad(sconeml_builder_unary(b, SCONEML_TANH + 1, a, &id, &e));
+  bad(sconeml_builder_binary(b, SCONEML_EXP, a, a, &id, &e));
+  ok(sconeml_builder_unary(b, SCONEML_EXP, a, &id, &e));
+  ok(sconeml_builder_unary(b, SCONEML_LOG, id, &id, &e));
+  ok(sconeml_builder_unary(b, SCONEML_TANH, id, &id, &e));
+  ok(sconeml_builder_finish(b, id, &p, &e));
+  sconeml_builder_release(b);
+  b = NULL;
+  uint32_t one_bits = 0x3f800000u;
+  sconeml_tensor one_tensor = {scalar, &one_bits};
+  ok(sconeml_program_execute(p, &one_tensor, 1, NULL, &r, &e));
+  ok(sconeml_result_get_view(r, &view, &e));
+  assert(view.rank == 0 && view.count == 1 && view.bits[0] == 0x3f42f7d5u);
+  sconeml_result_release(r);
+  r = NULL;
+  sconeml_program_release(p);
+  p = NULL;
+  sconeml_node root[] = {
+      {SCONEML_INPUT, SCONEML_F32, shape, 1, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_SQRT, SCONEML_F32, shape, 1, source, 1, 0, 0, 0, 0}};
+  ok(sconeml_program_import(SCONEML_F32, &arg, 1, root, 2, 1, &p, &e));
+  sconeml_program_release(p);
+  p = NULL;
+  root[0].dtype = root[1].dtype = SCONEML_I32;
+  bad(sconeml_program_import(SCONEML_I32, &arg, 1, root, 2, 1, &p, &e));
   /* f32 composed graph, reordered inputs, source-independent execution */
   int64_t xs[] = {2, 3}, ws[] = {3, 4}, bs[] = {4};
   sconeml_argument signature[] = {

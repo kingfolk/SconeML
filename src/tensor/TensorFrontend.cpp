@@ -260,7 +260,7 @@ mlir::Value translateScalarProgram(mlir::OpBuilder &b, mlir::Location loc,
         throw std::invalid_argument("scalar operand must precede its user");
       operands.push_back(values[id]);
     }
-    if (operands.size() != (node.op == ScalarOp::Select ? 3u : 2u))
+    if (operands.size() != scalarArity(node.op))
       throw std::invalid_argument("scalar operand arity mismatch");
     values.push_back(f32 ? translateF32Operation(b, loc, node.op, operands)
                          : translateI32Operation(b, loc, node.op, operands));
@@ -307,6 +307,7 @@ std::vector<int64_t> translateShaped(
   const auto shape = inferBroadcastShape(inputShapes);
   prepare();
   module.getContext()->getOrLoadDialect<mlir::linalg::LinalgDialect>();
+  module.getContext()->getOrLoadDialect<mlir::math::MathDialect>();
   mlir::OpBuilder builder(module.getContext());
   auto loc = builder.getUnknownLoc();
   mlir::Type elementType =

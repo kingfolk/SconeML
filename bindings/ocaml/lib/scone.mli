@@ -43,6 +43,14 @@ val less_equal : 'a expr -> 'a expr -> 'a expr
 val equal : 'a expr -> 'a expr -> 'a expr
 val not_equal : 'a expr -> 'a expr -> 'a expr
 
+(** The square root is correctly rounded. The other functions have a bounded
+    error and return the same bits on every backend. *)
+val square_root : f32 expr -> f32 expr
+
+val exponential : f32 expr -> f32 expr
+val logarithm : f32 expr -> f32 expr
+val hyperbolic_tangent : f32 expr -> f32 expr
+
 (** [select c a b] is [a] where [c] is nonzero or NaN, else [b]. All operands
     broadcast and both branches are evaluated. *)
 val select : 'a expr -> 'a expr -> 'a expr -> 'a expr

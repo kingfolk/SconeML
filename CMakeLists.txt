@@ -33,6 +33,12 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 add_definitions(${LLVM_DEFINITIONS})
 
+# Metal kernels embed the elementary functions that the host also compiles.
+file(READ src/tensor/ElementaryF32.inc SCONEML_ELEMENTARY_F32)
+configure_file(src/tensor/ElementaryF32Source.h.in ElementaryF32Source.h @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  src/tensor/ElementaryF32.inc)
+
 # tablegen definition
 set(LLVM_TARGET_DEFINITIONS src/dialect/LetAlgDialect.td)
 
@@ -695,6 +701,10 @@ add_executable(shape_contracts test/runner/ShapeContracts.cpp)
 target_compile_options(shape_contracts PRIVATE -fexceptions)
 target_link_libraries(shape_contracts PRIVATE SconeMLTensorProgramAPI)
 add_test(NAME shape_contracts COMMAND shape_contracts)
+add_executable(elementary_contracts test/runner/ElementaryContracts.cpp)
+target_compile_options(elementary_contracts PRIVATE -fexceptions)
+target_link_libraries(elementary_contracts PRIVATE SconeMLTensorProgramAPI)
+add_test(NAME elementary_contracts COMMAND elementary_contracts)
 add_test(NAME tensor_program_api_contracts COMMAND tensor_program_api_contracts)
 add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CLIChecks.py --cli $<TARGET_FILE:sconeml>)

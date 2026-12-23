@@ -132,6 +132,10 @@ let expand ~loc:_ ~path:_ expression =
        | "<>",[Nolabel,a;Nolabel,b] -> binary "Scone.not_equal" a b
        | "~-",[Nolabel,a] ->
          unary "Scone.neg" [] a
+       | "sqrt",[Nolabel,a] -> unary "Scone.square_root" [] a
+       | "exp",[Nolabel,a] -> unary "Scone.exponential" [] a
+       | "log",[Nolabel,a] -> unary "Scone.logarithm" [] a
+       | "tanh",[Nolabel,a] -> unary "Scone.hyperbolic_tangent" [] a
        | "transpose",_ ->
          let operand,axes = match args with
            | [Nolabel,a] -> a,[]
@@ -158,7 +162,7 @@ let expand ~loc:_ ~path:_ expression =
              [Labelled "axis",B.eint ~loc:pexp_loc value]
            | Some axis -> fail ~loc:axis.pexp_loc "axis must be a nonnegative integer literal" in
          unary "Scone.sum" axis operand
-       | _ -> fail ~loc "unsupported call; use +, -, *, /, comparisons, min, max, matmul, transpose, reshape, sum or a local function")
+       | _ -> fail ~loc "unsupported call; use +, -, *, /, comparisons, min, max, sqrt, exp, log, tanh, matmul, transpose, reshape, sum or a local function")
     | _ -> fail ~loc "unsupported expression; use tensors, literals, arithmetic, comparisons, if, matmul, transpose, reshape, sum and nonrecursive let"
   in
   let names,body = match expression.pexp_desc with

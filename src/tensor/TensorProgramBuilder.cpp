@@ -39,11 +39,18 @@ size_t TensorProgramBuilder::constantBits(uint32_t bits) {
   return append({TensorOp::Constant, type, {}, {}, {}, bits});
 }
 size_t TensorProgramBuilder::binary(TensorOp op, size_t a, size_t b) {
-  if (op != TensorOp::Matmul &&
-      (!elementwiseOperation(op) || op == TensorOp::Select))
+  const auto element = elementwiseOperation(op);
+  if (op != TensorOp::Matmul && (!element || scalarArity(*element) != 2))
     throw std::invalid_argument(
         "tensor program binary requires arithmetic or matmul");
   return append({op, type, {}, {a, b}, {}});
+}
+size_t TensorProgramBuilder::unary(TensorOp op, size_t a) {
+  const auto element = elementwiseOperation(op);
+  if (!element || scalarArity(*element) != 1)
+    throw std::invalid_argument(
+        "tensor program unary requires an elementary function");
+  return append({op, type, {}, {a}, {}});
 }
 size_t TensorProgramBuilder::select(size_t c, size_t a, size_t b) {
   return append({TensorOp::Select, type, {}, {c, a, b}, {}});

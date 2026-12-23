@@ -1,6 +1,8 @@
 #include "src/tensor/CPURunner.h"
-#include "src/tensor/TensorFrontend.h"
 #include "src/dialect/LetAlgDialect.h"
+#include "src/tensor/ElementaryF32.h"
+#include "src/tensor/F32Support.h"
+#include "src/tensor/TensorFrontend.h"
 
 #include "src/conversion/ClosureConversion.h"
 #include "src/conversion/LowerTensorToSCF.h"
@@ -52,9 +54,41 @@ size_t tensorElementCount(std::span<const int64_t> shape) {
   throw std::runtime_error(message + ": " + llvm::toString(std::move(error)));
 }
 
+// The host build of the functions that Metal kernels call.
+constexpr std::pair<const char *, float (*)(float)> ElementaryFunctions[] = {
+    {"elementary_sqrt", elementary::elementary_sqrt},
+    {"elementary_exp", elementary::elementary_exp},
+    {"elementary_log", elementary::elementary_log},
+    {"elementary_tanh", elementary::elementary_tanh}};
+void callElementaryFunctions(mlir::ModuleOp module) {
+  llvm::SmallVector<mlir::Operation *> operations;
+  module.walk([&](mlir::Operation *op) {
+    if (!elementaryF32Function(op).empty())
+      operations.push_back(op);
+  });
+  mlir::OpBuilder b(module.getContext());
+  for (auto *op : operations) {
+    auto name = elementaryF32Function(op);
+    if (!module.lookupSymbol(name)) {
+      b.setInsertionPointToEnd(module.getBody());
+      mlir::func::FuncOp::create(
+          b, op->getLoc(), name,
+          b.getFunctionType(b.getF32Type(), b.getF32Type()))
+          .setPrivate();
+    }
+    b.setInsertionPoint(op);
+    auto call = mlir::func::CallOp::create(b, op->getLoc(), name,
+                                           b.getF32Type(), op->getOperands());
+    op->replaceAllUsesWith(call);
+    op->erase();
+  }
+}
+
 void lowerToLLVM(mlir::ModuleOp module, bool shaped) {
-  if (shaped)
+  if (shaped) {
     validateShapedTensorExpression(module);
+    callElementaryFunctions(module);
+  }
   mlir::PassManager passes(module.getContext());
   if (shaped) {
     passes.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
@@ -114,6 +148,13 @@ std::unique_ptr<mlir::ExecutionEngine> compileCPU(mlir::ModuleOp module,
   auto engine = mlir::ExecutionEngine::create(module, options);
   if (!engine)
     throwLLVMError(engine.takeError(), "could not create CPU JIT");
+  (*engine)->registerSymbols([](llvm::orc::MangleAndInterner interner) {
+    llvm::orc::SymbolMap symbols;
+    for (auto [name, function] : ElementaryFunctions)
+      symbols[interner(name)] = {llvm::orc::ExecutorAddr::fromPtr(function),
+                                 llvm::JITSymbolFlags::Exported};
+    return symbols;
+  });
   return std::move(*engine);
 }
 

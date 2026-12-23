@@ -10,7 +10,7 @@ of LLVM, MLIR or platform dependencies.
 ## Graphs and execution
 
 Construct a builder with a homogeneous I32/F32 signature, obtain input IDs and
-add constants, binary operations, selections, sums, transposes and reshapes, then
+add constants, binary operations, elementary functions, selections, sums, transposes and reshapes, then
 finish an immutable program.
 Alternatively, import `sconeml_node` metadata through `sconeml_program_import`.
 Both use the public core verifier, including checks on unused nodes, topology,

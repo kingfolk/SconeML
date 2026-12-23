@@ -166,6 +166,18 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
     case ScalarOp::Maximum:
       value = function("max");
       break;
+    case ScalarOp::SquareRoot:
+      value = function("sqrt");
+      break;
+    case ScalarOp::Exponential:
+      value = function("exp");
+      break;
+    case ScalarOp::Logarithm:
+      value = function("log");
+      break;
+    case ScalarOp::HyperbolicTangent:
+      value = function("tanh");
+      break;
     default:
       value = function("select");
     }

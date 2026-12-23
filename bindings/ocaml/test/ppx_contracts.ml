@@ -149,5 +149,19 @@ let () =
     require (shape result = [|9|] && values_f32 result = [|30.;70.;110.;70.;174.;278.;110.;278.;446.|])
       "batched matmul over split heads") backends;
   close_program p;
+  let softmax = [%scone fun x ->
+    let e = exp x in
+    let total = reshape ~shape:[|2;1|] (sum ~axis:1 e) in
+    e / total + 0 * tanh (sqrt (log (e + 1)))] in
+  let p = Kernel.compile F32 [|"x",[|2;4|]|] softmax in
+  let probabilities backend = execute ~backend p
+    [|"x",tensor_f32 ~shape:[|2;4|] [|0.;0.;0.;0.;-1.;0.;1.;2.|]|] in
+  let reference = probabilities CPU in
+  Array.iteri (fun i expected ->
+    require (Float.abs ((values_f32 reference).(i) -. expected) < 1e-7) "softmax")
+    [|0.25;0.25;0.25;0.25;0.0320586033;0.0871443187;0.2368828181;0.6439142599|];
+  List.iter (fun backend ->
+    require (bits (probabilities backend) = bits reference) "identical elementary bits") backends;
+  close_program p;
   print_endline (if available then "PPX sharing/order/hygiene, diagnostics and CPU/all Metal backends passed"
     else "PPX sharing/order/hygiene, diagnostics and CPU passed; SKIP real Metal")
