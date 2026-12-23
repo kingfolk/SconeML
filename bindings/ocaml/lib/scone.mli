@@ -10,9 +10,11 @@ type 'a expr
 type 'a program
 type 'a tensor
 type backend = CPU | Metal | Resident | Optimized
-(** Matmul kernels produce identical bits. [Auto], the default, selects the
-    preferred one; [Tiled16] and [Blocked] require an f32 Metal backend. *)
-type kernel = Baseline | Tiled16 | Blocked | Auto
+(** Matmul kernels produce identical bits. [Auto], the default, selects one from
+    the shape. [Measured] is for sessions: [Session.create] times the kernels on
+    the device, once for each shape, and selects the fastest. [Tiled16] and
+    [Blocked] require an f32 Metal backend. *)
+type kernel = Baseline | Tiled16 | Blocked | Auto | Measured
 exception Error of int * string
 val abi_version : unit -> int
 val metal_available : unit -> bool
@@ -322,6 +324,27 @@ module Device : sig
   type memory_statistics = { allocations : int; live_bytes : int; pooled_bytes : int }
   val memory_statistics : unit -> memory_statistics
   val trim_memory : unit -> unit
+end
+
+(** Selects the fastest of several implementations of the same computation by
+    running them. *)
+module Tune : sig
+  (** [fastest ~key candidates ~launch] calls [launch] with the candidates in turn
+      and returns the one that takes the least device time, or host time if it
+      launches nothing on the device. Each candidate needs its own name. The first
+      one wins unless others are clearly faster.
+
+      The choice is remembered under the key and the device: later calls with the
+      same key return it without launching. So the key must contain whatever
+      decides which candidate is fastest, such as the problem size. *)
+  val fastest : key:string -> (string * 'a) list -> launch:('a -> unit) -> 'a
+
+  (** Adds the choices in a file to the remembered ones, also those of [Measured]
+      sessions. Returns false if there is no such file. *)
+  val load : string -> bool
+
+  (** Writes all remembered choices as text. *)
+  val save : string -> unit
 end
 
 (** Compiled resident/optimized Metal resources. Shapes, dtype, device and

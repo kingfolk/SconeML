@@ -1,10 +1,16 @@
 // Device memory and asynchronous work: waiting, failures, pooling, and chains
 // of programs and kernels that never copy to the host.
 #include "src/kernel/KernelRuntime.h"
+#include "src/runtime/Tuner.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
+#include <random>
+#include <sstream>
 #include <thread>
 using namespace sconeml;
 using runtime::Access;
@@ -34,6 +40,7 @@ template <class T> std::vector<T> read(const DeviceBuffer &b) {
 // Device work under the control of the test.
 struct FakeWork final : runtime::Work {
   std::string error;
+  std::pair<double, double> ran;
   std::atomic<bool> done = false;
   int started = 0, waits = 0;
   void start() override { ++started; }
@@ -43,6 +50,7 @@ struct FakeWork final : runtime::Work {
     done = true;
     return error;
   }
+  std::pair<double, double> interval() const override { return ran; }
 };
 std::shared_ptr<FakeWork> launch(std::vector<BufferUse> uses,
                                  std::string error = "") {
@@ -204,6 +212,161 @@ void pooling() {
   for (auto &thread : threads)
     thread.join();
 }
+void timing() {
+  DeviceBuffer a(64);
+  auto run = [&](double begin, double end, std::string error = "") {
+    auto work = std::make_shared<FakeWork>();
+    work->ran = {begin, end};
+    work->error = std::move(error);
+    a.prepare(Access::Read);
+    const BufferUse use[] = {{&a, Access::Read}};
+    runtime::submit(work, use);
+    return work;
+  };
+  run(1, 100);
+  runtime::DeviceTimer timer;
+  auto inside = run(10, 10.5);
+  run(10.25, 11); // overlaps
+  run(12, 12.25);
+  std::thread([&] { run(50, 60); }).join();
+  require(timer.finish() == 1250 && inside->waits, "union of device intervals");
+  run(1, 100);
+  require(!timer.finish(), "a finished timer observes nothing");
+  runtime::DeviceTimer failing;
+  run(1, 2, "device lost");
+  require(message([&] { failing.finish(); }) == "device lost",
+          "timed work failed");
+  require(!message([] { runtime::synchronize(); }).empty(),
+          "a timer does not hide failures");
+}
+void tuning() {
+  DeviceBuffer a(64);
+  // Device milliseconds of a launch, by candidate and launch count.
+  auto tune = [&](const std::string &key, std::vector<std::string> names,
+                  const std::function<double(size_t, size_t)> &milliseconds,
+                  std::vector<size_t> *launches = nullptr) {
+    runtime::Tuner tuner(key, names);
+    require(!message([&] { tuner.reject(); }).empty(), "nothing to reject");
+    std::vector<size_t> counts(names.size());
+    double now = 0;
+    while (auto candidate = tuner.next()) {
+      const double ms = milliseconds(*candidate, counts[*candidate]++);
+      if (ms < 0) {
+        tuner.reject();
+        continue;
+      }
+      auto work = std::make_shared<FakeWork>();
+      work->ran = {now, now + ms / 1000};
+      now += 1;
+      a.prepare(Access::Read);
+      const BufferUse use[] = {{&a, Access::Read}};
+      runtime::submit(work, use);
+    }
+    if (launches)
+      *launches = counts;
+    return names[tuner.choice()];
+  };
+  auto fixed = [](std::vector<double> ms) {
+    return [ms](size_t candidate, size_t) { return ms[candidate]; };
+  };
+  std::vector<size_t> launches;
+  require(tune("fastest", {"a", "b", "c"}, fixed({3, 2, 50}), &launches) == "b",
+          "fastest candidate");
+  require(launches == std::vector<size_t>{2, 2, 1}, "slow candidates drop out");
+  require(tune("fastest", {"c", "b"}, fixed({1, 2}), &launches) == "b" &&
+              launches == std::vector<size_t>{0, 0},
+          "the choice is remembered");
+  require(tune("fastest", {"d", "e"}, fixed({1, 2})) == "d" &&
+              tune("fastest", {"c", "b"}, fixed({3, 2})) == "b",
+          "an unknown remembered name is measured again");
+  require(tune("similar", {"a", "b"}, fixed({1.02, 1})) == "a" &&
+              tune("similar 2", {"a", "b"}, fixed({1.1, 1})) == "b",
+          "the first of similar candidates");
+  // Only the first launch of the fast one is slow.
+  require(tune("cold", {"a", "b"},
+               [](size_t candidate, size_t launch) {
+                 return candidate ? launch ? 1.0 : 2.5 : 2.0;
+               }) == "b",
+          "first launches decided");
+  // The clock doubles halfway; both candidates see it.
+  size_t total = 0;
+  require(tune("clock", {"a", "b"},
+               [&](size_t candidate, size_t) {
+                 return (candidate ? 1.0 : 1.2) * (++total > 4 ? 1 : 2);
+               }) == "b",
+          "a clock change decided");
+  require(tune("tiny", {"a", "b"}, fixed({0.01, 0.02}), &launches) == "a" &&
+              launches[0] > 32,
+          "short launches are repeated");
+  require(tune("reject", {"a", "b", "c"}, fixed({-1, 5, 6})) == "b",
+          "a rejected candidate");
+  require(!message([&] { tune("none", {"a", "b"}, fixed({-1, -1})); }).empty(),
+          "no candidate left");
+  require(tune("single", {"a"}, fixed({1})) == "a", "one candidate");
+  // Failed work decides nothing, and its turn starts again.
+  runtime::Tuner failing("failing", {"a", "b"});
+  size_t failures = 0, turns = 0;
+  for (std::optional<size_t> candidate = failing.next(); candidate;) {
+    auto work = std::make_shared<FakeWork>();
+    work->ran = {turns, turns + (*candidate ? 0.002 : 0.001)};
+    work->error = turns++ ? "" : "device lost";
+    a.prepare(Access::Read);
+    const BufferUse use[] = {{&a, Access::Read}};
+    runtime::submit(work, use);
+    try {
+      candidate = failing.next();
+    } catch (const std::runtime_error &) {
+      ++failures;
+      candidate = failing.next();
+      require(candidate == size_t(0), "the failed turn starts again");
+    }
+  }
+  require(failures == 1 && failing.choice() == 0, "tuning after a failure");
+  require(!message([] { runtime::synchronize(); }).empty(), "reported");
+  // Host time counts without device work.
+  runtime::Tuner host("host", {"slow", "fast"});
+  while (auto candidate = host.next())
+    std::this_thread::sleep_for(std::chrono::milliseconds(*candidate ? 1 : 8));
+  require(host.choice() == 1, "host time");
+  for (auto [key, names] :
+       {std::pair<std::string, std::vector<std::string>>{"", {"a"}},
+        {"a\tb", {"a"}},
+        {"k", {}},
+        {"k", {"a", "a"}},
+        {"k", {"a\n"}}})
+    require(!message([&] { runtime::Tuner(key, names); }).empty(),
+            "invalid tuner accepted");
+  runtime::Tuner unfinished("unfinished", {"a", "b"});
+  require(!message([&] { unfinished.choice(); }).empty(), "early choice");
+  // Files.
+  const auto path =
+      (std::filesystem::temp_directory_path() /
+       ("sconeml-tuning-" + std::to_string(std::random_device{}())))
+          .string();
+  require(!runtime::loadTuning(path), "a missing file is no error");
+  runtime::saveTuning(path);
+  std::stringstream saved;
+  saved << std::ifstream(path).rdbuf();
+  require(saved.str().starts_with("sconeml-tuning 1\n") &&
+              saved.str().find(runtime::deviceName() + "\tfastest\tb\n") !=
+                  std::string::npos,
+          "saved choices");
+  auto write = [&](const std::string &text) { std::ofstream(path) << text; };
+  write("sconeml-tuning 1\n" + runtime::deviceName() +
+        "\tfastest\tc\nother device\tfastest\tb\n");
+  require(runtime::loadTuning(path) &&
+              tune("fastest", {"a", "b", "c"}, fixed({1, 2, 3})) == "c",
+          "loaded choices");
+  for (const char *text : {"", "text\n", "sconeml-tuning 1\nonly\ttwo\n",
+                           "sconeml-tuning 1\nx\tfastest\t\n"}) {
+    write(text);
+    require(!message([&] { runtime::loadTuning(path); }).empty(),
+            "malformed file accepted");
+  }
+  std::filesystem::remove(path);
+  require(!message([&] { runtime::saveTuning("/nonexistent/x"); }).empty(),
+          "unwritable file accepted");
+}
 // Real programs and kernels on shared device memory.
 void device() {
   using namespace tensor;
@@ -320,10 +483,12 @@ int main(int argc, char **argv) {
     waiting();
     failures();
     pooling();
+    timing();
+    tuning();
     if (metal)
       device();
-    std::cout << "Runtime: contents, waiting, failures, pooling and device "
-                 "chains passed; Metal="
+    std::cout << "Runtime: contents, waiting, failures, pooling, tuning and "
+                 "device chains passed; Metal="
               << metal << '\n';
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

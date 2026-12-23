@@ -4,11 +4,25 @@
 #include "src/tensor/MetalRuntime.h"
 #include <optional>
 namespace sconeml::tensor {
-// All kernels produce identical bits under MatmulF32Profile. Auto selects the
-// preferred kernel for the target (currently Blocked).
-enum class MatmulKernel { Baseline, Tiled16, Blocked, Auto };
-MatmulKernel resolveMatmulKernel(MatmulKernel);
+// All kernels produce identical bits under MatmulF32Profile. Auto selects one
+// from the shape alone. Measured, for sessions only, selects the fastest one on
+// the device.
+enum class MatmulKernel { Baseline, Tiled16, Blocked, Auto, Measured };
+// Whether a kernel applies outside sessions.
 bool matmulKernelIsKnown(MatmulKernel);
+// Outputs that one thread of the blocked kernel computes: 1, 2, 4 or 8 in each
+// direction. Larger blocks load less per output, smaller ones occupy more
+// threads.
+struct MatmulBlock {
+  size_t rows = 4, columns = 4;
+  bool operator==(const MatmulBlock &) const = default;
+};
+struct MatmulVariant {
+  MatmulKernel kernel = MatmulKernel::Baseline; // not Auto or Measured
+  MatmulBlock block = {};                       // of the blocked kernel
+  bool operator==(const MatmulVariant &) const = default;
+};
+MatmulVariant resolveMatmulKernel(MatmulKernel, const MatmulPlan &);
 enum class MatmulBufferPolicy { FreshPerCall, Reuse };
 // Explicit, move-only pipeline owner. Calls are synchronous and must be
 // serialized.
@@ -41,8 +55,9 @@ struct MatmulMetalProgram {
   MatmulPlan plan;
   MetalKernelLayout layout;
   std::string profile, source, entrypoint;
-  MatmulKernel kernel = MatmulKernel::Baseline;
+  MatmulVariant variant = {};
 };
+MatmulMetalProgram exportMatmulMetal(const MatmulPlan &, const MatmulVariant &);
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &,
                                      MatmulKernel = MatmulKernel::Baseline);
 // Fixed 16x16 threads, two 16x16 f32 shared tiles. All indices remain u32.
@@ -62,21 +77,22 @@ struct MatmulTileLaunch {
 // Tiled launch options accept only 0 (default) or 256 total threads.
 MatmulTileLaunch planMatmulTiled(const MatmulPlan &, MetalLaunchOptions = {},
                                  MatmulTileLimits = {});
-// Register-blocked: 8x4 threads per group, each owning up to 4x4 outputs.
-// Launch options accept only 0 (default) or 32 total threads.
+// Register-blocked: 8x4 threads per group, each owning up to a block of
+// outputs. Launch options accept only 0 (default) or 32 total threads.
 MatmulTileLaunch planMatmulBlocked(const MatmulPlan &, MetalLaunchOptions = {},
-                                   MatmulTileLimits = {});
+                                   MatmulTileLimits = {}, MatmulBlock = {});
 struct MatmulGrid {
   MatmulTileLaunch launch;
   size_t threadsX, threadsY;
 };
 // Two-dimensional geometry; empty for the linear baseline kernel.
-std::optional<MatmulGrid> planMatmulGrid(MatmulKernel, const MatmulPlan &,
+std::optional<MatmulGrid> planMatmulGrid(const MatmulVariant &,
+                                         const MatmulPlan &,
                                          MetalLaunchOptions = {},
                                          MatmulTileLimits = {});
 namespace detail {
 MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
-MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &);
+MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &, MatmulBlock);
 // MSL declarations of element offsets leftBase, rightBase and outputBase for a
 // batch index expression.
 std::string matmulBatchOffsets(const MatmulPlan &, const std::string &batch);

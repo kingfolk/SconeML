@@ -3,8 +3,8 @@ type i32
 type f32
 type _ dtype = I32 : i32 dtype | F32 : f32 dtype
 type backend = CPU | Metal | Resident | Optimized
-type kernel = Baseline | Tiled16 | Blocked | Auto
-let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3
+type kernel = Baseline | Tiled16 | Blocked | Auto | Measured
+let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3 | Measured -> 4
 exception Error of int * string
 let () = Callback.register_exception "sconeml.error" (Error (0, ""))
 type builder_owner
@@ -514,6 +514,23 @@ module Device = struct
   let buffer t = t.buffer
   let shape t = Array.copy t.shape
   let close t = Compute.Buffer.close t.buffer
+end
+
+module Tune = struct
+  type owner
+  external create_raw : string -> string array -> owner = "scone_tuner_create"
+  external next_raw : owner -> int * bool = "scone_tuner_next"
+  external load_raw : string -> bool = "scone_tuning_load"
+  external save_raw : string -> unit = "scone_tuning_save"
+  let fastest ~key candidates ~launch =
+    let candidates = Array.of_list candidates in
+    let tuner = create_raw key (Array.map fst candidates) in
+    let rec run () = match next_raw tuner with
+      | index, true -> snd candidates.(index)
+      | index, false -> launch (snd candidates.(index)); run () in
+    run ()
+  let load path = load_raw path
+  let save path = save_raw path
 end
 
 module Session = struct

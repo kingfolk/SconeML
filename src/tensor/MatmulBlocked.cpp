@@ -3,14 +3,19 @@
 #include <stdexcept>
 namespace sconeml::tensor {
 namespace {
-constexpr size_t BlockThreadsX = 8, BlockThreadsY = 4, BlockExtent = 4,
-                 BlockChunk = 32;
+constexpr size_t BlockThreadsX = 8, BlockThreadsY = 4, BlockChunk = 32;
 size_t ceilDivide(size_t a, size_t b) { return a / b + (a % b != 0); }
+void validateBlock(MatmulBlock block) {
+  for (size_t extent : {block.rows, block.columns})
+    if (extent != 1 && extent != 2 && extent != 4 && extent != 8)
+      throw std::invalid_argument("matmul blocks extend 1, 2, 4 or 8 outputs");
+}
 } // namespace
 MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
                                    MetalLaunchOptions options,
-                                   MatmulTileLimits limits) {
+                                   MatmulTileLimits limits, MatmulBlock block) {
   validateMatmulPlan(p);
+  validateBlock(block);
   if (options.threadsPerThreadgroup != 0 &&
       options.threadsPerThreadgroup != BlockThreadsX * BlockThreadsY)
     throw std::invalid_argument("blocked matmul requires 32 threads (8x4)");
@@ -23,15 +28,15 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
     planMetalLaunch(count, count, count, {1},
                     std::numeric_limits<uint32_t>::max(),
                     limits.maxBufferBytes);
-  const size_t spanX = BlockThreadsX * std::min(p.n, BlockExtent),
-               spanY = BlockThreadsY * std::min(p.m, BlockExtent);
+  const size_t spanX = BlockThreadsX * std::min(p.n, block.columns),
+               spanY = BlockThreadsY * std::min(p.m, block.rows);
   MatmulTileLaunch result{ceilDivide(p.n, spanX), ceilDivide(p.m, spanY),
                           ceilDivide(p.k, BlockChunk), 0, p.batch};
   // Padded coordinates cannot wrap: a span is either a power of two, dividing
   // 2^32, or belongs to an extent below the block size.
   return result;
 }
-// Each thread owns up to 4x4 outputs and visits k in ascending order.
+// Each thread owns up to a block of outputs and visits k in ascending order.
 //
 // The numerical contract flushes every operand, product and accumulator that is
 // tiny. A chunk omits those steps when they provably change nothing. Let ex and
@@ -48,10 +53,11 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
 // arithmetic. Only a rounded magnitude of exactly 2^-126 is ambiguous. There
 // the 48-bit significand product is within 2^31 of a multiple of 2^32, and lies
 // below it exactly when its low word is negative.
-MatmulMetalProgram detail::exportMatmulBlocked(const MatmulPlan &plan) {
-  const auto launch = planMatmulBlocked(plan);
+MatmulMetalProgram detail::exportMatmulBlocked(const MatmulPlan &plan,
+                                               MatmulBlock block) {
+  const auto launch = planMatmulBlocked(plan, {}, {}, block);
   auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
-  p.kernel = MatmulKernel::Blocked;
+  p.variant = {MatmulKernel::Blocked, block};
   p.entrypoint = "matmul_blocked";
   if (!plan.k || !plan.outputCount)
     return p;
@@ -63,12 +69,11 @@ MatmulMetalProgram detail::exportMatmulBlocked(const MatmulPlan &plan) {
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
 )";
-  p.source += constant("Rows", plan.m) + constant("Columns", plan.n) +
-              constant("Inner", plan.k) +
-              constant("R", std::min(plan.m, BlockExtent)) +
-              constant("C", std::min(plan.n, BlockExtent)) +
-              constant("Chunk", BlockChunk) +
-              constant("Chunks", launch.innerTiles);
+  p.source +=
+      constant("Rows", plan.m) + constant("Columns", plan.n) +
+      constant("Inner", plan.k) + constant("R", std::min(plan.m, block.rows)) +
+      constant("C", std::min(plan.n, block.columns)) +
+      constant("Chunk", BlockChunk) + constant("Chunks", launch.innerTiles);
   p.source += R"(inline float flush(float v) {
   uint bits = as_type<uint>(v);
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? (bits & 0x80000000u) : bits);
@@ -148,8 +153,13 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
 )";
   return p;
 }
-MatmulKernel resolveMatmulKernel(MatmulKernel kernel) {
-  return kernel == MatmulKernel::Auto ? MatmulKernel::Blocked : kernel;
+MatmulVariant resolveMatmulKernel(MatmulKernel kernel, const MatmulPlan &plan) {
+  if (kernel != MatmulKernel::Auto)
+    return {kernel};
+  // Few 4x4 blocks leave most of the device idle.
+  const size_t blocks = ceilDivide(plan.m, 4) * ceilDivide(plan.n, 4);
+  const bool small = blocks <= 1024 && blocks * plan.batch <= 1024;
+  return {MatmulKernel::Blocked, small ? MatmulBlock{2, 2} : MatmulBlock{}};
 }
 bool matmulKernelIsKnown(MatmulKernel kernel) {
   switch (kernel) {
@@ -158,19 +168,21 @@ bool matmulKernelIsKnown(MatmulKernel kernel) {
   case MatmulKernel::Blocked:
   case MatmulKernel::Auto:
     return true;
+  case MatmulKernel::Measured:
+    break;
   }
   return false;
 }
-std::optional<MatmulGrid> planMatmulGrid(MatmulKernel kernel,
+std::optional<MatmulGrid> planMatmulGrid(const MatmulVariant &variant,
                                          const MatmulPlan &plan,
                                          MetalLaunchOptions options,
                                          MatmulTileLimits limits) {
-  switch (resolveMatmulKernel(kernel)) {
+  switch (variant.kernel) {
   case MatmulKernel::Tiled16:
     return MatmulGrid{planMatmulTiled(plan, options, limits), 16, 16};
   case MatmulKernel::Blocked:
-    return MatmulGrid{planMatmulBlocked(plan, options, limits), BlockThreadsX,
-                      BlockThreadsY};
+    return MatmulGrid{planMatmulBlocked(plan, options, limits, variant.block),
+                      BlockThreadsX, BlockThreadsY};
   default:
     return std::nullopt;
   }

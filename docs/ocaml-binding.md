@@ -36,7 +36,8 @@ it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
 
 Module `Compute` holds [compute kernels](kernels.md) and device buffers. Module
 `Device` holds [device tensors](device-tensors.md), which sessions and kernels
-share without host copies.
+share without host copies. Module `Tune` [selects the fastest
+kernel](autotune.md) of several by measuring them.
 
 ## Example
 

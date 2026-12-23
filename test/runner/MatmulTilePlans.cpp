@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
             "complete tiled shader differs from independent golden");
     std::array<size_t, 2> lengths{p.leftCount, p.rightCount};
     auto bad = shader;
-    bad.kernel = MatmulKernel::Baseline;
+    bad.variant = {};
     rejects("canonical", [&] {
       validateMatmulMetal(bad, MetalElementType::F32, lengths, p.outputCount);
     });

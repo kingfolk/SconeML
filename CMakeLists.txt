@@ -632,7 +632,7 @@ if(APPLE)
 else()
   set(SCONEML_RUNTIME_PLATFORM src/runtime/MetalContextStub.cpp)
 endif()
-add_library(SconeMLRuntime STATIC src/runtime/DeviceBuffer.cpp ${SCONEML_RUNTIME_PLATFORM})
+add_library(SconeMLRuntime STATIC src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp ${SCONEML_RUNTIME_PLATFORM})
 target_compile_options(SconeMLRuntime PRIVATE -fexceptions)
 if(APPLE)
   target_link_libraries(SconeMLRuntime PUBLIC "-framework Foundation" "-framework Metal")
@@ -642,6 +642,7 @@ target_compile_options(runtime_contracts PRIVATE -fexceptions)
 target_link_libraries(runtime_contracts PRIVATE SconeMLKernel SconeMLTensorProgramResident)
 add_test(NAME runtime_contracts COMMAND runtime_contracts)
 add_library(SconeMLTensorProgramResident STATIC src/tensor/TensorProgramResidentExecution.cpp
+  src/tensor/MatmulTuning.cpp
   src/tensor/TensorProgramSession.cpp ${SCONEML_RESIDENT_METAL})
 target_compile_options(SconeMLTensorProgramResident PRIVATE -fexceptions)
 target_link_libraries(SconeMLTensorProgramResident PUBLIC SconeMLTensorProgramGPU SconeMLRuntime)
@@ -779,7 +780,8 @@ target_link_libraries(tensor_program_session_contracts PRIVATE SconeMLTensorProg
 add_test(NAME tensor_program_session_contracts COMMAND tensor_program_session_contracts)
 add_executable(tensor_program_session_stub_contracts test/runner/TensorProgramSessionContracts.cpp
   src/tensor/TensorProgramSession.cpp src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
-  src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
+  src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp src/runtime/MetalContextStub.cpp
+  src/tensor/MatmulTuning.cpp)
 target_compile_options(tensor_program_session_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_session_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_session_stub_contracts PRIVATE SconeMLTensorProgramGPU)

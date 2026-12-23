@@ -80,7 +80,7 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
             MTLSizeMake(256, 1, 1)};
   }
   if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage))
-    if (auto grid = planMatmulGrid(mat->kernel, mat->plan, {},
+    if (auto grid = planMatmulGrid(mat->variant, mat->plan, {},
                                    {pipeline.maxTotalThreadsPerThreadgroup,
                                     device.maxThreadsPerThreadgroup.width,
                                     device.maxThreadsPerThreadgroup.height,

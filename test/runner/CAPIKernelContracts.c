@@ -49,6 +49,65 @@ static void run(uint32_t backend) {
   sconeml_buffer_release(y);
   sconeml_kernel_release(kernel);
 }
+/* Two groupings of one computation. */
+static void tuning(uint32_t backend) {
+  static const char *const names[] = {"one", "many"};
+  static const char *const text[] = {
+      "(kernel one (group 1 1 1) (output y u32) (let n (sub (length y) (u32 "
+      "1))) "
+      "(for i (u32 0) n (store y i (add (load y i) (u32 1)))))",
+      "(kernel many (group 32 1 1) (output y u32) (let i (global_id 0)) "
+      "(store y i (add (load y i) (u32 1))))"};
+  sconeml_kernel *kernels[2];
+  sconeml_buffer *y;
+  sconeml_error e;
+  assert(!sconeml_buffer_create(4096, &y, &e));
+  const uint32_t groups[2][3] = {{1, 1, 1}, {128, 1, 1}};
+  for (int i = 0; i < 2; ++i)
+    if (sconeml_kernel_create(text[i], backend, 1, &kernels[i], &e)) {
+      fprintf(stderr, "%s\n", e.message);
+      assert(0);
+    }
+  char key[32];
+  snprintf(key, sizeof(key), "c kernels %u", backend);
+  sconeml_tuner *tuner;
+  size_t candidate, first = 2, launches = 0;
+  int32_t done = 0;
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    assert(!sconeml_tuner_create(key, names, 2, &tuner, &e));
+    while (!sconeml_tuner_next(tuner, &candidate, &done, &e) && !done) {
+      assert(!repeat && candidate < 2);
+      assert(!sconeml_kernel_launch(kernels[candidate], &y, 1, NULL, 0,
+                                    groups[candidate], &e));
+      ++launches;
+    }
+    assert(done && candidate < 2 && (!repeat || candidate == first));
+    first = candidate;
+    assert(!sconeml_tuner_next(tuner, &candidate, &done, &e) && done);
+    sconeml_tuner_release(tuner);
+  }
+  /* A single device thread cannot win against 4096. */
+  assert(backend == SCONEML_CPU || first == 1);
+  uint32_t value;
+  assert(!sconeml_buffer_read(y, 4095, &value, 1, &e) && value == launches);
+  sconeml_buffer_release(y);
+  for (int i = 0; i < 2; ++i)
+    sconeml_kernel_release(kernels[i]);
+  tuner = (sconeml_tuner *)&e;
+  assert(sconeml_tuner_create(NULL, names, 2, &tuner, &e) ==
+             SCONEML_INVALID_ARGUMENT &&
+         !tuner);
+  assert(sconeml_tuner_create("k", names, 0, &tuner, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(sconeml_tuner_next(NULL, &candidate, &done, &e) ==
+             SCONEML_INVALID_ARGUMENT &&
+         candidate == SIZE_MAX);
+  assert(sconeml_tuning_load(NULL, NULL, &e) == SCONEML_INVALID_ARGUMENT);
+  int32_t found = 1;
+  assert(!sconeml_tuning_load("/nonexistent/tuning", &found, &e) && !found);
+  assert(sconeml_tuning_save("/nonexistent/tuning", &e) && e.message[0]);
+  sconeml_tuner_release(NULL);
+}
 int main(int argc, char **argv) {
   const int strict = argc == 2 && !strcmp(argv[1], "--require-metal");
   const int metal = sconeml_metal_available();
@@ -56,8 +115,11 @@ int main(int argc, char **argv) {
   sconeml_kernel *kernel = (sconeml_kernel *)&e;
   assert(metal || !strict);
   run(SCONEML_CPU);
-  if (metal)
+  tuning(SCONEML_CPU);
+  if (metal) {
     run(SCONEML_METAL);
+    tuning(SCONEML_METAL);
+  }
   assert(sconeml_kernel_create("(kernel k (group 1 1 1) (let a b))",
                                SCONEML_CPU, 1, &kernel,
                                &e) == SCONEML_INVALID_ARGUMENT);

@@ -2,6 +2,7 @@
 #define SCONEML_TENSOR_PROGRAM_RESIDENT_H
 #include "src/tensor/TensorProgramMetalStages.h"
 #include "src/tensor/TensorProgramValidation.h"
+#include <functional>
 namespace sconeml::tensor {
 struct ResidentTensorBuffer {
   size_t elements = 0;
@@ -27,6 +28,13 @@ struct ResidentMapFusion {
 struct ResidentOptimizationOptions {
   bool fuseMaps = true, reuseTemporaries = true;
 };
+class TensorProgramResidentPlan;
+namespace detail {
+// Replaces the implementation of every matmul that computes something.
+void selectMatmulVariants(
+    TensorProgramResidentPlan &,
+    const std::function<MatmulVariant(const MatmulPlan &)> &);
+} // namespace detail
 // Immutable per-call allocation/dispatch dependency plan; no storage reuse,
 // fusion, physical allocation, pipeline compilation or target execution here.
 class TensorProgramResidentPlan {
@@ -65,6 +73,9 @@ private:
   friend TensorProgramResidentPlan
   optimizeTensorProgramResident(const TensorProgramResidentPlan &,
                                 ResidentOptimizationOptions, size_t, size_t);
+  friend void detail::selectMatmulVariants(
+      TensorProgramResidentPlan &,
+      const std::function<MatmulVariant(const MatmulPlan &)> &);
 };
 TensorProgramResidentPlan planTensorProgramResident(
     const TensorProgram &, MatmulKernel = MatmulKernel::Baseline,

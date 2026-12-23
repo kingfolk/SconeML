@@ -98,17 +98,15 @@ serialize calls that use the same session or buffer; others may run in parallel.
 
 `bindings/ocaml/bench/device_bench.ml` runs 32 dependent calls and ends with the
 result in host memory. "Host" passes every intermediate result through OCaml
-tensors. Both paths give equal bits. Medians of 21 samples on Apple M1, given as
-the range of three rounds in [the data](benchmarks/m26-m1.csv). Another program
-was compiling on the machine during the measurement, which slows the host path
-more than the device path.
+tensors. Both paths give equal bits. Medians of 11 samples on Apple M1, given as
+the range of three rounds in [the data](benchmarks/m26-m1.csv).
 
 | 32 calls of | Host tensors | Device tensors |
 | --- | ---: | ---: |
-| `x + w`, 16x16 | 4.7-6.0 ms | 1.1-1.5 ms |
-| `x + w`, 1024x1024 | 58-116 ms | 14-16 ms |
-| `tanh (matmul x w) + x`, 128x128 | 10.3-10.9 ms | 2.7-3.2 ms |
-| `tanh (matmul x w) + x`, 512x512 | 50-65 ms | 20-21 ms |
+| `x + w`, 16x16 | 6.7-7.2 ms | 1.2-1.3 ms |
+| `x + w`, 1024x1024 | 61 ms | 12 ms |
+| `tanh (matmul x w) + x`, 128x128 | 10.8-11.1 ms | 1.8-2.0 ms |
+| `tanh (matmul x w) + x`, 512x512 | 54-56 ms | 22 ms |
 
 A kernel launch that is not waited for costs about 0.03 ms, against 0.18 ms for
 a launch and a wait (`kernel_bench.ml`).

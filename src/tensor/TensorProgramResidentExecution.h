@@ -8,6 +8,12 @@ struct MetalCompilationEvents {
   uint64_t libraryCompilations = 0, pipelineCreations = 0,
            commandQueueCreations = 0;
   bool operator==(const MetalCompilationEvents &) const = default;
+  MetalCompilationEvents &operator+=(const MetalCompilationEvents &other) {
+    libraryCompilations += other.libraryCompilations;
+    pipelineCreations += other.pipelineCreations;
+    commandQueueCreations += other.commandQueueCreations;
+    return *this;
+  }
 };
 struct TensorProgramMetalCompilationStatistics {
   MetalCompilationEvents events;

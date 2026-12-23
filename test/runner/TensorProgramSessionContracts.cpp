@@ -1,10 +1,15 @@
+#include "src/runtime/Tuner.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <random>
 using namespace sconeml::tensor;
+namespace runtime = sconeml::runtime;
 void require(bool value, const char *message) {
   if (!value)
     throw std::runtime_error(message);
@@ -85,6 +90,12 @@ int main(int argc, char **argv) {
     });
     require(failed.events == MetalCompilationEvents{},
             "compile failure stats clear");
+    require(compileTensorProgramMetal(
+                prepareTensorProgram("a", scalar),
+                {TensorProgramBackend::MetalResident, MatmulKernel::Measured})
+                    .compilationStatistics()
+                    .events == MetalCompilationEvents{},
+            "measured host identity");
     bool available = residentTensorMetalIsAvailable();
 #ifdef SCONEML_EXPECT_RESIDENT_STUB
     require(!available, "explicit session stub");
@@ -205,6 +216,72 @@ int main(int argc, char **argv) {
       require(direct == std::vector<float>(2, 98),
               "rejection preserves output");
     }
+    // Measured selection: each shape is measured once in the process.
+    const std::array<ShapedTensorArgumentSpec, 3> batched{
+        {{"a", 2 * 70 * 9, {2, 70, 9}},
+         {"b", 9 * 33, {9, 33}},
+         {"c", 33 * 3, {33, 3}}}};
+    const auto twoShapes =
+        prepareTensorProgram("matmul(matmul(a,b),c)", batched);
+    std::vector<std::vector<float>> operands;
+    for (const auto &spec : batched)
+      for (auto &values = operands.emplace_back();
+           values.size() < spec.elementCount;)
+        values.push_back(float(int(values.size() * 7919 % 1000) - 500) / 16);
+    std::vector<ShapedTensorF32Argument> batchedArgs;
+    for (size_t i = 0; i < batched.size(); ++i)
+      batchedArgs.push_back({batched[i].name, operands[i], batched[i].shape});
+    const auto expected =
+        compileTensorProgramMetal(twoShapes).executeF32(batchedArgs).values;
+    auto variants = [](const TensorProgramMetalSession &session) {
+      std::vector<MatmulVariant> found;
+      for (const auto &stage : session.plan().shaders().stages)
+        if (const auto *matmul = std::get_if<MatmulMetalProgram>(&stage))
+          found.push_back(matmul->variant);
+      return found;
+    };
+    std::vector<MatmulVariant> chosen;
+    for (auto backend : {TensorProgramBackend::MetalResident,
+                         TensorProgramBackend::MetalOptimized}) {
+      TensorProgramMetalCompilationStatistics creation;
+      const auto session = compileTensorProgramMetal(
+          twoShapes, {backend, MatmulKernel::Measured}, &creation);
+      const bool first = chosen.empty();
+      if (first)
+        chosen = variants(session);
+      require(chosen.size() == 2 && variants(session) == chosen,
+              "measured kernels are remembered");
+      require((creation.events.pipelineCreations > 2) == first,
+              "one measurement of each shape");
+      require(session.executeF32(batchedArgs, &stats).values == expected &&
+                  stats.compilation == MetalCompilationEvents{},
+              "measured kernels compute equal bits");
+    }
+    const auto tuning =
+        (std::filesystem::temp_directory_path() /
+         ("sconeml-session-tuning-" + std::to_string(std::random_device{}())))
+            .string();
+    std::ofstream(tuning) << "sconeml-tuning 1\n"
+                          << runtime::deviceName() << "\tmatmul-1 2 70 9 33\t"
+                          << "1x1\n"
+                          << runtime::deviceName() << "\tmatmul-1 2 70 33 3\t"
+                          << "tiled16\n";
+    require(runtime::loadTuning(tuning), "tuning file");
+    std::filesystem::remove(tuning);
+    const auto loaded = compileTensorProgramMetal(
+        twoShapes,
+        {TensorProgramBackend::MetalOptimized, MatmulKernel::Measured});
+    require(variants(loaded) ==
+                    std::vector<MatmulVariant>{{MatmulKernel::Blocked, {1, 1}},
+                                               {MatmulKernel::Tiled16}} &&
+                loaded.compilationStatistics().events.pipelineCreations == 2 &&
+                loaded.executeF32(batchedArgs).values == expected,
+            "loaded kernels are used without measuring");
+    auto noMatmul = compileTensorProgramMetal(
+        prepareTensorProgram("a+1", scalar),
+        {TensorProgramBackend::MetalResident, MatmulKernel::Measured});
+    require(noMatmul.compilationStatistics().events.pipelineCreations == 1,
+            "nothing to measure");
     // One-shot control uses the same instrumented native creation sites.
     auto plan = planTensorProgramResident(program);
     for (int i = 0; i < 2; ++i) {

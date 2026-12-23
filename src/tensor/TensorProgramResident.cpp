@@ -100,4 +100,12 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   }
   return plan;
 }
+void detail::selectMatmulVariants(
+    TensorProgramResidentPlan &plan,
+    const std::function<MatmulVariant(const MatmulPlan &)> &select) {
+  for (auto &stage : plan.exported.stages)
+    if (auto *matmul = std::get_if<MatmulMetalProgram>(&stage);
+        matmul && matmul->plan.k && matmul->plan.outputCount)
+      *matmul = exportMatmulMetal(matmul->plan, select(matmul->plan));
+}
 } // namespace sconeml::tensor

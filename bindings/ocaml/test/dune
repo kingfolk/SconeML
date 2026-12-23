@@ -41,3 +41,12 @@
 (rule
  (alias runtest)
  (action (run ./device_contracts.exe)))
+
+(executable
+ (name tune_contracts)
+ (modules tune_contracts)
+ (libraries scone threads.posix)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./tune_contracts.exe)))

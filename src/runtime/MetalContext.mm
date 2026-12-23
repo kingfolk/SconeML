@@ -18,6 +18,9 @@ public:
     return command.status == MTLCommandBufferStatusCompleted ||
            command.status == MTLCommandBufferStatusError;
   }
+  std::pair<double, double> interval() const override {
+    return {command.GPUStartTime, command.GPUEndTime};
+  }
   std::string wait() override {
     @autoreleasepool {
       [command waitUntilCompleted];
@@ -76,6 +79,12 @@ size_t maxNativeBytes() {
   return device ? device.maxBufferLength : SIZE_MAX / 2;
 }
 bool deviceAvailable() { return metalContext().device != nil; }
+std::string deviceName() {
+  @autoreleasepool {
+    const char *name = metalContext().device.name.UTF8String;
+    return name ? name : "host";
+  }
+}
 bool copyNative(DeviceBuffer &from, DeviceBuffer &to) {
   @autoreleasepool {
     const auto &context = metalContext();
