@@ -34,6 +34,8 @@ For another Dune consumer, depend on `sconeml` and configure the include/library
 directories for the separately built C ABI. The Dune package is a source build;
 it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
 
+Module `Compute` holds [compute kernels](kernels.md) and device buffers.
+
 ## Example
 
 ```ocaml

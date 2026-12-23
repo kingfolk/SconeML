@@ -187,4 +187,4 @@ let expand ~loc:_ ~path:_ expression =
 
 let extension = Extension.declare "scone" Extension.Context.expression
   Ast_pattern.(single_expr_payload __) expand
-let () = Driver.register_transformation "sconeml" ~rules:[Context_free.Rule.extension extension]
+let () = Driver.register_transformation "sconeml" ~rules:(Context_free.Rule.extension extension::Ppx_kernel.rules)

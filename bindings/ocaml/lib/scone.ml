@@ -189,3 +189,328 @@ module Kernel = struct
       finish result)
     with Located error -> raise error
 end
+
+module Compute = struct
+  type u32
+  type ('a, 'host) element =
+    | I32 : (i32, int32) element
+    | U32 : (u32, int) element
+    | F32 : (f32, float) element
+  type _ kind = Bool : bool kind | Number : ('a, 'host) element -> 'a kind
+  (* Expressions and statements are text of docs/kernels.md. *)
+  type 'a exp = { text : string; kind : 'a kind }
+  type ('a, 'access) array = { name : string; element : 'a kind }
+  type 'a input = ('a, [ `read ]) array
+  type 'a output = ('a, [ `read | `write | `atomic ]) array
+  type 'a shared = 'a output
+  type 'a local = ('a, [ `read | `write ]) array
+  type 'a var = { variable : string; content : 'a kind }
+
+  let element_name : type a h. (a, h) element -> string = function
+    | I32 -> "i32" | U32 -> "u32" | F32 -> "f32"
+  let kind_name : type a. a kind -> string = function
+    | Bool -> "bool" | Number e -> element_name e
+  let u32_kind = Number U32
+  let bits_of : type a h. (a, h) element -> h -> int = fun element x ->
+    match element with
+    | I32 -> Int32.to_int x land 0xffffffff
+    | F32 -> Int32.to_int (Int32.bits_of_float x) land 0xffffffff
+    | U32 ->
+      if x < 0 || x > 0xffffffff then invalid_arg "value is outside the u32 range";
+      x
+  let of_bits : type a h. (a, h) element -> int32 -> h = fun element x ->
+    match element with
+    | I32 -> x
+    | F32 -> Int32.float_of_bits x
+    | U32 -> Int32.to_int x land 0xffffffff
+
+  module Buffer = struct
+    type owner
+    external create_raw : int -> owner = "scone_buffer_create"
+    external close_raw : owner -> unit = "scone_buffer_close"
+    external write_raw : owner -> int -> storage -> unit = "scone_buffer_write"
+    external read_raw : owner -> int -> storage -> unit = "scone_buffer_read"
+    type !'a t = { handle : owner; count : int; guard : Mutex.t }
+    let create (_ : ('a, 'host) element) count : 'a t =
+      { handle = create_raw count; count; guard = Mutex.create () }
+    let close b = with_lock b.guard (fun () -> close_raw b.handle)
+    let length b = b.count
+    let write element ?(offset=0) (b : 'a t) values =
+      let data = Array1.init int32 c_layout (Array.length values) (fun i ->
+        Int32.of_int (bits_of element values.(i))) in
+      with_lock b.guard (fun () -> write_raw b.handle offset data)
+    let read element ?(offset=0) ?count (b : 'a t) =
+      let count = match count with Some n -> n | None -> b.count - offset in
+      if count < 0 then invalid_arg "negative buffer range";
+      let data = Array1.create int32 c_layout count in
+      with_lock b.guard (fun () -> read_raw b.handle offset data);
+      Array.init count (fun i -> of_bits element data.{i})
+    let of_array element values =
+      let b = create element (Array.length values) in
+      write element b values;
+      b
+    let to_array element b = read element b
+  end
+
+  (* The kernel under construction, found through an effect: statements reach
+     exactly the definition whose body runs them. *)
+  type context = {
+    header : Stdlib.Buffer.t;
+    mutable code : Stdlib.Buffer.t;
+    mutable next : int;
+    mutable place : string;
+  }
+  type _ Effect.t += Context : context Effect.t
+  let context () =
+    try Effect.perform Context with Effect.Unhandled Context ->
+      invalid_arg "kernel statement outside a kernel definition"
+  let within (c : context) f =
+    Effect.Deep.match_with f () {
+      retc = Fun.id; exnc = raise;
+      effc = fun (type b) (e : b Effect.t) -> match e with
+        | Context -> Some (fun (k : (b, _) Effect.Deep.continuation) -> Effect.Deep.continue k c)
+        | _ -> None }
+
+  let apply name args = "(" ^ String.concat " " (name :: args) ^ ")"
+  let emit c text =
+    Stdlib.Buffer.add_string c.code text;
+    Stdlib.Buffer.add_char c.code '\n'
+  let at file line column =
+    let c = context () in
+    let place = Printf.sprintf "%s:%d:%d" (String.map (fun ch -> if ch < ' ' then '_' else ch) file) line column in
+    if place <> c.place then (c.place <- place; emit c (";@ " ^ place))
+  (* No name of an OCaml program contains a dot. *)
+  let fresh c name =
+    c.next <- c.next + 1;
+    Printf.sprintf "%s.%d" name c.next
+  (* The statements of f as separate text. Later statements repeat their label
+     if f changed it. *)
+  let capture c f =
+    let outer = c.code and place = c.place in
+    c.code <- Stdlib.Buffer.create 256;
+    Fun.protect ~finally:(fun () ->
+      c.code <- outer;
+      if c.place <> place then c.place <- "")
+      (fun () -> let result = f () in result, Stdlib.Buffer.contents c.code)
+  let nested name text = "(" ^ name ^ "\n" ^ text ^ ")"
+
+  let number : type a h. (a, h) element -> h -> a exp = fun element x ->
+    let text = match element with
+      | F32 -> Printf.sprintf "(f32 0x%08x)" (bits_of element x)
+      | I32 -> Printf.sprintf "(i32 %ld)" x
+      | U32 -> Printf.sprintf "(u32 %d)" (bits_of element x) in
+    { text; kind = Number element }
+  let u32 x = number U32 x
+  let i32 x = number I32 x
+  let f32 x = number F32 x
+  let bool x = { text = Printf.sprintf "(bool %b)" x; kind = Bool }
+
+  let same name a b = { a with text = apply name [a.text; b.text] }
+  let condition name a b = { text = apply name [a.text; b.text]; kind = Bool }
+  let map name a = { a with text = apply name [a.text] }
+  let add a b = same "add" a b
+  let sub a b = same "sub" a b
+  let mul a b = same "mul" a b
+  let div a b = same "div" a b
+  let rem a b = same "rem" a b
+  let neg a = map "neg" a
+  let abs a = map "abs" a
+  let min a b = same "min" a b
+  let max a b = same "max" a b
+  let logand a b = same "and" a b
+  let logor a b = same "or" a b
+  let logxor a b = same "xor" a b
+  let lognot a = map "not" a
+  let less a b = condition "lt" a b
+  let less_equal a b = condition "le" a b
+  let greater a b = less b a
+  let greater_equal a b = less_equal b a
+  let equal a b = condition "eq" a b
+  let not_equal a b = condition "ne" a b
+  let both (a : bool exp) (b : bool exp) = same "and" a b
+  let either (a : bool exp) (b : bool exp) = same "or" a b
+  let not_ (a : bool exp) = map "not" a
+  let fma (a : f32 exp) (b : f32 exp) (c : f32 exp) =
+    { a with text = apply "fma" [a.text; b.text; c.text] }
+  let floor (a : f32 exp) = map "floor" a
+  let square_root (a : f32 exp) = map "sqrt" a
+  let exponential (a : f32 exp) = map "exp" a
+  let logarithm (a : f32 exp) = map "log" a
+  let hyperbolic_tangent (a : f32 exp) = map "tanh" a
+  let convert element a = { text = apply "convert" [element_name element; a.text]; kind = Number element }
+  let reinterpret element a = { text = apply "bits" [element_name element; a.text]; kind = Number element }
+  let to_i32 a = convert I32 a
+  let to_u32 a = convert U32 a
+  let to_f32 a = convert F32 a
+  let shift_left a (n : u32 exp) = { a with text = apply "shl" [a.text; n.text] }
+  let shift_as element a (n : u32 exp) =
+    { a with text = apply "bits" [kind_name a.kind;
+        apply "shr" [apply "bits" [element_name element; a.text]; n.text]] }
+  let shift_right_logical a n = shift_as U32 a n
+  let shift_right a n = shift_as I32 a n
+  let select (c : bool exp) a b = { a with text = apply "select" [c.text; a.text; b.text] }
+
+  type axis = X | Y | Z
+  let index name = { text = apply name []; kind = u32_kind }
+  let on_axis name axis =
+    { text = apply name [match axis with X -> "0" | Y -> "1" | Z -> "2"]; kind = u32_kind }
+  let global_id axis = on_axis "global_id" axis
+  let local_id axis = on_axis "local_id" axis
+  let group_id axis = on_axis "group_id" axis
+  let group_count axis = on_axis "group_count" axis
+  let local_index = index "local_index"
+  let lane = index "lane"
+  let lane_count = index "lane_count"
+  let subgroup_id = index "subgroup_id"
+
+  let declare word name e =
+    let c = context () in
+    let name = fresh c name in
+    emit c (apply word [name; e.text]);
+    name
+  let bind ?(name="v") e = { e with text = declare "let" name e }
+  let var ?(name="v") e = { variable = declare "var" name e; content = e.kind }
+  let get v = { text = v.variable; kind = v.content }
+  let assign v (e : 'a exp) = emit (context ()) (apply "set" [(v : 'a var).variable; e.text])
+  let declare_array word name element count =
+    let c = context () in
+    let name = fresh c name in
+    c, apply word [name; element_name element; string_of_int count], { name; element = Number element }
+  let shared ?(name="shared") element count =
+    let c, text, result = declare_array "shared" name element count in
+    Stdlib.Buffer.add_string c.header (text ^ "\n");
+    result
+  let local ?(name="local") element count =
+    let c, text, result = declare_array "array" name element count in
+    emit c text;
+    result
+  let load a (i : u32 exp) = { text = apply "load" [a.name; i.text]; kind = a.element }
+  let store a (i : u32 exp) (e : 'a exp) = emit (context ()) (apply "store" [(a : ('a, _) array).name; i.text; e.text])
+  let length a = { text = apply "length" [a.name]; kind = u32_kind }
+
+  let when_ (condition : bool exp) f =
+    let c = context () in
+    let (), text = capture c f in
+    emit c (apply "if" [condition.text; nested "then" text])
+  let if_ (condition : bool exp) f g =
+    let c = context () in
+    let (), yes = capture c f in
+    let (), no = capture c g in
+    emit c (apply "if" [condition.text; nested "then" yes; nested "else" no])
+  let zero_text : type a. a kind -> string = function
+    | Bool -> "(bool false)"
+    | Number F32 -> "(f32 0x0)"
+    | Number I32 -> "(i32 0)"
+    | Number U32 -> "(u32 0)"
+  let choose (condition : bool exp) f g =
+    let c = context () in
+    let a, yes = capture c f in
+    let b, no = capture c g in
+    if yes = "" && no = "" then select condition a b
+    else begin
+      let result = fresh c "v" in
+      let branch word text (e : 'a exp) = nested word (text ^ apply "set" [result; e.text] ^ "\n") in
+      emit c (apply "var" [result; zero_text a.kind]);
+      emit c (apply "if" [condition.text; branch "then" yes a; branch "else" no b]);
+      { a with text = result }
+    end
+  let for_ ?(name="i") (first : u32 exp) (last : u32 exp) f =
+    let c = context () in
+    let name = fresh c name in
+    let (), body = capture c (fun () -> f { text = name; kind = u32_kind }) in
+    emit c (apply "for" [name; first.text; last.text; "\n" ^ body])
+  let for_down ?(name="i") first last f =
+    for_ last first (fun i -> f (bind ~name (sub (add first last) i)))
+  let while_ condition f =
+    let c = context () in
+    let (test : bool exp), before = capture c condition in
+    let (), body = capture c f in
+    emit c (apply "while" [nested "test" (before ^ test.text); "\n" ^ body])
+  let barrier () = emit (context ()) "(barrier)"
+  let storage_barrier () = emit (context ()) "(storage_barrier)"
+
+  let result_of kind name args =
+    let c = context () in
+    let result = fresh c "v" in
+    emit c (apply "let" [result; apply name args]);
+    { text = result; kind }
+  let atomic name a (i : u32 exp) (e : 'a exp) = result_of e.kind name [(a : ('a, _) array).name; i.text; e.text]
+  let atomic_add a i e = atomic "atomic_add" a i e
+  let atomic_min a i e = atomic "atomic_min" a i e
+  let atomic_max a i e = atomic "atomic_max" a i e
+  let across name e = result_of e.kind name [e.text]
+  let subgroup_sum e = across "subgroup_sum" e
+  let subgroup_min e = across "subgroup_min" e
+  let subgroup_max e = across "subgroup_max" e
+  let subgroup_prefix_sum e = across "subgroup_prefix_sum" e
+  let subgroup_any (e : bool exp) = across "subgroup_any" e
+  let subgroup_all (e : bool exp) = across "subgroup_all" e
+  let subgroup_broadcast e lane = result_of e.kind "subgroup_broadcast" [e.text; (u32 lane).text]
+  let subgroup_shuffle e (lane : u32 exp) = result_of e.kind "subgroup_shuffle" [e.text; lane.text]
+
+  (* Definitions: 'body is the function over kernel values and 'launch the one
+     over host values that the same parameters give. *)
+  type ('body, 'launch) signature =
+    | Returning : (unit, unit) signature
+    | Input : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a input -> 'body, 'a Buffer.t -> 'launch) signature
+    | Output : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a output -> 'body, 'a Buffer.t -> 'launch) signature
+    | Parameter : string * ('a, 'host) element * ('body, 'launch) signature ->
+      ('a exp -> 'body, 'host -> 'launch) signature
+  type 'launch definition = Definition : {
+      name : string; signature : ('body, 'launch) signature; body : 'body } -> 'launch definition
+  let define name signature body = Definition { name; signature; body }
+  let text ?(group=(1,1,1)) ?subgroup (Definition d) =
+    let c = { header = Stdlib.Buffer.create 256; code = Stdlib.Buffer.create 1024; next = 0; place = "" } in
+    let declare word name element =
+      Stdlib.Buffer.add_string c.header (apply word [name; element_name element] ^ "\n") in
+    let rec run : type b l. (b, l) signature -> b -> unit = fun signature body ->
+      match signature with
+      | Returning -> body
+      | Input (name, element, rest) ->
+        declare "input" name element;
+        run rest (body { name; element = Number element })
+      | Output (name, element, rest) ->
+        declare "output" name element;
+        run rest (body { name; element = Number element })
+      | Parameter (name, element, rest) ->
+        declare "parameter" name element;
+        run rest (body { text = name; kind = Number element }) in
+    within c (fun () -> run d.signature d.body);
+    let x, y, z = group in
+    Printf.sprintf "(kernel %s (group %d %d %d)%s\n%s%s)" d.name x y z
+      (match subgroup with None -> "" | Some n -> Printf.sprintf " (subgroup %d)" n)
+      (Stdlib.Buffer.contents c.header) (Stdlib.Buffer.contents c.code)
+
+  type owner
+  external create_raw : string -> int -> bool -> owner = "scone_kernel_create"
+  external close_raw : owner -> unit = "scone_kernel_close"
+  external source_raw : owner -> string = "scone_kernel_source"
+  external launch_raw : owner -> Buffer.owner Stdlib.Array.t -> int Stdlib.Array.t -> int -> int -> int -> unit
+    = "scone_kernel_launch_bytecode" "scone_kernel_launch"
+  type 'launch t = { handle : owner; group : int * int * int; guard : Mutex.t;
+    start : (Buffer.owner list -> int list -> unit) -> 'launch }
+  let compile ?(backend=Metal) ?(checked=true) ?(group=(1,1,1)) ?subgroup (Definition d as definition) =
+    let code = match backend with CPU -> 0 | Metal -> 1
+      | Resident | Optimized -> invalid_arg "kernels run on the CPU or Metal backend" in
+    let handle = create_raw (text ~group ?subgroup definition) code checked in
+    let rec arguments : type b l. (b, l) signature -> Buffer.owner list -> int list ->
+      (Buffer.owner list -> int list -> unit) -> l = fun signature buffers parameters finish ->
+      match signature with
+      | Returning -> finish (List.rev buffers) (List.rev parameters)
+      | Input (_, _, rest) -> fun b -> arguments rest (b.Buffer.handle :: buffers) parameters finish
+      | Output (_, _, rest) -> fun b -> arguments rest (b.Buffer.handle :: buffers) parameters finish
+      | Parameter (_, element, rest) -> fun x ->
+        arguments rest buffers (bits_of element x :: parameters) finish in
+    { handle; group; guard = Mutex.create (); start = (fun finish -> arguments d.signature [] [] finish) }
+  let launch kernel ~groups:(x, y, z) =
+    kernel.start (fun buffers parameters -> with_lock kernel.guard (fun () ->
+      launch_raw kernel.handle (Stdlib.Array.of_list buffers) (Stdlib.Array.of_list parameters) x y z))
+  let groups_for kernel ~threads:(x, y, z) =
+    let gx, gy, gz = kernel.group in
+    let cover threads size = (threads + size - 1) / size in
+    cover x gx, cover y gy, cover z gz
+  let source kernel = with_lock kernel.guard (fun () -> source_raw kernel.handle)
+  let close kernel = with_lock kernel.guard (fun () -> close_raw kernel.handle)
+end

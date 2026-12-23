@@ -1,0 +1,138 @@
+#ifndef SCONEML_KERNEL_PROGRAM_H
+#define SCONEML_KERNEL_PROGRAM_H
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+namespace sconeml::kernel {
+// A compute kernel over explicit threads, groups and address spaces. Programs
+// come only from parseKernel, which checks names, types, scopes and barrier
+// placement. docs/kernels.md defines the text form and the semantics.
+enum class Type : uint8_t { Bool, I32, U32, F32 };
+enum class Space : uint8_t {
+  Input,  // read-only device buffer
+  Output, // read-write device buffer
+  Shared, // one array per group, initially undefined
+  Private // one array per thread, initially zero
+};
+struct Array {
+  std::string name;
+  Type type;
+  Space space;
+  uint32_t count = 0; // Shared and Private only
+};
+struct Variable {
+  std::string name;
+  Type type;
+  bool isMutable = false;
+  // Equal in all threads of a group wherever it is in scope.
+  bool uniform = true;
+};
+enum class Op : uint8_t {
+  Literal,
+  Variable,
+  Parameter,
+  Length,
+  Load,
+  // The axis is in `literal`.
+  GlobalId,
+  LocalId,
+  GroupId,
+  GroupCount,
+  LocalIndex,
+  Lane,
+  LaneCount,
+  SubgroupId,
+  Add,
+  Subtract,
+  Multiply,
+  Divide,
+  Remainder,
+  Negate,
+  Minimum,
+  Maximum,
+  And, // on bool, And, Or and Select evaluate only what they need
+  Or,
+  Xor,
+  Not,
+  ShiftLeft,
+  ShiftRight,
+  Less,
+  LessEqual,
+  Equal,
+  NotEqual,
+  Select,
+  Convert, // value conversion to the expression type
+  Bits,    // reinterpretation as the expression type
+  FusedMultiplyAdd,
+  SquareRoot,
+  Exponential,
+  Logarithm,
+  HyperbolicTangent,
+  Absolute,
+  Floor,
+  // Effects: only the whole value of a Let.
+  AtomicAdd,
+  AtomicMinimum,
+  AtomicMaximum,
+  SubgroupSum,
+  SubgroupMinimum,
+  SubgroupMaximum,
+  SubgroupPrefixSum, // exclusive
+  SubgroupBroadcast,
+  SubgroupShuffle,
+  SubgroupAny,
+  SubgroupAll
+};
+struct Expression {
+  Op op;
+  Type type;
+  uint32_t literal = 0; // value bits, or an axis
+  size_t reference = 0; // variable, parameter or array index
+  std::vector<Expression> operands{};
+};
+struct Statement {
+  enum class Kind : uint8_t {
+    Let,   // reference = value
+    Set,   // reference = value
+    Array, // zero-fills a private array
+    Store, // reference[value 0] = value 1
+    If,    // value; body; otherwise
+    For,   // reference from value 0 to value 1 inclusive, compared as i32
+    While, // `otherwise` runs, then the value decides whether body runs
+    GroupBarrier,
+    StorageBarrier
+  };
+  Kind kind;
+  size_t reference = 0;
+  std::vector<Expression> values{};
+  std::vector<Statement> body{}, otherwise{};
+  // The latest ;@ label before the statement, or its line and column.
+  std::string location{};
+};
+struct Kernel {
+  std::string name;
+  std::array<uint32_t, 3> group{1, 1, 1};
+  uint32_t subgroup = 0; // required lane count, or 0
+  std::vector<Array> arrays;
+  std::vector<Variable> parameters;
+  std::vector<Variable> variables;
+  std::vector<Statement> body;
+  uint32_t groupThreads() const { return group[0] * group[1] * group[2]; }
+  // Device buffers precede all other arrays, in binding order.
+  size_t bufferCount() const;
+};
+inline constexpr size_t MaxKernelBuffers = 16, MaxKernelParameters = 64,
+                        MaxGroupThreads = 1024;
+// Throws std::invalid_argument with a source label or a line and column.
+Kernel parseKernel(std::string_view text);
+
+struct KernelMetalSource {
+  std::string source, entrypoint;
+};
+// Checked kernels read zero outside an array and ignore stores there.
+// Unchecked ones have undefined behavior instead.
+KernelMetalSource exportKernelMetal(const Kernel &, bool checked = true);
+} // namespace sconeml::kernel
+#endif

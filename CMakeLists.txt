@@ -714,11 +714,35 @@ target_include_directories(SconeMLTensorProgramAPI PUBLIC
 target_include_directories(SconeMLTensorProgramAPI SYSTEM PUBLIC
   ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
 
+# Kernel language: explicit threads, groups and address spaces.
+if(APPLE)
+  set(SCONEML_KERNEL_METAL src/kernel/KernelMetalRuntime.mm src/runtime/DeviceBuffer.mm)
+  set_source_files_properties(${SCONEML_KERNEL_METAL} PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+else()
+  set(SCONEML_KERNEL_METAL src/kernel/KernelMetalStub.cpp src/runtime/DeviceBufferHost.cpp)
+endif()
+add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
+  src/kernel/KernelInterpreter.cpp ${SCONEML_KERNEL_METAL})
+target_compile_options(SconeMLKernel PRIVATE -fexceptions)
+if(APPLE)
+  target_link_libraries(SconeMLKernel PUBLIC "-framework Foundation" "-framework Metal")
+endif()
+add_executable(kernel_contracts test/runner/KernelContracts.cpp)
+target_compile_options(kernel_contracts PRIVATE -fexceptions)
+target_link_libraries(kernel_contracts PRIVATE SconeMLKernel)
+add_test(NAME kernel_contracts COMMAND kernel_contracts)
+# Without Metal: host buffers and the interpreter only.
+add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
+  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelMetalStub.cpp
+  src/runtime/DeviceBufferHost.cpp)
+target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
+add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
+
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
 add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(SconeMLCAPI PRIVATE SconeMLTensorProgramAPI)
+target_link_libraries(SconeMLCAPI PRIVATE SconeMLTensorProgramAPI SconeMLKernel)
 set_target_properties(SconeMLCAPI PROPERTIES OUTPUT_NAME sconeml SOVERSION 1 VERSION 1.0.0)
 install(TARGETS SconeMLCAPI LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 install(FILES include/sconeml.h DESTINATION include)
@@ -748,6 +772,11 @@ set_target_properties(c_api_session_contracts PROPERTIES C_STANDARD 11)
 target_compile_options(c_api_session_contracts PRIVATE -UNDEBUG)
 target_link_libraries(c_api_session_contracts PRIVATE SconeMLCAPI)
 add_test(NAME c_api_session_contracts COMMAND c_api_session_contracts)
+add_executable(c_api_kernel_contracts test/runner/CAPIKernelContracts.c)
+set_target_properties(c_api_kernel_contracts PROPERTIES C_STANDARD 11)
+target_compile_options(c_api_kernel_contracts PRIVATE -UNDEBUG)
+target_link_libraries(c_api_kernel_contracts PRIVATE SconeMLCAPI)
+add_test(NAME c_api_kernel_contracts COMMAND c_api_kernel_contracts)
 add_executable(session_benchmark examples/session_benchmark.cpp)
 target_compile_options(session_benchmark PRIVATE -fexceptions)
 target_link_libraries(session_benchmark PRIVATE SconeMLTensorProgramAPI)

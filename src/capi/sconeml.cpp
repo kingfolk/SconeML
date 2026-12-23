@@ -1,4 +1,5 @@
 #include "sconeml.h"
+#include "src/kernel/KernelRuntime.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <bit>
@@ -21,6 +22,14 @@ struct sconeml_result {
   std::vector<int64_t> shape;
   std::unique_ptr<uint32_t[]> bits;
   size_t count;
+};
+struct sconeml_buffer {
+  sconeml::runtime::DeviceBuffer value;
+};
+struct sconeml_kernel {
+  sconeml::kernel::Kernel program;
+  std::string source;
+  std::optional<sconeml::kernel::KernelMetal> metal;
 };
 namespace {
 void require(bool b, const char *s) {
@@ -434,3 +443,107 @@ sconeml_status sconeml_result_get_view(const sconeml_result *r,
 }
 void sconeml_result_release(sconeml_result *r) noexcept { delete r; }
 } // extern C
+
+namespace {
+std::span<uint32_t> bufferRange(const sconeml_buffer *buffer, size_t offset,
+                                const uint32_t *bits, size_t count) {
+  require(buffer, "buffer handle is null");
+  checkArray(bits, count);
+  const auto contents = buffer->value.contents();
+  const std::span<uint32_t> all(reinterpret_cast<uint32_t *>(contents.data()),
+                                contents.size() / 4);
+  require(offset <= all.size() && count <= all.size() - offset,
+          "range is outside the buffer");
+  return all.subspan(offset, count);
+}
+} // namespace
+extern "C" {
+sconeml_status sconeml_buffer_create(size_t count, sconeml_buffer **out,
+                                     sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(out, "output pointer is null");
+    require(count <= UINT32_MAX, "buffer exceeds 2^32 - 1 elements");
+    *out = new sconeml_buffer{sconeml::runtime::DeviceBuffer(count * 4)};
+  });
+}
+sconeml_status sconeml_buffer_count(const sconeml_buffer *buffer, size_t *out,
+                                    sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(buffer && out, "buffer handle or output pointer is null");
+    *out = buffer->value.size() / 4;
+  });
+}
+sconeml_status sconeml_buffer_write(sconeml_buffer *buffer, size_t offset,
+                                    const uint32_t *bits, size_t count,
+                                    sconeml_error *e) noexcept {
+  return call(e, [&] {
+    const auto range = bufferRange(buffer, offset, bits, count);
+    std::copy_n(bits, count, range.begin());
+  });
+}
+sconeml_status sconeml_buffer_read(const sconeml_buffer *buffer, size_t offset,
+                                   uint32_t *bits, size_t count,
+                                   sconeml_error *e) noexcept {
+  return call(e, [&] {
+    std::ranges::copy(bufferRange(buffer, offset, bits, count), bits);
+  });
+}
+void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }
+sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
+                                     int32_t checked, sconeml_kernel **out,
+                                     sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    using namespace sconeml::kernel;
+    require(text && out, "kernel text or output pointer is null");
+    require(backend <= SCONEML_METAL, "kernels run on CPU or METAL");
+    require(checked == 0 || checked == 1, "checked must be 0 or 1");
+    auto result = std::make_unique<sconeml_kernel>();
+    result->program = parseKernel(text);
+    result->source = exportKernelMetal(result->program, checked).source;
+    if (backend == SCONEML_METAL)
+      result->metal.emplace(result->program, checked);
+    *out = result.release();
+  });
+}
+sconeml_status sconeml_kernel_source(const sconeml_kernel *kernel,
+                                     const char **out,
+                                     sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(kernel && out, "kernel handle or output pointer is null");
+    *out = kernel->source.c_str();
+  });
+}
+sconeml_status
+sconeml_kernel_launch(const sconeml_kernel *kernel,
+                      sconeml_buffer *const *buffers, size_t bufferCount,
+                      const uint32_t *parameters, size_t parameterCount,
+                      const uint32_t groups[3], sconeml_error *e) noexcept {
+  return call(e, [&] {
+    using namespace sconeml::kernel;
+    require(kernel && groups, "kernel handle or group count is null");
+    require(bufferCount <= MaxKernelBuffers &&
+                parameterCount <= MaxKernelParameters,
+            "too many kernel arguments");
+    checkArray(buffers, bufferCount);
+    checkArray(parameters, parameterCount);
+    std::vector<sconeml::runtime::DeviceBuffer *> bound;
+    for (size_t i = 0; i < bufferCount; ++i) {
+      require(buffers[i], "buffer handle is null");
+      bound.push_back(&buffers[i]->value);
+    }
+    const KernelLaunch launch{
+        bound, {parameters, parameterCount}, {groups[0], groups[1], groups[2]}};
+    if (kernel->metal)
+      kernel->metal->run(launch);
+    else
+      runKernelCPU(kernel->program, launch);
+  });
+}
+void sconeml_kernel_release(sconeml_kernel *kernel) noexcept { delete kernel; }
+}
