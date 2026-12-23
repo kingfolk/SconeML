@@ -1,5 +1,6 @@
 #include "sconeml.h"
 #include "src/kernel/KernelRuntime.h"
+#include "src/runtime/Tuner.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
 #include <bit>
@@ -25,6 +26,9 @@ struct sconeml_result {
 };
 struct sconeml_buffer {
   sconeml::runtime::DeviceBuffer value;
+};
+struct sconeml_tuner {
+  sconeml::runtime::Tuner value;
 };
 struct sconeml_kernel {
   sconeml::kernel::Kernel program;
@@ -97,7 +101,7 @@ TensorProgramRunOptions options(const sconeml_run_options *o) {
   TensorProgramRunOptions r;
   if (!o)
     return r;
-  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_AUTO,
+  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_MEASURED,
           "unknown backend or kernel");
   require(o->fuse_maps <= 1 && o->reuse_temporaries <= 1,
           "optimization flags must be 0 or 1");
@@ -523,6 +527,54 @@ void sconeml_memory_get_statistics(sconeml_memory_statistics *out) noexcept {
 }
 void sconeml_memory_trim(void) noexcept {
   sconeml::runtime::releasePooledMemory();
+}
+sconeml_status sconeml_tuner_create(const char *key, const char *const *names,
+                                    size_t count, sconeml_tuner **out,
+                                    sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(out && key, "tuner key or output is null");
+    checkArray(names, count);
+    std::vector<std::string> candidates;
+    for (size_t i = 0; i < count; ++i) {
+      require(names[i], "tuner candidate name is null");
+      candidates.emplace_back(names[i]);
+    }
+    *out = new sconeml_tuner{{key, std::move(candidates)}};
+  });
+}
+sconeml_status sconeml_tuner_next(sconeml_tuner *tuner, size_t *candidate,
+                                  int32_t *done, sconeml_error *e) noexcept {
+  if (candidate)
+    *candidate = SIZE_MAX;
+  if (done)
+    *done = 0;
+  return call(e, [&] {
+    require(tuner && candidate && done, "tuner handle or output is null");
+    const auto next = tuner->value.next();
+    *candidate = next ? *next : tuner->value.choice();
+    *done = !next;
+  });
+}
+void sconeml_tuner_release(sconeml_tuner *tuner) noexcept { delete tuner; }
+sconeml_status sconeml_tuning_load(const char *path, int32_t *found,
+                                   sconeml_error *e) noexcept {
+  if (found)
+    *found = 0;
+  return call(e, [&] {
+    require(path, "tuning path is null");
+    const bool loaded = sconeml::runtime::loadTuning(path);
+    if (found)
+      *found = loaded;
+  });
+}
+sconeml_status sconeml_tuning_save(const char *path,
+                                   sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(path, "tuning path is null");
+    sconeml::runtime::saveTuning(path);
+  });
 }
 sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
                                      int32_t checked, sconeml_kernel **out,

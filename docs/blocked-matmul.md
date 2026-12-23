@@ -3,11 +3,13 @@
 `MatmulKernel::Blocked` computes the same bits as the baseline, tiled and CPU
 implementations: ascending k, separate rounding of each product and sum, no FMA,
 and signed flush-to-zero with tininess detected before rounding. NaN payloads
-remain unspecified. `MatmulKernel::Auto` currently selects it for every shape.
+remain unspecified. `MatmulKernel::Auto` selects it for every shape.
 
 Each thread owns up to 4x4 outputs and keeps them in registers, so one
 iteration loads eight operands for sixteen multiply-adds. A threadgroup has 8x4
 threads. Blocks shrink to the matrix extent for vectors and small matrices.
+Since M27, `Auto` uses 2x2 blocks for small results, and `Measured` selects the
+block size on the device; see [measured selection](autotune.md).
 
 ## Omitting normalization without changing results
 

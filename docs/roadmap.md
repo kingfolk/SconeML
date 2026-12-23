@@ -205,7 +205,18 @@ See [compute kernels](kernels.md).
 
 See [device tensors](device-tensors.md).
 
+## M27: Measured kernel selection
+
+1. [x] Select the fastest of several implementations by device time, for any
+   kernel, and remember the choice by device and key, optionally in a file.
+2. [x] Give the blocked matmul kernel several block sizes with identical bits.
+3. [x] Let `Auto` choose the block size from the shape, and let sessions measure
+   it on request.
+
+See [measured selection](autotune.md).
+
 ## Further milestones
 
-- M27: measured kernel selection (autotune) once several kernels compete.
+- Encode several launches into one command buffer. Submission costs about
+  0.03 ms per launch, more than many small kernels take.
 - Further hardware backends against the M25 kernel form.

@@ -33,6 +33,10 @@ static void buffer_final(value v) {
   sconeml_buffer_release(OWNER(v));
   OWNER(v) = NULL;
 }
+static void tuner_final(value v) {
+  sconeml_tuner_release(OWNER(v));
+  OWNER(v) = NULL;
+}
 #define OPS(name, final)                                                       \
   static struct custom_operations name = {                                     \
       "sconeml." #name ".v1",     final,                                       \
@@ -45,6 +49,7 @@ OPS(result_ops, result_final);
 OPS(session_ops, session_final);
 OPS(kernel_ops, kernel_final);
 OPS(buffer_ops, buffer_final);
+OPS(tuner_ops, tuner_final);
 static value new_owner(struct custom_operations *ops) {
   value v = caml_alloc_custom_mem(ops, sizeof(void *), 1024);
   OWNER(v) = NULL;
@@ -586,4 +591,56 @@ CAMLprim value scone_memory_trim(value unit) {
   (void)unit;
   sconeml_memory_trim();
   return Val_unit;
+}
+
+/* Tuning. */
+CAMLprim value scone_tuner_create(value key, value names) {
+  CAMLparam2(key, names);
+  CAMLlocal1(out);
+  const size_t count = Wosize_val(names);
+  if (count > 64)
+    caml_invalid_argument("too many tuning candidates");
+  const char *candidates[64];
+  out = new_owner(&tuner_ops);
+  const char *k = name(key);
+  for (size_t i = 0; i < count; ++i)
+    candidates[i] = name(Field(names, i));
+  sconeml_tuner *raw = NULL;
+  sconeml_error e;
+  sconeml_status s = sconeml_tuner_create(k, candidates, count, &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_tuner_next(value v) {
+  CAMLparam1(v);
+  CAMLlocal1(out);
+  sconeml_tuner *tuner = owner(v, &tuner_ops);
+  size_t candidate;
+  int32_t done;
+  sconeml_error e;
+  /* Waits for the launches of a turn. */
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_tuner_next(tuner, &candidate, &done, &e);
+  caml_leave_blocking_section();
+  check(s, &e);
+  out = caml_alloc_tuple(2);
+  Store_field(out, 0, Val_long(candidate));
+  Store_field(out, 1, Val_bool(done));
+  CAMLreturn(out);
+}
+CAMLprim value scone_tuning_load(value path) {
+  CAMLparam1(path);
+  int32_t found;
+  sconeml_error e;
+  sconeml_status s = sconeml_tuning_load(name(path), &found, &e);
+  check(s, &e);
+  CAMLreturn(Val_bool(found));
+}
+CAMLprim value scone_tuning_save(value path) {
+  CAMLparam1(path);
+  sconeml_error e;
+  sconeml_status s = sconeml_tuning_save(name(path), &e);
+  check(s, &e);
+  CAMLreturn(Val_unit);
 }

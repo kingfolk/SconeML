@@ -35,7 +35,7 @@ MatmulTileLaunch planMatmulTiled(const MatmulPlan &p,
 MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
   auto launch = planMatmulTiled(plan);
   auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
-  p.kernel = MatmulKernel::Tiled16;
+  p.variant = {MatmulKernel::Tiled16};
   p.entrypoint = "matmul_tiled16";
   if (!plan.k || !plan.outputCount)
     return p;

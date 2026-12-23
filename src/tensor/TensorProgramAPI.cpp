@@ -17,6 +17,8 @@ void validate(TensorProgramRunOptions o, bool f32) {
   };
   if (!known(o.backend))
     throw std::invalid_argument("unknown tensor program backend");
+  if (o.kernel == MatmulKernel::Measured)
+    throw std::invalid_argument("measured matmul kernels require a session");
   if (!matmulKernelIsKnown(o.kernel))
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if ((o.kernel == MatmulKernel::Tiled16 ||

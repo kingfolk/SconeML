@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 namespace sconeml::runtime {
 // How device work uses a buffer. Write replaces the whole contents.
 enum class Access { Read, Write, ReadWrite };
@@ -53,6 +55,8 @@ public:
   virtual bool finished() const = 0;
   // Blocks until finished. Returns an error message, or an empty string.
   virtual std::string wait() = 0;
+  // When the device ran it, in seconds. Valid once finished.
+  virtual std::pair<double, double> interval() const { return {0, 0}; }
 };
 struct BufferUse {
   DeviceBuffer *buffer;
@@ -61,10 +65,26 @@ struct BufferUse {
 // Starts work that uses the memory given by prepare. If it fails, or if work
 // that produced its operands failed, so do later reads of its results.
 void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
+// Observes the work that this thread submits until finish or destruction. A
+// later timer of the thread replaces it.
+class DeviceTimer {
+public:
+  DeviceTimer();
+  // Waits for the work. Returns the milliseconds in which the device ran any of
+  // it, or nothing if there was none. Throws if any failed.
+  std::optional<double> finish();
+
+  struct Recording;
+
+private:
+  std::shared_ptr<Recording> recording;
+};
 // Copies whole buffers of equal size on the device.
 void copy(DeviceBuffer &from, DeviceBuffer &to);
 // Waits for all submitted work. Throws if any failed since the last call.
 void synchronize();
+// Waits only; synchronize still reports failures.
+void waitForDevice();
 
 struct MemoryStatistics {
   uint64_t allocations = 0; // native allocations since the process started
@@ -84,6 +104,7 @@ struct NativeMemory {
 NativeMemory allocateNative(size_t bytes);
 size_t maxNativeBytes();
 bool deviceAvailable();
+std::string deviceName();
 bool copyNative(DeviceBuffer &from, DeviceBuffer &to); // false: no device
 } // namespace sconeml::runtime
 #endif

@@ -52,12 +52,17 @@ std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
 }
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
                                      MatmulKernel kernel) {
-  kernel = resolveMatmulKernel(kernel);
-  if (kernel == MatmulKernel::Tiled16)
+  return exportMatmulMetal(plan, resolveMatmulKernel(kernel, plan));
+}
+MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
+                                     const MatmulVariant &variant) {
+  if (variant.kernel == MatmulKernel::Blocked)
+    return detail::exportMatmulBlocked(plan, variant.block);
+  if (variant.block != MatmulBlock{})
+    throw std::invalid_argument("only the blocked matmul kernel has blocks");
+  if (variant.kernel == MatmulKernel::Tiled16)
     return detail::exportMatmulTiled(plan);
-  if (kernel == MatmulKernel::Blocked)
-    return detail::exportMatmulBlocked(plan);
-  if (kernel != MatmulKernel::Baseline)
+  if (variant.kernel != MatmulKernel::Baseline)
     throw std::invalid_argument("unsupported matmul kernel");
   validateMatmulPlan(plan);
   MatmulMetalProgram p{plan,
@@ -105,7 +110,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
                                 std::span<const size_t> lengths, size_t out,
                                 MetalLaunchOptions options, size_t maxBytes) {
   validateMatmulPlan(p.plan);
-  auto canonical = exportMatmulMetal(p.plan, p.kernel);
+  auto canonical = exportMatmulMetal(p.plan, p.variant);
   if (actual != MetalElementType::F32)
     throw std::invalid_argument("matmul buffer dtype must be f32");
   const auto &a = p.layout, &b = canonical.layout;
@@ -121,7 +126,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
   if (lengths.size() != 2 || lengths[0] != p.plan.leftCount ||
       lengths[1] != p.plan.rightCount || out != p.plan.outputCount)
     throw std::invalid_argument("matmul buffer lengths do not match metadata");
-  if (auto grid = planMatmulGrid(p.kernel, p.plan, options,
+  if (auto grid = planMatmulGrid(p.variant, p.plan, options,
                                  {.maxBufferBytes = maxBytes}))
     return {static_cast<uint32_t>(out), out * 4,
             uint32_t(grid->threadsX * grid->threadsY),
@@ -160,7 +165,7 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
       std::memset(output.data(), 0, output.size());
     return;
   }
-  if (p.kernel != MatmulKernel::Baseline) {
+  if (p.variant.kernel != MatmulKernel::Baseline) {
     auto start = std::chrono::steady_clock::now();
     auto executor = compileMatmulMetal(p, MatmulBufferPolicy::FreshPerCall);
     auto compileMs = std::chrono::duration<double, std::milli>(
@@ -217,7 +222,7 @@ CompiledMatmulF32GPU::execute(std::span<const ShapedTensorF32Argument> args,
   const auto &p = impl->program;
   // Immutable canonical program was checked at compile time. Validate widths on
   // every invocation, even host identities, without rebuilding shader strings.
-  if (!planMatmulGrid(p.kernel, p.plan, options))
+  if (!planMatmulGrid(p.variant, p.plan, options))
     planMetalLaunch(p.plan.outputCount, p.plan.outputCount, p.plan.outputCount,
                     options);
   ShapedTensorF32Result result{std::vector<float>(p.plan.outputCount),
@@ -242,7 +247,8 @@ runMatmulF32GPU(const std::string &source,
   if (statistics)
     *statistics = {};
   auto prepared = validateMatmulArguments(source, args);
-  if (!planMatmulGrid(kernel, prepared.plan, options))
+  if (!planMatmulGrid(resolveMatmulKernel(kernel, prepared.plan), prepared.plan,
+                      options))
     planMetalLaunch(prepared.plan.outputCount, prepared.plan.outputCount,
                     prepared.plan.outputCount, options);
   std::vector<ShapedTensorArgumentSpec> specs;

@@ -53,9 +53,12 @@ extern "C" {
 #define SCONEML_BASELINE 0u
 #define SCONEML_TILED16 1u
 /* Additive to ABI 1. All matmul kernels produce identical bits; AUTO selects
- * the library's preferred kernel and is valid for every backend and dtype. */
+ * one from the shape and is valid for every backend and dtype. MEASURED, for
+ * sessions only, times the kernels on the device when the session is created
+ * and selects the fastest. */
 #define SCONEML_BLOCKED 2u
 #define SCONEML_AUTO 3u
+#define SCONEML_MEASURED 4u
 #define SCONEML_OK 0
 #define SCONEML_INVALID_ARGUMENT 1
 #define SCONEML_OUT_OF_MEMORY 2
@@ -263,6 +266,33 @@ typedef struct {
 void sconeml_memory_get_statistics(sconeml_memory_statistics *)
     SCONEML_NOEXCEPT;
 void sconeml_memory_trim(void) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Selects the fastest of several implementations of one
+ * computation, each launched by the caller:
+ *
+ *   while (sconeml_tuner_next(tuner, &candidate, &done, &error) == SCONEML_OK
+ *          && !done)
+ *     launch(candidate);
+ *
+ * Once done, candidate is the fastest one by device time, or by host time if it
+ * launches nothing on the device. The process remembers it under the key and
+ * the device, so a later tuner with that key and an equally named candidate is
+ * done at once. Names are distinct and nonempty; the first wins unless others
+ * are clearly faster. Use a tuner on one thread. */
+typedef struct sconeml_tuner sconeml_tuner;
+sconeml_status sconeml_tuner_create(const char *key, const char *const *names,
+                                    size_t count, sconeml_tuner **out,
+                                    sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_tuner_next(sconeml_tuner *, size_t *candidate,
+                                  int32_t *done,
+                                  sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_tuner_release(sconeml_tuner *) SCONEML_NOEXCEPT;
+/* Remembered choices, also of MEASURED sessions, as a text file. Loading adds
+ * them; found, which may be NULL, tells whether the file exists. A choice only
+ * affects speed. */
+sconeml_status sconeml_tuning_load(const char *path, int32_t *found,
+                                   sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_tuning_save(const char *path,
+                                   sconeml_error *) SCONEML_NOEXCEPT;
 /* The backend is CPU, a reference interpreter that reports data races, or
  * METAL. With checked=1 loads outside an array give 0 and stores do nothing;
  * with 0 they are undefined on METAL. */

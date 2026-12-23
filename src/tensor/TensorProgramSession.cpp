@@ -1,4 +1,5 @@
 #include "src/tensor/TensorProgramSession.h"
+#include "src/tensor/MatmulTuning.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include "src/tensor/TensorProgramResidentMetal.h"
 #include <chrono>
@@ -134,16 +135,23 @@ compileTensorProgramMetal(const TensorProgram &p,
       options.backend != TensorProgramBackend::MetalOptimized)
     throw std::invalid_argument(
         "Metal session requires resident or optimized backend");
-  if (!matmulKernelIsKnown(options.kernel))
+  const bool measured = options.kernel == MatmulKernel::Measured;
+  if (!measured && !matmulKernelIsKnown(options.kernel))
     throw std::invalid_argument("unknown Metal session kernel");
   if ((options.kernel == MatmulKernel::Tiled16 ||
        options.kernel == MatmulKernel::Blocked) &&
       p.dtype() != TensorDType::F32)
     throw std::invalid_argument("tiled/blocked session requires f32");
   auto state = std::make_unique<TensorProgramMetalSession::Impl>();
-  auto plan = planTensorProgramResident(p, options.kernel);
+  auto plan = planTensorProgramResident(p, measured ? MatmulKernel::Auto
+                                                    : options.kernel);
   if (options.backend == TensorProgramBackend::MetalOptimized)
     plan = optimizeTensorProgramResident(plan, options.optimizations);
+  MetalCompilationEvents tuning;
+  if (measured && plan.needsMetal() && detail::residentMetalAvailable())
+    detail::selectMatmulVariants(plan, [&](const MatmulPlan &matmul) {
+      return detail::measuredMatmulVariant(matmul, tuning);
+    });
   state->plan =
       std::make_shared<const TensorProgramResidentPlan>(std::move(plan));
   state->options = options;
@@ -151,6 +159,7 @@ compileTensorProgramMetal(const TensorProgram &p,
     state->native = detail::compileResidentTensorMetal(
         state->plan, options.maxRetainedBufferBytes);
     state->statistics = state->native->compilationStatistics();
+    state->statistics.events += tuning;
   }
   state->statistics.prepareMs = std::chrono::duration<double, std::milli>(
                                     std::chrono::steady_clock::now() - begin)

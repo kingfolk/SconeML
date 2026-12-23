@@ -24,6 +24,9 @@ template <class F> void rejects(const char *message, F f) {
 MatmulPlan plan(int64_t m, int64_t k, int64_t n) {
   return makeMatmulPlan(std::array{m, k}, std::array{k, n});
 }
+MatmulVariant blockedVariant(size_t rows, size_t columns) {
+  return {MatmulKernel::Blocked, {rows, columns}};
+}
 float bits(uint32_t v) { return std::bit_cast<float>(v); }
 enum class Data { Normal, Boundary, MixedChunks, Bits };
 std::vector<float> generate(Data data, size_t count, std::mt19937 &random) {
@@ -80,12 +83,43 @@ int main(int argc, char **argv) {
             [] { planMatmulBlocked(plan(2, 2, 2), {}, {.maxHeight = 3}); });
     require(planMatmulBlocked(plan(UINT32_MAX, 1, 1)).groupsY == size_t(1) << 28,
             "largest extent fits exactly in u32 coordinates");
+    const auto &blocked = blockedVariant;
+    auto automatic = [](const MatmulPlan &p) {
+      return resolveMatmulKernel(MatmulKernel::Auto, p);
+    };
+    require(automatic(plan(3, 5, 7)) == blocked(2, 2) &&
+                automatic(plan(128, 9, 128)) == blocked(2, 2) &&
+                automatic(plan(1, 9, 4096)) == blocked(2, 2) &&
+                automatic(plan(128, 9, 129)) == blocked(4, 4) &&
+                automatic(plan(UINT32_MAX, 1, 1)) == blocked(4, 4) &&
+                automatic(makeMatmulPlan(std::array<int64_t, 3>{2, 128, 9},
+                                         std::array<int64_t, 2>{9, 128})) ==
+                    blocked(4, 4),
+            "Auto depends on the number of outputs");
+    require(resolveMatmulKernel(MatmulKernel::Blocked, plan(3, 5, 7)) ==
+                blocked(4, 4),
+            "the explicit kernel has fixed blocks");
+    require(
+        planMatmulBlocked(plan(17, 33, 33), {}, {}, {2, 8}) ==
+                MatmulTileLaunch{1, 3, 2, 0} &&
+            planMatmulBlocked(plan(UINT32_MAX, 1, 1), {}, {}, {1, 1}).groupsY ==
+                size_t(1) << 30,
+        "geometry of other blocks");
+    rejects("1, 2, 4 or 8",
+            [&] { exportMatmulMetal(plan(3, 5, 7), blocked(3, 4)); });
+    rejects("1, 2, 4 or 8",
+            [&] { exportMatmulMetal(plan(3, 5, 7), blocked(4, 16)); });
+    rejects("has blocks", [&] {
+      exportMatmulMetal(plan(3, 5, 7),
+                        MatmulVariant{MatmulKernel::Tiled16, {2, 2}});
+    });
+    rejects("unsupported",
+            [&] { exportMatmulMetal(plan(3, 5, 7), MatmulKernel::Measured); });
     auto program = exportMatmulMetal(plan(3, 5, 7), MatmulKernel::Auto);
-    require(program.kernel == MatmulKernel::Blocked &&
+    require(program.variant == blocked(2, 2) &&
                 program.entrypoint == "matmul_blocked" &&
                 program.source ==
-                    exportMatmulMetal(plan(3, 5, 7), MatmulKernel::Blocked)
-                        .source &&
+                    exportMatmulMetal(plan(3, 5, 7), blocked(2, 2)).source &&
                 program.source.find("ulong") == std::string::npos,
             "Auto selects the blocked kernel");
     program.source += ' ';
@@ -133,6 +167,22 @@ int main(int argc, char **argv) {
                              MatmulKernel::Baseline),
              where + " vs baseline");
         ++executions;
+        for (size_t rows : {1, 2, 4, 8})
+          for (size_t columns : {1, 2, 4, 8}) {
+            if (rows * columns == 16 && rows == columns)
+              continue;
+            ShapedTensorF32Result other{std::vector<float>(m * n), {m, n}};
+            const std::array<detail::MetalByteInput, 2> inputs{
+                std::as_bytes(std::span(a)), std::as_bytes(std::span(b))};
+            detail::runMatmulMetalBytes(
+                exportMatmulMetal(plan(m, k, n), blockedVariant(rows, columns)),
+                MetalElementType::F32, inputs,
+                std::as_writable_bytes(std::span(other.values)));
+            same(blocked, other,
+                 where + " with " + std::to_string(rows) + "x" +
+                     std::to_string(columns) + " blocks");
+            ++executions;
+          }
       }
     std::cout << "Blocked matmul: " << executions
               << " shape/data combinations equal CPU and baseline bits\n";

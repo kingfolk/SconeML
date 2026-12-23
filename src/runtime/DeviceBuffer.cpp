@@ -15,6 +15,7 @@ struct Submission {
   // Unsettled or failed producers of the operands.
   std::vector<std::shared_ptr<Submission>> producers;
   std::string error;
+  std::pair<double, double> interval;
   bool settled = false;
 };
 using Submissions = std::vector<std::shared_ptr<Submission>>;
@@ -46,6 +47,7 @@ using Lock = std::unique_lock<std::mutex>;
 
 void settle(Submission &s) {
   s.error = s.work->wait();
+  s.interval = s.work->interval();
   for (const auto &producer : s.producers)
     if (s.error.empty())
       s.error = producer->error;
@@ -235,6 +237,43 @@ void *DeviceBuffer::prepare(Access access) {
   return memory->native.native;
 }
 
+struct DeviceTimer::Recording {
+  Submissions work;
+};
+namespace {
+thread_local std::weak_ptr<DeviceTimer::Recording> activeRecording;
+}
+DeviceTimer::DeviceTimer() : recording(std::make_shared<Recording>()) {
+  activeRecording = recording;
+}
+std::optional<double> DeviceTimer::finish() {
+  if (activeRecording.lock() == recording)
+    activeRecording.reset();
+  const auto work = std::move(recording->work);
+  if (work.empty())
+    return std::nullopt;
+  std::vector<std::pair<double, double>> intervals;
+  std::string error;
+  {
+    Lock lock(runtime().mutex);
+    for (const auto &s : work) {
+      runtime::finish(s, lock);
+      intervals.push_back(s->interval);
+      if (error.empty())
+        error = s->error;
+    }
+  }
+  if (!error.empty())
+    throw std::runtime_error(error);
+  // Independent work may overlap on the device.
+  std::sort(intervals.begin(), intervals.end());
+  double busy = 0, until = 0;
+  for (const auto &[begin, end] : intervals) {
+    busy += std::max(0.0, end - std::max(begin, until));
+    until = std::max(until, end);
+  }
+  return busy * 1000;
+}
 void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
   auto &r = runtime();
   auto submission = std::make_shared<Submission>();
@@ -267,6 +306,8 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
       use.buffer->memory->readers.clear();
       use.buffer->memory->undefined = false;
     }
+  if (auto recording = activeRecording.lock())
+    recording->work.push_back(submission);
   r.recent.push_back(std::move(submission));
   while (!r.recent.empty() && poll(*r.recent.front())) {
     if (r.unreported.empty())
@@ -279,6 +320,13 @@ void copy(DeviceBuffer &from, DeviceBuffer &to) {
     throw std::invalid_argument("copied buffers must have equal sizes");
   if (&from != &to && from.size() && !copyNative(from, to))
     to.write(0, from.contents());
+}
+void waitForDevice() {
+  auto &r = runtime();
+  Lock lock(r.mutex);
+  const Submissions pending(r.recent.begin(), r.recent.end());
+  for (const auto &s : pending)
+    finish(s, lock);
 }
 void synchronize() {
   auto &r = runtime();

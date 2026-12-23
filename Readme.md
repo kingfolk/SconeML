@@ -31,6 +31,8 @@ The [compiled Metal session guide](docs/metal-sessions.md) covers reusable
 libraries/pipelines through C++, C ABI and typed OCaml sessions.
 [Device tensors](docs/device-tensors.md) chain sessions and kernels in device
 memory, asynchronously and without host copies.
+[Measured selection](docs/autotune.md) runs competing kernels on the device and
+keeps the fastest.
 
 ## Earlier language experiments
 

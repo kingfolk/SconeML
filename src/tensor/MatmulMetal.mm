@@ -15,7 +15,7 @@ class Executor final : public MatmulMetalExecutor {
   MetalKernelLayout layout;
   size_t elementCount;
   MatmulPlan plan;
-  MatmulKernel kernel;
+  MatmulVariant variant;
   MatmulBufferPolicy policy;
   mutable id<MTLBuffer> retainedInputs[2] = {nil, nil};
   mutable id<MTLBuffer> retainedOutput = nil;
@@ -32,7 +32,7 @@ class Executor final : public MatmulMetalExecutor {
         device.maxThreadgroupMemoryLength)
       throw std::runtime_error(
           "compiled matmul exceeds device shared memory limit");
-    return planMatmulGrid(kernel, plan, options,
+    return planMatmulGrid(variant, plan, options,
                           {pipeline.maxTotalThreadsPerThreadgroup,
                            device.maxThreadsPerThreadgroup.width,
                            device.maxThreadsPerThreadgroup.height,
@@ -43,7 +43,7 @@ class Executor final : public MatmulMetalExecutor {
 public:
   explicit Executor(const MatmulMetalProgram &p, MatmulBufferPolicy buffers)
       : layout(p.layout), elementCount(p.plan.outputCount), plan(p.plan),
-        kernel(p.kernel), policy(buffers) {
+        variant(p.variant), policy(buffers) {
     @autoreleasepool {
       device = MTLCreateSystemDefaultDevice();
       if (device == nil)
@@ -99,7 +99,7 @@ public:
                MetalExecutionStats *statistics) const override {
     if (statistics)
       *statistics = {};
-    const bool tiled = kernel != MatmulKernel::Baseline;
+    const bool tiled = variant.kernel != MatmulKernel::Baseline;
     // Flat byte/count preflight is distinct from the 2-D geometry.
     validateShapedMetalBytes(layout, inputs, output, elementCount,
                              tiled ? MetalLaunchOptions{1} : options);
