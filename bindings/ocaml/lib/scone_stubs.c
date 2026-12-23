@@ -162,6 +162,16 @@ CAMLprim value scone_binary(value v, value op, value a, value b) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
+CAMLprim value scone_unary(value v, value op, value a) {
+  CAMLparam3(v, op, a);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_builder_unary(owner(v, &builder_ops), (uint32_t)Long_val(op),
+                            (size_t)Long_val(a), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
 CAMLprim value scone_select(value v, value condition, value yes, value no) {
   CAMLparam4(v, condition, yes, no);
   size_t id;

@@ -40,6 +40,12 @@ extern "C" {
 #define SCONEML_TRANSPOSE 13u
 #define SCONEML_RESHAPE 14u
 #define SCONEML_MAX_RANK 8u
+/* Additive to ABI 1. F32 only, with one operand. The square root is correctly
+ * rounded. The others have bounded error and the same bits on every backend. */
+#define SCONEML_SQRT 15u
+#define SCONEML_EXP 16u
+#define SCONEML_LOG 17u
+#define SCONEML_TANH 18u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -139,6 +145,10 @@ sconeml_status sconeml_builder_select(sconeml_builder *, size_t condition,
 sconeml_status sconeml_builder_sum(sconeml_builder *, size_t operand,
                                    int32_t has_axis, int64_t axis, size_t *out,
                                    sconeml_error *) SCONEML_NOEXCEPT;
+/* SQRT, EXP, LOG or TANH. */
+sconeml_status sconeml_builder_unary(sconeml_builder *, uint32_t op,
+                                     size_t operand, size_t *out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
 /* Result axis i is operand axis axes[i]; rank must equal the operand's. NULL
  * axes with zero rank reverse all axes. */
 sconeml_status sconeml_builder_transpose(sconeml_builder *, size_t operand,

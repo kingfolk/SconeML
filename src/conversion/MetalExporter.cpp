@@ -1,4 +1,5 @@
 #include "src/conversion/MetalExporter.h"
+#include "ElementaryF32Source.h"
 #include "src/conversion/ShapedGPUIndexing.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/TensorFrontend.h"
@@ -36,16 +37,18 @@ bool isGlobalBuffer(mlir::Type type) {
 
 bool supportedOperation(mlir::Operation *op) {
   return mlir::isa<
-      mlir::ModuleOp, mlir::gpu::GPUModuleOp, mlir::gpu::GPUFuncOp,
-      mlir::gpu::BlockIdOp, mlir::gpu::BlockDimOp, mlir::gpu::ThreadIdOp,
-      mlir::gpu::ReturnOp, mlir::arith::ConstantOp, mlir::arith::AddIOp,
-      mlir::arith::SubIOp, mlir::arith::MulIOp, mlir::arith::IndexCastUIOp,
-      mlir::arith::CmpIOp, mlir::scf::IfOp, mlir::scf::YieldOp,
-      mlir::memref::LoadOp, mlir::memref::StoreOp, mlir::arith::AddFOp,
-      mlir::arith::SubFOp, mlir::arith::MulFOp, mlir::arith::BitcastOp,
-      mlir::arith::AndIOp, mlir::arith::OrIOp, mlir::arith::ShRUIOp,
-      mlir::arith::ExtUIOp, mlir::arith::SelectOp, mlir::arith::XOrIOp,
-      mlir::arith::DivFOp, mlir::arith::CmpFOp>(op);
+             mlir::ModuleOp, mlir::gpu::GPUModuleOp, mlir::gpu::GPUFuncOp,
+             mlir::gpu::BlockIdOp, mlir::gpu::BlockDimOp, mlir::gpu::ThreadIdOp,
+             mlir::gpu::ReturnOp, mlir::arith::ConstantOp, mlir::arith::AddIOp,
+             mlir::arith::SubIOp, mlir::arith::MulIOp,
+             mlir::arith::IndexCastUIOp, mlir::arith::CmpIOp, mlir::scf::IfOp,
+             mlir::scf::YieldOp, mlir::memref::LoadOp, mlir::memref::StoreOp,
+             mlir::arith::AddFOp, mlir::arith::SubFOp, mlir::arith::MulFOp,
+             mlir::arith::BitcastOp, mlir::arith::AndIOp, mlir::arith::OrIOp,
+             mlir::arith::ShRUIOp, mlir::arith::ExtUIOp, mlir::arith::SelectOp,
+             mlir::arith::XOrIOp, mlir::arith::DivFOp, mlir::arith::CmpFOp>(
+             op) ||
+         !tensor::elementaryF32Function(op).empty();
 }
 
 mlir::FailureOr<std::optional<BroadcastIndexPlan>>
@@ -445,6 +448,8 @@ public:
         } else if (auto load = mlir::dyn_cast<mlir::memref::LoadOp>(op))
           stream << names.lookup(load.getMemref()) << "["
                  << names.lookup(load.getIndices()[0]) << "]";
+        else if (auto name = tensor::elementaryF32Function(&op); !name.empty())
+          stream << name << "(" << names.lookup(op.getOperand(0)) << ")";
         else if (mlir::isa<mlir::arith::IndexCastUIOp>(op))
           stream << names.lookup(op.getOperand(0));
         else if (mlir::isa<mlir::arith::BitcastOp>(op))
@@ -588,6 +593,15 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
   stream << "#include <metal_stdlib>\nusing namespace metal;\n\n";
   if (f32)
     stream << "#pragma STDC FP_CONTRACT OFF\n\n";
+  bool elementary = false;
+  (*kernel)->walk([&](mlir::Operation *op) {
+    elementary |= !tensor::elementaryF32Function(op).empty();
+  });
+  if (elementary)
+    stream << "inline uint elementary_bits(float x) { return as_type<uint>(x); "
+              "}\ninline float elementary_float(uint x) { return "
+              "as_type<float>(x); }\n"
+           << tensor::ElementaryF32Source << "\n";
   for (unsigned i = 0; i < result.inputCount; ++i) {
     auto name = result.inputCount == 1 ? std::string("input")
                                        : "input" + std::to_string(i);

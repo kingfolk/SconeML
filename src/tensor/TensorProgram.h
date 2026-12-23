@@ -23,7 +23,11 @@ enum class TensorOp {
   Equal,
   Select,
   Transpose,
-  Reshape
+  Reshape,
+  SquareRoot,
+  Exponential,
+  Logarithm,
+  HyperbolicTangent
 };
 // The element operation of a broadcasting map; empty for all other nodes.
 std::optional<ScalarOp> elementwiseOperation(TensorOp);
@@ -90,6 +94,8 @@ public:
   size_t constantBits(uint32_t);
   // Matmul or a two-operand elementwise operation.
   size_t binary(TensorOp, size_t left, size_t right);
+  // SquareRoot, Exponential, Logarithm or HyperbolicTangent; F32 only.
+  size_t unary(TensorOp, size_t operand);
   // Broadcasts all three operands. Both branches are always evaluated.
   size_t select(size_t condition, size_t ifNonzero, size_t ifZero);
   // Compositions of the operations above. negate multiplies by -1, flipping the

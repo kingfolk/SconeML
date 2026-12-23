@@ -12,11 +12,12 @@ builder, shape inference and complete graph verification.
 
 The grammar supports lexical `let name = expression in expression`, grouping,
 left-associative `+`/`-`, higher-precedence `*` and `/`, unary minus,
-`min`/`max`, one comparison per level, `if`/`then`/`else`,
+`min`/`max`, `sqrt`/`exp`/`log`/`tanh`, one comparison per level, `if`/`then`/`else`,
 `matmul(expression, expression)`, `sum(expression[, axis=nonnegative-integer])`,
 `transpose(expression[, axes=[...]])` and `reshape(expression, shape=[...])`.
 [Elementwise operations](elementwise-operations.md) defines the operators added
-in M22, [shapes and views](shapes-and-views.md) those added in M23. Signed finite
+in M22, [shapes and views](shapes-and-views.md) those added in M23,
+and [elementary functions](elementary-functions.md) those added in M24. Signed finite
 decimal/scientific f32 literals and signed decimal i32 literals are supported. User-defined functions, recursion, casts and mixed
 dtypes are excluded.
 Input/let names cannot be keywords or operator names. Shadowing is lexical;

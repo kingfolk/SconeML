@@ -352,6 +352,7 @@ Unoptimized resident APIs remain the default reference. See
 | --- | --- |
 | Shapes | Dense, rank 0 to 8, trailing-axis broadcasting |
 | Elementwise | `+ - * /`, unary minus, `min`, `max`, comparisons, `if` — see [elementwise operations](docs/elementwise-operations.md) |
+| Elementary functions | `sqrt`, `exp`, `log`, `tanh` with [bounded error and fixed bits](docs/elementary-functions.md) |
 | Shape changes | `transpose`, `reshape`, mostly without a copy — see [shapes and views](docs/shapes-and-views.md) |
 | Linear algebra | `matmul` with batches, `sum` over one or all axes |
 | Interfaces | C++, [C](docs/c-api.md), [OCaml](docs/ocaml-binding.md) and its [`[%scone ...]` syntax](docs/ocaml-ppx.md) |

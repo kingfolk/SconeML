@@ -30,6 +30,8 @@ cases = {
     'integer_division': ('fun x -> x / 2l', 'Scone.i32'),
     'dynamic_axis': ('fun x -> sum ~axis:x x', 'nonnegative integer literal'),
     'negative_axis': ('fun x -> sum ~axis:(-1) x', 'nonnegative integer literal'),
+    'integer_exp': ('exp 1l', 'Scone.i32'),
+    'elementary_arity': ('fun x -> exp x x', 'unsupported call'),
     'dynamic_shape': ('fun x -> reshape ~shape:[|host|] x', 'shape must be an array of integer literals'),
     'missing_shape': ('fun x -> reshape x', 'a literal ~shape'),
     'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'axes must be an array of integer literals'),

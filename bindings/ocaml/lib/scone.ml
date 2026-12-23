@@ -18,6 +18,7 @@ external close_builder_raw : builder_owner -> unit = "scone_close_builder"
 external input_raw : builder_owner -> int -> int = "scone_input"
 external constant_raw : builder_owner -> int32 -> int = "scone_constant"
 external binary_raw : builder_owner -> int -> int -> int -> int = "scone_binary"
+external unary_raw : builder_owner -> int -> int -> int = "scone_unary"
 external select_raw : builder_owner -> int -> int -> int -> int = "scone_select"
 external sum_raw : builder_owner -> int -> int option -> int = "scone_sum"
 external transpose_raw : builder_owner -> int -> int array option -> int = "scone_transpose"
@@ -63,6 +64,12 @@ let minimum a b = binary 8 a b
 let maximum a b = binary 9 a b
 let less a b = binary 10 a b
 let equal a b = binary 11 a b
+let unary op a =
+  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = unary_raw a.owner.raw op a.id })
+let square_root a = unary 15 a
+let exponential a = unary 16 a
+let logarithm a = unary 17 a
+let hyperbolic_tangent a = unary 18 a
 let select condition a b =
   if condition.owner != a.owner || a.owner != b.owner then
     invalid_arg "SconeML operands belong to different builders";
