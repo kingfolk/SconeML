@@ -11,7 +11,7 @@ enum class TensorProgramBackend {
 };
 struct TensorProgramRunOptions {
   TensorProgramBackend backend = TensorProgramBackend::CPU;
-  MatmulKernel kernel = MatmulKernel::Baseline;
+  MatmulKernel kernel = MatmulKernel::Auto;
   // Used only when MetalOptimized is explicitly selected.
   ResidentOptimizationOptions optimizations = {};
   // Sessions only: device buffers are kept between calls when the plan's whole

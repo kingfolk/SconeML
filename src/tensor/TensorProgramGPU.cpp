@@ -9,7 +9,7 @@ namespace sconeml::tensor {
 namespace detail {
 ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
                                               MatmulKernel kernel) {
-  if (kernel != MatmulKernel::Baseline && kernel != MatmulKernel::Tiled16)
+  if (!matmulKernelIsKnown(kernel))
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if (p.values().empty() || p.result() >= p.values().size())
     throw std::invalid_argument("moved-from tensor program");

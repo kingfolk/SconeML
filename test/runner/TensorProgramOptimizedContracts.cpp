@@ -52,7 +52,8 @@ int main(int argc, char **argv) {
     }
     size_t calls = 0;
     ShapedTensorF32Result saved;
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16})
+    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                        MatmulKernel::Blocked, MatmulKernel::Auto})
       for (auto options : {ResidentOptimizationOptions{false, false},
                            {true, false},
                            {false, true},

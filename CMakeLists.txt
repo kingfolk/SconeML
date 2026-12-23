@@ -430,7 +430,7 @@ if(APPLE)
 else()
   set(SCONEML_MATMUL_METAL src/tensor/MatmulMetalStub.cpp)
 endif()
-add_library(SconeMLMatmulGPU STATIC src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp ${SCONEML_MATMUL_METAL}
+add_library(SconeMLMatmulGPU STATIC src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp ${SCONEML_MATMUL_METAL}
   src/tensor/MetalLaunch.cpp ${SCONEML_GPU_RUNTIME})
 target_compile_options(SconeMLMatmulGPU PRIVATE -fexceptions)
 target_link_libraries(SconeMLMatmulGPU PUBLIC SconeMLMatmulCPU)
@@ -445,7 +445,7 @@ if(NOT APPLE)
   target_compile_definitions(matmul_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_gpu_stub_contracts test/runner/MatmulGPUContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulMetalStub.cpp src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(matmul_gpu_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(matmul_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(matmul_gpu_stub_contracts PRIVATE SconeMLMatmulCPU)
@@ -470,7 +470,7 @@ if(NOT APPLE)
   target_compile_definitions(compiled_matmul_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(compiled_matmul_gpu_stub_contracts test/runner/CompiledMatmulGPUContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulMetalStub.cpp
   src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(compiled_matmul_gpu_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(compiled_matmul_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
@@ -504,7 +504,7 @@ if(NOT APPLE)
   target_compile_definitions(matmul_buffer_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_buffer_stub_contracts test/runner/MatmulBufferContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulMetalStub.cpp
   src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(matmul_buffer_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(matmul_buffer_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
@@ -541,13 +541,18 @@ if(NOT APPLE)
   target_compile_definitions(matmul_tile_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_tile_stub_execution test/runner/MatmulTileExecution.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulMetalStub.cpp
   src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(matmul_tile_stub_execution PRIVATE -fexceptions)
 target_compile_definitions(matmul_tile_stub_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(matmul_tile_stub_execution PRIVATE SconeMLMatmulCPU)
 add_test(NAME matmul_tile_execution COMMAND matmul_tile_execution)
 add_test(NAME matmul_tile_stub_execution COMMAND matmul_tile_stub_execution)
+
+add_executable(matmul_blocked_contracts test/runner/MatmulBlockedContracts.cpp)
+target_compile_options(matmul_blocked_contracts PRIVATE -fexceptions)
+target_link_libraries(matmul_blocked_contracts PRIVATE SconeMLMatmulGPU)
+add_test(NAME matmul_blocked_contracts COMMAND matmul_blocked_contracts)
 
 add_test(NAME tiled_matmul_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m10.py --check)
@@ -589,7 +594,7 @@ target_link_libraries(tensor_program_gpu_contracts PRIVATE SconeMLTensorProgramG
 add_test(NAME tensor_program_gpu_contracts COMMAND tensor_program_gpu_contracts)
 add_executable(tensor_program_stub_contracts test/runner/TensorProgramGPUContracts.cpp
   src/tensor/TensorProgramGPU.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulMetalStub.cpp
+  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulMetalStub.cpp
   src/tensor/SumGPU.cpp src/tensor/SumMetalStub.cpp src/tensor/GPURunner.cpp
   src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(tensor_program_stub_contracts PRIVATE -fexceptions)

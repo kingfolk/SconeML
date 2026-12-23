@@ -35,6 +35,8 @@ int main(int argc, char **argv) {
          {TensorProgramRunOptions{static_cast<TensorProgramBackend>(99)},
           TensorProgramRunOptions{TensorProgramBackend::CPU,
                                   MatmulKernel::Tiled16},
+          TensorProgramRunOptions{TensorProgramBackend::CPU,
+                                  MatmulKernel::Blocked},
           TensorProgramRunOptions{TensorProgramBackend::MetalResident,
                                   static_cast<MatmulKernel>(99)}}) {
       stats.metal = MetalExecutionStats{};
@@ -73,7 +75,8 @@ int main(int argc, char **argv) {
     for (auto backend : {TensorProgramBackend::MetalMaterialized,
                          TensorProgramBackend::MetalResident,
                          TensorProgramBackend::MetalOptimized})
-      for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
+      for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                          MatmulKernel::Blocked, MatmulKernel::Auto}) {
         auto r = runTensorProgramF32(source, args, {backend, kernel}, &stats);
         require(
             executeTensorProgramF32(prepared, args, {backend, kernel}).values ==

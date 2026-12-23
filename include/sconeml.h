@@ -30,6 +30,10 @@ extern "C" {
 #define SCONEML_OPTIMIZED 3u
 #define SCONEML_BASELINE 0u
 #define SCONEML_TILED16 1u
+/* Additive to ABI 1. All matmul kernels produce identical bits; AUTO selects
+ * the library's preferred kernel and is valid for every backend and dtype. */
+#define SCONEML_BLOCKED 2u
+#define SCONEML_AUTO 3u
 #define SCONEML_OK 0
 #define SCONEML_INVALID_ARGUMENT 1
 #define SCONEML_OUT_OF_MEMORY 2
@@ -134,9 +138,10 @@ sconeml_status sconeml_program_execute(const sconeml_program *,
                                        sconeml_result **out,
                                        sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_program_release(sconeml_program *) SCONEML_NOEXCEPT;
-/* NULL options select Resident. Only Resident/Optimized policies are accepted.
- * The session owns a graph snapshot and survives program_release. Outputs and
- * optional statistics are cleared on failure; serialize use and release. */
+/* NULL options select Resident with AUTO kernels. Only Resident/Optimized
+ * policies are accepted. The session owns a graph snapshot and survives
+ * program_release. Outputs and optional statistics are cleared on failure;
+ * serialize use and release. */
 sconeml_status sconeml_session_create(const sconeml_program *,
                                       const sconeml_run_options *,
                                       sconeml_session **out,

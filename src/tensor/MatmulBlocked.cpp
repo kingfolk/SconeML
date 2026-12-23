@@ -1,0 +1,176 @@
+#include "src/tensor/MatmulGPU.h"
+#include <algorithm>
+#include <stdexcept>
+namespace sconeml::tensor {
+namespace {
+constexpr size_t BlockThreadsX = 8, BlockThreadsY = 4, BlockExtent = 4,
+                 BlockChunk = 32;
+size_t ceilDivide(size_t a, size_t b) { return a / b + (a % b != 0); }
+} // namespace
+MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
+                                   MetalLaunchOptions options,
+                                   MatmulTileLimits limits) {
+  validateMatmulPlan(p);
+  if (options.threadsPerThreadgroup != 0 &&
+      options.threadsPerThreadgroup != BlockThreadsX * BlockThreadsY)
+    throw std::invalid_argument("blocked matmul requires 32 threads (8x4)");
+  if (!p.outputCount || !p.k)
+    return {};
+  if (limits.maxThreads < BlockThreadsX * BlockThreadsY ||
+      limits.maxWidth < BlockThreadsX || limits.maxHeight < BlockThreadsY)
+    throw std::invalid_argument("blocked matmul exceeds threadgroup limits");
+  for (size_t count : {p.leftCount, p.rightCount, p.outputCount})
+    planMetalLaunch(count, count, count, {1},
+                    std::numeric_limits<uint32_t>::max(),
+                    limits.maxBufferBytes);
+  const size_t spanX = BlockThreadsX * std::min(p.n, BlockExtent),
+               spanY = BlockThreadsY * std::min(p.m, BlockExtent);
+  MatmulTileLaunch result{ceilDivide(p.n, spanX), ceilDivide(p.m, spanY),
+                          ceilDivide(p.k, BlockChunk), 0};
+  // Padded coordinates cannot wrap: a span is either a power of two, dividing
+  // 2^32, or belongs to an extent below the block size.
+  return result;
+}
+// Each thread owns up to 4x4 outputs and visits k in ascending order.
+//
+// The numerical contract flushes every operand, product and accumulator that is
+// tiny. A chunk omits those steps when they provably change nothing. Let ex and
+// ey be lower bounds on the biased exponents of all nonzero operands on each
+// side. If both are normal and ex + ey >= 152, every nonzero product P has
+// |P| >= 2^-102, so P is a multiple of 2^-125. For a normal or zero accumulator
+// A, either |A| >= 2^-103, where A and P are multiples of 2^-126 and so is
+// their exact sum, which is therefore zero or normal; or |A| < 2^-103 and
+// |A + P| > 2^-103. The accumulator starts at +0 and nearest rounding never
+// produces -0 from it. Other chunks restart from the saved accumulator with
+// every normalization applied.
+//
+// The exact path detects a product that is tiny before rounding without 64-bit
+// arithmetic. Only a rounded magnitude of exactly 2^-126 is ambiguous. There
+// the 48-bit significand product is within 2^31 of a multiple of 2^32, and lies
+// below it exactly when its low word is negative.
+MatmulMetalProgram detail::exportMatmulBlocked(const MatmulPlan &plan) {
+  const auto launch = planMatmulBlocked(plan);
+  auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
+  p.kernel = MatmulKernel::Blocked;
+  p.entrypoint = "matmul_blocked";
+  if (!plan.k || !plan.outputCount)
+    return p;
+  auto constant = [](const char *name, size_t value) {
+    return std::string("constant uint ") + name + " = " +
+           std::to_string(value) + "u;\n";
+  };
+  p.source = R"(#include <metal_stdlib>
+using namespace metal;
+#pragma STDC FP_CONTRACT OFF
+)";
+  p.source += constant("Rows", plan.m) + constant("Columns", plan.n) +
+              constant("Inner", plan.k) +
+              constant("R", std::min(plan.m, BlockExtent)) +
+              constant("C", std::min(plan.n, BlockExtent)) +
+              constant("Chunk", BlockChunk) +
+              constant("Chunks", launch.innerTiles);
+  p.source += R"(inline float flush(float v) {
+  uint bits = as_type<uint>(v);
+  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? (bits & 0x80000000u) : bits);
+}
+inline float accumulate(float a, float product) {
+  uint bits = as_type<uint>(a + product);
+  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
+}
+inline float exact_product(float a, float b) {
+  uint bits = as_type<uint>(a * b);
+  uint low = ((as_type<uint>(a) & 0x007fffffu) | 0x00800000u) *
+             ((as_type<uint>(b) & 0x007fffffu) | 0x00800000u);
+  uint magnitude = (bits & 0x7fffffffu) + uint(int(low) >> 31);
+  return as_type<float>(magnitude < 0x00800000u ? (bits & 0x80000000u) : bits);
+}
+// Orders magnitudes and maps zeros to the maximum, so a minimum ignores them.
+inline uint nonzero_key(float v) { return (as_type<uint>(v) << 1u) - 1u; }
+kernel void matmul_blocked(device const float *a [[buffer(0)]],
+                           device const float *b [[buffer(1)]],
+                           device float *output [[buffer(2)]],
+                           constant uint &count [[buffer(3)]],
+                           uint2 position [[thread_position_in_grid]]) {
+  const uint row = position.y * R, column = position.x * C;
+  if (row >= Rows || column >= Columns) return;
+  uint left[R], right[C];
+  for (uint i = 0u; i < R; ++i) left[i] = min(row + i, Rows - 1u) * Inner;
+  for (uint j = 0u; j < C; ++j) right[j] = min(column + j, Columns - 1u);
+  float acc[R][C];
+  for (uint i = 0u; i < R; ++i)
+    for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
+  for (uint chunk = 0u; chunk < Chunks; ++chunk) {
+    const uint begin = chunk * Chunk;
+    const uint end = begin + min(Chunk, Inner - begin);
+    float saved[R][C];
+    for (uint i = 0u; i < R; ++i)
+      for (uint j = 0u; j < C; ++j) saved[i][j] = acc[i][j];
+    uint minX = ~0u, minY = ~0u;
+    for (uint k = begin; k < end; ++k) {
+      float x[R], y[C];
+      for (uint i = 0u; i < R; ++i) {
+        x[i] = a[left[i] + k];
+        minX = min(minX, nonzero_key(x[i]));
+      }
+      for (uint j = 0u; j < C; ++j) {
+        y[j] = b[k * Columns + right[j]];
+        minY = min(minY, nonzero_key(y[j]));
+      }
+      for (uint i = 0u; i < R; ++i)
+        for (uint j = 0u; j < C; ++j) {
+          float product = x[i] * y[j];
+          acc[i][j] = acc[i][j] + product;
+        }
+    }
+    minX >>= 24u;
+    minY >>= 24u;
+    if (minX != 0u && minY != 0u && minX + minY >= 152u) continue;
+    for (uint i = 0u; i < R; ++i)
+      for (uint j = 0u; j < C; ++j) acc[i][j] = saved[i][j];
+    for (uint k = begin; k < end; ++k) {
+      float x[R], y[C];
+      for (uint i = 0u; i < R; ++i) x[i] = flush(a[left[i] + k]);
+      for (uint j = 0u; j < C; ++j) y[j] = flush(b[k * Columns + right[j]]);
+      for (uint i = 0u; i < R; ++i)
+        for (uint j = 0u; j < C; ++j)
+          acc[i][j] = accumulate(acc[i][j], exact_product(x[i], y[j]));
+    }
+  }
+  for (uint i = 0u; i < R; ++i)
+    for (uint j = 0u; j < C; ++j) {
+      const uint index = (row + i) * Columns + column + j;
+      if (row + i < Rows && column + j < Columns && index < count)
+        output[index] = acc[i][j];
+    }
+}
+)";
+  return p;
+}
+MatmulKernel resolveMatmulKernel(MatmulKernel kernel) {
+  return kernel == MatmulKernel::Auto ? MatmulKernel::Blocked : kernel;
+}
+bool matmulKernelIsKnown(MatmulKernel kernel) {
+  switch (kernel) {
+  case MatmulKernel::Baseline:
+  case MatmulKernel::Tiled16:
+  case MatmulKernel::Blocked:
+  case MatmulKernel::Auto:
+    return true;
+  }
+  return false;
+}
+std::optional<MatmulGrid> planMatmulGrid(MatmulKernel kernel,
+                                         const MatmulPlan &plan,
+                                         MetalLaunchOptions options,
+                                         MatmulTileLimits limits) {
+  switch (resolveMatmulKernel(kernel)) {
+  case MatmulKernel::Tiled16:
+    return MatmulGrid{planMatmulTiled(plan, options, limits), 16, 16};
+  case MatmulKernel::Blocked:
+    return MatmulGrid{planMatmulBlocked(plan, options, limits), BlockThreadsX,
+                      BlockThreadsY};
+  default:
+    return std::nullopt;
+  }
+}
+} // namespace sconeml::tensor

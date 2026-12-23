@@ -50,7 +50,7 @@ let () =
       require (values_f32 (Session.run owner (args 1.))=[|98.;98.|]) "valid run after rejection";
       require ((Session.compilation_statistics owner).pipeline_creations=count) "creation snapshot remains stable";
       Session.close owner;
-      require (values_f32 (Option.get !saved)=[|20.;20.|]) "owning outputs after close") [Baseline;Tiled16]) [Resident;Optimized];
+      require (values_f32 (Option.get !saved)=[|20.;20.|]) "owning outputs after close") [Baseline;Tiled16;Blocked;Auto]) [Resident;Optimized];
     let unfused = Session.create ~backend:Optimized ~fuse_maps:false ~reuse_temporaries:false p in
     require ((Session.compilation_statistics unfused).pipeline_creations=4L) "optimization policy fixed at creation";
     Session.close unfused;

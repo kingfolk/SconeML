@@ -55,7 +55,8 @@ int main(int argc, char **argv) {
       return 0;
     }
     size_t calls = 0;
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16}) {
+    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                        MatmulKernel::Blocked, MatmulKernel::Auto}) {
       auto specs = std::array<ShapedTensorArgumentSpec, 3>{
           {{"x", 6, {2, 3}}, {"w", 12, {3, 4}}, {"b", 4, {4}}}};
       auto plan = planTensorProgramResident(prepareTensorProgram(source, specs),
