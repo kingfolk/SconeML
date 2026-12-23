@@ -20,17 +20,15 @@ void validateKernelLaunch(const Kernel &, const KernelLaunch &);
 // thread that found them. Subgroups have `subgroup` lanes, or 32.
 void runKernelCPU(const Kernel &, const KernelLaunch &);
 
-struct KernelStatistics {
-  double prepareMs = 0, gpuMs = 0;
-};
-// Compiled for the default Metal device. Launches are synchronous.
+// Compiled for the default Metal device. A launch returns once it is submitted;
+// the host waits when it accesses a buffer of the launch.
 class KernelMetal {
 public:
   explicit KernelMetal(const Kernel &, bool checked = true);
   ~KernelMetal();
   KernelMetal(KernelMetal &&) noexcept;
   KernelMetal &operator=(KernelMetal &&) noexcept;
-  void run(const KernelLaunch &, KernelStatistics * = nullptr) const;
+  void launch(const KernelLaunch &) const;
   size_t laneCount() const;
 
 private:

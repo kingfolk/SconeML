@@ -1,12 +1,14 @@
 #ifndef SCONEML_TENSOR_PROGRAM_SESSION_H
 #define SCONEML_TENSOR_PROGRAM_SESSION_H
+#include "src/runtime/DeviceBuffer.h"
 #include "src/tensor/TensorProgramAPI.h"
 #include <memory>
 namespace sconeml::tensor {
-// Move-only owner of a fixed graph, resident/optimized plan, native device,
-// libraries, pipelines and command queue. Inputs are borrowed for each
-// synchronous call; outputs own their data. Device buffers are retained between
-// calls up to options().maxRetainedBufferBytes, and discarded on failure.
+// Move-only owner of a fixed graph, resident/optimized plan, libraries and
+// pipelines; the process shares one device and command queue. Execute calls are
+// synchronous: inputs are borrowed and outputs own their data. Device buffers
+// are retained between calls up to options().maxRetainedBufferBytes, and
+// discarded on failure.
 // Serialize execute/use/move/destruction. A moved-from session rejects use.
 class TensorProgramMetalSession {
 public:
@@ -31,6 +33,14 @@ public:
   void executeBytes(std::span<const std::span<const std::byte>>,
                     std::span<std::byte> output,
                     TensorProgramResidentStatistics * = nullptr) const;
+
+  // Computes from and into device memory without host copies. Inputs follow the
+  // signature; the output has the result's size and is not an input. Returns
+  // after submission: later launches and host reads of the output see the
+  // result. Statistics have no device times.
+  void launch(std::span<runtime::DeviceBuffer *const> inputs,
+              runtime::DeviceBuffer &output,
+              TensorProgramResidentStatistics * = nullptr) const;
 
 private:
   struct Impl;

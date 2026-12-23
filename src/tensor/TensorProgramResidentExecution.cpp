@@ -2,20 +2,13 @@
 #include "src/tensor/TensorProgramResidentMetal.h"
 #include <type_traits>
 namespace sconeml::tensor {
-void detail::validateResidentTensorBytes(const TensorProgramResidentPlan &plan,
-                                         std::span<const MetalByteInput> inputs,
-                                         std::span<std::byte> output) {
+namespace {
+void validatePlan(const TensorProgramResidentPlan &plan) {
   const auto &p = plan.program();
   if (p.values().empty() || p.result() >= p.values().size() ||
       plan.buffers().size() < p.values().size() ||
       plan.shaders().stages.size() != p.values().size())
     throw std::invalid_argument("moved-from resident tensor plan");
-  if (inputs.size() != p.arguments().size() ||
-      output.size() != tensorProgramElements(p.values()[p.result()].shape) * 4)
-    throw std::invalid_argument("resident tensor byte signature mismatch");
-  if (!output.empty() && !output.data())
-    throw std::invalid_argument(
-        "resident tensor output requires nonnull storage");
   if (plan.needsMetal()) {
     if (plan.allocationForBuffers().size() != plan.buffers().size())
       throw std::invalid_argument("resident physical allocation map mismatch");
@@ -27,11 +20,51 @@ void detail::validateResidentTensorBytes(const TensorProgramResidentPlan &plan,
           throw std::invalid_argument("resident physical capacity mismatch");
       }
   }
+}
+} // namespace
+void detail::validateResidentTensorBytes(const TensorProgramResidentPlan &plan,
+                                         std::span<const MetalByteInput> inputs,
+                                         std::span<std::byte> output) {
+  validatePlan(plan);
+  const auto &p = plan.program();
+  if (inputs.size() != p.arguments().size() ||
+      output.size() != tensorProgramElements(p.values()[p.result()].shape) * 4)
+    throw std::invalid_argument("resident tensor byte signature mismatch");
+  if (!output.empty() && !output.data())
+    throw std::invalid_argument(
+        "resident tensor output requires nonnull storage");
   for (size_t i = 0; i < inputs.size(); ++i)
     if (inputs[i].size() != p.arguments()[i].elementCount * 4 ||
         (!inputs[i].empty() && !inputs[i].data()))
       throw std::invalid_argument(
           "resident tensor input byte signature mismatch");
+}
+void detail::validateResidentTensorBuffers(
+    const TensorProgramResidentPlan &plan,
+    std::span<runtime::DeviceBuffer *const> inputs,
+    const runtime::DeviceBuffer &output) {
+  validatePlan(plan);
+  const auto &p = plan.program();
+  if (inputs.size() != p.arguments().size() ||
+      output.size() != tensorProgramElements(p.values()[p.result()].shape) * 4)
+    throw std::invalid_argument("device tensor signature mismatch");
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (!inputs[i] || inputs[i]->size() != p.arguments()[i].elementCount * 4)
+      throw std::invalid_argument("device tensor input signature mismatch");
+    if (inputs[i] == &output)
+      throw std::invalid_argument("the output must not be an input");
+  }
+}
+void detail::storeLeafResult(const TensorProgramResidentPlan &plan,
+                             std::span<runtime::DeviceBuffer *const> inputs,
+                             runtime::DeviceBuffer &output) {
+  const auto &result = plan.program().values()[plan.resultBuffer()];
+  if (result.op == TensorOp::Input)
+    runtime::copy(*inputs[result.input], output);
+  else if (result.op == TensorOp::Constant)
+    output.write(0, std::as_bytes(std::span(&result.literal, 1)));
+  else
+    output.clear();
 }
 namespace {
 template <class Result, class Arg>

@@ -1,10 +1,14 @@
 # Reusable compiled Metal sessions (M19, M20)
 
 A session owns a verified graph snapshot, its resident/optimized plan, generated
-shaders, selected Metal device, compiled libraries/functions/pipelines, dispatch
-geometry and command queue. Creation performs verification, export, planning and
+shaders, compiled libraries/functions/pipelines and dispatch geometry. All
+sessions and [compute kernels](kernels.md) of a process share the default Metal
+device and one command queue (M26). Creation performs verification, export, planning and
 compilation once. Repeated synchronous executions bind new host data and reuse
 those resources. The source program and builder can be destroyed after creation.
+
+This guide covers calls on host tensors. [Device tensors](device-tensors.md) feed
+the results of one call to the next without copies or waiting.
 
 The signature (names, dtype, shapes and counts), backend, matmul kernel,
 optimization policy and device remain fixed for that session. Create another
@@ -141,14 +145,17 @@ For the tested f32 `sum(matmul(x,w)+b+b, axis=1)` graph on Apple M1:
 
 | Policy | Creation libraries/pipelines/queues | Warm libraries/pipelines/queues | Warm dispatches |
 | --- | --- | --- | --- |
-| Resident | 4 / 4 / 1 | 0 / 0 / 0 | 4 |
-| Optimized (map fusion) | 3 / 3 / 1 | 0 / 0 / 0 | 3 |
+| Resident | 4 / 4 / 0 | 0 / 0 / 0 | 4 |
+| Optimized (map fusion) | 3 / 3 / 0 | 0 / 0 / 0 | 3 |
+
+Only the first session, kernel or device buffer of a process creates the queue; a
+session that does so reports 1.
 
 Warm calls upload 88 bytes and read back 8 bytes for this fixture; buffer
 allocations occur only in the first call. `retained_buffer_bytes`
 describes library-owned device buffers, not driver-internal caching. A
 multi-pass sum compiles one pipeline and reuses it for both dispatches. One-shot
-resident controls still create 4 libraries, 4 pipelines and 1 queue per call.
+resident controls still create 4 libraries and 4 pipelines per call.
 
 C++ creation `prepareMs` and C/OCaml `prepare_ms` include graph verification,
 export, planning and native setup. C++ per-run Metal phase times describe native

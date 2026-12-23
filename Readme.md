@@ -28,7 +28,9 @@ and executes them on the same CPU and Metal backends. The
 [Compute kernels](docs/kernels.md) are written in OCaml with `let%kernel`, with
 explicit threads, shared memory, barriers and compile-time specialization.
 The [compiled Metal session guide](docs/metal-sessions.md) covers reusable
-libraries/pipelines/queues through C++, C ABI and typed OCaml sessions.
+libraries/pipelines through C++, C ABI and typed OCaml sessions.
+[Device tensors](docs/device-tensors.md) chain sessions and kernels in device
+memory, asynchronously and without host copies.
 
 ## Earlier language experiments
 

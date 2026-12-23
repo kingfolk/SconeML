@@ -1,4 +1,4 @@
 (executables
- (names session_bench kernel_bench)
+ (names session_bench kernel_bench device_bench)
  (libraries scone unix)
  (preprocess (pps ppx_scone)))

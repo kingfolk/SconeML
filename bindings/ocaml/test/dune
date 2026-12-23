@@ -32,3 +32,12 @@
 (rule
  (alias runtest)
  (action (run ./kernel_contracts.exe)))
+
+(executable
+ (name device_contracts)
+ (modules device_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./device_contracts.exe)))

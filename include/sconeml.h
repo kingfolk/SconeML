@@ -8,7 +8,7 @@ extern "C" {
 #else
 #define SCONEML_NOEXCEPT
 #endif
-/* ABI 1: synchronous, dense tensors of rank 0 to SCONEML_MAX_RANK. Numeric
+/* ABI 1: dense tensors of rank 0 to SCONEML_MAX_RANK. Numeric
  * values cross the ABI as IEEE binary32 / two's-complement i32 bits, never
  * implicitly converted. Counts describe accessible storage; pointers must be
  * valid for those counts. Handles must be live owners returned by this library;
@@ -112,7 +112,9 @@ typedef struct {
 /* Additive ABI 1 session API. Creation retains compiled resources, never input
  * pointers. The first execution allocates device buffers; sessions keep them
  * for later calls when their total size is at most 1 GiB (reported as
- * retained_buffer_bytes). Counts measure actual native API invocations. */
+ * retained_buffer_bytes). Counts measure actual native API invocations. The
+ * process shares one command queue, which its first session or buffer creates.
+ */
 typedef struct {
   uint64_t library_compilations, pipeline_creations, command_queue_creations;
   double prepare_ms;
@@ -221,10 +223,10 @@ sconeml_status sconeml_result_get_view(const sconeml_result *,
 void sconeml_result_release(sconeml_result *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Compute kernels over explicit threads and groups.
  * docs/kernels.md defines the text form and its semantics. Buffers hold 32-bit
- * elements, start as zero and are reached only by copies. Launches of one
- * thread take effect in order: reads, writes and later launches see earlier
- * results. A failure of the device may be reported by a later call on a buffer
- * it used. */
+ * elements, start as zero and are reached only by copies. Launches return after
+ * submission and those of one thread take effect in order: reads, writes and
+ * later launches see earlier results, and reads wait for them. A failure of the
+ * device is reported by reads of the results that depend on it. */
 sconeml_status sconeml_buffer_create(size_t count, sconeml_buffer **out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_buffer_count(const sconeml_buffer *, size_t *out,
@@ -236,6 +238,31 @@ sconeml_status sconeml_buffer_read(const sconeml_buffer *, size_t offset,
                                    uint32_t *bits, size_t count,
                                    sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Sessions over device memory, without host copies. The call
+ * returns after submission and orders like a kernel launch. The output has the
+ * element count of the result and is not an input; its previous contents are
+ * replaced. Statistics count the work of the call itself. */
+typedef struct {
+  sconeml_argument spec;
+  sconeml_buffer *buffer;
+} sconeml_device_tensor;
+sconeml_status sconeml_session_launch(const sconeml_session *,
+                                      const sconeml_device_tensor *,
+                                      size_t count, sconeml_buffer *output,
+                                      sconeml_session_run_statistics *,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* Waits for all submitted work and reports a failure of any since the last
+ * call. Buffer reads wait by themselves. */
+sconeml_status sconeml_synchronize(sconeml_error *) SCONEML_NOEXCEPT;
+/* Buffers take memory from one pool of the process at their first use. Released
+ * memory stays there, up to 1 GiB, until reused or trimmed. */
+typedef struct {
+  uint64_t allocations; /* from the device since the process started */
+  uint64_t live_bytes, pooled_bytes;
+} sconeml_memory_statistics;
+void sconeml_memory_get_statistics(sconeml_memory_statistics *)
+    SCONEML_NOEXCEPT;
+void sconeml_memory_trim(void) SCONEML_NOEXCEPT;
 /* The backend is CPU, a reference interpreter that reports data races, or
  * METAL. With checked=1 loads outside an array give 0 and stores do nothing;
  * with 0 they are undefined on METAL. */

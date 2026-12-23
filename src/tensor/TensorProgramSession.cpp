@@ -109,6 +109,19 @@ void TensorProgramMetalSession::executeBytes(
     throw std::logic_error("moved-from Metal session");
   impl->executeBytes(inputs, output, stats);
 }
+void TensorProgramMetalSession::launch(
+    std::span<runtime::DeviceBuffer *const> inputs,
+    runtime::DeviceBuffer &output,
+    TensorProgramResidentStatistics *stats) const {
+  if (stats)
+    *stats = {};
+  if (!impl)
+    throw std::logic_error("moved-from Metal session");
+  if (impl->native)
+    return impl->native->launch(inputs, output, stats);
+  detail::validateResidentTensorBuffers(*impl->plan, inputs, output);
+  detail::storeLeafResult(*impl->plan, inputs, output);
+}
 TensorProgramMetalSession
 compileTensorProgramMetal(const TensorProgram &p,
                           TensorProgramRunOptions options,

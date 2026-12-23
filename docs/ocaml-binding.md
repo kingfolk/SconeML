@@ -34,7 +34,9 @@ For another Dune consumer, depend on `sconeml` and configure the include/library
 directories for the separately built C ABI. The Dune package is a source build;
 it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
 
-Module `Compute` holds [compute kernels](kernels.md) and device buffers.
+Module `Compute` holds [compute kernels](kernels.md) and device buffers. Module
+`Device` holds [device tensors](device-tensors.md), which sessions and kernels
+share without host copies.
 
 ## Example
 
@@ -82,10 +84,10 @@ native execution boundary.
 Per-owner mutexes serialize construction/use and explicit close across OCaml
 domains. CPU map/sum/matmul share one native-target initialization guard across
 operator families; a separate cold-start C ABI test runs those families from
-three native threads before any CPU execution has warmed initialization. Native custom-block roots remain registered during calls. This first
-synchronous binding keeps the calling domain's runtime lock during native
-execution because the C arguments borrow OCaml names; it does not offer
-asynchronous execution or promise parallel native work within one domain.
+three native threads before any CPU execution has warmed initialization. Native custom-block roots remain registered during calls. Execution on
+host tensors keeps the calling domain's runtime lock, because the C arguments
+borrow OCaml names. Launches on device memory return after submission, and reads
+of device memory release the lock while they wait.
 Input records/shapes are private copies, and tensor storage is immutable through
 the public interface. Unsafe `Obj`/`Bytes` aliases are outside that contract.
 

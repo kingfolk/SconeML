@@ -193,9 +193,19 @@ See [elementary functions](elementary-functions.md).
 
 See [compute kernels](kernels.md).
 
+## M26: Device tensors and asynchronous execution
+
+1. [x] Run sessions and kernels on one shared queue, in the order of the calls,
+   without waiting for each of them.
+2. [x] Launch sessions on device memory, shared with compute kernels, without
+   copies between dependent programs.
+3. [x] Report a device failure at every result that depends on it.
+4. [x] Take device memory from one bounded pool of the process.
+5. [x] Expose device tensors through typed OCaml, C++ and the C ABI.
+
+See [device tensors](device-tensors.md).
+
 ## Further milestones
 
-- M26: asynchronous execution, device-resident tensors across calls and a shared
-  memory pool, avoiding upload/readback between dependent programs.
 - M27: measured kernel selection (autotune) once several kernels compete.
 - Further hardware backends against the M25 kernel form.

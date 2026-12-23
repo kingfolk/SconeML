@@ -1,6 +1,5 @@
 #include "src/kernel/KernelRuntime.h"
 #include "src/runtime/MetalContext.h"
-#include "src/tensor/MetalTiming.h"
 #include <stdexcept>
 namespace sconeml::kernel {
 namespace {
@@ -65,14 +64,10 @@ KernelMetal &KernelMetal::operator=(KernelMetal &&) noexcept = default;
 size_t KernelMetal::laneCount() const {
   return impl->pipeline.threadExecutionWidth;
 }
-void KernelMetal::run(const KernelLaunch &launch,
-                      KernelStatistics *statistics) const {
-  if (statistics)
-    *statistics = {};
+void KernelMetal::launch(const KernelLaunch &launch) const {
   if (!impl)
     throw std::logic_error("moved-from kernel");
   const auto &kernel = impl->kernel;
-  const auto begin = tensor::detail::MetalClock::now();
   validateKernelLaunch(kernel, launch);
   const auto &groups = launch.groups;
   if (!groups[0] || !groups[1] || !groups[2])
@@ -89,10 +84,13 @@ void KernelMetal::run(const KernelLaunch &launch,
     if (!encoder)
       throw std::runtime_error("kernel encoder creation failed");
     [encoder setComputePipelineState:impl->pipeline];
-    for (size_t i = 0; i < launch.buffers.size(); ++i)
-      [encoder setBuffer:(__bridge id<MTLBuffer>)launch.buffers[i]->native()
-                  offset:0
-                 atIndex:i];
+    std::vector<runtime::BufferUse> uses;
+    for (size_t i = 0; i < launch.buffers.size(); ++i) {
+      uses.push_back({launch.buffers[i], kernel.arrays[i].space == Space::Input
+                                             ? runtime::Access::Read
+                                             : runtime::Access::ReadWrite});
+      [encoder setBuffer:runtime::prepareMetal(uses[i]) offset:0 atIndex:i];
+    }
     [encoder setBytes:arguments.data()
                length:arguments.size() * 4
               atIndex:launch.buffers.size()];
@@ -100,14 +98,7 @@ void KernelMetal::run(const KernelLaunch &launch,
             threadsPerThreadgroup:MTLSizeMake(kernel.group[0], kernel.group[1],
                                               kernel.group[2])];
     [encoder endEncoding];
-    if (statistics)
-      statistics->prepareMs = tensor::detail::metalElapsed(begin);
-    [command commit];
-    [command waitUntilCompleted];
-    if (command.status != MTLCommandBufferStatusCompleted)
-      throw failure("kernel Metal execution", command.error);
-    if (statistics)
-      statistics->gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
+    runtime::submitMetal(command, uses);
   }
 }
 } // namespace sconeml::kernel

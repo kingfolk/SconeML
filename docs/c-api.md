@@ -23,7 +23,8 @@ occur. F32 constants must already follow the finite signed-FTZ contract.
 options. NULL options select CPU; `sconeml_run_options_default` initializes all
 fields. Metal/materialized, resident and optimized backends use existing core
 execution. No unavailable-device or alternate-kernel fallback is introduced.
-A result view exposes dtype, shape and value bits. All calls are synchronous.
+A result view exposes dtype, shape and value bits. Calls on host tensors are
+synchronous.
 
 The new C++ `executeTensorProgramF32/I32(program, arguments, options, stats)`
 provides the common dispatch path used by source execution and the C ABI. It
@@ -44,6 +45,12 @@ M25 adds device buffers and [compute kernels](kernels.md):
 `sconeml_buffer_create/count/write/read/release` and
 `sconeml_kernel_create/source/launch/release`. Kernels are text in the form that
 guide defines. `c_api_kernel_contracts` covers them.
+
+M26 makes launches asynchronous and adds `sconeml_session_launch`, which binds
+those buffers to a session, with `sconeml_synchronize` and
+`sconeml_memory_get_statistics/trim`. Reads wait for the results they need. The
+[device tensor guide](device-tensors.md) covers order, failures and memory;
+`c_api_session_contracts` covers the calls.
 
 ## Ownership and errors
 

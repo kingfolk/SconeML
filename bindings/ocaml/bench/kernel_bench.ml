@@ -1,13 +1,15 @@
-(* Observational latency of let%kernel launches; no timing gate. Each launch
-   waits for the device, and matmul is compared with the built-in kernels. *)
+(* Observational latency of let%kernel launches; no timing gate. Each sample waits
+   for the device, except in "queued": the time per launch of 1000 small launches
+   and one wait. Matmul is compared with the built-in kernels. *)
 module C = Scone.Compute
 module B = Scone.Compute.Buffer
 let now () = Unix.gettimeofday () *. 1000.
-let measure samples name launch =
+let measure ?(repeat=1) samples name launch =
+  let launch () = for _ = 1 to repeat do launch () done; Scone.Device.synchronize () in
   launch ();
   let times = Array.init samples (fun _ -> let start = now () in launch (); now () -. start) in
   Array.sort compare times;
-  Printf.printf "%s,%d,%.4f\n%!" name samples times.(samples / 2)
+  Printf.printf "%s,%d,%.4f\n%!" name samples (times.(samples / 2) /. float_of_int repeat)
 let random n = Array.init n (fun _ -> Random.float 4. -. 2.)
 
 let%kernel saxpy (x : f32 input) (y : f32 output) (a : f32) =
@@ -49,6 +51,7 @@ let () =
   let x = B.of_array C.F32 (random n) and y = B.create C.F32 n in
   let empty = C.compile (let%kernel k (y : f32 output) = y.(0) <- 1. in k) in
   measure samples "one_thread" (fun () -> C.launch empty ~groups:(1,1,1) y);
+  measure ~repeat:1000 samples "one_thread_queued" (fun () -> C.launch empty ~groups:(1,1,1) y);
   List.iter (fun checked ->
     let suffix = if checked then "" else "_unchecked" in
     let kernel = C.compile ~checked ~group:(256,1,1) saxpy in

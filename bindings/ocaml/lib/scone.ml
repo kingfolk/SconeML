@@ -117,46 +117,6 @@ let execute ?(backend=CPU) ?(kernel=Auto) p inputs =
     if dtype <> dtype_code p.dtype then failwith "SconeML result dtype mismatch";
     { dimensions; data })
 
-module Session = struct
-  type session_owner
-  type compilation_statistics = {
-    library_compilations : int64;
-    pipeline_creations : int64;
-    command_queue_creations : int64;
-    prepare_ms : float;
-  }
-  type run_statistics = {
-    library_compilations : int64;
-    pipeline_creations : int64;
-    command_queue_creations : int64;
-    buffer_allocations : int64;
-    allocated_bytes : int64;
-    retained_buffer_bytes : int64;
-    uploaded_bytes : int64;
-    readback_bytes : int64;
-    command_buffers : int64;
-    dispatches : int64;
-  }
-  external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
-  external close_raw : session_owner -> unit = "scone_session_close"
-  external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
-  external execute_raw : session_owner -> (string * int array * storage) array -> (int * int array * storage) * run_statistics = "scone_session_execute"
-  type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
-  let create ?(backend=Resident) ?(kernel=Auto) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
-    let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
-    let kernel=kernel_code kernel in
-    let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
-    { handle; dtype=p.dtype; lock=Mutex.create () }
-  let close session = with_lock session.lock (fun () -> close_raw session.handle)
-  let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
-  let run_with_statistics session inputs =
-    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
-    let (dtype,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
-    if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
-    { dimensions; data },stats
-  let run session inputs = fst (run_with_statistics session inputs)
-end
-
 module Kernel = struct
   type 'a t = Definition of string list * ('a builder -> 'a expr)
   exception Located of exn
@@ -230,20 +190,32 @@ module Compute = struct
     external close_raw : owner -> unit = "scone_buffer_close"
     external write_raw : owner -> int -> storage -> unit = "scone_buffer_write"
     external read_raw : owner -> int -> storage -> unit = "scone_buffer_read"
-    type !'a t = { handle : owner; count : int; guard : Mutex.t }
-    let create (_ : ('a, 'host) element) count : 'a t =
-      { handle = create_raw count; count; guard = Mutex.create () }
-    let close b = with_lock b.guard (fun () -> close_raw b.handle)
+    type memory = { handle : owner; id : int; guard : Mutex.t }
+    type !'a t = { memory : memory; count : int }
+    let ids = Atomic.make 0
+    let make count =
+      { memory = { handle = create_raw count; id = Atomic.fetch_and_add ids 1; guard = Mutex.create () }; count }
+    let create (_ : ('a, 'host) element) count : 'a t = make count
+    let using b f = with_lock b.memory.guard (fun () -> f b.memory.handle)
+    (* In one global order, so concurrent launches cannot block each other. *)
+    let with_all memories f =
+      List.sort_uniq (fun a b -> compare a.id b.id) memories
+      |> List.fold_left (fun f m () -> with_lock m.guard f) f |> fun f -> f ()
+    let close b = using b close_raw
     let length b = b.count
+    let write_bits b offset data = using b (fun handle -> write_raw handle offset data)
+    let read_bits b offset count =
+      let data = Array1.create int32 c_layout count in
+      using b (fun handle -> read_raw handle offset data);
+      data
     let write element ?(offset=0) (b : 'a t) values =
       let data = Array1.init int32 c_layout (Array.length values) (fun i ->
         Int32.of_int (bits_of element values.(i))) in
-      with_lock b.guard (fun () -> write_raw b.handle offset data)
+      write_bits b offset data
     let read element ?(offset=0) ?count (b : 'a t) =
       let count = match count with Some n -> n | None -> b.count - offset in
       if count < 0 then invalid_arg "negative buffer range";
-      let data = Array1.create int32 c_layout count in
-      with_lock b.guard (fun () -> read_raw b.handle offset data);
+      let data = read_bits b offset count in
       Array.init count (fun i -> of_bits element data.{i})
     let of_array element values =
       let b = create element (Array.length values) in
@@ -490,27 +462,113 @@ module Compute = struct
   external launch_raw : owner -> Buffer.owner Stdlib.Array.t -> int Stdlib.Array.t -> int -> int -> int -> unit
     = "scone_kernel_launch_bytecode" "scone_kernel_launch"
   type 'launch t = { handle : owner; group : int * int * int; guard : Mutex.t;
-    start : (Buffer.owner list -> int list -> unit) -> 'launch }
+    start : (Buffer.memory list -> int list -> unit) -> 'launch }
   let compile ?(backend=Metal) ?(checked=true) ?(group=(1,1,1)) ?subgroup (Definition d as definition) =
     let code = match backend with CPU -> 0 | Metal -> 1
       | Resident | Optimized -> invalid_arg "kernels run on the CPU or Metal backend" in
     let handle = create_raw (text ~group ?subgroup definition) code checked in
-    let rec arguments : type b l. (b, l) signature -> Buffer.owner list -> int list ->
-      (Buffer.owner list -> int list -> unit) -> l = fun signature buffers parameters finish ->
+    let rec arguments : type b l. (b, l) signature -> Buffer.memory list -> int list ->
+      (Buffer.memory list -> int list -> unit) -> l = fun signature buffers parameters finish ->
       match signature with
       | Returning -> finish (List.rev buffers) (List.rev parameters)
-      | Input (_, _, rest) -> fun b -> arguments rest (b.Buffer.handle :: buffers) parameters finish
-      | Output (_, _, rest) -> fun b -> arguments rest (b.Buffer.handle :: buffers) parameters finish
+      | Input (_, _, rest) -> fun b -> arguments rest (b.Buffer.memory :: buffers) parameters finish
+      | Output (_, _, rest) -> fun b -> arguments rest (b.Buffer.memory :: buffers) parameters finish
       | Parameter (_, element, rest) -> fun x ->
         arguments rest buffers (bits_of element x :: parameters) finish in
     { handle; group; guard = Mutex.create (); start = (fun finish -> arguments d.signature [] [] finish) }
   let launch kernel ~groups:(x, y, z) =
     kernel.start (fun buffers parameters -> with_lock kernel.guard (fun () ->
-      launch_raw kernel.handle (Stdlib.Array.of_list buffers) (Stdlib.Array.of_list parameters) x y z))
+      Buffer.with_all buffers (fun () ->
+        let handles = Stdlib.Array.of_list (List.map (fun m -> m.Buffer.handle) buffers) in
+        launch_raw kernel.handle handles (Stdlib.Array.of_list parameters) x y z)))
   let groups_for kernel ~threads:(x, y, z) =
     let gx, gy, gz = kernel.group in
     let cover threads size = (threads + size - 1) / size in
     cover x gx, cover y gy, cover z gz
   let source kernel = with_lock kernel.guard (fun () -> source_raw kernel.handle)
   let close kernel = with_lock kernel.guard (fun () -> close_raw kernel.handle)
+end
+
+module Device = struct
+  external synchronize_raw : unit -> unit = "scone_synchronize"
+  external statistics_raw : unit -> int * int * int = "scone_memory_statistics"
+  external trim_memory : unit -> unit = "scone_memory_trim"
+  type memory_statistics = { allocations : int; live_bytes : int; pooled_bytes : int }
+  let synchronize () = synchronize_raw ()
+  let memory_statistics () =
+    let allocations, live_bytes, pooled_bytes = statistics_raw () in
+    { allocations; live_bytes; pooled_bytes }
+  type !'a t = { shape : int array; buffer : 'a Compute.Buffer.t }
+  let make shape : 'a t = { shape; buffer = Compute.Buffer.make (elements shape) }
+  let create (_ : 'a dtype) ~shape : 'a t = make (Array.copy shape)
+  let of_tensor (t : 'a tensor) : 'a t =
+    let device = make t.dimensions in
+    Compute.Buffer.write_bits device.buffer 0 t.data;
+    device
+  let to_tensor (t : 'a t) : 'a tensor =
+    { dimensions = t.shape; data = Compute.Buffer.read_bits t.buffer 0 t.buffer.count }
+  let of_buffer ~shape buffer =
+    if elements shape <> Compute.Buffer.length buffer then
+      invalid_arg "buffer length does not match shape";
+    { shape = Array.copy shape; buffer }
+  let buffer t = t.buffer
+  let shape t = Array.copy t.shape
+  let close t = Compute.Buffer.close t.buffer
+end
+
+module Session = struct
+  type session_owner
+  type compilation_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    prepare_ms : float;
+  }
+  type run_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    buffer_allocations : int64;
+    allocated_bytes : int64;
+    retained_buffer_bytes : int64;
+    uploaded_bytes : int64;
+    readback_bytes : int64;
+    command_buffers : int64;
+    dispatches : int64;
+  }
+  external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
+  external close_raw : session_owner -> unit = "scone_session_close"
+  external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
+  external execute_raw : session_owner -> (string * int array * storage) array -> (int * int array * storage) * run_statistics = "scone_session_execute"
+  type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
+  let create ?(backend=Resident) ?(kernel=Auto) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
+    let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
+    let kernel=kernel_code kernel in
+    let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
+    { handle; dtype=p.dtype; lock=Mutex.create () }
+  let close session = with_lock session.lock (fun () -> close_raw session.handle)
+  let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
+  let run_with_statistics session inputs =
+    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
+    let (dtype,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
+    if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
+    { dimensions; data },stats
+  let run session inputs = fst (run_with_statistics session inputs)
+  external result_shape_raw : session_owner -> int array = "scone_session_result_shape"
+  external launch_raw : session_owner -> (string * int array * Compute.Buffer.owner) array ->
+    Compute.Buffer.owner -> unit = "scone_session_launch"
+  let result_shape session = with_lock session.lock (fun () -> result_shape_raw session.handle)
+  let launch ?into session inputs =
+    let shape = result_shape session in
+    let result = match into with
+      | None -> Device.make shape
+      | Some (result : 'a Device.t) ->
+        if result.shape <> shape then invalid_arg "the result has another shape";
+        result in
+    let memory (t : 'a Device.t) = t.buffer.memory in
+    with_lock session.lock (fun () ->
+      Compute.Buffer.with_all (memory result :: List.map (fun (_,t) -> memory t) (Array.to_list inputs)) (fun () ->
+        launch_raw session.handle (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs)
+          (memory result).handle));
+    result
 end

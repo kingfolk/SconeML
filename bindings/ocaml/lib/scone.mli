@@ -79,38 +79,6 @@ val values_f32 : f32 tensor -> float array
 val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
 
-(** Compiled resident/optimized Metal resources. Shapes, dtype, device and
-    policy are fixed. Device buffers are allocated by the first run and kept
-    for later runs when they total at most 1 GiB; results never share them.
-    Creation copies the program. Close is idempotent; GC provides a fallback. *)
-module Session : sig
-  type 'a t
-  type compilation_statistics = {
-    library_compilations : int64;
-    pipeline_creations : int64;
-    command_queue_creations : int64;
-    prepare_ms : float;
-  }
-  type run_statistics = {
-    library_compilations : int64;
-    pipeline_creations : int64;
-    command_queue_creations : int64;
-    buffer_allocations : int64;
-    allocated_bytes : int64;
-    retained_buffer_bytes : int64;
-    uploaded_bytes : int64;
-    readback_bytes : int64;
-    command_buffers : int64;
-    dispatches : int64;
-  }
-  val create : ?backend:backend -> ?kernel:kernel -> ?fuse_maps:bool ->
-    ?reuse_temporaries:bool -> 'a program -> 'a t
-  val close : 'a t -> unit
-  val compilation_statistics : 'a t -> compilation_statistics
-  val run_with_statistics : 'a t -> (string * 'a tensor) array -> 'a tensor * run_statistics
-  val run : 'a t -> (string * 'a tensor) array -> 'a tensor
-end
-
 (** Restricted kernels constructed by [sconeml.ppx]. Input names determine the
     canonical signature order. Shape verification occurs during [compile]. *)
 module Kernel : sig
@@ -327,4 +295,71 @@ module Compute : sig
 
   (** PPX support: attach a source position to later statements. *)
   val at : string -> int -> int -> unit
+end
+
+(** Tensors in device memory, shared by sessions and compute kernels without host
+    copies. Work on them is asynchronous and takes effect in order. Reading a
+    tensor waits for the work that produces it and raises its failure. *)
+module Device : sig
+  type !'a t
+
+  (** Initially zero. *)
+  val create : 'a dtype -> shape:int array -> 'a t
+  val of_tensor : 'a tensor -> 'a t
+  val to_tensor : 'a t -> 'a tensor
+  val shape : 'a t -> int array
+
+  (** The same memory for kernels, in row-major order. *)
+  val buffer : 'a t -> 'a Compute.Buffer.t
+  val of_buffer : shape:int array -> 'a Compute.Buffer.t -> 'a t
+  val close : 'a t -> unit
+
+  (** Waits for all device work. Raises if any failed since the last call. *)
+  val synchronize : unit -> unit
+
+  (** Memory comes from one pool of the process, and released memory stays there
+      up to 1 GiB. [allocations] counts requests to the device. *)
+  type memory_statistics = { allocations : int; live_bytes : int; pooled_bytes : int }
+  val memory_statistics : unit -> memory_statistics
+  val trim_memory : unit -> unit
+end
+
+(** Compiled resident/optimized Metal resources. Shapes, dtype, device and
+    policy are fixed. Device buffers are allocated by the first run and kept
+    for later runs when they total at most 1 GiB; results never share them.
+    Creation copies the program. Close is idempotent; GC provides a fallback. *)
+module Session : sig
+  type 'a t
+  type compilation_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    prepare_ms : float;
+  }
+  type run_statistics = {
+    library_compilations : int64;
+    pipeline_creations : int64;
+    command_queue_creations : int64;
+    buffer_allocations : int64;
+    allocated_bytes : int64;
+    retained_buffer_bytes : int64;
+    uploaded_bytes : int64;
+    readback_bytes : int64;
+    command_buffers : int64;
+    dispatches : int64;
+  }
+  val create : ?backend:backend -> ?kernel:kernel -> ?fuse_maps:bool ->
+    ?reuse_temporaries:bool -> 'a program -> 'a t
+  val close : 'a t -> unit
+  val compilation_statistics : 'a t -> compilation_statistics
+  val run_with_statistics : 'a t -> (string * 'a tensor) array -> 'a tensor * run_statistics
+  val run : 'a t -> (string * 'a tensor) array -> 'a tensor
+
+  val result_shape : 'a t -> int array
+
+  (** Computes from and into device memory. Returns after submission, without
+      waiting or copying: later launches and [Device.to_tensor] see the result.
+      [into] reuses the memory of a tensor that is not an input; its previous
+      contents are lost. *)
+  val launch : ?into:'a Device.t -> 'a t -> (string * 'a Device.t) array -> 'a Device.t
 end
