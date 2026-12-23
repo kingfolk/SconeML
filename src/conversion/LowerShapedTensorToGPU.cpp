@@ -167,7 +167,13 @@ lowerShapedTensorToGPU(mlir::ModuleOp module) {
     inputShapes.emplace_back(inputShape.begin(), inputShape.end());
     identical &= inputShape == shape;
   }
-  if (!identical ||
+  // The letalg map form covers one to three inputs and add/sub/mul only.
+  const bool elementary =
+      inputShapes.size() <= 3 &&
+      llvm::none_of(generic.getRegion().front(), [](mlir::Operation &op) {
+        return mlir::isa<mlir::arith::CmpIOp, mlir::arith::SelectOp>(op);
+      });
+  if (!identical || !elementary ||
       mlir::cast<mlir::MemRefType>(generic.getOutputs().front().getType())
           .getElementType()
           .isF32())

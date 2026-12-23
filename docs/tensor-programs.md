@@ -10,7 +10,8 @@ The [public graph builder and verifier](tensor-program-builder.md) also construc
 this representation without source parsing. The source frontend uses that same
 builder, shape inference and complete graph verification.
 
-The grammar supports lexical `let name = expression in expression`, grouping,
+M22 adds division, unary minus, `min`/`max`, comparisons and `if`; see
+[elementwise operations](elementwise-operations.md). The original grammar supports lexical `let name = expression in expression`, grouping,
 left-associative `+`/`-`, higher-precedence `*`, `matmul(expression, expression)`
 and `sum(expression[, axis=nonnegative-integer])`. Signed finite decimal/scientific
 f32 literals and signed decimal i32 literals are supported. Unary variables,

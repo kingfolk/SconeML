@@ -47,8 +47,16 @@ inline std::vector<int64_t> programMapShape(const std::vector<int64_t> &s) {
 inline std::string programSumSource(const TensorValue &n) {
   return n.axis ? "sum(a,axis=" + std::to_string(*n.axis) + ")" : "sum(a)";
 }
-inline std::string programMapSource(TensorOp op) {
-  return op == TensorOp::Add ? "a+b" : op == TensorOp::Subtract ? "a-b" : "a*b";
+// One elementwise node over arguments bound in operand order.
+inline ScalarProgram programMap(const TensorValue &n) {
+  ScalarProgram map;
+  std::vector<size_t> operands;
+  for (size_t i = 0; i < n.operands.size(); ++i) {
+    map.nodes.push_back({ScalarOp::Input, {}, i});
+    operands.push_back(i);
+  }
+  map.nodes.push_back({elementwiseOperation(n.op).value(), operands});
+  return map;
 }
 template <class T> T programLiteral(uint32_t bits) {
   return std::bit_cast<T>(bits);

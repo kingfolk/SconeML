@@ -79,10 +79,38 @@ struct Parser {
         names[n] = *previous;
       else
         names.erase(n);
+    } else if (eat("if")) {
+      auto condition = comparison();
+      need("then");
+      auto yes = expression();
+      need("else");
+      result = builder.select(condition, yes, expression());
     } else
-      result = sum();
+      result = comparison();
     --depth;
     return result;
+  }
+  // One optional, nonassociative comparison giving 1 or 0.
+  size_t comparison() {
+    auto a = sum();
+    // Longer tokens first.
+    if (eat("<="))
+      return builder.lessEqual(a, sum());
+    if (eat(">=")) {
+      auto b = sum();
+      return builder.lessEqual(b, a);
+    }
+    if (eat("<>"))
+      return builder.notEqual(a, sum());
+    if (eat("<"))
+      return binary(TensorOp::Less, a, sum());
+    if (eat(">")) {
+      auto b = sum();
+      return binary(TensorOp::Less, b, a);
+    }
+    if (eat("="))
+      return binary(TensorOp::Equal, a, sum());
+    return a;
   }
   size_t sum() {
     auto a = product();
@@ -97,9 +125,33 @@ struct Parser {
   }
   size_t product() {
     auto a = atom();
-    while (eat("*"))
-      a = binary(TensorOp::Multiply, a, atom());
-    return a;
+    while (true) {
+      if (eat("*"))
+        a = binary(TensorOp::Multiply, a, atom());
+      else if (eat("/"))
+        a = binary(TensorOp::Divide, a, atom());
+      else
+        return a;
+    }
+  }
+  // min and max are not reserved: they are operations only before "(".
+  bool callee(std::string_view token) {
+    auto start = pos;
+    if (eat(token)) {
+      space();
+      if (pos < source.size() && source[pos] == '(')
+        return true;
+    }
+    pos = start;
+    return false;
+  }
+  size_t call(TensorOp op) {
+    need("(");
+    auto a = expression();
+    need(",");
+    auto b = expression();
+    need(")");
+    return binary(op, a, b);
   }
   size_t atom() {
     if (eat("(")) {
@@ -107,14 +159,12 @@ struct Parser {
       need(")");
       return a;
     }
-    if (eat("matmul")) {
-      need("(");
-      auto a = expression();
-      need(",");
-      auto b = expression();
-      need(")");
-      return binary(TensorOp::Matmul, a, b);
-    }
+    if (eat("matmul"))
+      return call(TensorOp::Matmul);
+    if (callee("min"))
+      return call(TensorOp::Minimum);
+    if (callee("max"))
+      return call(TensorOp::Maximum);
     if (eat("sum")) {
       need("(");
       auto a = expression();
@@ -145,6 +195,11 @@ struct Parser {
     if (pos < source.size() && (digit(source[pos]) || source[pos] == '.' ||
                                 source[pos] == '+' || source[pos] == '-')) {
       auto start = pos;
+      if (source[pos] == '-' && pos + 1 < source.size() &&
+          (letter(source[pos + 1]) || source[pos + 1] == '(')) {
+        ++pos;
+        return builder.negate(atom());
+      }
       if (source[pos] == '+' || source[pos] == '-')
         ++pos;
       bool digits = false;
@@ -160,7 +215,7 @@ struct Parser {
         }
       }
       if (!digits)
-        error("expected numeric literal (unary variables are unsupported)");
+        error("expected numeric literal");
       if (pos < source.size() && (source[pos] == 'e' || source[pos] == 'E')) {
         ++pos;
         if (pos < source.size() && (source[pos] == '+' || source[pos] == '-'))
@@ -223,8 +278,9 @@ prepareTensorProgram(const std::string &source,
 }
 std::string TensorProgram::dump() const {
   std::ostringstream s;
-  constexpr const char *ops[] = {"input",    "constant", "add", "subtract",
-                                 "multiply", "matmul",   "sum"};
+  constexpr const char *ops[] = {
+      "input",  "constant", "add",     "subtract", "multiply", "matmul", "sum",
+      "divide", "minimum",  "maximum", "less",     "equal",    "select"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "

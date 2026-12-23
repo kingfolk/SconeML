@@ -3,8 +3,10 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/OperationSupport.h"
+#include "src/tensor/ScalarProgram.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Error.h"
 #include <stdexcept>
 #include <unordered_map>
@@ -92,35 +94,129 @@ inline mlir::Value flushF32Product(mlir::OpBuilder &b, mlir::Location loc,
   return mlir::arith::BitcastOp::create(b, loc, b.getF32Type(), selected);
 }
 
-// Match the complete canonical normalization against a scratch block. No real
-// IR is mutated, including use lists. This rejects changed masks, captures,
-// missing normalization, flags, and alternate integer/index computations.
-inline mlir::Value matchF32Normalization(mlir::Block::iterator &cursor,
-                                         mlir::Block::iterator end,
-                                         mlir::Value raw, mlir::Value left = {},
-                                         mlir::Value right = {}) {
+// A quotient can also round up to minNormal from below, because subnormal
+// precision is one bit shorter there. It was tiny exactly when the rounded
+// magnitude is below minNormal, or equal to it with |left| < |right| * 2^-126.
+// Near that boundary the scaling only lowers the exponent field of |right|.
+inline mlir::Value flushF32Quotient(mlir::OpBuilder &b, mlir::Location loc,
+                                    mlir::Value raw, mlir::Value left,
+                                    mlir::Value right) {
+  namespace arith = mlir::arith;
+  auto c = [&](uint32_t n) -> mlir::Value {
+    return arith::ConstantIntOp::create(b, loc, int32_t(n), 32);
+  };
+  auto mask = c(0x7fffffff), minNormal = c(0x00800000), signMask = c(1u << 31),
+       scale = c(126u << 23);
+  auto bits = [&](mlir::Value v) -> mlir::Value {
+    return arith::BitcastOp::create(b, loc, b.getI32Type(), v);
+  };
+  auto magnitude = [&](mlir::Value v) -> mlir::Value {
+    return arith::AndIOp::create(b, loc, v, mask);
+  };
+  auto compare = [&](arith::CmpIPredicate p, mlir::Value l,
+                     mlir::Value r) -> mlir::Value {
+    return arith::CmpIOp::create(b, loc, p, l, r);
+  };
+  auto rawBits = bits(raw);
+  auto result = magnitude(rawBits);
+  auto below = compare(arith::CmpIPredicate::ult, result, minNormal);
+  auto edge = compare(arith::CmpIPredicate::eq, result, minNormal);
+  auto l = magnitude(bits(left)), r = magnitude(bits(right));
+  mlir::Value scaled = arith::SubIOp::create(b, loc, r, scale);
+  auto less = compare(arith::CmpIPredicate::slt, l, scaled);
+  mlir::Value roundedUp = arith::AndIOp::create(b, loc, edge, less);
+  mlir::Value tiny = arith::OrIOp::create(b, loc, below, roundedUp);
+  mlir::Value sign = arith::AndIOp::create(b, loc, rawBits, signMask);
+  mlir::Value selected = arith::SelectOp::create(b, loc, tiny, sign, rawBits);
+  return arith::BitcastOp::create(b, loc, b.getF32Type(), selected);
+}
+
+// Canonical expansion of the remaining elementwise operations over normalized
+// operands. Results are normalized. Select additionally takes +0 as operand 1:
+// (condition, zero, if-nonzero, if-zero).
+inline mlir::Value emitF32Operation(mlir::OpBuilder &b, mlir::Location loc,
+                                    ScalarOp op, mlir::ValueRange x) {
+  namespace arith = mlir::arith;
+  auto compare = [&](arith::CmpFPredicate predicate, mlir::Value l,
+                     mlir::Value r) -> mlir::Value {
+    return arith::CmpFOp::create(b, loc, predicate, l, r);
+  };
+  auto select = [&](mlir::Value c, mlir::Value t,
+                    mlir::Value f) -> mlir::Value {
+    return arith::SelectOp::create(b, loc, c, t, f);
+  };
+  auto bits = [&](mlir::Value v) -> mlir::Value {
+    return arith::BitcastOp::create(b, loc, b.getI32Type(), v);
+  };
+  auto number = [&](float v) -> mlir::Value {
+    return arith::ConstantOp::create(b, loc, b.getF32FloatAttr(v));
+  };
+  switch (op) {
+  case ScalarOp::Divide:
+    return flushF32Quotient(b, loc, arith::DivFOp::create(b, loc, x[0], x[1]),
+                            x[0], x[1]);
+  case ScalarOp::Less:
+  case ScalarOp::Equal: {
+    auto c = compare(op == ScalarOp::Less ? arith::CmpFPredicate::OLT
+                                          : arith::CmpFPredicate::OEQ,
+                     x[0], x[1]);
+    auto one = number(1), zero = number(0);
+    return select(c, one, zero);
+  }
+  case ScalarOp::Minimum:
+  case ScalarOp::Maximum: {
+    // Neither strict comparison holds for equal, signed-zero or NaN pairs.
+    // OR of the bits is then the value itself, -0 or a NaN respectively.
+    // Maximum does the same on negated operands.
+    const bool maximum = op == ScalarOp::Maximum;
+    auto predicate =
+        maximum ? arith::CmpFPredicate::OGT : arith::CmpFPredicate::OLT;
+    auto first = compare(predicate, x[0], x[1]);
+    auto second = compare(predicate, x[1], x[0]);
+    auto l = bits(x[0]), r = bits(x[1]);
+    mlir::Value tie;
+    if (maximum) {
+      mlir::Value sign =
+          arith::ConstantIntOp::create(b, loc, int32_t(0x80000000u), 32);
+      mlir::Value nl = arith::XOrIOp::create(b, loc, l, sign),
+                  nr = arith::XOrIOp::create(b, loc, r, sign);
+      mlir::Value both = arith::OrIOp::create(b, loc, nl, nr);
+      tie = arith::XOrIOp::create(b, loc, both, sign);
+    } else
+      tie = arith::OrIOp::create(b, loc, l, r);
+    return arith::BitcastOp::create(b, loc, b.getF32Type(),
+                                    select(first, l, select(second, r, tie)));
+  }
+  case ScalarOp::Select:
+    return select(compare(arith::CmpFPredicate::UNE, x[0], x[1]), x[2], x[3]);
+  default:
+    throw std::logic_error("no canonical f32 expansion for operation");
+  }
+}
+
+// Match a complete canonical expansion against a scratch block. No real IR is
+// mutated, including use lists. This rejects changed masks, captures, missing
+// normalization, flags, and alternate integer/index computations. The cursor
+// advances only on success.
+template <class Emit>
+mlir::Value matchF32Pattern(mlir::Block::iterator &cursor,
+                            mlir::Block::iterator end, mlir::ValueRange actual,
+                            Emit emit) {
   mlir::Block pattern;
-  mlir::OpBuilder b(raw.getContext());
+  mlir::OpBuilder b(actual.front().getContext());
   auto loc = b.getUnknownLoc();
-  auto input = pattern.addArgument(b.getF32Type(), loc);
   llvm::DenseMap<mlir::Value, mlir::Value> mapping;
-  mapping[input] = raw;
+  for (auto value : actual)
+    mapping[pattern.addArgument(b.getF32Type(), loc)] = value;
   b.setInsertionPointToEnd(&pattern);
-  mlir::Value result;
-  if (left) {
-    auto a = pattern.addArgument(b.getF32Type(), loc),
-         d = pattern.addArgument(b.getF32Type(), loc);
-    mapping[a] = left;
-    mapping[d] = right;
-    result = flushF32Product(b, loc, input, a, d);
-  } else
-    result = flushF32(b, loc, input);
+  mlir::Value result = emit(b, loc, mlir::ValueRange(pattern.getArguments()));
+  auto position = cursor;
   for (auto &expected : pattern) {
-    if (cursor == end)
+    if (position == end)
       return {};
-    auto *actual = &*cursor++;
+    auto *candidate = &*position++;
     if (!mlir::OperationEquivalence::isEquivalentTo(
-            &expected, actual,
+            &expected, candidate,
             [&](mlir::Value a, mlir::Value d) {
               return mlir::success(mapping.lookup(a) == d);
             },
@@ -128,7 +224,66 @@ inline mlir::Value matchF32Normalization(mlir::Block::iterator &cursor,
             mlir::OperationEquivalence::IgnoreLocations))
       return {};
   }
+  cursor = position;
   return mapping.lookup(result);
+}
+inline mlir::Value matchF32Normalization(mlir::Block::iterator &cursor,
+                                         mlir::Block::iterator end,
+                                         mlir::Value raw, mlir::Value left = {},
+                                         mlir::Value right = {}) {
+  if (left)
+    return matchF32Pattern(cursor, end, {raw, left, right},
+                           [](auto &b, auto loc, mlir::ValueRange x) {
+                             return flushF32Product(b, loc, x[0], x[1], x[2]);
+                           });
+  return matchF32Pattern(cursor, end, raw,
+                         [](auto &b, auto loc, mlir::ValueRange x) {
+                           return flushF32(b, loc, x[0]);
+                         });
+}
+// Recognize the expansion starting at the cursor. Its first operation fixes the
+// operands; Select reads its branches from the second.
+inline mlir::Value matchF32Operation(mlir::Block::iterator &cursor,
+                                     mlir::Block::iterator end,
+                                     const llvm::DenseSet<mlir::Value> &known) {
+  auto *first = &*cursor;
+  if (!mlir::isa<mlir::arith::DivFOp, mlir::arith::CmpFOp>(first))
+    return {};
+  llvm::SmallVector<mlir::Value> operands(first->getOperands());
+  auto attempt = [&](ScalarOp op) {
+    if (!llvm::all_of(operands,
+                      [&](mlir::Value v) { return known.contains(v); }))
+      return mlir::Value{};
+    return matchF32Pattern(cursor, end, operands,
+                           [op](auto &b, auto loc, mlir::ValueRange x) {
+                             return emitF32Operation(b, loc, op, x);
+                           });
+  };
+  auto comparison = mlir::dyn_cast<mlir::arith::CmpFOp>(first);
+  if (!comparison)
+    return attempt(ScalarOp::Divide);
+  switch (comparison.getPredicate()) {
+  case mlir::arith::CmpFPredicate::OEQ:
+    return attempt(ScalarOp::Equal);
+  case mlir::arith::CmpFPredicate::OGT:
+    return attempt(ScalarOp::Maximum);
+  case mlir::arith::CmpFPredicate::OLT: {
+    auto value = attempt(ScalarOp::Less);
+    return value ? value : attempt(ScalarOp::Minimum);
+  }
+  case mlir::arith::CmpFPredicate::UNE: {
+    auto next = std::next(cursor);
+    auto select = next == end ? mlir::arith::SelectOp()
+                              : mlir::dyn_cast<mlir::arith::SelectOp>(&*next);
+    if (!select)
+      return {};
+    operands.push_back(select.getTrueValue());
+    operands.push_back(select.getFalseValue());
+    return attempt(ScalarOp::Select);
+  }
+  default:
+    return {};
+  }
 }
 
 // Every scalar value is normalized, and no fast-math or foreign operand is
@@ -144,6 +299,10 @@ inline bool validateF32Scalars(mlir::Block::iterator cursor,
     values.insert(value);
   }
   while (cursor != end) {
+    if (auto value = matchF32Operation(cursor, end, values)) {
+      values.insert(value);
+      continue;
+    }
     auto *op = &*cursor++;
     if (auto c = mlir::dyn_cast<mlir::arith::ConstantOp>(op)) {
       auto attr = mlir::dyn_cast<mlir::FloatAttr>(c.getValue());

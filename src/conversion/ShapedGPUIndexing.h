@@ -1,6 +1,7 @@
 #ifndef SCONEML_SHAPED_GPU_INDEXING_H
 #define SCONEML_SHAPED_GPU_INDEXING_H
 #include "src/tensor/MetalRuntime.h"
+#include "src/tensor/ScalarProgram.h"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -39,8 +40,8 @@ inline size_t checkedGPUShapeCount(const std::vector<int64_t> &shape) {
 inline BroadcastIndexPlan
 makeBroadcastIndexPlan(const std::vector<std::vector<int64_t>> &inputs,
                        const std::vector<int64_t> &output) {
-  if (inputs.empty() || inputs.size() > 3)
-    throw std::invalid_argument("GPU broadcast requires 1-3 inputs");
+  if (inputs.empty() || inputs.size() > tensor::MaxMapInputs)
+    throw std::invalid_argument("GPU broadcast input count outside limit");
   BroadcastIndexPlan plan;
   plan.layout.outputElementCount = checkedGPUShapeCount(output);
   size_t rank = 1;

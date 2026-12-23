@@ -25,6 +25,28 @@ val add : 'a expr -> 'a expr -> 'a expr
 val sub : 'a expr -> 'a expr -> 'a expr
 val mul : 'a expr -> 'a expr -> 'a expr
 val matmul : f32 expr -> f32 expr -> f32 expr
+
+(** Correctly rounded f32 quotient under the signed-FTZ profile. *)
+val div : f32 expr -> f32 expr -> f32 expr
+
+(** [-0.] orders below [+0.]; any NaN operand gives NaN. i32 is signed. *)
+val minimum : 'a expr -> 'a expr -> 'a expr
+val maximum : 'a expr -> 'a expr -> 'a expr
+
+(** Comparisons give 1 or 0 in the operand dtype. NaN operands make all of them
+    0 except [not_equal]. *)
+val less : 'a expr -> 'a expr -> 'a expr
+val less_equal : 'a expr -> 'a expr -> 'a expr
+val equal : 'a expr -> 'a expr -> 'a expr
+val not_equal : 'a expr -> 'a expr -> 'a expr
+
+(** [select c a b] is [a] where [c] is nonzero or NaN, else [b]. All operands
+    broadcast and both branches are evaluated. *)
+val select : 'a expr -> 'a expr -> 'a expr -> 'a expr
+
+(** Multiplication by -1. *)
+val neg : 'a expr -> 'a expr
+
 val sum : ?axis:int -> 'a expr -> 'a expr
 val finish : 'a expr -> 'a program
 val verify : 'a program -> unit

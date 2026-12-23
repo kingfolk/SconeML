@@ -137,13 +137,12 @@ std::vector<int32_t> runTensorGPU(const std::string &expression,
     inputs.push_back(argument.values);
   return executeMap(findSingleMap(*module), inputs, gpuSource, options);
 }
-ShapedMetalProgram prepareShapedMetal(const std::string &expression,
-    std::span<const ShapedTensorArgumentSpec> specs, bool f32) {
+namespace {
+template <class Translate> ShapedMetalProgram exportShaped(Translate translate) {
   auto context = makeGPUContext();
   auto module = mlir::OwningOpRef<mlir::ModuleOp>(
       mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get())));
-  auto shape = f32 ? translateShapedTensorF32Expression(*module, expression, specs)
-                   : translateShapedTensorExpression(*module, expression, specs);
+  std::vector<int64_t> shape = translate(*module);
   auto layout = sconeml::validateShapedTensorGPU(*module);
   if (!layout.outputElementCount) return {{}, {}, layout, std::move(shape)};
   auto device = sconeml::lowerShapedTensorToGPU(*module);
@@ -152,6 +151,20 @@ ShapedMetalProgram prepareShapedMetal(const std::string &expression,
   if (mlir::failed(kernel) || !kernel->shapedLayout)
     throw std::runtime_error("shaped Metal export failed");
   return {kernel->source, kernel->entrypoint, *kernel->shapedLayout, std::move(shape)};
+}
+} // namespace
+ShapedMetalProgram prepareShapedMetal(const std::string &expression,
+    std::span<const ShapedTensorArgumentSpec> specs, bool f32) {
+  return exportShaped([&](mlir::ModuleOp module) {
+    return f32 ? translateShapedTensorF32Expression(module, expression, specs)
+               : translateShapedTensorExpression(module, expression, specs);
+  });
+}
+ShapedMetalProgram prepareShapedMetal(const ScalarProgram &program,
+    std::span<const ShapedTensorArgumentSpec> specs, bool f32) {
+  return exportShaped([&](mlir::ModuleOp module) {
+    return translateShapedTensorMap(module, program, specs, f32);
+  });
 }
 
 ShapedTensorResult runShapedTensorGPU(

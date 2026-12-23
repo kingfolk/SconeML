@@ -161,6 +161,16 @@ CAMLprim value scone_binary(value v, value op, value a, value b) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
+CAMLprim value scone_select(value v, value condition, value yes, value no) {
+  CAMLparam4(v, condition, yes, no);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s = sconeml_builder_select(
+      owner(v, &builder_ops), (size_t)Long_val(condition),
+      (size_t)Long_val(yes), (size_t)Long_val(no), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
 CAMLprim value scone_sum(value v, value a, value axis) {
   CAMLparam3(v, a, axis);
   size_t id;

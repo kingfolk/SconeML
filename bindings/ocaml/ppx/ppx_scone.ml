@@ -17,6 +17,19 @@ let integer ~loc text =
   let decimal = String.for_all (function '0'..'9' | '_' | '-' | '+' -> true | _ -> false) text in
   if not decimal then fail ~loc "integer literals must be signed decimal i32 values";
   try ignore (Int32.of_string text) with _ -> fail ~loc "integer literal outside signed i32 range"
+let variable binding = match binding.pvb_pat.ppat_desc with
+  | Ppat_var n -> n
+  | _ -> fail ~loc:binding.pvb_pat.ppat_loc "let bindings require one variable pattern"
+let distinct ~message names =
+  ignore (List.fold_left (fun seen n ->
+    if Names.mem n.txt seen then fail ~loc:n.loc message else Names.add n.txt seen) Names.empty names)
+let parameters ~what params =
+  let names = List.map (fun p -> match p.pparam_desc with
+    | Pparam_val(Nolabel,None,{ppat_desc=Ppat_var n;_}) -> n
+    | _ -> fail ~loc:p.pparam_loc (what ^ " inputs must be unlabelled variable parameters")) params in
+  distinct ~message:("duplicate " ^ what ^ " input name") names;
+  names
+(* env maps each name in scope to None for a tensor, or a local function's arity. *)
 let expand ~loc:_ ~path:_ expression =
   let occupied = ref Names.empty in
   let collector = object
@@ -35,13 +48,16 @@ let expand ~loc:_ ~path:_ expression =
   let rec translate env e =
     let loc = e.pexp_loc in
     let scalar fn literal = located ~loc (plain ~loc fn [builder_expr loc;literal]) in
-    let binary fn a b =
+    let binary ?(swap=false) fn a b =
       let left = fresh () and right = fresh () in
       bind ~loc left (translate env a)
         (bind ~loc right (translate env b)
-          (located ~loc (plain ~loc fn [ident ~loc left;ident ~loc right]))) in
+          (located ~loc (plain ~loc fn (if swap then [ident ~loc right;ident ~loc left] else [ident ~loc left;ident ~loc right])))) in
     match e.pexp_desc with
-    | Pexp_ident {txt=Lident n;_} when Names.mem n env -> e
+    | Pexp_ident {txt=Lident n;_} when List.mem_assoc n env ->
+      (match List.assoc n env with
+       | None -> e
+       | Some _ -> fail ~loc ("local function " ^ n ^ " must be applied to all its arguments"))
     | Pexp_ident {txt=Lident n;_} -> fail ~loc ("free value " ^ n ^ "; declare it as a kernel input")
     | Pexp_constant (Pconst_integer (text,suffix)) ->
       integer ~loc text;
@@ -52,19 +68,61 @@ let expand ~loc:_ ~path:_ expression =
        | _ -> fail ~loc "only unsuffixed decimal integers and i32 literals are supported")
     | Pexp_constant (Pconst_float (_,None)) -> scalar "Scone.f32" e
     | Pexp_let (Nonrecursive,[binding],body) ->
-      (match binding.pvb_pat.ppat_desc with
-       | Ppat_var n ->
-         let value = translate env binding.pvb_expr in
-         let body = translate (Names.add n.txt env) body in
-         B.pexp_let ~loc Nonrecursive [{binding with pvb_expr=value}] body
-       | _ -> fail ~loc:binding.pvb_pat.ppat_loc "let bindings require one variable pattern")
+      let n = variable binding in
+      let value,kind = match binding.pvb_expr with
+        | {pexp_desc=Pexp_function(params,None,Pfunction_body inner);_} as f when params <> [] ->
+          (* An OCaml function over expressions: each call builds its own nodes. *)
+          let names = parameters ~what:"local function" params in
+          let scope = List.fold_left (fun env n -> (n.txt,None)::env) env names in
+          {f with pexp_desc=Pexp_function(params,None,Pfunction_body (translate scope inner))},
+          Some (List.length params)
+        | value -> translate env value,None in
+      let body = translate ((n.txt,kind)::env) body in
+      B.pexp_let ~loc Nonrecursive [{binding with pvb_expr=value}] body
+    | Pexp_let (Nonrecursive,bindings,body) ->
+      (* Construct right-hand sides in source order, then bind them together. *)
+      let names = List.map variable bindings in
+      distinct ~message:"duplicate let binding name" names;
+      let values = List.map (fun b -> translate env b.pvb_expr) bindings in
+      let fresh_names = List.map (fun _ -> fresh ()) bindings in
+      let body = translate (List.fold_left (fun env n -> (n.txt,None)::env) env names) body in
+      let body = B.pexp_let ~loc Nonrecursive
+        (List.map2 (fun b name -> {b with pvb_expr=ident ~loc:b.pvb_loc name}) bindings fresh_names) body in
+      List.fold_right2 (fun name value body -> bind ~loc name value body) fresh_names values body
+    | Pexp_ifthenelse (condition,yes,Some no) ->
+      let names = [fresh ();fresh ();fresh ()] in
+      List.fold_right2 (fun name value body -> bind ~loc name value body) names
+        [translate env condition;translate env yes;translate env no]
+        (located ~loc (plain ~loc "Scone.select" (List.map (ident ~loc) names)))
+    | Pexp_ifthenelse (_,_,None) -> fail ~loc "if requires an else branch"
     | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident name;_};_},args) ->
-      if Names.mem name env then fail ~loc "tensor values cannot be called as functions";
-      (match name,args with
+      (match List.assoc_opt name env with
+       | Some None -> fail ~loc "tensor values cannot be called as functions"
+       | Some (Some arity) ->
+         if List.length args <> arity || List.exists (fun (label,_) -> label <> Nolabel) args then
+           fail ~loc (Printf.sprintf "local function %s expects %d unlabelled argument%s" name arity
+             (if arity = 1 then "" else "s"));
+         let names = List.map (fun _ -> fresh ()) args in
+         List.fold_right2 (fun fresh (_,value) body -> bind ~loc fresh (translate env value) body)
+           names args (plain ~loc name (List.map (ident ~loc) names))
+       | None ->
+       match name,args with
        | "+",[Nolabel,a;Nolabel,b] -> binary "Scone.add" a b
        | "-",[Nolabel,a;Nolabel,b] -> binary "Scone.sub" a b
        | "*",[Nolabel,a;Nolabel,b] -> binary "Scone.mul" a b
+       | "/",[Nolabel,a;Nolabel,b] -> binary "Scone.div" a b
        | "matmul",[Nolabel,a;Nolabel,b] -> binary "Scone.matmul" a b
+       | "min",[Nolabel,a;Nolabel,b] -> binary "Scone.minimum" a b
+       | "max",[Nolabel,a;Nolabel,b] -> binary "Scone.maximum" a b
+       | "<",[Nolabel,a;Nolabel,b] -> binary "Scone.less" a b
+       | "<=",[Nolabel,a;Nolabel,b] -> binary "Scone.less_equal" a b
+       | ">",[Nolabel,a;Nolabel,b] -> binary ~swap:true "Scone.less" a b
+       | ">=",[Nolabel,a;Nolabel,b] -> binary ~swap:true "Scone.less_equal" a b
+       | "=",[Nolabel,a;Nolabel,b] -> binary "Scone.equal" a b
+       | "<>",[Nolabel,a;Nolabel,b] -> binary "Scone.not_equal" a b
+       | "~-",[Nolabel,a] ->
+         let value = fresh () in
+         bind ~loc value (translate env a) (located ~loc (plain ~loc "Scone.neg" [ident ~loc value]))
        | "sum",_ ->
          let operand,axis = match args with
            | [Nolabel,a] -> a,None
@@ -81,25 +139,20 @@ let expand ~loc:_ ~path:_ expression =
          let value = fresh () in
          bind ~loc value (translate env operand)
            (located ~loc (call ~loc "Scone.sum" (axis @ [Nolabel,ident ~loc value])))
-       | _ -> fail ~loc "unsupported call; use +, -, *, matmul or sum")
-    | _ -> fail ~loc "unsupported expression; use tensors, literals, arithmetic, matmul, sum and nonrecursive let"
+       | _ -> fail ~loc "unsupported call; use +, -, *, /, comparisons, min, max, matmul, sum or a local function")
+    | _ -> fail ~loc "unsupported expression; use tensors, literals, arithmetic, comparisons, if, matmul, sum and nonrecursive let"
   in
   let names,body = match expression.pexp_desc with
     | Pexp_function(params,None,Pfunction_body body) when params <> [] ->
-      let names = List.map (fun p -> match p.pparam_desc with
-        | Pparam_val(Nolabel,None,{ppat_desc=Ppat_var n;_}) ->
-          if not (String.for_all (function 'a'..'z'|'A'..'Z'|'0'..'9'|'_' -> true | _ -> false) n.txt)
-          then fail ~loc:n.loc "input names must use ASCII letters, digits and underscores";
-          n
-        | _ -> fail ~loc:p.pparam_loc "kernel inputs must be unlabelled variable parameters") params in
-      let seen = ref Names.empty in
-      List.iter (fun n -> if Names.mem n.txt !seen then fail ~loc:n.loc "duplicate kernel input name";
-        seen := Names.add n.txt !seen) names;
+      let names = parameters ~what:"kernel" params in
+      List.iter (fun n ->
+        if not (String.for_all (function 'a'..'z'|'A'..'Z'|'0'..'9'|'_' -> true | _ -> false) n.txt)
+        then fail ~loc:n.loc "input names must use ASCII letters, digits and underscores") names;
       if List.length names > 64 then fail ~loc:expression.pexp_loc "kernel input limit exceeded";
       names,body
     | _ -> [],expression
   in
-  let env = List.fold_left (fun env n -> Names.add n.txt env) Names.empty names in
+  let env = List.fold_left (fun env n -> (n.txt,None)::env) [] names in
   let body = translate env body in
   let body = List.fold_right (fun (index,n) body ->
     bind ~loc:n.loc n.txt (located ~loc:n.loc (plain ~loc:n.loc "Scone.input" [builder_expr n.loc;B.eint ~loc:n.loc index])) body)

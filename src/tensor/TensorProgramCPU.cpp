@@ -32,19 +32,21 @@ Result execute(const TensorProgram &p, std::span<const Arg> args) {
         r.values = std::move(out.values);
       }
     } else {
-      const auto &a = values[n.operands[0]], &b = values[n.operands[1]];
-      std::array<Arg, 2> inputs{
-          {{"a", a.values, detail::programMapShape(a.shape)},
-           {"b", b.values, detail::programMapShape(b.shape)}}};
+      std::vector<Arg> inputs;
+      for (size_t i = 0; i < n.operands.size(); ++i) {
+        const auto &v = values[n.operands[i]];
+        inputs.push_back({std::string(1, char('a' + i)), v.values,
+                          detail::programMapShape(v.shape)});
+      }
       if (n.op == TensorOp::Matmul) {
         if constexpr (f32)
           r = runMatmulF32CPU("matmul(a,b)", inputs);
         else
           throw std::invalid_argument("matmul requires f32");
       } else if constexpr (f32)
-        r = runShapedTensorF32CPU(detail::programMapSource(n.op), inputs);
+        r = runShapedTensorF32CPU(detail::programMap(n), inputs);
       else
-        r = runShapedTensorCPU(detail::programMapSource(n.op), inputs);
+        r = runShapedTensorCPU(detail::programMap(n), inputs);
     }
     if (r.values.size() != tensorProgramElements(n.shape))
       throw std::runtime_error("tensor program stage result size mismatch");

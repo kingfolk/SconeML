@@ -35,13 +35,14 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
       result.device |= s.plan.k && s.plan.outputCount;
       stage = std::move(s);
     } else if (n.op != TensorOp::Input && n.op != TensorOp::Constant) {
-      const auto &a = p.values()[n.operands[0]], &b = p.values()[n.operands[1]];
-      std::array<ShapedTensorArgumentSpec, 2> args{
-          {{"a", tensorProgramElements(a.shape),
-            detail::programMapShape(a.shape)},
-           {"b", tensorProgramElements(b.shape),
-            detail::programMapShape(b.shape)}}};
-      auto s = prepareShapedMetal(detail::programMapSource(n.op), args, f32);
+      std::vector<ShapedTensorArgumentSpec> args;
+      for (size_t i = 0; i < n.operands.size(); ++i) {
+        const auto &shape = p.values()[n.operands[i]].shape;
+        args.push_back({std::string(1, char('a' + i)),
+                        tensorProgramElements(shape),
+                        detail::programMapShape(shape)});
+      }
+      auto s = prepareShapedMetal(detail::programMap(n), args, f32);
       planShapedMetalLaunch(s.layout, s.layout.inputElementCounts,
                             tensorProgramElements(n.shape),
                             tensorProgramElements(n.shape));
@@ -89,9 +90,9 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
             std::as_bytes(std::span<const T>(values[n.operands[0]].values)),
             out, &stats);
       } else {
-        std::array<detail::MetalByteInput, 2> in{
-            {std::as_bytes(std::span<const T>(values[n.operands[0]].values)),
-             std::as_bytes(std::span<const T>(values[n.operands[1]].values))}};
+        std::vector<detail::MetalByteInput> in;
+        for (auto id : n.operands)
+          in.push_back(std::as_bytes(std::span<const T>(values[id].values)));
         if (auto *s = std::get_if<MatmulMetalProgram>(&prepared.stages[i]))
           detail::runMatmulMetalBytes(*s, MetalElementType::F32, in, out, {},
                                       &stats);

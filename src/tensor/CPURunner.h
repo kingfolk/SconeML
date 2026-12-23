@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "src/tensor/ScalarProgram.h"
 #include "src/tensor/TensorArgument.h"
 
 namespace sconeml::tensor {
@@ -30,6 +31,14 @@ ShapedTensorF32Result
 runShapedTensorF32CPU(const std::string &expression,
                       std::span<const ShapedTensorF32Argument> arguments,
                       std::string *loweredLLVMIR = nullptr);
+
+// Element programs over one to three arguments, with the same shape, storage and
+// numerical rules.
+ShapedTensorResult runShapedTensorCPU(const ScalarProgram &,
+                                      std::span<const ShapedTensorArgument>);
+ShapedTensorF32Result
+runShapedTensorF32CPU(const ScalarProgram &,
+                      std::span<const ShapedTensorF32Argument>);
 
 } // namespace sconeml::tensor
 

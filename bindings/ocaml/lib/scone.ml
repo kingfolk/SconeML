@@ -18,6 +18,7 @@ external close_builder_raw : builder_owner -> unit = "scone_close_builder"
 external input_raw : builder_owner -> int -> int = "scone_input"
 external constant_raw : builder_owner -> int32 -> int = "scone_constant"
 external binary_raw : builder_owner -> int -> int -> int -> int = "scone_binary"
+external select_raw : builder_owner -> int -> int -> int -> int = "scone_select"
 external sum_raw : builder_owner -> int -> int option -> int = "scone_sum"
 external finish_raw : builder_owner -> int -> program_owner = "scone_finish"
 external verify_raw : program_owner -> unit = "scone_verify"
@@ -55,6 +56,23 @@ let add a b = binary 2 a b
 let sub a b = binary 3 a b
 let mul a b = binary 4 a b
 let matmul (a : f32 expr) (b : f32 expr) = binary 5 a b
+let div (a : f32 expr) (b : f32 expr) = binary 7 a b
+let minimum a b = binary 8 a b
+let maximum a b = binary 9 a b
+let less a b = binary 10 a b
+let equal a b = binary 11 a b
+let select condition a b =
+  if condition.owner != a.owner || a.owner != b.owner then
+    invalid_arg "SconeML operands belong to different builders";
+  with_lock a.owner.mutex (fun () ->
+    { owner = a.owner; id = select_raw a.owner.raw condition.id a.id b.id })
+let constant_like : type a. a expr -> int32 -> a expr = fun a value ->
+  match a.owner.dtype with
+  | I32 -> i32 a.owner value
+  | F32 -> f32 a.owner (Int32.to_float value)
+let neg a = let minus_one = constant_like a (-1l) in mul a minus_one
+let less_equal a b = let l = less a b in let e = equal a b in maximum l e
+let not_equal a b = let e = equal a b in let one = constant_like a 1l in sub one e
 let sum ?axis a = with_lock a.owner.mutex (fun () -> { owner = a.owner; id = sum_raw a.owner.raw a.id axis })
 let finish a = with_lock a.owner.mutex (fun () -> { program = finish_raw a.owner.raw a.id; dtype = a.owner.dtype; mutex = Mutex.create () })
 let verify p = with_lock p.mutex (fun () -> verify_raw p.program)

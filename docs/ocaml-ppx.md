@@ -33,11 +33,27 @@ are also supported: `[%scone -2147483648 - 1]` compiles with an empty signature.
 ## Supported expressions and types
 
 The subset contains input/local variables, signed decimal i32-range integer
-literals, OCaml float literals, binary `+`, `-`, `*`, `matmul a b`, `sum a`,
-`sum ~axis:N a` (either label order), and single-variable nonrecursive lexical
-`let`. Parentheses retain their normal grouping. Unary variables, division,
-conditionals, recursion, lists/arrays, pattern destructuring, local functions,
-qualified calls and arbitrary host functions are rejected. A free value must be
+literals, OCaml float literals, `+`, `-`, `*`, `/`, unary `-`, `min a b`,
+`max a b`, the comparisons `<`, `<=`, `>`, `>=`, `=` and `<>`, `matmul a b`,
+`sum a`, `sum ~axis:N a` (either label order), `if c then a else b`, and
+nonrecursive lexical `let`, including `let ... and ...`. Parentheses retain their
+normal grouping. See [elementwise operations](elementwise-operations.md) for
+their exact semantics. Comparisons give 1 or 0 tensors, and `if` selects elements
+after evaluating both branches; its `else` is required.
+
+A `let` can also define a local function of unlabelled variables:
+
+```ocaml
+[%scone fun x ->
+  let clamp lo hi v = min (max v lo) hi in
+  clamp (-1) 1 x]
+```
+
+It is an ordinary OCaml function over expressions, so each call builds its own
+nodes. Calls must supply every argument, and a local function is not a value.
+
+Recursion, lists/arrays, pattern destructuring, anonymous functions, qualified
+calls and arbitrary host functions are rejected. A free value must be
 made an explicit input; no implicit host capture occurs. Input identifiers use
 ASCII letters/digits/underscores and remain subject to core naming restrictions.
 Sum axes must be nonnegative unsuffixed integer literals.
@@ -89,7 +105,7 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
 The validator runs the ordinary binding suite, compiler type checks, PPX
-construction/execution checks and 18 independent source-located negative
+construction/execution checks and 26 independent source-located negative
 compilation cases. Tests observe actual construction calls to verify sharing,
 left-to-right order and retained unused work, and exercise lexical shadowing,
 fresh names, generic dtype instantiation, constants/FTZ, signature reordering

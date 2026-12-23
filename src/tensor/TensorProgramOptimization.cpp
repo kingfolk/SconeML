@@ -2,6 +2,7 @@
 #include "src/tensor/TensorProgramResident.h"
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -12,41 +13,97 @@ bool hostVisible(const TensorProgram &p, size_t id) {
          (id < p.values().size() && (p.values()[id].op == TensorOp::Input ||
                                      p.values()[id].op == TensorOp::Constant));
 }
-struct Expression {
-  std::string text;
+// A fused region as one element program. Shared nodes stay shared, so fusion
+// never repeats or reorders arithmetic.
+struct Region {
+  ScalarProgram program;
   std::vector<size_t> inputs;
-  bool valid = true;
+  std::string text;
 };
-Expression serialize(const TensorProgram &p, size_t root,
-                     const std::set<size_t> &members) {
-  Expression e;
-  std::function<std::pair<std::string, int>(size_t)> visit =
-      [&](size_t id) -> std::pair<std::string, int> {
+Region describe(const TensorProgram &p, size_t root,
+                const std::set<size_t> &members) {
+  Region region;
+  std::map<size_t, size_t> computed, uses;
+  std::function<void(size_t)> visit = [&](size_t id) {
+    ++uses[id];
     if (!members.contains(id)) {
-      auto found = std::find(e.inputs.begin(), e.inputs.end(), id);
-      if (found == e.inputs.end()) {
-        e.inputs.push_back(id);
-        found = e.inputs.end() - 1;
-      }
-      if (e.inputs.size() > 3)
-        e.valid = false;
-      return {"p" + std::to_string(found - e.inputs.begin()), 3};
-    }
-    const auto &n = p.values()[id];
-    int precedence = n.op == TensorOp::Multiply ? 2 : 1;
-    auto a = visit(n.operands[0]), b = visit(n.operands[1]);
-    // The existing map frontend has no grouping. Do not erase parentheses by
-    // reassociating floats; unsupported shapes of expressions simply stay
-    // split.
-    if (a.second < precedence || b.second <= precedence)
-      e.valid = false;
-    char op = n.op == TensorOp::Multiply   ? '*'
-              : n.op == TensorOp::Subtract ? '-'
-                                           : '+';
-    return {a.first + op + b.first, precedence};
+      if (std::find(region.inputs.begin(), region.inputs.end(), id) ==
+          region.inputs.end())
+        region.inputs.push_back(id);
+    } else if (uses[id] == 1)
+      for (auto operand : p.values()[id].operands)
+        visit(operand);
   };
-  e.text = visit(root).first;
-  return e;
+  visit(root);
+  std::map<size_t, std::pair<std::string, int>> names;
+  for (size_t i = 0; i < region.inputs.size(); ++i) {
+    computed[region.inputs[i]] = i;
+    names[region.inputs[i]] = {"p" + std::to_string(i), 4};
+    region.program.nodes.push_back({ScalarOp::Input, {}, i});
+  }
+  // Graph IDs are topological. The text is a readable witness of the tree.
+  size_t shared = 0;
+  for (auto id : members) {
+    const auto &n = p.values()[id];
+    auto op = elementwiseOperation(n.op).value();
+    ScalarNode node{op, {}};
+    for (auto operand : n.operands)
+      node.operands.push_back(computed.at(operand));
+    computed[id] = region.program.nodes.size();
+    region.program.nodes.push_back(std::move(node));
+    auto infix = [&](const char *symbol, int precedence) {
+      auto wrap = [&](size_t operand, int minimum) {
+        const auto &[text, level] = names.at(operand);
+        return level < minimum ? "(" + text + ")" : text;
+      };
+      return std::pair{wrap(n.operands[0], precedence) + symbol +
+                           wrap(n.operands[1], precedence + 1),
+                       precedence};
+    };
+    auto function = [&](const char *name) {
+      std::string text = name;
+      for (size_t i = 0; i < n.operands.size(); ++i)
+        text += (i ? "," : "(") + names.at(n.operands[i]).first;
+      return std::pair{text + ")", 4};
+    };
+    std::pair<std::string, int> value;
+    switch (op) {
+    case ScalarOp::Add:
+      value = infix("+", 2);
+      break;
+    case ScalarOp::Subtract:
+      value = infix("-", 2);
+      break;
+    case ScalarOp::Multiply:
+      value = infix("*", 3);
+      break;
+    case ScalarOp::Divide:
+      value = infix("/", 3);
+      break;
+    case ScalarOp::Less:
+      value = infix("<", 1);
+      break;
+    case ScalarOp::Equal:
+      value = infix("=", 1);
+      break;
+    case ScalarOp::Minimum:
+      value = function("min");
+      break;
+    case ScalarOp::Maximum:
+      value = function("max");
+      break;
+    default:
+      value = function("select");
+    }
+    if (id != root && uses[id] > 1) {
+      auto name = "t" + std::to_string(shared++);
+      region.text += "let " + name + "=" + value.first + " in ";
+      value = {name, 4};
+    }
+    names[id] = value;
+  }
+  region.text += names.at(root).first;
+  return region;
 }
 } // namespace
 TensorProgramResidentPlan
@@ -65,80 +122,73 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
   std::vector<std::set<size_t>> regions(p.values().size());
   for (size_t i = 0; i < regions.size(); ++i)
     regions[i].insert(i);
-  if (options.fuseMaps)
-    for (size_t i = 1; i < plan.work.size();) {
-      const auto &previous = plan.work[i - 1];
-      auto &root = plan.work[i];
-      auto isMap = [&](const auto &step) {
-        return step.kind == ResidentTensorStep::Kind::Compute &&
-               std::holds_alternative<ShapedMetalProgram>(
-                   plan.exported.stages[step.value]);
-      };
-      bool candidate =
-          isMap(previous) && isMap(root) && previous.output != p.result() &&
-          p.values()[previous.value].shape == p.values()[root.value].shape &&
-          std::find(root.inputs.begin(), root.inputs.end(), previous.output) !=
-              root.inputs.end();
-      if (!candidate) {
-        ++i;
+  auto isMap = [&](const ResidentTensorStep &step) {
+    return step.kind == ResidentTensorStep::Kind::Compute &&
+           std::holds_alternative<ShapedMetalProgram>(
+               plan.exported.stages[step.value]);
+  };
+  // Absorb a producer read only by this map. The producer moves later, to its
+  // sole consumer, so every value it reads is still computed before use.
+  auto absorb = [&](size_t consumer) {
+    auto &root = plan.work[consumer];
+    if (!isMap(root))
+      return false;
+    for (auto input : root.inputs) {
+      auto producer =
+          std::find_if(plan.work.begin(), plan.work.begin() + consumer,
+                       [&](const auto &step) {
+                         return step.output == input && isMap(step);
+                       });
+      if (producer == plan.work.begin() + consumer || input == p.result() ||
+          p.values()[producer->value].shape != p.values()[root.value].shape)
         continue;
-      }
-      size_t uses = 0;
-      for (const auto &s : plan.work) {
-        if (isMap(s)) {
-          // Fused binding lists deduplicate external buffers. Count occurrences
-          // in the scalar tree as well, so absorbing a shared producer cannot
-          // duplicate its arithmetic after an earlier fusion.
-          std::function<size_t(size_t)> count = [&](size_t id) -> size_t {
-            if (!regions[s.value].contains(id))
-              return id == previous.output;
-            size_t result = 0;
-            for (auto operand : p.values()[id].operands)
-              result += count(operand);
-            return result;
-          };
-          uses += count(s.value);
-        } else
-          uses += std::count(s.inputs.begin(), s.inputs.end(), previous.output);
-      }
-      if (uses != 1) {
-        ++i;
-        continue;
-      }
+      auto readers = std::count_if(
+          plan.work.begin(), plan.work.end(), [&](const auto &step) {
+            return std::find(step.inputs.begin(), step.inputs.end(), input) !=
+                   step.inputs.end();
+          });
       auto members = regions[root.value];
-      members.insert(regions[previous.value].begin(),
-                     regions[previous.value].end());
-      if (members.size() > 16) {
-        ++i;
+      members.insert(regions[producer->value].begin(),
+                     regions[producer->value].end());
+      if (readers != 1 || members.size() > 16)
         continue;
-      }
-      auto expression = serialize(p, root.value, members);
-      if (!expression.valid) {
-        ++i;
+      auto region = describe(p, root.value, members);
+      if (region.inputs.size() > MaxMapInputs)
         continue;
-      }
+      regions[root.value] = std::move(members);
+      root.inputs = std::move(region.inputs);
+      plan.work.erase(producer);
+      return true;
+    }
+    return false;
+  };
+  if (options.fuseMaps) {
+    for (size_t i = 0; i < plan.work.size(); ++i)
+      while (absorb(i))
+        --i;
+    // Export only final regions.
+    for (const auto &step : plan.work) {
+      if (regions[step.value].size() == 1)
+        continue;
+      auto region = describe(p, step.value, regions[step.value]);
       std::vector<ShapedTensorArgumentSpec> specs;
-      for (size_t j = 0; j < expression.inputs.size(); ++j) {
-        const auto &n = p.values()[expression.inputs[j]];
+      for (size_t j = 0; j < region.inputs.size(); ++j) {
+        const auto &n = p.values()[region.inputs[j]];
         specs.push_back({"p" + std::to_string(j),
                          tensorProgramElements(n.shape),
                          detail::programMapShape(n.shape)});
       }
-      auto fused = prepareShapedMetal(expression.text, specs,
+      auto fused = prepareShapedMetal(region.program, specs,
                                       p.dtype() == TensorDType::F32);
-      if (fused.shape != detail::programMapShape(p.values()[root.value].shape))
+      if (fused.shape != detail::programMapShape(p.values()[step.value].shape))
         throw std::runtime_error("fused map shape differs from logical graph");
-      plan.exported.stages[root.value] = std::move(fused);
-      root.inputs = expression.inputs;
-      regions[root.value] = members;
-      plan.work.erase(plan.work.begin() + i - 1);
-      if (i > 1)
-        --i;
+      plan.exported.stages[step.value] = std::move(fused);
     }
+  }
   plan.fused.clear();
   for (const auto &step : plan.work)
     if (regions[step.value].size() > 1) {
-      auto e = serialize(p, step.value, regions[step.value]);
+      auto e = describe(p, step.value, regions[step.value]);
       plan.fused.push_back(
           {step.value,
            {regions[step.value].begin(), regions[step.value].end()},

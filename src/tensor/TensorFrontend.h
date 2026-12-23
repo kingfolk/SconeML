@@ -2,6 +2,7 @@
 #define SCONEML_TENSOR_FRONTEND_H
 
 #include "mlir/IR/BuiltinOps.h"
+#include "src/tensor/ScalarProgram.h"
 #include <string>
 #include <span>
 #include <vector>
@@ -39,9 +40,18 @@ std::vector<int64_t> translateShapedTensorExpression(
 std::vector<int64_t> translateShapedTensorF32Expression(
     mlir::ModuleOp module, const std::string &expression,
     std::span<const ShapedTensorArgumentSpec> arguments);
+// Same buffers, broadcasting and scalar normalization for an element program over
+// one to MaxMapInputs arguments. Argument names are not interpreted.
+std::vector<int64_t>
+translateShapedTensorMap(mlir::ModuleOp module, const ScalarProgram &program,
+                         std::span<const ShapedTensorArgumentSpec> arguments,
+                         bool f32);
 // Narrow production envelope validation, also used before CPU lowering.
 // Arbitrary Linalg, captures, output reads and noncanonical views are rejected.
 void validateShapedTensorExpression(mlir::ModuleOp module);
+// Single-result i32 element operations accepted by that validation and by the
+// Metal exporter. Comparisons yield i1, usable only as select conditions.
+bool isI32ScalarOperation(mlir::Operation &);
 }
 
 #endif

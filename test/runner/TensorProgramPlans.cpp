@@ -46,7 +46,7 @@ int main() {
     for (auto source :
          {"", "sum(b,axis=-1)", "sum(b,axis=1)", "sum(sum(b))", "matmul(x,b)",
           "matmul(x,w)+x", "let y = x in z", "let sum=x in sum", "let y=y in y",
-          "matmul(x,w,transpose=true)", "x/2", "x +", "x trailing", "-x", "1e+",
+          "matmul(x,w,transpose=true)", "x//2", "x +", "x trailing", "-", "1e+",
           "1e1000", "let x=b x"})
       rejects([&] { prepareTensorProgram(source, args); });
     rejects(

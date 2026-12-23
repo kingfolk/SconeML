@@ -133,9 +133,15 @@ See the [blocked matmul guide](blocked-matmul.md).
 
 ## M22: Elementwise operations, OCaml syntax and grouped fusion
 
-- Add elementwise operations with exactly specified results on CPU and Metal,
-  and the corresponding builder, C ABI, source and OCaml/PPX forms.
-- Support grouping in fused map expressions.
+1. [x] Add division, minimum, maximum, comparison and selection with exactly
+   specified results on CPU and Metal, through the builder, C ABI, source, CLI
+   and OCaml.
+2. [x] Add those operators, unary minus, `if`, `let ... and ...` and local
+   functions to the PPX.
+3. [x] Fuse maps as element graphs: grouping and sharing are preserved,
+   producers need not be adjacent, and a kernel reads up to eight buffers.
+
+See [elementwise operations](elementwise-operations.md).
 
 ## Further milestones
 

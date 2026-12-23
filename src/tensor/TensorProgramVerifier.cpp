@@ -95,7 +95,15 @@ std::vector<int64_t> inferTensorValueShape(
   case TensorOp::Subtract:
   case TensorOp::Multiply:
   case TensorOp::Matmul:
+  case TensorOp::Divide:
+  case TensorOp::Minimum:
+  case TensorOp::Maximum:
+  case TensorOp::Less:
+  case TensorOp::Equal:
     arity = 2;
+    break;
+  case TensorOp::Select:
+    arity = 3;
     break;
   default:
     throw std::invalid_argument("unknown tensor program operation");
@@ -136,9 +144,38 @@ std::vector<int64_t> inferTensorValueShape(
     auto plan = makeMatmulPlan(a, b);
     return {int64_t(plan.m), int64_t(plan.n)};
   }
-  return broadcast(a, b);
+  if (n.op == TensorOp::Divide && dtype != TensorDType::F32)
+    throw std::invalid_argument("division requires f32");
+  auto shape = broadcast(a, b);
+  return n.op == TensorOp::Select
+             ? broadcast(shape, previous[n.operands[2]].shape)
+             : shape;
 }
 } // namespace detail
+std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
+  switch (op) {
+  case TensorOp::Add:
+    return ScalarOp::Add;
+  case TensorOp::Subtract:
+    return ScalarOp::Subtract;
+  case TensorOp::Multiply:
+    return ScalarOp::Multiply;
+  case TensorOp::Divide:
+    return ScalarOp::Divide;
+  case TensorOp::Minimum:
+    return ScalarOp::Minimum;
+  case TensorOp::Maximum:
+    return ScalarOp::Maximum;
+  case TensorOp::Less:
+    return ScalarOp::Less;
+  case TensorOp::Equal:
+    return ScalarOp::Equal;
+  case TensorOp::Select:
+    return ScalarOp::Select;
+  default:
+    return std::nullopt;
+  }
+}
 void verifyTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
                          std::span<const TensorValue> nodes, size_t result,
                          TensorDType dtype) {
