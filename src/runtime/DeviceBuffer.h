@@ -47,11 +47,12 @@ private:
 };
 
 // One command that the device executes in submission order where it shares
-// buffers with others.
+// buffers with others. It may hold several launches, which fail together.
 class Work {
 public:
   virtual ~Work() = default;
-  virtual void start() = 0;
+  // Called before a thread waits: no further launches may join the command.
+  virtual void flush() {}
   virtual bool finished() const = 0;
   // Blocks until finished. Returns an error message, or an empty string.
   virtual std::string wait() = 0;
@@ -62,7 +63,7 @@ struct BufferUse {
   DeviceBuffer *buffer;
   Access access;
 };
-// Starts work that uses the memory given by prepare. If it fails, or if work
+// Records work that uses the memory given by prepare. If it fails, or if work
 // that produced its operands failed, so do later reads of its results.
 void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
 // Observes the work that this thread submits until finish or destruction. A
@@ -79,6 +80,8 @@ public:
 private:
   std::shared_ptr<Recording> recording;
 };
+// Identifies the timer that observes this thread, if any.
+std::weak_ptr<const void> currentTimer();
 // Copies whole buffers of equal size on the device.
 void copy(DeviceBuffer &from, DeviceBuffer &to);
 // Waits for all submitted work. Throws if any failed since the last call.
@@ -104,6 +107,8 @@ struct NativeMemory {
 NativeMemory allocateNative(size_t bytes);
 size_t maxNativeBytes();
 bool deviceAvailable();
+// Commands that asynchronous launches created since the process started.
+uint64_t deviceCommands();
 std::string deviceName();
 bool copyNative(DeviceBuffer &from, DeviceBuffer &to); // false: no device
 } // namespace sconeml::runtime

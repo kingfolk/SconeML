@@ -17,6 +17,7 @@ struct Submission {
   std::string error;
   std::pair<double, double> interval;
   bool settled = false;
+  uint64_t order = 0;
 };
 using Submissions = std::vector<std::shared_ptr<Submission>>;
 } // namespace
@@ -34,7 +35,8 @@ struct Runtime {
   // while waiting for the device.
   std::mutex mutex;
   std::map<size_t, std::vector<std::unique_ptr<Memory>>> pool;
-  std::deque<std::shared_ptr<Submission>> recent;
+  std::deque<std::shared_ptr<Submission>> recent; // in order
+  uint64_t submissions = 0;
   std::string unreported;
   MemoryStatistics statistics;
 };
@@ -56,18 +58,37 @@ void settle(Submission &s) {
   s.settled = true;
 }
 // Whether the work has finished, without waiting. Requires the lock.
-bool poll(Submission &s) {
-  if (s.settled)
+bool poll(Submission &last) {
+  if (last.settled)
     return true;
-  if (!s.work->finished())
-    return false;
-  for (const auto &producer : s.producers)
-    if (!poll(*producer))
+  // Producers first, without recursion: thousands of launches can depend on
+  // each other.
+  std::vector<Submission *> stack;
+  for (auto *s = &last;;) {
+    if (!s->work->finished())
       return false;
-  settle(s);
-  return true;
+    auto pending = std::find_if(s->producers.begin(), s->producers.end(),
+                                [](const auto &p) { return !p->settled; });
+    if (pending != s->producers.end()) {
+      stack.push_back(s);
+      s = pending->get();
+      continue;
+    }
+    settle(*s);
+    if (stack.empty())
+      return true;
+    s = stack.back();
+    stack.pop_back();
+  }
 }
 void finish(const std::shared_ptr<Submission> &last, Lock &lock) {
+  if (poll(*last))
+    return;
+  // Now, so that the device does not run dry while this waits for producers.
+  const auto work = last->work;
+  lock.unlock();
+  work->flush();
+  lock.lock();
   // Producers first, without recursion.
   Submissions stack{last};
   while (!stack.empty()) {
@@ -87,6 +108,12 @@ void finish(const std::shared_ptr<Submission> &last, Lock &lock) {
         settle(*s);
     }
   }
+}
+void finishAll(const Submissions &pending, Lock &lock) {
+  if (!pending.empty())
+    finish(pending.back(), lock);
+  for (const auto &s : pending)
+    finish(s, lock);
 }
 // Drops finished uses. A failed writer stays: it describes the contents.
 bool idle(Memory &m) {
@@ -246,6 +273,7 @@ thread_local std::weak_ptr<DeviceTimer::Recording> activeRecording;
 DeviceTimer::DeviceTimer() : recording(std::make_shared<Recording>()) {
   activeRecording = recording;
 }
+std::weak_ptr<const void> currentTimer() { return activeRecording; }
 std::optional<double> DeviceTimer::finish() {
   if (activeRecording.lock() == recording)
     activeRecording.reset();
@@ -256,8 +284,8 @@ std::optional<double> DeviceTimer::finish() {
   std::string error;
   {
     Lock lock(runtime().mutex);
+    finishAll(work, lock);
     for (const auto &s : work) {
-      runtime::finish(s, lock);
       intervals.push_back(s->interval);
       if (error.empty())
         error = s->error;
@@ -278,7 +306,6 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
   auto &r = runtime();
   auto submission = std::make_shared<Submission>();
   Lock lock(r.mutex);
-  work->start();
   submission->work = std::move(work);
   for (const auto &use : uses) {
     auto &m = *use.buffer->memory;
@@ -308,6 +335,7 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
     }
   if (auto recording = activeRecording.lock())
     recording->work.push_back(submission);
+  submission->order = r.submissions++;
   r.recent.push_back(std::move(submission));
   while (!r.recent.empty() && poll(*r.recent.front())) {
     if (r.unreported.empty())
@@ -324,24 +352,20 @@ void copy(DeviceBuffer &from, DeviceBuffer &to) {
 void waitForDevice() {
   auto &r = runtime();
   Lock lock(r.mutex);
-  const Submissions pending(r.recent.begin(), r.recent.end());
-  for (const auto &s : pending)
-    finish(s, lock);
+  finishAll({r.recent.begin(), r.recent.end()}, lock);
 }
 void synchronize() {
   auto &r = runtime();
   Lock lock(r.mutex);
-  const std::vector<std::shared_ptr<Submission>> pending(r.recent.begin(),
-                                                         r.recent.end());
+  const Submissions pending(r.recent.begin(), r.recent.end());
+  const auto end = r.submissions;
   auto error = std::exchange(r.unreported, {});
-  for (const auto &s : pending) {
-    finish(s, lock);
+  finishAll(pending, lock);
+  for (const auto &s : pending)
     if (error.empty())
       error = s->error;
-  }
-  std::erase_if(r.recent, [&](const auto &s) {
-    return std::find(pending.begin(), pending.end(), s) != pending.end();
-  });
+  while (!r.recent.empty() && r.recent.front()->order < end)
+    r.recent.pop_front();
   if (!error.empty())
     throw std::runtime_error(error);
 }

@@ -69,21 +69,23 @@ measured as 1024. Without a matmul, nothing is measured.
 the device idle, and 4x4 blocks otherwise.
 
 Median time per matmul on Apple M1, from `matmul_bench.ml`: 64 or fewer launches
-on device tensors and one wait, so about 0.03 ms of each figure is submission.
-The first column always uses 4x4 blocks, as `Auto` did before M27. Values are the
-middle of three rounds; [all data](benchmarks/m27-m1.csv).
+on device tensors, which [share commands](device-tensors.md#commands), and one
+wait. The first column always uses 4x4 blocks, as `Auto` did before M27. Values
+are the middle of three rounds; [all data](benchmarks/m28-matmul-m1.csv), and
+[data without shared commands](benchmarks/m27-m1.csv).
 
 | Rows x inner x columns | 4x4 | `Auto` | `Measured` |
 | --- | ---: | ---: | ---: |
-| 10x784x128 | 0.282 ms | 0.215 ms | 0.154 ms |
-| 64x1024x64 | 0.209 ms | 0.117 ms | 0.094 ms |
-| 1x1024x1024 | 0.171 ms | 0.122 ms | 0.101 ms |
-| 1024x1024x1 | 0.151 ms | 0.111 ms | 0.117 ms |
-| 64x64x64 | 0.043 ms | 0.039 ms | 0.037 ms |
-| 128x128x128 | 0.045 ms | 0.044 ms | 0.043 ms |
-| 256x256x256 | 0.148 ms | 0.151 ms | 0.150 ms |
-| 512x512x512 | 0.698 ms | 0.704 ms | 0.705 ms |
-| 1024x1024x1024 | 5.23 ms | 5.17 ms | 5.15 ms |
+| 10x784x128 | 0.193 ms | 0.134 ms | 0.108 ms |
+| 64x1024x64 | 0.152 ms | 0.083 ms | 0.075 ms |
+| 1x1024x1024 | 0.116 ms | 0.079 ms | 0.066 ms |
+| 1024x1024x1 | 0.105 ms | 0.080 ms | 0.080 ms |
+| 32x32x32 | 0.017 ms | 0.012 ms | 0.012 ms |
+| 64x64x64 | 0.027 ms | 0.017 ms | 0.016 ms |
+| 128x128x128 | 0.038 ms | 0.033 ms | 0.033 ms |
+| 256x256x256 | 0.152 ms | 0.152 ms | 0.152 ms |
+| 512x512x512 | 0.682 ms | 0.682 ms | 0.688 ms |
+| 1024x1024x1024 | 4.48 ms | 4.48 ms | 4.47 ms |
 
 Creating a measured session took 0.13-0.44 s for a new shape, most of it for
 compiling the candidates, and 0.01-0.2 s once macOS had them in its shader cache.

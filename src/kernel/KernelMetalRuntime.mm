@@ -12,6 +12,8 @@ std::runtime_error failure(const char *stage, NSError *error) {
 struct KernelMetal::Impl {
   Kernel kernel;
   __strong id<MTLComputePipelineState> pipeline = nil;
+  std::shared_ptr<runtime::LaunchCost> cost =
+      std::make_shared<runtime::LaunchCost>();
 };
 KernelMetal::KernelMetal(const Kernel &kernel, bool checked)
     : impl(new Impl{kernel}) {
@@ -79,26 +81,33 @@ void KernelMetal::launch(const KernelLaunch &launch) const {
     arguments.insert(arguments.end(), launch.parameters.begin(),
                      launch.parameters.end());
     arguments.push_back(0); // Metal rejects an empty argument
-    auto command = [runtime::metalContext().queue commandBuffer];
-    auto encoder = [command computeCommandEncoder];
-    if (!encoder)
-      throw std::runtime_error("kernel encoder creation failed");
-    [encoder setComputePipelineState:impl->pipeline];
     std::vector<runtime::BufferUse> uses;
+    std::vector<__strong id<MTLBuffer>> buffers;
     for (size_t i = 0; i < launch.buffers.size(); ++i) {
       uses.push_back({launch.buffers[i], kernel.arrays[i].space == Space::Input
                                              ? runtime::Access::Read
                                              : runtime::Access::ReadWrite});
-      [encoder setBuffer:runtime::prepareMetal(uses[i]) offset:0 atIndex:i];
+      buffers.push_back(runtime::prepareMetal(uses[i]));
     }
-    [encoder setBytes:arguments.data()
-               length:arguments.size() * 4
-              atIndex:launch.buffers.size()];
-    [encoder dispatchThreadgroups:MTLSizeMake(groups[0], groups[1], groups[2])
-            threadsPerThreadgroup:MTLSizeMake(kernel.group[0], kernel.group[1],
-                                              kernel.group[2])];
-    [encoder endEncoding];
-    runtime::submitMetal(command, uses);
+    const double units = double(groups[0]) * groups[1] * groups[2];
+    runtime::launchMetal(
+        impl->cost, units, uses, [&](id<MTLCommandBuffer> command) {
+          auto encoder = [command computeCommandEncoder];
+          if (!encoder)
+            throw std::runtime_error("kernel encoder creation failed");
+          [encoder setComputePipelineState:impl->pipeline];
+          for (size_t i = 0; i < buffers.size(); ++i)
+            [encoder setBuffer:buffers[i] offset:0 atIndex:i];
+          [encoder setBytes:arguments.data()
+                     length:arguments.size() * 4
+                    atIndex:buffers.size()];
+          [encoder
+               dispatchThreadgroups:MTLSizeMake(groups[0], groups[1], groups[2])
+              threadsPerThreadgroup:MTLSizeMake(kernel.group[0],
+                                                kernel.group[1],
+                                                kernel.group[2])];
+          [encoder endEncoding];
+        });
   }
 }
 } // namespace sconeml::kernel

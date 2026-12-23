@@ -1,4 +1,4 @@
-# Device tensors and asynchronous execution (M26)
+# Device tensors and asynchronous execution (M26, M28)
 
 A program whose inputs and outputs stay in device memory needs no upload and no
 readback between dependent calls, and the host does not wait for each of them.
@@ -25,7 +25,7 @@ let () =
   Array.iter (Printf.printf "%g ") (values_f32 (Device.to_tensor !x))
 ```
 
-`Session.launch` returns as soon as the work is submitted. `Device.to_tensor`
+`Session.launch` returns without waiting for the device. `Device.to_tensor`
 waits for the work that its tensor depends on, and for nothing else. Results
 have the same bits as those of `Session.run`.
 
@@ -49,18 +49,35 @@ have the same bits as those of `Session.run`.
   A partial `Buffer.write` waits for all uses.
 - `Session.run` and other calls on host tensors remain synchronous. They can be
   mixed with launches of the same session.
-- Metal accepts 64 unfinished command buffers per queue. A further launch waits
-  until one finishes, so a loop cannot run ahead without bound.
+- With 32 unfinished commands, a further launch waits until one finishes, so a
+  loop cannot run ahead without bound.
 - The `CPU` backend of kernels works on the same buffers. It first waits for the
   device.
+
+## Commands
+
+A Metal command buffer costs the host about 0.03 ms, more than many small
+kernels take. Launches, also of different sessions and kernels, therefore share
+one while the device is busy (M28):
+
+- If fewer than two commands are in flight, a launch goes to the device at once.
+- Otherwise it joins the open command. That one is committed when it holds about
+  1 ms of work, when an earlier command finishes, or when a thread waits for the
+  device. No launch needs a further call to start.
+- The time of a launch is estimated from earlier launches of the same session or
+  kernel, per group of threads. The first launch runs alone. So does each launch
+  of 1 ms or more, which keeps commands far below the time limit of the system.
+
+`command_buffers` in the statistics of a session launch is 1 if the launch began
+a command and 0 if it joined one.
 
 ## Failures
 
 A binding with a wrong name, shape or element count is rejected by the call
 itself. A failure of the device appears later: reading a result of the failed
-work raises it, and so does reading anything computed from that result. Work
-that shares no data with it is unaffected. Replacing the values makes a tensor
-usable again. `Device.synchronize` waits for everything and raises the first
+work raises it, and so does reading anything computed from that result. Launches
+in one command fail together. Other work that shares no data with them is
+unaffected. Replacing the values makes a tensor usable again. `Device.synchronize` waits for everything and raises the first
 failure since the last call, also one of a result that is never read.
 
 ## Memory
@@ -98,15 +115,17 @@ serialize calls that use the same session or buffer; others may run in parallel.
 
 `bindings/ocaml/bench/device_bench.ml` runs 32 dependent calls and ends with the
 result in host memory. "Host" passes every intermediate result through OCaml
-tensors. Both paths give equal bits. Medians of 11 samples on Apple M1, given as
-the range of three rounds in [the data](benchmarks/m26-m1.csv).
+tensors, and "separate" gives every launch its own command, as before M28. All
+paths give equal bits. Medians on Apple M1 of five rounds that alternate between
+the last two columns, while other programs were compiling. [Data](benchmarks/m28-m1.csv),
+and [M26 data](benchmarks/m26-m1.csv) from an idle machine.
 
-| 32 calls of | Host tensors | Device tensors |
-| --- | ---: | ---: |
-| `x + w`, 16x16 | 6.7-7.2 ms | 1.2-1.3 ms |
-| `x + w`, 1024x1024 | 61 ms | 12 ms |
-| `tanh (matmul x w) + x`, 128x128 | 10.8-11.1 ms | 1.8-2.0 ms |
-| `tanh (matmul x w) + x`, 512x512 | 54-56 ms | 22 ms |
+| 32 calls of | Host tensors | Separate commands | Shared commands |
+| --- | ---: | ---: | ---: |
+| `x + w`, 16x16 | 6.0 ms | 1.1 ms | 0.5 ms |
+| `x + w`, 1024x1024 | 66 ms | 10.4 ms | 9.8 ms |
+| `tanh (matmul x w) + x`, 128x128 | 8.8 ms | 1.8 ms | 1.4 ms |
+| `tanh (matmul x w) + x`, 512x512 | 53 ms | 20.8 ms | 19.7 ms |
 
-A kernel launch that is not waited for costs about 0.03 ms, against 0.18 ms for
-a launch and a wait (`kernel_bench.ml`).
+A kernel launch that is not waited for costs about 0.003 ms, against 0.03 ms in a
+command of its own, and 0.18 ms for a launch and a wait (`kernel_bench.ml`).

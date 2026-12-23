@@ -380,8 +380,8 @@ module Session : sig
 
   val result_shape : 'a t -> int array
 
-  (** Computes from and into device memory. Returns after submission, without
-      waiting or copying: later launches and [Device.to_tensor] see the result.
+  (** Computes from and into device memory. Returns without waiting or copying:
+      later launches and [Device.to_tensor] see the result.
       [into] reuses the memory of a tensor that is not an input; its previous
       contents are lost. *)
   val launch : ?into:'a Device.t -> 'a t -> (string * 'a Device.t) array -> 'a Device.t

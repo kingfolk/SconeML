@@ -229,7 +229,8 @@ void sconeml_result_release(sconeml_result *) SCONEML_NOEXCEPT;
  * elements, start as zero and are reached only by copies. Launches return after
  * submission and those of one thread take effect in order: reads, writes and
  * later launches see earlier results, and reads wait for them. A failure of the
- * device is reported by reads of the results that depend on it. */
+ * device is reported by reads of the results that depend on it, or that were
+ * computed in the same command. */
 sconeml_status sconeml_buffer_create(size_t count, sconeml_buffer **out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_buffer_count(const sconeml_buffer *, size_t *out,
@@ -244,7 +245,8 @@ void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Sessions over device memory, without host copies. The call
  * returns after submission and orders like a kernel launch. The output has the
  * element count of the result and is not an input; its previous contents are
- * replaced. Statistics count the work of the call itself. */
+ * replaced. Statistics count the work of the call itself: command_buffers is 0
+ * if the launch joined the command of earlier ones. */
 typedef struct {
   sconeml_argument spec;
   sconeml_buffer *buffer;

@@ -215,8 +215,15 @@ See [device tensors](device-tensors.md).
 
 See [measured selection](autotune.md).
 
+## M28: Shared commands
+
+1. [x] Encode launches of sessions, kernels and copies into one command buffer
+   while the device is busy, and submit at once while it is not.
+2. [x] Bound each command by the measured time of its launches.
+3. [x] Keep order, waiting, timing and failure reports exact across threads.
+
+See [device tensors](device-tensors.md#commands).
+
 ## Further milestones
 
-- Encode several launches into one command buffer. Submission costs about
-  0.03 ms per launch, more than many small kernels take.
 - Further hardware backends against the M25 kernel form.
