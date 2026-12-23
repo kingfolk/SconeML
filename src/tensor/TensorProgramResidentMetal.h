@@ -11,8 +11,9 @@ public:
   virtual void execute(std::span<const MetalByteInput>, std::span<std::byte>,
                        TensorProgramResidentStatistics *) const = 0;
 };
-std::unique_ptr<ResidentMetalExecutor> compileResidentTensorMetal(
-    std::shared_ptr<const TensorProgramResidentPlan>);
+std::unique_ptr<ResidentMetalExecutor>
+compileResidentTensorMetal(std::shared_ptr<const TensorProgramResidentPlan>,
+                           size_t maxRetainedBufferBytes = 0);
 bool residentMetalAvailable();
 void validateResidentTensorBytes(const TensorProgramResidentPlan &,
                                  std::span<const MetalByteInput>,

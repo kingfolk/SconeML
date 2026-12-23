@@ -2,6 +2,7 @@
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include "src/tensor/TensorProgramResidentMetal.h"
 #include <chrono>
+#include <cstring>
 #include <type_traits>
 namespace sconeml::tensor {
 struct TensorProgramMetalSession::Impl {
@@ -10,6 +11,32 @@ struct TensorProgramMetalSession::Impl {
   TensorProgramRunOptions options;
   TensorProgramMetalCompilationStatistics statistics;
 
+  void executeBytes(std::span<const detail::MetalByteInput> inputs,
+                    std::span<std::byte> output,
+                    TensorProgramResidentStatistics *stats) const {
+    if (native)
+      return native->execute(inputs, output, stats);
+    detail::validateResidentTensorBytes(*plan, inputs, output);
+    if (output.empty())
+      return;
+    // No compute dispatch exists in this plan. Non-leaf nonempty identities
+    // are empty reductions or K=0 matmul and produce positive zero.
+    const auto &p = plan->program();
+    const auto &out = p.values()[p.result()];
+    if (out.op == TensorOp::Input)
+      std::memcpy(output.data(), inputs[out.input].data(), output.size());
+    else if (out.op == TensorOp::Constant)
+      std::memcpy(output.data(), &out.literal, sizeof(out.literal));
+    else {
+      const auto &stage = plan->shaders().stages[p.result()];
+      const auto *sum = std::get_if<SumMetalProgram>(&stage);
+      const auto *matmul = std::get_if<MatmulMetalProgram>(&stage);
+      if (!(sum && !sum->plan.length) && !(matmul && !matmul->plan.k))
+        throw std::logic_error(
+            "unexpected nonzero host-only session operation");
+      std::memset(output.data(), 0, output.size());
+    }
+  }
   template <class Result, class Arg>
   Result execute(std::span<const Arg> args,
                  TensorProgramResidentStatistics *stats) const {
@@ -18,37 +45,14 @@ struct TensorProgramMetalSession::Impl {
     const auto &p = plan->program();
     auto bindings =
         detail::bindProgram(p, args, f32 ? TensorDType::F32 : TensorDType::I32);
-    Result result;
-    const auto &out = p.values()[p.result()];
-    result.shape = out.shape;
-    if (!native) {
-      // No compute dispatch exists in this plan. Non-leaf nonempty identities
-      // are empty reductions or K=0 matmul and produce positive zero.
-      if (out.op == TensorOp::Input) {
-        auto values = args[bindings[out.input]].values;
-        result.values.assign(values.begin(), values.end());
-      } else if (out.op == TensorOp::Constant)
-        result.values = {detail::programLiteral<T>(out.literal)};
-      else {
-        auto count = tensorProgramElements(out.shape);
-        if (count) {
-          const auto &stage = plan->shaders().stages[p.result()];
-          const auto *sum = std::get_if<SumMetalProgram>(&stage);
-          const auto *matmul = std::get_if<MatmulMetalProgram>(&stage);
-          if (!(sum && !sum->plan.length) && !(matmul && !matmul->plan.k))
-            throw std::logic_error(
-                "unexpected nonzero host-only session operation");
-        }
-        result.values.resize(count, T{});
-      }
-      return result;
-    }
-    result.values.resize(tensorProgramElements(out.shape));
     std::vector<detail::MetalByteInput> inputs;
     for (auto index : bindings)
       inputs.push_back(std::as_bytes(args[index].values));
-    native->execute(inputs, std::as_writable_bytes(std::span<T>(result.values)),
-                    stats);
+    Result result;
+    result.shape = p.values()[p.result()].shape;
+    result.values.resize(tensorProgramElements(result.shape));
+    executeBytes(inputs, std::as_writable_bytes(std::span<T>(result.values)),
+                 stats);
     return result;
   }
 };
@@ -96,6 +100,15 @@ ShapedTensorResult TensorProgramMetalSession::executeI32(
     throw std::logic_error("moved-from Metal session");
   return impl->execute<ShapedTensorResult>(args, stats);
 }
+void TensorProgramMetalSession::executeBytes(
+    std::span<const std::span<const std::byte>> inputs,
+    std::span<std::byte> output, TensorProgramResidentStatistics *stats) const {
+  if (stats)
+    *stats = {};
+  if (!impl)
+    throw std::logic_error("moved-from Metal session");
+  impl->executeBytes(inputs, output, stats);
+}
 TensorProgramMetalSession
 compileTensorProgramMetal(const TensorProgram &p,
                           TensorProgramRunOptions options,
@@ -121,7 +134,8 @@ compileTensorProgramMetal(const TensorProgram &p,
       std::make_shared<const TensorProgramResidentPlan>(std::move(plan));
   state->options = options;
   if (state->plan->needsMetal()) {
-    state->native = detail::compileResidentTensorMetal(state->plan);
+    state->native = detail::compileResidentTensorMetal(
+        state->plan, options.maxRetainedBufferBytes);
     state->statistics = state->native->compilationStatistics();
   }
   state->statistics.prepareMs = std::chrono::duration<double, std::milli>(

@@ -1,0 +1,3 @@
+(executable
+ (name session_bench)
+ (libraries scone unix))

@@ -42,8 +42,8 @@ let () =
         let result,stats = Session.run_with_statistics owner (args (float_of_int i)) in
         require (values_f32 result=Array.make 2 (float_of_int (78*i+20))) "independent changed input result";
         require (zero_events stats) "warm OCaml execution must not compile";
-        require (stats.buffer_allocations>0L && stats.retained_buffer_bytes=0L &&
-          stats.uploaded_bytes=88L && stats.readback_bytes=8L && stats.dispatches=count && stats.command_buffers=1L) "fresh buffer and command accounting";
+        require ((stats.buffer_allocations>0L)=(i=0) && stats.retained_buffer_bytes>0L &&
+          stats.uploaded_bytes=88L && stats.readback_bytes=8L && stats.dispatches=count && stats.command_buffers=1L) "retained buffer and command accounting";
         if i=0 then saved:=Some result
       done;
       rejects (fun () -> Session.run owner [||]);

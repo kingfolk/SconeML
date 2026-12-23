@@ -87,14 +87,60 @@ source runs (zero skips/failures), the OCaml/PPX suite and independent consumers
 C++/C ABI/OCaml repeated-execution fixtures ran 160/64/160 calls with zero native
 library, pipeline or queue creation; one-shot controls recorded nonzero creation.
 
-## M20: Device buffer reuse (follow-on)
+## M20: Device buffer reuse and single-copy host boundary
 
-- Retain bounded per-session device buffers separately from compiled resources;
-  verify warm device-buffer allocation counts are zero while returned host
-  results remain independent. M19 retains no buffers between executions.
+1. [x] Retain a bounded, complete device buffer set per session. Warm calls
+   allocate no buffers, results stay independent, native failure discards the
+   set, and rejected bindings keep it.
+2. [x] Encode consecutive compute steps in one serial encoder.
+3. [x] Add a raw-bit session entry, additive C ABI result-signature and
+   execute-into functions, and direct OCaml result storage.
+4. [x] Add C++ and OCaml warm-session benchmarks and record measurements in the
+   [session guide](metal-sessions.md).
+
+## Review, December 2026
+
+The goal is an OCaml frontend with Metal execution, designed along the lines of
+[CubeCL](https://github.com/tracel-ai/cubecl). Findings that order the next work:
+
+- Execution time. The exact f32 product check multiplied two 64-bit
+  significands per multiply-add, and matmul kept one output per thread. At
+  1024x1024 the kernel is 35 ms of a 39 ms call. Large maps were the opposite:
+  0.26 ms of GPU work in a 6.65 ms OCaml call, the rest being host copies and
+  page faults (addressed by M20).
+- Fusion. The map frontend has no grouping, so `(a+b)*(a-b)*(a+0.5)` runs as
+  five dispatches and 0.9-1.0 ms of GPU time instead of about 0.2-0.3 ms.
+- Tensor operations. Only add, subtract, multiply, matmul and sum exist: no
+  division, negation, minimum/maximum, comparison/selection or elementary
+  functions, no transpose/reshape, no rank above 2 and no mixed dtypes.
+- OCaml syntax. The PPX has no division, unary minus on tensors, conditional or
+  local function. There is no kernel-level language like `#[cube]`.
+- Compared with CubeCL, there is no launch-time kernel selection (autotune),
+  vectorized or SIMD-group kernel, cross-session memory pool or asynchronous
+  execution.
+
+## M21: Exact blocked matmul and kernel selection
+
+- Add a register-blocked f32 matmul with bits identical to the k-order,
+  separately rounded, signed-FTZ contract. Skip per-operation normalization only
+  where operand exponents prove it redundant; otherwise recompute exactly.
+- Add an `Auto` kernel policy that selects it, and make it the session default.
+
+## M22: Elementwise operations, OCaml syntax and grouped fusion
+
+- Add elementwise operations with exactly specified results on CPU and Metal,
+  and the corresponding builder, C ABI, source and OCaml/PPX forms.
+- Support grouping in fused map expressions.
 
 ## Further milestones
 
-- Evaluate a lower-level kernel representation for thread indices, address
-  spaces and synchronization only when tensor operations cannot express the
-  intended workloads. Add hardware backends against that explicit contract.
+- M23: transpose, reshape and rank above 2; batched matmul.
+- M24: approximate elementary functions (exp, log, tanh, sqrt) under a separate
+  documented accuracy profile, distinct from the exact one.
+- M25: a kernel-level OCaml language for explicit thread indices, address
+  spaces, synchronization and SIMD-group operations, with compile-time
+  specialization.
+- M26: asynchronous execution, device-resident tensors across calls and a shared
+  memory pool, avoiding upload/readback between dependent programs.
+- M27: measured kernel selection (autotune) once several kernels compete.
+- Further hardware backends against the M25 contract.
