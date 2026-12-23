@@ -52,13 +52,16 @@ extern "C" {
 #define SCONEML_OPTIMIZED 3u
 #define SCONEML_BASELINE 0u
 #define SCONEML_TILED16 1u
-/* Additive to ABI 1. All matmul kernels produce identical bits; AUTO selects
- * one from the shape and is valid for every backend and dtype. MEASURED, for
- * sessions only, times the kernels on the device when the session is created
- * and selects the fastest. */
+/* Additive to ABI 1. All matmul kernels but FAST produce identical bits; AUTO
+ * selects one from the shape and is valid for every backend and dtype.
+ * MEASURED, for sessions only, times the kernels on the device when the session
+ * is created and selects the fastest. FAST is valid wherever AUTO is. It
+ * permits f32 matmuls on Metal to round differently from the CPU, which makes
+ * most of them faster. */
 #define SCONEML_BLOCKED 2u
 #define SCONEML_AUTO 3u
 #define SCONEML_MEASURED 4u
+#define SCONEML_FAST 5u
 #define SCONEML_OK 0
 #define SCONEML_INVALID_ARGUMENT 1
 #define SCONEML_OUT_OF_MEMORY 2

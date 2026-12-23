@@ -50,6 +50,27 @@ let sessions () =
   rejects (fun () -> execute ~backend:Resident ~kernel:Measured program inputs);
   close_program program
 
+let fast () =
+  (* Small integers involve no rounding, so any order of terms gives equal bits. *)
+  let operand rows columns = tensor_f32 ~shape:[|rows;columns|]
+    (Array.init (rows*columns) (fun i -> float_of_int (i * 7919 mod 33 - 16))) in
+  let program = Kernel.compile F32 [|"a",[|70;45|];"b",[|45;50|]|] [%scone fun a b -> matmul a b + 1] in
+  let inputs = [|"a",operand 70 45;"b",operand 45 50|] in
+  let expected = bits (execute ~backend:CPU program inputs) in
+  List.iter (fun backend ->
+    require (bits (execute ~backend ~kernel:Fast program inputs) = expected) "fast result")
+    [CPU;Metal;Resident;Optimized];
+  let session = Session.create ~backend:Optimized ~kernel:Fast program in
+  require (bits (Session.run session inputs) = expected) "fast session";
+  Session.close session;
+  close_program program;
+  let integers = Kernel.compile I32 [|"a",[|3|]|] [%scone fun a -> a * 2] in
+  let session = Session.create ~backend:Optimized ~kernel:Fast integers in
+  require (bits (Session.run session [|"a",tensor_i32 ~shape:[|3|] [|1l;2l;3l|]|]) = [|2l;4l;6l|])
+    "fast is valid for i32";
+  Session.close session;
+  close_program integers
+
 let files () =
   let path = Filename.temp_file "sconeml" ".tuning" in
   Sys.remove path;
@@ -72,7 +93,7 @@ let () =
   let available = metal_available () in
   require (not strict || available) "actual tuning required";
   kernels CPU;
-  if available then (kernels Metal; sessions ());
+  if available then (kernels Metal; sessions (); fast ());
   (* Host time decides without device work; the first wins a tie. *)
   let choice = Tune.fastest ~key:"files" ["a",0.004;"b",0.] ~launch:Thread.delay in
   require (choice = 0.) "fastest host candidate";
@@ -82,5 +103,5 @@ let () =
   rejects (fun () -> Tune.fastest ~key:"twice" ["a",();"a",()] ~launch:ignore);
   (match Tune.fastest ~key:"raise" ["a",();"b",()] ~launch:(fun () -> raise Exit) with
    | () -> failwith "exception lost" | exception Exit -> ());
-  print_endline (if available then "OCaml tuning: kernels, measured sessions, files and rejections passed"
+  print_endline (if available then "OCaml tuning: kernels, measured and fast sessions, files and rejections passed"
     else "OCaml tuning: host contracts passed; SKIP real Metal")

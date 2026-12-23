@@ -62,7 +62,8 @@ measures each matmul shape of the program once per process, on synthetic
 operands. All candidates compute identical bits, so the choice affects only
 speed: the [blocked kernel](blocked-matmul.md) with blocks of 4x4, 2x2, 4x2, 2x4,
 4x8, 8x2 or 1x1 outputs per thread, and `Tiled16`. Extents above 1024 are
-measured as 1024. Without a matmul, nothing is measured.
+measured as 1024. Without a matmul, nothing is measured. [`Fast`](fast-matmul.md)
+is no candidate, because it rounds differently.
 
 `Auto` stays the default and measures nothing. It selects 2x2 blocks when at most
 1024 blocks of 4x4 would cover the result, because so few threads leave most of

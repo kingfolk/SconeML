@@ -5,6 +5,7 @@
 namespace sconeml::tensor {
 
 bool metalIsAvailable() { return false; }
+bool metalHasMatrixInstructions() { return false; }
 std::string metalDeviceName() { return "unavailable (Metal requires macOS)"; }
 void detail::runShapedMetalBytes(const std::string &, const std::string &,
                                  const MetalKernelLayout &layout,

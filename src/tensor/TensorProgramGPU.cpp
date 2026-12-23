@@ -13,6 +13,7 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if (p.values().empty() || p.result() >= p.values().size())
     throw std::invalid_argument("moved-from tensor program");
+  kernel = supportedMatmulKernel(kernel);
   ProgramMetalStages result;
   bool f32 = p.dtype() == TensorDType::F32;
   for (const auto &n : p.values()) {

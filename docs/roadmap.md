@@ -224,6 +224,20 @@ See [measured selection](autotune.md).
 
 See [device tensors](device-tensors.md#commands).
 
+## M29: Fast matmul
+
+1. [x] Add an opt-in kernel that uses the matrix instructions of Apple GPUs and
+   may round differently from the CPU. The default stays bit-identical.
+2. [x] Choose its blocks from the shape, and keep the exact kernels for vectors,
+   small results and other devices.
+3. [x] Test the error bound, exact integer results and special values.
+
+See [fast matmul](fast-matmul.md).
+
 ## Further milestones
 
+- M30: Half precision and vector types in compute kernels.
+- M31: Reductions by maximum and minimum, slices, concatenation, indexing and
+  several results per program, up to a small Transformer in OCaml.
+- M32: Automatic differentiation of tensor programs.
 - Further hardware backends against the M25 kernel form.

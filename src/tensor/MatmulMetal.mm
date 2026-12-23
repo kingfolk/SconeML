@@ -81,6 +81,9 @@ public:
       if (pipeline == nil)
         throw std::runtime_error("Metal pipeline creation failed: " +
                                  describeError(error));
+      if (p.variant.kernel == MatmulKernel::Fast &&
+          pipeline.threadExecutionWidth != 32)
+        throw std::runtime_error("fast matmul requires 32 lanes");
 
       queue = [device newCommandQueue];
       if (queue == nil)

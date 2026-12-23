@@ -101,7 +101,7 @@ TensorProgramRunOptions options(const sconeml_run_options *o) {
   TensorProgramRunOptions r;
   if (!o)
     return r;
-  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_MEASURED,
+  require(o->backend <= SCONEML_OPTIMIZED && o->kernel <= SCONEML_FAST,
           "unknown backend or kernel");
   require(o->fuse_maps <= 1 && o->reuse_temporaries <= 1,
           "optimization flags must be 0 or 1");
