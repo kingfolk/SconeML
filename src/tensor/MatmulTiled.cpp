@@ -22,7 +22,8 @@ MatmulTileLaunch planMatmulTiled(const MatmulPlan &p,
                     std::numeric_limits<uint32_t>::max(),
                     limits.maxBufferBytes);
   auto blocks = [](size_t extent) { return extent / 16 + (extent % 16 != 0); };
-  MatmulTileLaunch result{blocks(p.n), blocks(p.m), blocks(p.k), shared};
+  MatmulTileLaunch result{blocks(p.n), blocks(p.m), blocks(p.k), shared,
+                          p.batch};
   // Check the largest padded coordinate, including inactive edge lanes. Avoid
   // an overflowing extent+15 or base+16 on a final tile near UINT32_MAX.
   for (auto groups : {result.groupsX, result.groupsY, result.innerTiles})
@@ -43,11 +44,12 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
                            device const float *b [[buffer(1)]],
                            device float *output [[buffer(2)]],
                            constant uint &count [[buffer(3)]],
-                           uint2 group [[threadgroup_position_in_grid]],
-                           uint2 lane [[thread_position_in_threadgroup]]) {
+                           uint3 group [[threadgroup_position_in_grid]],
+                           uint3 lane [[thread_position_in_threadgroup]]) {
   threadgroup float leftTile[16][16];
   threadgroup float rightTile[16][16];
 )";
+  p.source += matmulBatchOffsets(plan, "group.z");
   p.source += "  const uint rows = " + std::to_string(plan.m) + "u;\n";
   p.source += "  const uint columns = " + std::to_string(plan.n) + "u;\n";
   p.source += "  const uint inner = " + std::to_string(plan.k) + "u;\n";
@@ -60,9 +62,9 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
     const uint base = tile * 16u;
     const uint leftK = base + lane.x, rightK = base + lane.y;
     leftTile[lane.y][lane.x] = (row < rows && leftK < inner)
-        ? matmul_input(a[row * inner + leftK]) : 0.0f;
+        ? matmul_input(a[leftBase + row * inner + leftK]) : 0.0f;
     rightTile[lane.y][lane.x] = (rightK < inner && column < columns)
-        ? matmul_input(b[rightK * columns + column]) : 0.0f;
+        ? matmul_input(b[rightBase + rightK * columns + column]) : 0.0f;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (row < rows && column < columns) {
       const uint valid = min(16u, inner - base);
@@ -74,7 +76,7 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   if (row < rows && column < columns) {
-    const uint index = row * columns + column;
+    const uint index = outputBase + row * columns + column;
     if (index < count) output[index] = acc;
   }
 }

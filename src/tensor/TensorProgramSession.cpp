@@ -22,13 +22,13 @@ struct TensorProgramMetalSession::Impl {
     // No compute dispatch exists in this plan. Non-leaf nonempty identities
     // are empty reductions or K=0 matmul and produce positive zero.
     const auto &p = plan->program();
-    const auto &out = p.values()[p.result()];
+    const auto &out = p.values()[plan->resultBuffer()];
     if (out.op == TensorOp::Input)
       std::memcpy(output.data(), inputs[out.input].data(), output.size());
     else if (out.op == TensorOp::Constant)
       std::memcpy(output.data(), &out.literal, sizeof(out.literal));
     else {
-      const auto &stage = plan->shaders().stages[p.result()];
+      const auto &stage = plan->shaders().stages[plan->resultBuffer()];
       const auto *sum = std::get_if<SumMetalProgram>(&stage);
       const auto *matmul = std::get_if<MatmulMetalProgram>(&stage);
       if (!(sum && !sum->plan.length) && !(matmul && !matmul->plan.k))

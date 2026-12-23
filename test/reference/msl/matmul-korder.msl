@@ -28,11 +28,13 @@ kernel void matmul_korder(device const float *a [[buffer(0)]],
   if (tid >= count) return;
   const uint columns = 2u;
   const uint inner = 3u;
-  const uint row = tid / columns, column = tid % columns;
+  const uint batch = tid / 4u;
+  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;
+  const uint row = (tid - outputBase) / columns, column = tid % columns;
   float acc = 0.0f;
   for (uint k = 0u; k < inner; ++k) {
-    float left = matmul_input(a[row * inner + k]);
-    float right = matmul_input(b[k * columns + column]);
+    float left = matmul_input(a[leftBase + row * inner + k]);
+    float right = matmul_input(b[rightBase + k * columns + column]);
     float product = matmul_product(left, right);
     acc = matmul_accumulator(acc + product);
   }

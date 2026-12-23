@@ -19,8 +19,9 @@ std::vector<int32_t> runTensorCPU(
     const std::string &expression, std::span<const TensorArgument> arguments,
     std::string *loweredLLVMIR = nullptr);
 
-// Rank-1/rank-2 i32 execution with trailing-axis broadcasting. Empty results still
-// validate source and all shapes, then return without JIT (and with empty dump).
+// i32 execution up to rank 8 with trailing-axis broadcasting. Empty results
+// still validate source and all shapes, then return without JIT (and with empty
+// dump).
 ShapedTensorResult runShapedTensorCPU(
     const std::string &expression, std::span<const ShapedTensorArgument> arguments,
     std::string *loweredLLVMIR = nullptr);

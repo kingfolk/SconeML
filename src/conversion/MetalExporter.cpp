@@ -53,7 +53,8 @@ readBroadcastPlan(mlir::ModuleOp module, mlir::gpu::GPUFuncOp kernel,
                   size_t arity) {
   auto attr = module->getAttr("sconeml.broadcast");
   auto marker = kernel->getAttr("sconeml.broadcast_kernel");
-  if (!attr && !marker)
+  auto stridesAttr = module->getAttr("sconeml.input_strides");
+  if (!attr && !marker && !stridesAttr)
     return std::optional<BroadcastIndexPlan>{};
   auto fail = [&]() -> mlir::FailureOr<std::optional<BroadcastIndexPlan>> {
     reject(module, "invalid broadcast kernel metadata");
@@ -77,16 +78,32 @@ readBroadcastPlan(mlir::ModuleOp module, mlir::gpu::GPUFuncOp kernel,
       !output || shapes.size() != arity || counts.size() != arity ||
       !output.getType().isSignlessInteger(64))
     return fail();
-  std::vector<std::vector<int64_t>> inputs;
-  for (auto attribute : shapes) {
-    auto input = mlir::dyn_cast<mlir::DenseI64ArrayAttr>(attribute);
-    if (!input)
+  using Arrays = std::vector<std::vector<int64_t>>;
+  auto read = [&](mlir::ArrayAttr source, Arrays &target) {
+    for (auto attribute : source) {
+      auto input = mlir::dyn_cast<mlir::DenseI64ArrayAttr>(attribute);
+      if (!input)
+        return false;
+      target.emplace_back(input.asArrayRef().begin(), input.asArrayRef().end());
+    }
+    return target.size() == arity;
+  };
+  Arrays inputs, strides;
+  if (!read(shapes, inputs))
+    return fail();
+  if (stridesAttr) {
+    auto array = mlir::dyn_cast<mlir::ArrayAttr>(stridesAttr);
+    if (!array || !read(array, strides))
       return fail();
-    inputs.emplace_back(input.asArrayRef().begin(), input.asArrayRef().end());
-  }
+  } else
+    for (const auto &input : inputs)
+      strides.push_back(input.size() > tensor::MaxTensorRank
+                            ? std::vector<int64_t>{}
+                            : tensor::rowMajorStrides(input));
   try {
     auto plan = makeBroadcastIndexPlan(
-        inputs, {shape.asArrayRef().begin(), shape.asArrayRef().end()});
+        inputs, strides,
+        {shape.asArrayRef().begin(), shape.asArrayRef().end()});
     if (output.getInt() < 0 || static_cast<uint64_t>(output.getInt()) !=
                                    plan.layout.outputElementCount)
       return fail();
@@ -104,40 +121,58 @@ readBroadcastPlan(mlir::ModuleOp module, mlir::gpu::GPUFuncOp kernel,
 // index values remain separate: no arbitrary index arithmetic is authorized.
 mlir::Value readInputIndex(mlir::Block &body, mlir::Block::iterator &cursor,
                            mlir::Operation *store, mlir::Value index,
-                           BroadcastIndex kind, int64_t columns) {
+                           llvm::ArrayRef<tensor::IndexTerm> terms) {
   auto take = [&]() -> mlir::Operation * {
     if (cursor == body.end() || &*cursor == store)
       return nullptr;
     return &*cursor++;
   };
-  if (kind == BroadcastIndex::Identity)
-    return index;
-  auto *operation = take();
-  auto constant = mlir::dyn_cast_or_null<mlir::arith::ConstantOp>(operation);
-  auto value = constant ? mlir::dyn_cast<mlir::IntegerAttr>(constant.getValue())
-                        : mlir::IntegerAttr();
-  const int64_t expected = kind == BroadcastIndex::Zero ? 0 : columns;
-  if (!constant || !constant.getType().isIndex() || !value ||
-      value.getInt() != expected)
-    return {};
-  if (kind == BroadcastIndex::Zero)
-    return constant.getResult();
-  // Positive C is proved by nonempty output metadata; zero output uses Zero.
-  if (columns <= 0)
-    return {};
-  auto *arithmetic = take();
-  if (!arithmetic || arithmetic->getNumResults() != 1 ||
-      !arithmetic->getResult(0).getType().isIndex() ||
-      arithmetic->getNumOperands() != 2 || arithmetic->getOperand(0) != index ||
-      arithmetic->getOperand(1) != constant.getResult())
-    return {};
-  if (kind == BroadcastIndex::Row) {
-    auto divide = mlir::dyn_cast<mlir::arith::DivUIOp>(arithmetic);
-    if (!divide || divide.getIsExact())
+  auto constant = [&](uint64_t expected) -> mlir::Value {
+    auto op = mlir::dyn_cast_or_null<mlir::arith::ConstantOp>(take());
+    auto value = op ? mlir::dyn_cast<mlir::IntegerAttr>(op.getValue())
+                    : mlir::IntegerAttr();
+    return op && op.getType().isIndex() && value &&
+                   value.getValue().getZExtValue() == expected
+               ? op.getResult()
+               : mlir::Value();
+  };
+  // One operation of the expected kind on exactly these operands, without
+  // exactness or no-wrap promises.
+  auto arithmetic = [&]<class Op>(Op, mlir::Value left,
+                                  mlir::Value right) -> mlir::Value {
+    auto op = left && right ? mlir::dyn_cast_or_null<Op>(take()) : Op();
+    if (!op || !op.getType().isIndex() || op.getLhs() != left ||
+        op.getRhs() != right)
       return {};
-  } else if (!mlir::isa<mlir::arith::RemUIOp>(arithmetic))
-    return {};
-  return arithmetic->getResult(0);
+    if constexpr (std::is_same_v<Op, mlir::arith::DivUIOp>) {
+      if (op.getIsExact())
+        return {};
+    } else if (auto flags = mlir::dyn_cast<
+                   mlir::arith::ArithIntegerOverflowFlagsInterface>(
+                   op.getOperation());
+               flags && (flags.hasNoSignedWrap() || flags.hasNoUnsignedWrap()))
+      return {};
+    return op.getResult();
+  };
+  if (terms.empty())
+    return constant(0);
+  // Positive divisors and moduli are proved by nonempty output metadata.
+  mlir::Value sum;
+  for (const auto &term : terms) {
+    auto value = index;
+    if (term.divisor != 1)
+      value = arithmetic(mlir::arith::DivUIOp(), value, constant(term.divisor));
+    if (value && term.modulus)
+      value = arithmetic(mlir::arith::RemUIOp(), value, constant(term.modulus));
+    if (value && term.stride != 1)
+      value = arithmetic(mlir::arith::MulIOp(), value, constant(term.stride));
+    if (value && sum)
+      value = arithmetic(mlir::arith::AddIOp(), sum, value);
+    if (!value)
+      return {};
+    sum = value;
+  }
+  return sum;
 }
 
 // Validate the complete envelope before emitting any source. This is a
@@ -296,19 +331,11 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   llvm::DenseSet<mlir::Value> scalars;
   llvm::SmallVector<mlir::Value> loaded;
   auto scalarBegin = body.begin();
-  int64_t columns = 1;
-  if (broadcast) {
-    auto metadata =
-        module->getAttrOfType<mlir::DictionaryAttr>("sconeml.broadcast");
-    columns =
-        metadata.getAs<mlir::DenseI64ArrayAttr>("shape").asArrayRef().back();
-  }
   for (unsigned i = 0; i < inputCount; ++i) {
     auto expectedIndex =
-        broadcast
-            ? readInputIndex(body, scalarBegin, store.getOperation(),
-                             index.getResult(), broadcast->inputs[i], columns)
-            : index.getResult();
+        broadcast ? readInputIndex(body, scalarBegin, store.getOperation(),
+                                   index.getResult(), broadcast->inputs[i])
+                  : index.getResult();
     auto load = scalarBegin != body.end()
                     ? mlir::dyn_cast<mlir::memref::LoadOp>(&*scalarBegin)
                     : mlir::memref::LoadOp();
@@ -513,7 +540,8 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
     };
     if (!metadata || metadata.size() != 3 || !shape || !counts || !output ||
         !output.getType().isSignlessInteger(64) || shape.size() < 1 ||
-        shape.size() > 2 || counts.size() != result.inputCount)
+        shape.size() > static_cast<int64_t>(tensor::MaxTensorRank) ||
+        counts.size() != result.inputCount)
       return fail();
     uint64_t product = 1;
     const auto hostLimit = std::min<uint64_t>(

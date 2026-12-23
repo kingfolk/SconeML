@@ -62,7 +62,7 @@ TensorDType dtype(uint32_t t) {
   return t == SCONEML_I32 ? TensorDType::I32 : TensorDType::F32;
 }
 TensorOp operation(uint32_t op) {
-  require(op <= SCONEML_SELECT, "unknown operation");
+  require(op <= SCONEML_RESHAPE, "unknown operation");
   return static_cast<TensorOp>(op);
 }
 std::optional<int64_t> axis(int32_t has, int64_t value) {
@@ -72,7 +72,7 @@ std::optional<int64_t> axis(int32_t has, int64_t value) {
 }
 ShapedTensorArgumentSpec spec(const sconeml_argument &a) {
   require(a.name, "argument name requires nonnull pointer");
-  require(a.rank <= 2, "tensor rank must be 0, 1 or 2");
+  require(a.rank <= SCONEML_MAX_RANK, "tensor rank must be at most 8");
   return {a.name, a.count, copyArray(a.shape, a.rank)};
 }
 std::vector<ShapedTensorArgumentSpec> specs(const sconeml_argument *a,
@@ -238,6 +238,25 @@ sconeml_status sconeml_builder_sum(sconeml_builder *b, size_t a, int32_t has,
                                    sconeml_error *e) noexcept {
   return node(b, out, e, [&](auto &v) { return v.sum(a, axis(has, ax)); });
 }
+sconeml_status sconeml_builder_transpose(sconeml_builder *b, size_t a,
+                                         const int64_t *axes, size_t rank,
+                                         size_t *out,
+                                         sconeml_error *e) noexcept {
+  return node(b, out, e, [&](auto &v) {
+    require(rank <= SCONEML_MAX_RANK, "tensor rank must be at most 8");
+    checkArray(axes, rank);
+    return axes ? v.transpose(a, std::span(axes, rank)) : v.transpose(a);
+  });
+}
+sconeml_status sconeml_builder_reshape(sconeml_builder *b, size_t a,
+                                       const int64_t *shape, size_t rank,
+                                       size_t *out, sconeml_error *e) noexcept {
+  return node(b, out, e, [&](auto &v) {
+    require(rank <= SCONEML_MAX_RANK, "tensor rank must be at most 8");
+    checkArray(shape, rank);
+    return v.reshape(a, std::span(shape, rank));
+  });
+}
 sconeml_status sconeml_builder_finish(sconeml_builder *b, size_t result,
                                       sconeml_program **out,
                                       sconeml_error *e) noexcept {
@@ -265,7 +284,7 @@ sconeml_status sconeml_program_import(uint32_t t, const sconeml_argument *a,
     std::vector<TensorValue> graph;
     for (size_t i = 0; i < count; ++i) {
       const auto &v = nodes[i];
-      require(v.rank <= 2 && v.operand_count <= 3,
+      require(v.rank <= SCONEML_MAX_RANK && v.operand_count <= 3,
               "invalid node rank or arity");
       graph.push_back({operation(v.op), dtype(v.dtype),
                        copyArray(v.shape, v.rank),

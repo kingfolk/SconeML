@@ -133,5 +133,21 @@ let () =
   let p = Kernel.compile I32 [|"x",[|1|]|] shared in
   require (bits (execute p [|"x",tensor_i32 ~shape:[|1|] [|2l|]|]) = [|9l|]) "nonrecursive let RHS scope";
   close_program p;
+  (* Two heads of a 3x4 matrix: their Gram matrices add up to x * x^T. *)
+  let gram = [%scone fun x ->
+    let heads = transpose ~axes:[|1;0;2|] (reshape ~shape:[|-1;2;2|] x) in
+    let scores = matmul heads (transpose heads ~axes:[|0;2;1|]) in
+    reshape ~shape:[|-1|] (sum ~axis:0 scores) - transpose (reshape ~shape:[|9|] x * 0)] in
+  rejects (fun () -> Kernel.compile F32 [|"x",[|3;4|]|] gram);
+  let gram = [%scone fun x ->
+    let heads = transpose ~axes:[|1;0;2|] (reshape ~shape:[|-1;2;2|] x) in
+    let scores = matmul heads (transpose heads ~axes:[|0;2;1|]) in
+    reshape ~shape:[|-1|] (sum ~axis:0 scores)] in
+  let p = Kernel.compile F32 [|"x",[|3;4|]|] gram in
+  List.iter (fun backend ->
+    let result = execute ~backend p [|"x",tensor_f32 ~shape:[|3;4|] (Array.init 12 (fun i -> float (i+1)))|] in
+    require (shape result = [|9|] && values_f32 result = [|30.;70.;110.;70.;174.;278.;110.;278.;446.|])
+      "batched matmul over split heads") backends;
+  close_program p;
   print_endline (if available then "PPX sharing/order/hygiene, diagnostics and CPU/all Metal backends passed"
     else "PPX sharing/order/hygiene, diagnostics and CPU passed; SKIP real Metal")

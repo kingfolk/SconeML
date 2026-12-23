@@ -1,6 +1,7 @@
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/Matmul.h"
 #include "src/tensor/Sum.h"
+#include "src/tensor/TensorIndexing.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include <array>
 #include <type_traits>
@@ -21,7 +22,18 @@ Result execute(const TensorProgram &p, std::span<const Arg> args) {
       r.values.assign(a.values.begin(), a.values.end());
     } else if (n.op == TensorOp::Constant)
       r.values = {detail::programLiteral<T>(n.literal)};
-    else if (n.op == TensorOp::Sum) {
+    else if (n.op == TensorOp::Reshape)
+      r.values = values[n.operands[0]].values;
+    else if (n.op == TensorOp::Transpose) {
+      const auto &from = values[n.operands[0]].values;
+      r.values.resize(from.size());
+      if (!from.empty()) {
+        const auto terms = makeIndexTerms(
+            n.shape, detail::transposeStrides(p.values(), n), n.shape);
+        for (size_t i = 0; i < from.size(); ++i)
+          r.values[i] = from[applyIndexTerms(terms, i)];
+      }
+    } else if (n.op == TensorOp::Sum) {
       const auto &a = values[n.operands[0]];
       std::array<Arg, 1> inputs{{{"a", a.values, a.shape}}};
       if constexpr (f32) {

@@ -2,12 +2,23 @@
 #define SCONEML_MATMUL_H
 #include "src/tensor/TensorArgument.h"
 #include "src/tensor/TensorFrontend.h"
+#include "src/tensor/TensorIndexing.h"
 #include <memory>
 namespace sconeml::tensor {
 inline constexpr char MatmulF32Profile[] = "f32-matmul-korder-ftz";
+// Row-major [batch..., m, k] x [batch..., k, n]. Leading axes broadcast; batch
+// b multiplies left matrix leftBatch(b) by right matrix rightBatch(b). Counts
+// cover whole buffers.
 struct MatmulPlan {
   size_t m = 0, k = 0, n = 0, leftCount = 0, rightCount = 0, outputCount = 0;
+  size_t batch = 1;
+  std::vector<int64_t> leftAxes = {}, rightAxes = {};
   bool operator==(const MatmulPlan &) const = default;
+  std::vector<int64_t> batchAxes() const;
+  std::vector<int64_t> outputShape() const;
+  // Batch-index terms; meaningful for a nonempty output.
+  std::vector<IndexTerm> leftBatch() const;
+  std::vector<IndexTerm> rightBatch() const;
 };
 struct PreparedMatmul {
   MatmulPlan plan;

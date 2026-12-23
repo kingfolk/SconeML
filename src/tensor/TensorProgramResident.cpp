@@ -22,16 +22,19 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   };
   for (size_t i = 0; i < p.values().size(); ++i) {
     const auto &n = p.values()[i];
-    if (n.op == TensorOp::Input || n.op == TensorOp::Constant ||
+    if (std::holds_alternative<std::monostate>(plan.exported.stages[i]) ||
         !plan.storage[i].elements)
       continue;
+    std::vector<size_t> operands;
+    for (auto id : n.operands)
+      operands.push_back(detail::tensorValueStorage(p, id));
     if (const auto *sum =
             std::get_if<SumMetalProgram>(&plan.exported.stages[i])) {
       if (sum->dispatches.empty()) {
         plan.work.push_back({ResidentTensorStep::Kind::Zero, i, i, {}});
         continue;
       }
-      auto input = n.operands[0];
+      auto input = operands[0];
       for (size_t pass = 0; pass < sum->dispatches.size(); ++pass) {
         auto output = i;
         if (pass + 1 < sum->dispatches.size()) {
@@ -46,11 +49,12 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
                mat && !mat->plan.k)
       plan.work.push_back({ResidentTensorStep::Kind::Zero, i, i, {}});
     else
-      add({ResidentTensorStep::Kind::Compute, i, i, n.operands});
+      add({ResidentTensorStep::Kind::Compute, i, i, operands});
   }
-  const auto &output = p.values()[p.result()];
+  const auto result = plan.resultBuffer();
+  const auto &output = p.values()[result];
   if (output.op != TensorOp::Input && output.op != TensorOp::Constant)
-    mark(p.result());
+    mark(result);
   // A completely host-only identity graph allocates no Metal resources.
   if (!plan.needsMetal()) {
     plan.work.clear();
@@ -76,8 +80,8 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
       touch(id);
   }
   if (output.op != TensorOp::Input && output.op != TensorOp::Constant &&
-      plan.storage[p.result()].needed)
-    plan.storage[p.result()].lastUse = plan.work.size(); // final readback
+      plan.storage[result].needed)
+    plan.storage[result].lastUse = plan.work.size(); // final readback
   plan.placement.assign(plan.storage.size(), SIZE_MAX);
   for (size_t i = 0; i < plan.storage.size(); ++i) {
     const auto &buffer = plan.storage[i];
@@ -91,7 +95,7 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
           i < p.values().size() && (p.values()[i].op == TensorOp::Input ||
                                     p.values()[i].op == TensorOp::Constant);
       plan.placement[i] = plan.physical.size();
-      plan.physical.push_back({buffer.elements, leaf || i == p.result()});
+      plan.physical.push_back({buffer.elements, leaf || i == result});
     }
   }
   return plan;

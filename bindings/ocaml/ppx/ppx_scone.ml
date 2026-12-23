@@ -17,6 +17,12 @@ let integer ~loc text =
   let decimal = String.for_all (function '0'..'9' | '_' | '-' | '+' -> true | _ -> false) text in
   if not decimal then fail ~loc "integer literals must be signed decimal i32 values";
   try ignore (Int32.of_string text) with _ -> fail ~loc "integer literal outside signed i32 range"
+let literal_array ~what e = match e.pexp_desc with
+  | Pexp_array items ->
+    B.pexp_array ~loc:e.pexp_loc (List.map (fun item -> match item.pexp_desc with
+      | Pexp_constant (Pconst_integer (text,None)) when int_of_string_opt text <> None -> item
+      | _ -> fail ~loc:item.pexp_loc (what ^ " must be an array of integer literals")) items)
+  | _ -> fail ~loc:e.pexp_loc (what ^ " must be an array of integer literals")
 let variable binding = match binding.pvb_pat.ppat_desc with
   | Ppat_var n -> n
   | _ -> fail ~loc:binding.pvb_pat.ppat_loc "let bindings require one variable pattern"
@@ -53,6 +59,10 @@ let expand ~loc:_ ~path:_ expression =
       bind ~loc left (translate env a)
         (bind ~loc right (translate env b)
           (located ~loc (plain ~loc fn (if swap then [ident ~loc right;ident ~loc left] else [ident ~loc left;ident ~loc right])))) in
+    let unary fn labelled operand =
+      let value = fresh () in
+      bind ~loc value (translate env operand)
+        (located ~loc (call ~loc fn (labelled @ [Nolabel,ident ~loc value]))) in
     match e.pexp_desc with
     | Pexp_ident {txt=Lident n;_} when List.mem_assoc n env ->
       (match List.assoc n env with
@@ -121,8 +131,19 @@ let expand ~loc:_ ~path:_ expression =
        | "=",[Nolabel,a;Nolabel,b] -> binary "Scone.equal" a b
        | "<>",[Nolabel,a;Nolabel,b] -> binary "Scone.not_equal" a b
        | "~-",[Nolabel,a] ->
-         let value = fresh () in
-         bind ~loc value (translate env a) (located ~loc (plain ~loc "Scone.neg" [ident ~loc value]))
+         unary "Scone.neg" [] a
+       | "transpose",_ ->
+         let operand,axes = match args with
+           | [Nolabel,a] -> a,[]
+           | [Labelled "axes",axes;Nolabel,a] | [Nolabel,a;Labelled "axes",axes] ->
+             a,[Labelled "axes",literal_array ~what:"axes" axes]
+           | _ -> fail ~loc "transpose expects one operand and an optional literal ~axes" in
+         unary "Scone.transpose" axes operand
+       | "reshape",_ ->
+         let operand,shape = match args with
+           | [Labelled "shape",shape;Nolabel,a] | [Nolabel,a;Labelled "shape",shape] -> a,shape
+           | _ -> fail ~loc "reshape expects one operand and a literal ~shape" in
+         unary "Scone.reshape" [Labelled "shape",literal_array ~what:"shape" shape] operand
        | "sum",_ ->
          let operand,axis = match args with
            | [Nolabel,a] -> a,None
@@ -136,11 +157,9 @@ let expand ~loc:_ ~path:_ expression =
              if value < 0 then fail ~loc:pexp_loc "axis must be a nonnegative integer literal";
              [Labelled "axis",B.eint ~loc:pexp_loc value]
            | Some axis -> fail ~loc:axis.pexp_loc "axis must be a nonnegative integer literal" in
-         let value = fresh () in
-         bind ~loc value (translate env operand)
-           (located ~loc (call ~loc "Scone.sum" (axis @ [Nolabel,ident ~loc value])))
-       | _ -> fail ~loc "unsupported call; use +, -, *, /, comparisons, min, max, matmul, sum or a local function")
-    | _ -> fail ~loc "unsupported expression; use tensors, literals, arithmetic, comparisons, if, matmul, sum and nonrecursive let"
+         unary "Scone.sum" axis operand
+       | _ -> fail ~loc "unsupported call; use +, -, *, /, comparisons, min, max, matmul, transpose, reshape, sum or a local function")
+    | _ -> fail ~loc "unsupported expression; use tensors, literals, arithmetic, comparisons, if, matmul, transpose, reshape, sum and nonrecursive let"
   in
   let names,body = match expression.pexp_desc with
     | Pexp_function(params,None,Pfunction_body body) when params <> [] ->

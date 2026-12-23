@@ -27,6 +27,29 @@ inline float matmul_product(float a, float b) {
 }
 )";
 }
+std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
+                                       const std::string &batch) {
+  if (plan.batch == 1)
+    return "  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;\n";
+  auto declare = [&](const char *name, const std::vector<IndexTerm> &terms,
+                     size_t elements) {
+    std::string text = std::string("  const uint ") + name + " = ";
+    for (size_t i = 0; i < terms.size(); ++i) {
+      const auto &t = terms[i];
+      auto value = batch;
+      if (t.divisor != 1)
+        value = "(" + value + " / " + std::to_string(t.divisor) + "u)";
+      if (t.modulus)
+        value = "(" + value + " % " + std::to_string(t.modulus) + "u)";
+      text += (i ? " + " : "") + value + " * " +
+              std::to_string(t.stride * elements) + "u";
+    }
+    return text + (terms.empty() ? "0u;\n" : ";\n");
+  };
+  return declare("leftBase", plan.leftBatch(), plan.m * plan.k) +
+         declare("rightBase", plan.rightBatch(), plan.k * plan.n) +
+         declare("outputBase", {IndexTerm{}}, plan.m * plan.n);
+}
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
                                      MatmulKernel kernel) {
   kernel = resolveMatmulKernel(kernel);
@@ -61,11 +84,14 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
 )";
   p.source += "  const uint columns = " + std::to_string(plan.n) + "u;\n";
   p.source += "  const uint inner = " + std::to_string(plan.k) + "u;\n";
-  p.source += R"(  const uint row = tid / columns, column = tid % columns;
+  p.source += "  const uint batch = tid / " + std::to_string(plan.m * plan.n) +
+              "u;\n" + detail::matmulBatchOffsets(plan, "batch");
+  p.source +=
+      R"(  const uint row = (tid - outputBase) / columns, column = tid % columns;
   float acc = 0.0f;
   for (uint k = 0u; k < inner; ++k) {
-    float left = matmul_input(a[row * inner + k]);
-    float right = matmul_input(b[k * columns + column]);
+    float left = matmul_input(a[leftBase + row * inner + k]);
+    float right = matmul_input(b[rightBase + k * columns + column]);
     float product = matmul_product(left, right);
     acc = matmul_accumulator(acc + product);
   }
@@ -99,7 +125,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
                                  {.maxBufferBytes = maxBytes}))
     return {static_cast<uint32_t>(out), out * 4,
             uint32_t(grid->threadsX * grid->threadsY),
-            grid->launch.groupsX * grid->launch.groupsY};
+            grid->launch.groupsX * grid->launch.groupsY * grid->launch.groupsZ};
   for (auto count : lengths)
     planMetalLaunch(count, count, count, {1},
                     std::numeric_limits<uint32_t>::max(), maxBytes);
@@ -194,9 +220,8 @@ CompiledMatmulF32GPU::execute(std::span<const ShapedTensorF32Argument> args,
   if (!planMatmulGrid(p.kernel, p.plan, options))
     planMetalLaunch(p.plan.outputCount, p.plan.outputCount, p.plan.outputCount,
                     options);
-  ShapedTensorF32Result result{
-      std::vector<float>(p.plan.outputCount),
-      {static_cast<int64_t>(p.plan.m), static_cast<int64_t>(p.plan.n)}};
+  ShapedTensorF32Result result{std::vector<float>(p.plan.outputCount),
+                               p.plan.outputShape()};
   if (!p.plan.k || !p.plan.outputCount)
     return result;
   std::array<detail::MetalByteInput, 2> inputs{

@@ -78,7 +78,7 @@ message: "nonnegative u32"
 *)
 matmul(a,b)
 
-(* @case rank-three-empty *)
+(* @case rank-nine-empty *)
 (* @test
 version: 1
 input: source
@@ -89,7 +89,7 @@ runs:
     arguments:
       - name: a
         dtype: f32
-        shape: [0, 1, 1]
+        shape: [0, 1, 1, 1, 1, 1, 1, 1, 1]
         values: []
       - name: b
         dtype: f32
@@ -101,7 +101,7 @@ runs:
     arguments:
       - name: a
         dtype: f32
-        shape: [0, 1, 1]
+        shape: [0, 1, 1, 1, 1, 1, 1, 1, 1]
         values: []
       - name: b
         dtype: f32

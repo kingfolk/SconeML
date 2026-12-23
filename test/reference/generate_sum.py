@@ -220,7 +220,7 @@ def acceptance_errors():
     empty=[('a',[0,3],[])]
     for name,source,args,message,f32 in [
         ('bad-storage','sum(a, axis=1)',[('a',[0,3],[1])],'storage count does not match shape product',False),
-        ('bad-rank','sum(a)',[('a',[0,1,1],[])],'rank must be 1 or 2',False),
+        ('bad-rank','sum(a)',[('a',[0]+[1]*8,[])],'rank must be between 1 and 8',False),
         ('duplicate-name','sum(a)',empty+empty,'duplicate tensor argument name',False),
         ('no-inputs','sum(1)',[],'between one and three',False),
         ('bad-broadcast','sum(a + b, axis=1)',empty+[('b',[2],[1,2])],'incompatible shaped tensor broadcast',False),

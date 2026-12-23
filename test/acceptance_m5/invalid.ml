@@ -38,23 +38,23 @@ runs:
     arguments:
       - name: a
         dtype: i32
-        shape: [0, 1, 1]
+        shape: [0, 1, 1, 1, 1, 1, 1, 1, 1]
         values: []
   - name: metal
     pipeline: sum-i32-metal
     arguments:
       - name: a
         dtype: i32
-        shape: [0, 1, 1]
+        shape: [0, 1, 1, 1, 1, 1, 1, 1, 1]
         values: []
 *)
 (* @assert:cpu:error
 stage: frontend
-message: "rank must be 1 or 2"
+message: "rank must be between 1 and 8"
 *)
 (* @assert:metal:error
 stage: frontend
-message: "rank must be 1 or 2"
+message: "rank must be between 1 and 8"
 *)
 sum(a)
 

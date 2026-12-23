@@ -97,7 +97,7 @@ A source file contains the tensor expression itself, without test-runner
 ```
 
 Homogeneous dtype is `f32` or `i32`; unknown fields/options are rejected. Shapes
-have rank0/1/2; scalar shape `[]` owns one value. Extents/counts must satisfy the
+have rank 0 to 8; scalar shape `[]` owns one value. Extents/counts must satisfy the
 program's checked ranges and values must exactly cover each shape. Names must
 be valid unique identifiers; all supplied bindings are validated, including
 unused ones. At most64 bindings are accepted. Source/input file limits are

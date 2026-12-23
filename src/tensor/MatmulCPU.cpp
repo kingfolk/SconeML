@@ -16,6 +16,7 @@
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/Matmul.h"
+#include <array>
 #include <cfenv>
 #include <stdexcept>
 
@@ -143,7 +144,10 @@ compileMatmulF32CPU(const std::string &source,
   state->module = mlir::OwningOpRef<mlir::ModuleOp>(
       mlir::ModuleOp::create(mlir::UnknownLoc::get(&context)));
   auto &module = state->module;
-  buildMatmulCPU(*module, plan);
+  // Batches repeat one compiled matrix product.
+  const auto m = static_cast<int64_t>(plan.m), k = static_cast<int64_t>(plan.k),
+             n = static_cast<int64_t>(plan.n);
+  buildMatmulCPU(*module, makeMatmulPlan(std::array{m, k}, std::array{k, n}));
   mlir::PassManager pm(&context);
   pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
   pm.addPass(mlir::createLowerAffinePass());
@@ -190,9 +194,8 @@ ShapedTensorF32Result CompiledMatmulF32CPU::execute(
         "matmul requires round-to-nearest host environment");
   auto prepared = detail::validateMatmulSignature(impl->signature, args);
   const auto &plan = prepared.plan;
-  ShapedTensorF32Result result{
-      std::vector<float>(plan.outputCount),
-      {static_cast<int64_t>(plan.m), static_cast<int64_t>(plan.n)}};
+  ShapedTensorF32Result result{std::vector<float>(plan.outputCount),
+                               plan.outputShape()};
   if (!plan.outputCount || !plan.k)
     return result;
   auto descriptor = [](const float *data, size_t count) {
@@ -200,10 +203,19 @@ ShapedTensorF32Result CompiledMatmulF32CPU::execute(
     return StridedMemRefType<float, 1>{
         p, p, 0, {static_cast<int64_t>(count)}, {1}};
   };
-  auto a = descriptor(args[prepared.left].values.data(), plan.leftCount),
-       b = descriptor(args[prepared.right].values.data(), plan.rightCount),
-       out = descriptor(result.values.data(), plan.outputCount);
-  impl->function(&a, &b, &out);
+  const auto leftBatch = plan.leftBatch(), rightBatch = plan.rightBatch();
+  const size_t left = plan.m * plan.k, right = plan.k * plan.n,
+               output = plan.m * plan.n;
+  for (size_t batch = 0; batch < plan.batch; ++batch) {
+    auto a = descriptor(args[prepared.left].values.data() +
+                            applyIndexTerms(leftBatch, batch) * left,
+                        left),
+         b = descriptor(args[prepared.right].values.data() +
+                            applyIndexTerms(rightBatch, batch) * right,
+                        right),
+         out = descriptor(result.values.data() + batch * output, output);
+    impl->function(&a, &b, &out);
+  }
   return result;
 }
 ShapedTensorF32Result

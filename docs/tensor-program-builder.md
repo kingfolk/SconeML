@@ -56,7 +56,7 @@ Node diagnostics include the node index. No partial program is returned.
 
 The contract is:
 
-- Homogeneous, known I32/F32 dtype; rank 0/1/2 dense row-major shapes with the
+- Homogeneous, known I32/F32 dtype; rank 0 to 8 dense row-major shapes with the
   existing checked u32 indexing, byte and capacity ranges.
 - At most 64 inputs and 4096 nodes, with at least one node and a valid result ID.
   Every input name/shape/storage count is checked, even when unused. Names retain
@@ -68,12 +68,15 @@ The contract is:
   input nodes need not appear first or in signature order. The node's `input`
   field indexes the signature, independently of its node ID.
 - All result shapes are checked against shared inference. Broadcasting includes
-  scalars and zero-with-singleton dimensions. Sum requires rank 1/2, a valid
-  optional axis and bounded padded scratch. Matmul requires rank-2 f32 operands
-  with matching contracting dimensions and bounded output.
+  scalars and zero-with-singleton dimensions. Sum requires rank 1 to 8, a valid
+  optional axis and bounded padded scratch. Matmul requires f32 operands of rank
+  2 to 8 with matching contracting dimensions, broadcastable leading axes and
+  bounded output. A reshape keeps the element count.
 - Constant nodes are scalar and follow the bit contract above. `axis` is absent
-  except on Sum, `literal` is zero except on Constant, and `input` is zero except
-  on Input. Input/Constant have no operands; Sum has one; binary operators two.
+  except on Sum, `literal` is zero except on Constant and Transpose (its
+  [packed permutation](shapes-and-views.md#representation)), and `input` is zero
+  except on Input. Input/Constant have no operands; Sum, Transpose and
+  Reshape have one, Select three, the others two.
 - All nodes are checked, including work after the selected result or work not
   reachable from it. A result need not be the final node. The existing strict
   evaluation behavior is preserved.

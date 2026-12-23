@@ -7,44 +7,78 @@
 namespace sconeml::tensor {
 namespace {
 size_t elements(std::span<const int64_t> shape) {
-  if (shape.size() != 2)
-    throw std::invalid_argument("matmul input rank must be 2");
+  if (shape.size() < 2 || shape.size() > MaxTensorRank)
+    throw std::invalid_argument("matmul input rank must be between 2 and 8");
   for (auto d : shape)
     if (d < 0 ||
         static_cast<uint64_t>(d) > std::numeric_limits<uint32_t>::max())
       throw std::invalid_argument(
           "matmul extents require nonnegative u32 range");
-  auto a = static_cast<size_t>(shape[0]), b = static_cast<size_t>(shape[1]);
-  auto limit = std::min<size_t>(std::numeric_limits<uint32_t>::max(),
-                                std::numeric_limits<size_t>::max() / 4);
-  if (b && a > limit / b)
-    throw std::invalid_argument(
-        "matmul element/byte count exceeds supported range");
-  return a * b;
+  const auto limit = std::min<size_t>(std::numeric_limits<uint32_t>::max(),
+                                      std::numeric_limits<size_t>::max() / 4);
+  size_t count = 1;
+  for (size_t i = shape.size(); i-- > 0;) {
+    if (shape[i] && count > limit / static_cast<size_t>(shape[i]))
+      throw std::invalid_argument(
+          "matmul element/byte count exceeds supported range");
+    count *= static_cast<size_t>(shape[i]);
+  }
+  return count;
+}
+std::vector<int64_t> matrixShape(std::vector<int64_t> axes, size_t rows,
+                                 size_t columns) {
+  axes.push_back(static_cast<int64_t>(rows));
+  axes.push_back(static_cast<int64_t>(columns));
+  return axes;
 }
 } // namespace
+std::vector<int64_t> MatmulPlan::batchAxes() const {
+  std::vector<int64_t> axes(std::max(leftAxes.size(), rightAxes.size()), 1);
+  for (const auto *side : {&leftAxes, &rightAxes})
+    for (size_t i = 0; i < side->size(); ++i) {
+      auto &extent = axes[axes.size() - side->size() + i];
+      if ((*side)[i] == extent || (*side)[i] == 1)
+        continue;
+      if (extent != 1)
+        throw std::invalid_argument("matmul batch dimensions must broadcast");
+      extent = (*side)[i];
+    }
+  return axes;
+}
+std::vector<int64_t> MatmulPlan::outputShape() const {
+  return matrixShape(batchAxes(), m, n);
+}
+std::vector<IndexTerm> MatmulPlan::leftBatch() const {
+  return makeIndexTerms(leftAxes, rowMajorStrides(leftAxes), batchAxes());
+}
+std::vector<IndexTerm> MatmulPlan::rightBatch() const {
+  return makeIndexTerms(rightAxes, rowMajorStrides(rightAxes), batchAxes());
+}
 MatmulPlan makeMatmulPlan(std::span<const int64_t> a,
                           std::span<const int64_t> b) {
-  auto left = elements(a), right = elements(b);
-  if (a[1] != b[0])
+  MatmulPlan p;
+  p.leftCount = elements(a);
+  p.rightCount = elements(b);
+  const auto rows = a.last(2), columns = b.last(2);
+  if (rows[1] != columns[0])
     throw std::invalid_argument("matmul contracting dimensions must match");
-  std::array<int64_t, 2> output{a[0], b[1]};
-  return {static_cast<size_t>(a[0]),
-          static_cast<size_t>(a[1]),
-          static_cast<size_t>(b[1]),
-          left,
-          right,
-          elements(output)};
+  p.m = static_cast<size_t>(rows[0]);
+  p.k = static_cast<size_t>(rows[1]);
+  p.n = static_cast<size_t>(columns[1]);
+  p.leftAxes.assign(a.begin(), a.end() - 2);
+  p.rightAxes.assign(b.begin(), b.end() - 2);
+  p.outputCount = elements(p.outputShape());
+  if (p.outputCount)
+    p.batch = p.outputCount / (p.m * p.n);
+  return p;
 }
 void validateMatmulPlan(const MatmulPlan &p) {
   for (auto d : {p.m, p.k, p.n})
     if (d > std::numeric_limits<uint32_t>::max())
       throw std::invalid_argument(
           "matmul extents require nonnegative u32 range");
-  std::array<int64_t, 2> a{static_cast<int64_t>(p.m),
-                           static_cast<int64_t>(p.k)},
-      b{static_cast<int64_t>(p.k), static_cast<int64_t>(p.n)};
-  if (p != makeMatmulPlan(a, b))
+  if (p != makeMatmulPlan(matrixShape(p.leftAxes, p.m, p.k),
+                          matrixShape(p.rightAxes, p.k, p.n)))
     throw std::invalid_argument("matmul metadata does not match dimensions");
 }
 PreparedMatmul prepareMatmul(const std::string &source,
@@ -66,8 +100,7 @@ PreparedMatmul prepareMatmul(const std::string &source,
       R"(^\s*matmul\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*$)");
   std::smatch match;
   if (!std::regex_match(source, match, grammar))
-    throw std::invalid_argument(
-        "matmul requires matmul(name, name); no batching or transpose");
+    throw std::invalid_argument("matmul requires matmul(name, name)");
   auto find = [&](std::string name) -> size_t {
     for (size_t i = 0; i < 2; ++i)
       if (args[i].name == name)

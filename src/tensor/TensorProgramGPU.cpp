@@ -34,7 +34,17 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
                           s.plan.outputCount);
       result.device |= s.plan.k && s.plan.outputCount;
       stage = std::move(s);
-    } else if (n.op != TensorOp::Input && n.op != TensorOp::Constant) {
+    } else if (n.op == TensorOp::Transpose) {
+      // Integer elements move every bit pattern unchanged. Transposes that
+      // keep the element order share their operand's storage instead.
+      if (detail::transposeMovesData(p.values(), n)) {
+        std::vector<ShapedTensorArgumentSpec> args{
+            {"a", tensorProgramElements(n.shape), n.shape,
+             detail::transposeStrides(p.values(), n)}};
+        stage = prepareShapedMetal({{{ScalarOp::Input, {}, 0}}}, args, false);
+        result.device = true;
+      }
+    } else if (elementwiseOperation(n.op)) {
       std::vector<ShapedTensorArgumentSpec> args;
       for (size_t i = 0; i < n.operands.size(); ++i) {
         const auto &shape = p.values()[n.operands[i]].shape;
@@ -80,6 +90,8 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
       r.values.assign(a.values.begin(), a.values.end());
     } else if (n.op == TensorOp::Constant)
       r.values = {detail::programLiteral<T>(n.literal)};
+    else if (std::holds_alternative<std::monostate>(prepared.stages[i]))
+      r.values = values[n.operands[0]].values;
     else {
       r.values.resize(tensorProgramElements(n.shape));
       auto out = std::as_writable_bytes(std::span<T>(r.values));

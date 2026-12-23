@@ -16,7 +16,11 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
     p.profile = "f32-sum-tree256-ftz";
   if (!plan.outputCount || !plan.length)
     return p;
-  size_t length = plan.length, base = plan.baseStride,
+  // Rows of a leading axis are adjacent and rows of a trailing one contiguous.
+  // Only an axis between others needs a division, which is measurable.
+  const bool leading = plan.outputCount == plan.inputStride,
+             between = !leading && plan.inputStride != 1;
+  size_t length = plan.length, base = leading ? 1 : plan.baseStride,
          stride = plan.inputStride;
   do {
     auto parts = length / 256 + (length % 256 != 0);
@@ -52,8 +56,18 @@ inline float sum_add(float a, float b) { return sum_normalize(a + b); }
   const uint row = group / parts;
   const uint chunk = group % parts;
   const uint k = chunk * 256u + lane;
-  scratch[lane] = k < length ? sum_normalize(input[row * base_stride + k * input_stride]) : Element(0);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+)";
+  std::string origin = "row * base_stride";
+  if (between) {
+    const auto inner = std::to_string(plan.inputStride) + "u";
+    p.source += "  const uint base = input_stride == 1u ? row * base_stride\n"
+                "      : (row / " +
+                inner + ") * base_stride + row % " + inner + ";\n";
+    origin = "base";
+  }
+  p.source += "  scratch[lane] = k < length ? sum_normalize(input[" + origin +
+              " + k * input_stride]) : Element(0);\n";
+  p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint stride = 1u; stride < 256u; stride *= 2u) {
     if (lane % (2u * stride) == 0u)
       scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);

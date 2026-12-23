@@ -161,9 +161,18 @@ Two C++ session workloads show fusion: `(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs
 fell from 3.90 ms to 0.97 ms, and a 256-wide two-layer graph from 1.73 ms to
 0.49 ms. Small graphs remain bound by about 0.2 ms of command submission.
 
+## M23: Shapes, transposes and batched matmul
+
+1. [x] Extend maps, sums and programs from rank 2 to rank 8 on every backend.
+2. [x] Add transpose and reshape through the builder, C ABI, source, CLI, OCaml
+   and PPX. Reshapes share storage, and fused maps read transposed inputs through
+   strides instead of copies.
+3. [x] Broadcast the leading axes of matmul, one dispatch per batch.
+
+See [shapes and views](shapes-and-views.md).
+
 ## Further milestones
 
-- M23: transpose, reshape and rank above 2; batched matmul.
 - M24: approximate elementary functions (exp, log, tanh, sqrt) under a separate
   documented accuracy profile, distinct from the exact one.
 - M25: a kernel-level OCaml language for explicit thread indices, address

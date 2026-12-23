@@ -39,6 +39,14 @@
 namespace sconeml::tensor {
 namespace {
 
+// Translation has already checked the product.
+size_t tensorElementCount(std::span<const int64_t> shape) {
+  size_t count = 1;
+  for (auto extent : shape)
+    count *= static_cast<size_t>(extent);
+  return count;
+}
+
 [[noreturn]] void throwLLVMError(llvm::Error error,
                                  const std::string &message) {
   throw std::runtime_error(message + ": " + llvm::toString(std::move(error)));
@@ -208,8 +216,7 @@ ShapedTensorResult runShapedCPU(std::span<const ShapedTensorArgument> arguments,
   mlir::OwningOpRef<mlir::ModuleOp> module =
       mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   std::vector<int64_t> shape = translate(*module, specs);
-  const auto count =
-      static_cast<size_t>(shape.size() == 1 ? shape[0] : shape[0] * shape[1]);
+  const auto count = tensorElementCount(shape);
   ShapedTensorResult result{{}, std::move(shape)};
   if (!count)
     return result;
@@ -246,8 +253,7 @@ runShapedF32CPU(std::span<const ShapedTensorF32Argument> arguments,
   mlir::OwningOpRef<mlir::ModuleOp> module =
       mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   std::vector<int64_t> shape = translate(*module, specs);
-  auto count =
-      static_cast<size_t>(shape.size() == 1 ? shape[0] : shape[0] * shape[1]);
+  const auto count = tensorElementCount(shape);
   ShapedTensorF32Result result{{}, std::move(shape)};
   if (!count)
     return result;

@@ -1,6 +1,7 @@
 #ifndef SCONEML_TENSOR_PROGRAM_EXECUTION_INTERNAL_H
 #define SCONEML_TENSOR_PROGRAM_EXECUTION_INTERNAL_H
 #include "src/tensor/TensorProgramExecution.h"
+#include "src/tensor/TensorProgramValidation.h"
 #include <bit>
 #include <stdexcept>
 namespace sconeml::tensor::detail {

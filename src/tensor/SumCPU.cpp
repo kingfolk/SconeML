@@ -93,9 +93,14 @@ void buildSumCPU(mlir::ModuleOp m, const SumPlan &p, bool f32) {
                 rb, l, low, bound, one, mlir::ValueRange{},
                 [&](mlir::OpBuilder &kb, mlir::Location kl, mlir::Value k,
                     mlir::ValueRange) {
-                  auto r = mlir::arith::MulIOp::create(kb, kl, row, base);
+                  auto outer =
+                      mlir::arith::DivUIOp::create(kb, kl, row, stride);
+                  auto inner =
+                      mlir::arith::RemUIOp::create(kb, kl, row, stride);
+                  auto r = mlir::arith::MulIOp::create(kb, kl, outer, base);
                   auto j = mlir::arith::MulIOp::create(kb, kl, k, stride);
-                  auto index = mlir::arith::AddIOp::create(kb, kl, r, j);
+                  auto column = mlir::arith::AddIOp::create(kb, kl, inner, j);
+                  auto index = mlir::arith::AddIOp::create(kb, kl, r, column);
                   mlir::Value v = mlir::memref::LoadOp::create(
                       kb, kl, input, mlir::ValueRange{index});
                   if (f32)

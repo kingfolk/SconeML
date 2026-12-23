@@ -86,7 +86,8 @@ Geometry launch(const ProgramMetalStage &stage, size_t pass,
                                     device.maxThreadsPerThreadgroup.height,
                                     device.maxThreadgroupMemoryLength,
                                     device.maxBufferLength}))
-      return {MTLSizeMake(grid->launch.groupsX, grid->launch.groupsY, 1),
+      return {MTLSizeMake(grid->launch.groupsX, grid->launch.groupsY,
+                          grid->launch.groupsZ),
               MTLSizeMake(grid->threadsX, grid->threadsY, 1)};
   const auto &layout = std::holds_alternative<ShapedMetalProgram>(stage)
                            ? std::get<ShapedMetalProgram>(stage).layout
@@ -325,7 +326,7 @@ private:
       measured.metal.gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
       measured.metal.commandBuffers = 1;
       phase = MetalClock::now();
-      const auto &result = graph.values()[graph.result()];
+      const auto &result = graph.values()[plan.resultBuffer()];
       if (!output.empty()) {
         if (result.op == TensorOp::Input)
           std::memcpy(output.data(), inputs[result.input].data(),
@@ -333,7 +334,7 @@ private:
         else if (result.op == TensorOp::Constant)
           std::memcpy(output.data(), &result.literal, 4);
         else {
-          auto buffer = buffers[@(graph.result())];
+          auto buffer = buffers[@(plan.resultBuffer())];
           if (!buffer.contents)
             throw std::runtime_error("resident final shared buffer missing");
           std::memcpy(output.data(), buffer.contents, output.size());

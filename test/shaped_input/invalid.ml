@@ -12,11 +12,11 @@ runs:
 *)
 (* @assert:cpu:error
 stage: frontend
-message: rank must be 1 or 2
+message: rank must be between 1 and 8
 *)
 a
 
-(* @case rank3 *)
+(* @case rank9 *)
 (* @test
 version: 1
 input: source
@@ -26,11 +26,11 @@ runs:
     arguments:
       - name: a
         values: [1]
-        shape: [1, 1, 1]
+        shape: [1, 1, 1, 1, 1, 1, 1, 1, 1]
 *)
 (* @assert:cpu:error
 stage: frontend
-message: rank must be 1 or 2
+message: rank must be between 1 and 8
 *)
 a
 

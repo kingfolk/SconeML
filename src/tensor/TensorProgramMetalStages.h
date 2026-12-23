@@ -5,6 +5,7 @@
 #include "src/tensor/TensorProgramGPU.h"
 #include <variant>
 namespace sconeml::tensor::detail {
+// Values without a stage are leaves or share their operand's storage.
 using ProgramMetalStage = std::variant<std::monostate, ShapedMetalProgram,
                                        SumMetalProgram, MatmulMetalProgram>;
 struct ProgramMetalStages {
