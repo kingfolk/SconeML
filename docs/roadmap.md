@@ -133,9 +133,33 @@ See the [blocked matmul guide](blocked-matmul.md).
 
 ## M22: Elementwise operations, OCaml syntax and grouped fusion
 
-- Add elementwise operations with exactly specified results on CPU and Metal,
-  and the corresponding builder, C ABI, source and OCaml/PPX forms.
-- Support grouping in fused map expressions.
+1. [x] Add division, minimum, maximum, comparison and selection with exactly
+   specified results on CPU and Metal, through the builder, C ABI, source, CLI
+   and OCaml.
+2. [x] Add those operators, unary minus, `if`, `let ... and ...` and local
+   functions to the PPX.
+3. [x] Fuse maps as element graphs: grouping and sharing are preserved,
+   producers need not be adjacent, and a kernel reads up to eight buffers.
+
+See [elementwise operations](elementwise-operations.md).
+
+## Measured effect of M20-M22
+
+Median of three alternating rounds against `7d3b289` on Apple M1, 21 warm session
+calls per round, optimized backend. [Raw data](benchmarks/m20-m22-m1.csv).
+These are observations, not timing thresholds.
+
+| Workload | OCaml call before | OCaml call after | GPU before | GPU after |
+| --- | ---: | ---: | ---: | ---: |
+| `matmul` 1024x1024 | 49.06 ms | 8.95 ms | 35.30 ms | 5.36 ms |
+| `matmul` 512x512 | 10.00 ms | 1.89 ms | 4.43 ms | 1.00 ms |
+| `a+b` 1024x1024 | 6.32 ms | 1.46 ms | 0.27 ms | 0.21 ms |
+| `sum` 1024x1024 | 1.74 ms | 0.64 ms | 0.27 ms | 0.27 ms |
+| `sum(matmul)` 2x3 by 3x4 | 0.19 ms | 0.21 ms | 0.01 ms | 0.01 ms |
+
+Two C++ session workloads show fusion: `(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs
+fell from 3.90 ms to 0.97 ms, and a 256-wide two-layer graph from 1.73 ms to
+0.49 ms. Small graphs remain bound by about 0.2 ms of command submission.
 
 ## Further milestones
 

@@ -5,6 +5,7 @@
 #include <vector>
 #include <cstdint>
 #include "src/tensor/MetalRuntime.h"
+#include "src/tensor/ScalarProgram.h"
 #include "src/tensor/TensorArgument.h"
 
 namespace sconeml::tensor {
@@ -18,6 +19,8 @@ struct ShapedMetalProgram {
   std::vector<int64_t> shape;
 };
 ShapedMetalProgram prepareShapedMetal(const std::string &expression,
+    std::span<const ShapedTensorArgumentSpec> arguments, bool f32);
+ShapedMetalProgram prepareShapedMetal(const ScalarProgram &program,
     std::span<const ShapedTensorArgumentSpec> arguments, bool f32);
 
 std::vector<int32_t> runTensorLiteralGPU(const std::string &source,

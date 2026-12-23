@@ -66,19 +66,23 @@ int main() {
       return optimizeTensorProgramResident(
           planTensorProgramResident(prepareTensorProgram(s, a)));
     };
-    require(make("let y=a+b in y*c").fusions().empty(),
-            "required parentheses cannot be erased");
-    require(make("a*(b*c)").fusions().empty(),
-            "right-associated multiplication cannot be reassociated");
+    auto grouped = make("let y=a+b in y*c");
+    require(grouped.fusions().size() == 1 &&
+                grouped.fusions()[0].expression == "(p0+p1)*p2",
+            "fusion preserves required grouping");
+    auto right = make("a*(b*c)");
+    require(right.fusions().size() == 1 &&
+                right.fusions()[0].expression == "p0*(p1*p2)",
+            "right-associated multiplication is not reassociated");
     auto safe = make("a*b+c");
     require(safe.fusions().size() == 1 &&
                 safe.fusions()[0].expression == "p0*p1+p2",
             "non-FMA map serialization");
     auto shared = make("let y=a*a in let z=y+b in z+y");
     require(shared.fusions().size() == 1 &&
-                shared.fusions()[0].members.size() == 2 &&
-                shared.fusions()[0].members[0] != 3,
-            "shared producer arithmetic not duplicated after fusion");
+                shared.fusions()[0].members == std::vector<size_t>({3, 4, 5}) &&
+                shared.fusions()[0].expression == "let t0=p0*p0 in t0+p1+t0",
+            "shared producer computed once inside its region");
     auto final = make("let y=a+b in let unused=y+b in y");
     require(final.fusions().empty(), "visible result cannot be removed");
     std::array<ShapedTensorArgumentSpec, 2> changed{

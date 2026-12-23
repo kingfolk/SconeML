@@ -2,8 +2,8 @@
 
 SconeML is an MLIR compiler prototype for typed tensor programs and ML-style
 syntax, with CPU JIT and Metal execution. The tensor subset supports homogeneous
-i32/f32 arithmetic, broadcasting, sum, f32 matmul and lexical expression
-composition. GPU residency and proven optimizations are explicit choices.
+i32/f32 arithmetic, comparison and selection, broadcasting, sum, f32 matmul and
+lexical expression composition. GPU residency and proven optimizations are explicit choices.
 
 Development source version: `0.3.0-dev` (not a published release/tag). Start with
 [the API/CLI guide](docs/tensor-program-cli.md) and [acceptance evidence](docs/m14-acceptance.md).

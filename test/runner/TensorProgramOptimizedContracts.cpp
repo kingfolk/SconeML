@@ -100,8 +100,8 @@ int main(int argc, char **argv) {
     require(runTensorProgramF32OptimizedGPU("(a+b)*b", ac, {},
                                             MatmulKernel::Baseline, &stats)
                         .values == std::vector<float>{30, 48, 70, 96} &&
-                stats.metal.dispatches == 2,
-            "unsupported grouping stays separate");
+                stats.metal.dispatches == 1,
+            "grouping is preserved in one fused map");
     ++calls;
     std::vector<float> f1{std::bit_cast<float>(0x3f800001u)},
         f2{std::bit_cast<float>(0x3f7ffffeu)}, f3{-1};

@@ -185,13 +185,103 @@ mlir::Value translateF32Element(
              : flushF32(builder, loc, value);
 }
 
-std::vector<int64_t>
-translateShaped(mlir::ModuleOp module, const std::string &source,
-                std::span<const ShapedTensorArgumentSpec> arguments, bool f32) {
+mlir::Value translateI32Operation(mlir::OpBuilder &b, mlir::Location loc,
+                                  ScalarOp op, mlir::ValueRange x) {
+  namespace arith = mlir::arith;
+  auto number = [&](int32_t v) -> mlir::Value {
+    return arith::ConstantIntOp::create(b, loc, v, 32);
+  };
+  auto choose = [&](arith::CmpIPredicate predicate, mlir::Value l,
+                    mlir::Value r, mlir::Value t, mlir::Value f) -> mlir::Value {
+    auto c = arith::CmpIOp::create(b, loc, predicate, l, r);
+    return arith::SelectOp::create(b, loc, c, t, f);
+  };
+  switch (op) {
+  case ScalarOp::Add:
+    return arith::AddIOp::create(b, loc, x[0], x[1]);
+  case ScalarOp::Subtract:
+    return arith::SubIOp::create(b, loc, x[0], x[1]);
+  case ScalarOp::Multiply:
+    return arith::MulIOp::create(b, loc, x[0], x[1]);
+  case ScalarOp::Minimum:
+    return choose(arith::CmpIPredicate::slt, x[0], x[1], x[0], x[1]);
+  case ScalarOp::Maximum:
+    return choose(arith::CmpIPredicate::slt, x[0], x[1], x[1], x[0]);
+  case ScalarOp::Less:
+  case ScalarOp::Equal: {
+    auto one = number(1), zero = number(0);
+    return choose(op == ScalarOp::Less ? arith::CmpIPredicate::slt
+                                       : arith::CmpIPredicate::eq,
+                  x[0], x[1], one, zero);
+  }
+  case ScalarOp::Select: {
+    auto zero = number(0);
+    return choose(arith::CmpIPredicate::ne, x[0], zero, x[1], x[2]);
+  }
+  default:
+    throw std::invalid_argument("operation is not defined for i32");
+  }
+}
+mlir::Value translateF32Operation(mlir::OpBuilder &b, mlir::Location loc,
+                                  ScalarOp op, mlir::ValueRange x) {
+  switch (op) {
+  case ScalarOp::Add:
+    return flushF32(b, loc, mlir::arith::AddFOp::create(b, loc, x[0], x[1]));
+  case ScalarOp::Subtract:
+    return flushF32(b, loc, mlir::arith::SubFOp::create(b, loc, x[0], x[1]));
+  case ScalarOp::Multiply:
+    return flushF32Product(b, loc,
+                           mlir::arith::MulFOp::create(b, loc, x[0], x[1]),
+                           x[0], x[1]);
+  case ScalarOp::Select: {
+    mlir::Value zero =
+        mlir::arith::ConstantOp::create(b, loc, b.getF32FloatAttr(0));
+    return emitF32Operation(b, loc, op, {x[0], zero, x[1], x[2]});
+  }
+  default:
+    return emitF32Operation(b, loc, op, x);
+  }
+}
+mlir::Value translateScalarProgram(mlir::OpBuilder &b, mlir::Location loc,
+                                   const ScalarProgram &program,
+                                   mlir::ValueRange inputs, bool f32) {
+  llvm::SmallVector<mlir::Value> values;
+  for (const auto &node : program.nodes) {
+    if (node.op == ScalarOp::Input) {
+      if (node.input >= inputs.size() || !node.operands.empty())
+        throw std::invalid_argument("scalar program input outside arguments");
+      values.push_back(inputs[node.input]);
+      continue;
+    }
+    llvm::SmallVector<mlir::Value> operands;
+    for (auto id : node.operands) {
+      if (id >= values.size())
+        throw std::invalid_argument("scalar operand must precede its user");
+      operands.push_back(values[id]);
+    }
+    if (operands.size() != (node.op == ScalarOp::Select ? 3u : 2u))
+      throw std::invalid_argument("scalar operand arity mismatch");
+    values.push_back(f32 ? translateF32Operation(b, loc, node.op, operands)
+                         : translateI32Operation(b, loc, node.op, operands));
+  }
+  if (values.empty())
+    throw std::invalid_argument("empty scalar program");
+  return values.back();
+}
 
-  if (arguments.empty() || arguments.size() > 3)
+// Checks the signature, then `translate` receives the body builder and the
+// normalized elements.
+std::vector<int64_t> translateShaped(
+    mlir::ModuleOp module, std::span<const ShapedTensorArgumentSpec> arguments,
+    bool f32, size_t maxInputs, llvm::function_ref<void()> prepare,
+    llvm::function_ref<mlir::Value(mlir::OpBuilder &, mlir::Location,
+                                   mlir::ValueRange)>
+        translate) {
+  if (arguments.empty() || arguments.size() > maxInputs)
     throw std::invalid_argument(
-        "shaped expression requires between one and three tensor arguments");
+        maxInputs == 3
+            ? "shaped expression requires between one and three tensor arguments"
+            : "map input count exceeds kernel limit");
   std::set<std::string> names;
   for (const auto &argument : arguments) {
     if (!isTensorExpressionIdentifier(argument.name))
@@ -209,9 +299,7 @@ translateShaped(mlir::ModuleOp module, const std::string &source,
   for (const auto &argument : arguments)
     inputShapes.push_back(argument.shape);
   const auto shape = inferBroadcastShape(inputShapes);
-  auto expression =
-      f32 ? parseF32TensorExpression(source) : parseTensorExpression(source);
-  validateNames(expression.get(), names);
+  prepare();
   module.getContext()->getOrLoadDialect<mlir::linalg::LinalgDialect>();
   mlir::OpBuilder builder(module.getContext());
   auto loc = builder.getUnknownLoc();
@@ -254,32 +342,78 @@ translateShaped(mlir::ModuleOp module, const std::string &source,
       mlir::ValueRange{views.back()}, maps, iterators,
       [&](mlir::OpBuilder &body, mlir::Location bodyLoc,
           mlir::ValueRange elements) {
-        std::unordered_map<std::string, mlir::Value> bindings;
+        llvm::SmallVector<mlir::Value> inputs;
         for (size_t i = 0; i < arguments.size(); ++i)
-          bindings.emplace(arguments[i].name,
-                           f32 ? flushF32(body, bodyLoc, elements[i])
+          inputs.push_back(f32 ? flushF32(body, bodyLoc, elements[i])
                                : elements[i]);
-        sconeml::TranslateContext context{};
-        auto value = f32 ? translateF32Element(body, expression.get(), bindings)
-                         : translateTensorElementExpr(body, expression.get(),
-                                                      bindings, context);
-        mlir::linalg::YieldOp::create(body, bodyLoc, value);
+        mlir::linalg::YieldOp::create(body, bodyLoc,
+                                      translate(body, bodyLoc, inputs));
       });
   mlir::func::ReturnOp::create(builder, loc);
   validateShapedTensorExpression(module);
   return shape;
 }
 
+std::vector<int64_t>
+translateShapedSource(mlir::ModuleOp module, const std::string &source,
+                      std::span<const ShapedTensorArgumentSpec> arguments,
+                      bool f32) {
+  auto expression = std::unique_ptr<ExprNode>{};
+  return translateShaped(
+      module, arguments, f32, 3,
+      [&] {
+        std::set<std::string> names;
+        for (const auto &argument : arguments)
+          names.insert(argument.name);
+        expression = f32 ? parseF32TensorExpression(source)
+                         : parseTensorExpression(source);
+        validateNames(expression.get(), names);
+      },
+      [&](mlir::OpBuilder &body, mlir::Location, mlir::ValueRange elements) {
+        std::unordered_map<std::string, mlir::Value> bindings;
+        for (size_t i = 0; i < arguments.size(); ++i)
+          bindings.emplace(arguments[i].name, elements[i]);
+        sconeml::TranslateContext context{};
+        return f32 ? translateF32Element(body, expression.get(), bindings)
+                   : translateTensorElementExpr(body, expression.get(),
+                                                bindings, context);
+      });
+}
 } // namespace
+std::vector<int64_t>
+translateShapedTensorMap(mlir::ModuleOp module, const ScalarProgram &program,
+                         std::span<const ShapedTensorArgumentSpec> arguments,
+                         bool f32) {
+  return translateShaped(
+      module, arguments, f32, MaxMapInputs, [] {},
+      [&](mlir::OpBuilder &body, mlir::Location loc,
+          mlir::ValueRange elements) {
+        return translateScalarProgram(body, loc, program, elements, f32);
+      });
+}
 std::vector<int64_t> translateShapedTensorExpression(
     mlir::ModuleOp module, const std::string &source,
     std::span<const ShapedTensorArgumentSpec> arguments) {
-  return translateShaped(module, source, arguments, false);
+  return translateShapedSource(module, source, arguments, false);
 }
 std::vector<int64_t> translateShapedTensorF32Expression(
     mlir::ModuleOp module, const std::string &source,
     std::span<const ShapedTensorArgumentSpec> arguments) {
-  return translateShaped(module, source, arguments, true);
+  return translateShapedSource(module, source, arguments, true);
+}
+
+bool isI32ScalarOperation(mlir::Operation &op) {
+  if (auto compare = mlir::dyn_cast<mlir::arith::CmpIOp>(op)) {
+    auto predicate = compare.getPredicate();
+    return compare.getLhs().getType().isSignlessInteger(32) &&
+           (predicate == mlir::arith::CmpIPredicate::slt ||
+            predicate == mlir::arith::CmpIPredicate::eq ||
+            predicate == mlir::arith::CmpIPredicate::ne);
+  }
+  return mlir::isa<mlir::arith::ConstantOp, mlir::arith::AddIOp,
+                   mlir::arith::SubIOp, mlir::arith::MulIOp,
+                   mlir::arith::SelectOp>(op) &&
+         op.getResult(0).getType().isSignlessInteger(32);
 }
 
 void validateShapedTensorExpression(mlir::ModuleOp module) {
@@ -297,7 +431,8 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
                 "expected flat C-interface wrapper");
   auto &entry = function.getBody().front();
   auto arity = entry.getNumArguments();
-  shapedRequire(arity >= 2 && arity <= 4, "expected 1-3 inputs and output");
+  shapedRequire(arity >= 2 && arity <= MaxMapInputs + 1,
+                "map input count outside kernel limit");
   auto firstBuffer = mlir::dyn_cast<mlir::MemRefType>(entry.getArgument(0).getType());
   shapedRequire(static_cast<bool>(firstBuffer), "expected flat memref arguments");
   auto elementType = firstBuffer.getElementType();
@@ -402,11 +537,9 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
         continue;
       shapedRequire(
           mlir::isMemoryEffectFree(&scalar) &&
-              mlir::isa<mlir::arith::ConstantOp, mlir::arith::AddIOp,
-                        mlir::arith::SubIOp, mlir::arith::MulIOp>(scalar) &&
-              scalar.getNumResults() == 1 &&
-              scalar.getResult(0).getType().isSignlessInteger(32),
-          "scalar body supports only i32 constants and add/sub/mul");
+              scalar.getNumResults() == 1 && isI32ScalarOperation(scalar),
+          "scalar body supports only i32 constants, wrapping arithmetic, "
+          "signed comparison and selection");
       if (auto flags =
               mlir::dyn_cast<mlir::arith::ArithIntegerOverflowFlagsInterface>(
                   &scalar))

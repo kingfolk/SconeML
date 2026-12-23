@@ -1,4 +1,5 @@
 #include "src/tensor/MetalRuntime.h"
+#include "src/tensor/ScalarProgram.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -56,10 +57,10 @@ ShapedMetalLaunch planShapedMetalLaunch(const MetalKernelLayout &layout,
     throw std::runtime_error(
         "Metal unsupported element dtype/float profile metadata");
   if (layout.inputElementCounts.empty() ||
-      layout.inputElementCounts.size() > 3 ||
+      layout.inputElementCounts.size() > MaxMapInputs ||
       inputLengths.size() != layout.inputElementCounts.size())
     throw std::runtime_error(
-        "Metal shaped input arity does not match metadata (1-3)");
+        "Metal shaped input arity does not match metadata");
   if (count != layout.outputElementCount)
     throw std::runtime_error(
         "Metal output count does not match shaped metadata");

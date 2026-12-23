@@ -62,7 +62,7 @@ TensorDType dtype(uint32_t t) {
   return t == SCONEML_I32 ? TensorDType::I32 : TensorDType::F32;
 }
 TensorOp operation(uint32_t op) {
-  require(op <= SCONEML_SUM, "unknown operation");
+  require(op <= SCONEML_SELECT, "unknown operation");
   return static_cast<TensorOp>(op);
 }
 std::optional<int64_t> axis(int32_t has, int64_t value) {
@@ -228,6 +228,11 @@ sconeml_status sconeml_builder_binary(sconeml_builder *b, uint32_t op, size_t a,
   return node(b, out, e,
               [&](auto &v) { return v.binary(operation(op), a, c); });
 }
+sconeml_status sconeml_builder_select(sconeml_builder *b, size_t condition,
+                                      size_t yes, size_t no, size_t *out,
+                                      sconeml_error *e) noexcept {
+  return node(b, out, e, [&](auto &v) { return v.select(condition, yes, no); });
+}
 sconeml_status sconeml_builder_sum(sconeml_builder *b, size_t a, int32_t has,
                                    int64_t ax, size_t *out,
                                    sconeml_error *e) noexcept {
@@ -260,7 +265,7 @@ sconeml_status sconeml_program_import(uint32_t t, const sconeml_argument *a,
     std::vector<TensorValue> graph;
     for (size_t i = 0; i < count; ++i) {
       const auto &v = nodes[i];
-      require(v.rank <= 2 && v.operand_count <= 2,
+      require(v.rank <= 2 && v.operand_count <= 3,
               "invalid node rank or arity");
       graph.push_back({operation(v.op), dtype(v.dtype),
                        copyArray(v.shape, v.rank),

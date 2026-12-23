@@ -92,6 +92,42 @@ let () =
    | _ -> failwith "invalid shape accepted"
    | exception Error (_,message) ->
      require (contains message "ppx_contracts.ml" && contains message (Printf.sprintf ":%d:" bad_line)) "shape error source position");
+  let backends = if available then [CPU;Metal;Resident;Optimized] else [CPU] in
+  let check_f32 name kernel x expected =
+    let p = Kernel.compile F32 [|"x",[|Array.length x|]|] kernel in
+    List.iter (fun backend ->
+      let result = values_f32 (execute ~backend p [|"x",tensor_f32 ~shape:[|Array.length x|] x|]) in
+      if result <> expected then failwith name) backends;
+    close_program p in
+  check_f32 "conditional and unary minus" [%scone fun x -> if x < 0 then -x / 4 else x*x]
+    [|-2.;0.;3.|] [|0.5;0.;9.|];
+  check_f32 "local functions, shadowing and nesting"
+    [%scone fun x ->
+      let square y = y*y in
+      let f y x = square y-x in
+      let x = x+1 in f x (square 2)]
+    [|1.;2.|] [|0.;5.|];
+  check_f32 "clamp" [%scone fun x -> let clamp lo hi v = min (max v lo) hi in clamp (-1) 1 x]
+    [|-3.;0.5;7.|] [|-1.;0.5;1.|];
+  check_f32 "comparison values"
+    [%scone fun x -> (x < 1)+2*(x <= 1)+4*(x > 1)+8*(x >= 1)+16*(x = 1)+32*(x <> 1)]
+    [|0.;1.;2.;nan|] [|35.;26.;44.;32.|];
+  check_f32 "simultaneous bindings" [%scone fun x -> let y = x+1 and x = x*2 in y-x]
+    [|1.;5.|] [|0.;-4.|];
+  operations := [];
+  let twice = [%scone fun x -> let f y = y*y in let a = f (x+1) and b = f x in a-b] in
+  let p = Kernel.compile I32 [|"x",[|2|]|] twice in
+  require (!operations = ["add";"mul";"mul";"sub"]) "each call constructs its own nodes in order";
+  List.iter (fun backend ->
+    require (bits (execute ~backend p [|"x",tensor_i32 ~shape:[|2|] [|3l;-4l|]|]) = [|7l;-7l|])
+      "generic local function i32") backends;
+  close_program p;
+  let i32_select = [%scone fun x -> if x then max x (-5) else 7] in
+  let p = Kernel.compile I32 [|"x",[|3|]|] i32_select in
+  List.iter (fun backend ->
+    require (bits (execute ~backend p [|"x",tensor_i32 ~shape:[|3|] [|-9l;0l;4l|]|]) = [|-5l;7l;4l|])
+      "i32 selection") backends;
+  close_program p;
   (* Nonrecursive shadowing changes only the body, not the binding's RHS. *)
   let shared = [%scone fun x -> let x = x+1 in x*x] in
   let p = Kernel.compile I32 [|"x",[|1|]|] shared in

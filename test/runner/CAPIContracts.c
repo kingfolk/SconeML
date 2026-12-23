@@ -120,6 +120,34 @@ int main(int argc, char **argv) {
   nodes[2].dtype = 99;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 3, 2, &p, &e));
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 4097, 2, &p, &e));
+  /* select(less(a, 5), 1, a), imported and built */
+  size_t compared[] = {0, 1}, chosen[] = {2, 1, 0};
+  sconeml_node selection[] = {
+      {SCONEML_INPUT, SCONEML_I32, shape, 1, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_CONSTANT, SCONEML_I32, NULL, 0, NULL, 0, 0, 0, 5, 0},
+      {SCONEML_LESS, SCONEML_I32, shape, 1, compared, 2, 0, 0, 0, 0},
+      {SCONEML_SELECT, SCONEML_I32, shape, 1, chosen, 3, 0, 0, 0, 0}};
+  ok(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
+  sconeml_program_release(p);
+  p = NULL;
+  selection[3].operand_count = 2;
+  bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
+  selection[3].operand_count = 4;
+  bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
+  selection[3].operand_count = 3;
+  selection[3].op = SCONEML_SELECT + 1;
+  bad(sconeml_program_import(SCONEML_I32, &arg, 1, selection, 4, 3, &p, &e));
+  ok(sconeml_builder_create(SCONEML_I32, &arg, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &a, &e));
+  ok(sconeml_builder_constant(b, 5, &one, &e));
+  bad(sconeml_builder_binary(b, SCONEML_DIVIDE, a, one, &id, &e));
+  bad(sconeml_builder_binary(b, SCONEML_SELECT, a, one, &id, &e));
+  bad(sconeml_builder_select(b, a, one, SIZE_MAX, &id, &e));
+  assert(id == SIZE_MAX);
+  ok(sconeml_builder_binary(b, SCONEML_LESS, a, one, &id, &e));
+  ok(sconeml_builder_select(b, id, one, a, &id, &e));
+  sconeml_builder_release(b);
+  b = NULL;
   /* f32 composed graph, reordered inputs, source-independent execution */
   int64_t xs[] = {2, 3}, ws[] = {3, 4}, bs[] = {4};
   sconeml_argument signature[] = {

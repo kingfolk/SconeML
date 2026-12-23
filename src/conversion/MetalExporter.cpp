@@ -1,6 +1,7 @@
 #include "src/conversion/MetalExporter.h"
 #include "src/conversion/ShapedGPUIndexing.h"
 #include "src/tensor/F32Support.h"
+#include "src/tensor/TensorFrontend.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -43,7 +44,8 @@ bool supportedOperation(mlir::Operation *op) {
       mlir::memref::LoadOp, mlir::memref::StoreOp, mlir::arith::AddFOp,
       mlir::arith::SubFOp, mlir::arith::MulFOp, mlir::arith::BitcastOp,
       mlir::arith::AndIOp, mlir::arith::OrIOp, mlir::arith::ShRUIOp,
-      mlir::arith::ExtUIOp, mlir::arith::SelectOp>(op);
+      mlir::arith::ExtUIOp, mlir::arith::SelectOp, mlir::arith::XOrIOp,
+      mlir::arith::DivFOp, mlir::arith::CmpFOp>(op);
 }
 
 mlir::FailureOr<std::optional<BroadcastIndexPlan>>
@@ -174,7 +176,10 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   const auto parameters = type.getNumInputs();
   bool signature =
       kernel.isKernel() && llvm::hasSingleElement(kernel.getBody()) &&
-      parameters >= 3 && parameters <= 5 && type.getNumResults() == 0;
+      parameters >= 3 &&
+      parameters <=
+          (module->hasAttr("sconeml.broadcast") ? tensor::MaxMapInputs : 3) +
+              2 && type.getNumResults() == 0;
   if (signature) {
     signature = kernel.getBody().front().getNumArguments() == parameters &&
                 type.getInput(parameters - 1).isSignlessInteger(32);
@@ -331,10 +336,9 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   }
   for (auto it = scalarBegin; &*it != store.getOperation(); ++it) {
     auto *op = &*it;
-    if (!mlir::isa<mlir::arith::ConstantOp, mlir::arith::AddIOp,
-                   mlir::arith::SubIOp, mlir::arith::MulIOp>(op) ||
-        op->getNumResults() != 1 ||
-        !op->getResult(0).getType().isSignlessInteger(32)) {
+    if (op->getNumResults() != 1 || !tensor::isI32ScalarOperation(*op) ||
+        (!broadcast &&
+         mlir::isa<mlir::arith::CmpIOp, mlir::arith::SelectOp>(op))) {
       reject(op, "scalar body supports only i32 constants and add/sub/mul");
       return mlir::failure();
     }
@@ -348,9 +352,8 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
         reject(op, "expected an i32 integer constant");
         return mlir::failure();
       }
-    } else {
-      auto flags =
-          mlir::cast<mlir::arith::ArithIntegerOverflowFlagsInterface>(op);
+    } else if (auto flags = mlir::dyn_cast<
+                   mlir::arith::ArithIntegerOverflowFlagsInterface>(op)) {
       if (flags.hasNoSignedWrap() || flags.hasNoUnsignedWrap()) {
         reject(op, "no-wrap promises are not supported");
         return mlir::failure();
@@ -426,7 +429,22 @@ public:
           stream << names.lookup(select.getCondition()) << " ? "
                  << names.lookup(select.getTrueValue()) << " : "
                  << names.lookup(select.getFalseValue());
-        else {
+        else if (auto compare = mlir::dyn_cast<mlir::arith::CmpIOp>(op);
+                 compare && compare.getPredicate() ==
+                                mlir::arith::CmpIPredicate::slt)
+          stream << "int(" << names.lookup(compare.getLhs()) << ") < int("
+                 << names.lookup(compare.getRhs()) << ")";
+        else if (auto compare = mlir::dyn_cast<mlir::arith::CmpFOp>(op)) {
+          // Validation admits exactly these predicates; C++ comparisons give
+          // the ordered forms and unordered inequality.
+          auto predicate = compare.getPredicate();
+          stream << names.lookup(compare.getLhs())
+                 << (predicate == mlir::arith::CmpFPredicate::OLT   ? " < "
+                     : predicate == mlir::arith::CmpFPredicate::OGT ? " > "
+                     : predicate == mlir::arith::CmpFPredicate::OEQ ? " == "
+                                                                    : " != ")
+                 << names.lookup(compare.getRhs());
+        } else {
           const char *symbol =
               mlir::isa<mlir::arith::AddIOp, mlir::arith::AddFOp>(op)   ? " + "
               : mlir::isa<mlir::arith::SubIOp, mlir::arith::SubFOp>(op) ? " - "
@@ -434,6 +452,12 @@ public:
               : mlir::isa<mlir::arith::AndIOp>(op)                      ? " & "
               : mlir::isa<mlir::arith::OrIOp>(op)                       ? " | "
               : mlir::isa<mlir::arith::ShRUIOp>(op)                     ? " >> "
+              : mlir::isa<mlir::arith::XOrIOp>(op)                      ? " ^ "
+              : mlir::isa<mlir::arith::DivFOp>(op)                      ? " / "
+              : (mlir::isa<mlir::arith::CmpIOp>(op) &&
+                 mlir::cast<mlir::arith::CmpIOp>(op).getPredicate() ==
+                     mlir::arith::CmpIPredicate::ne)
+                  ? " != "
               : (mlir::isa<mlir::arith::CmpIOp>(op) &&
                  mlir::cast<mlir::arith::CmpIOp>(op).getPredicate() ==
                      mlir::arith::CmpIPredicate::eq)

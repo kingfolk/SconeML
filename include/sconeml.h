@@ -24,6 +24,15 @@ extern "C" {
 #define SCONEML_MULTIPLY 4u
 #define SCONEML_MATMUL 5u
 #define SCONEML_SUM 6u
+/* Additive to ABI 1. Broadcasting elementwise operations: DIVIDE is f32 only;
+ * LESS/EQUAL give 1 or 0 in the operand dtype; SELECT has three operands and
+ * takes the second where the first is nonzero or NaN, else the third. */
+#define SCONEML_DIVIDE 7u
+#define SCONEML_MINIMUM 8u
+#define SCONEML_MAXIMUM 9u
+#define SCONEML_LESS 10u
+#define SCONEML_EQUAL 11u
+#define SCONEML_SELECT 12u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -115,6 +124,10 @@ sconeml_status sconeml_builder_constant(sconeml_builder *, uint32_t bits,
                                         sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_binary(sconeml_builder *, uint32_t op,
                                       size_t left, size_t right, size_t *out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_select(sconeml_builder *, size_t condition,
+                                      size_t if_nonzero, size_t if_zero,
+                                      size_t *out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_sum(sconeml_builder *, size_t operand,
                                    int32_t has_axis, int64_t axis, size_t *out,

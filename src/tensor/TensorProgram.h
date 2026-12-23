@@ -1,11 +1,30 @@
 #ifndef SCONEML_TENSOR_PROGRAM_H
 #define SCONEML_TENSOR_PROGRAM_H
+#include "src/tensor/ScalarProgram.h"
 #include "src/tensor/TensorFrontend.h"
 #include <cstdint>
 #include <optional>
 namespace sconeml::tensor {
 enum class TensorDType { I32, F32 };
-enum class TensorOp { Input, Constant, Add, Subtract, Multiply, Matmul, Sum };
+// Elementwise semantics are defined with ScalarOp. Values are part of the C
+// ABI.
+enum class TensorOp {
+  Input,
+  Constant,
+  Add,
+  Subtract,
+  Multiply,
+  Matmul,
+  Sum,
+  Divide,
+  Minimum,
+  Maximum,
+  Less,
+  Equal,
+  Select
+};
+// The element operation of a broadcasting map; empty for all other nodes.
+std::optional<ScalarOp> elementwiseOperation(TensorOp);
 // Topological, owning and immutable after preparation. Operand IDs preserve
 // sharing; materialization boundaries are part of the numerical contract.
 struct TensorValue {
@@ -65,13 +84,21 @@ public:
   // already normalized to signed FTZ: signed zero is preserved; subnormals,
   // infinities and NaNs are rejected. Decimal conversion belongs to a frontend.
   size_t constantBits(uint32_t);
-  // Add, Subtract, Multiply or Matmul only.
+  // Matmul or a two-operand elementwise operation.
   size_t binary(TensorOp, size_t left, size_t right);
+  // Broadcasts all three operands. Both branches are always evaluated.
+  size_t select(size_t condition, size_t ifNonzero, size_t ifZero);
+  // Compositions of the operations above. negate multiplies by -1, flipping the
+  // sign of zero. NaN operands make lessEqual false and notEqual true.
+  size_t negate(size_t);
+  size_t lessEqual(size_t left, size_t right);
+  size_t notEqual(size_t left, size_t right);
   size_t sum(size_t operand, std::optional<int64_t> axis = {});
   TensorProgram build(size_t result) const;
 
 private:
   size_t append(TensorValue);
+  size_t constant(int32_t);
   TensorDType type;
   std::vector<ShapedTensorArgumentSpec> inputs;
   std::vector<TensorValue> nodes;

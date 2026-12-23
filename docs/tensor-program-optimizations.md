@@ -9,20 +9,12 @@ no target execution; the execution APIs below consume its explicit choices.
 
 ## Bounded numerical fusion
 
-Only adjacent map computations with equal output shapes are candidates. Each
-internal producer must have one scalar use, cannot be the visible result, and
-must not duplicate shared let arithmetic after a prior fusion. Regions contain
-at most16 operations and three distinct external bindings. Matmul, sum, zero
-initialization and changed-shape broadcasts remain separate boundaries.
-
-A fused region is serialized through the existing verified map frontend and
-canonical Metal exporter, retaining every arithmetic operation and its existing
-f32 normalization/product-tininess rules. No new fast-math profile or generator
-is introduced. Serialization preserves the exact arithmetic tree/precedence.
-The existing map grammar has no grouping, so expressions requiring parentheses
-are conservatively left split: `(a+b)*c` and `a*(b*c)` are not reassociated.
-Flat left-associated chains and `a*b+c` can fuse, with separate rounding/FTZ at
-every original operator. NaN payload/sign remain unspecified as before.
+M22 replaced the original adjacent, three-input serialization. The current rules
+are in [elementwise operations](elementwise-operations.md#fusion). Regions are
+bounded, keep the exact operation graph and compute shared values once. No
+fast-math profile is introduced: every operator retains its own rounding and FTZ.
+Matmul, sum, zero initialization and changed-shape broadcasts remain separate
+boundaries. NaN payload/sign remain unspecified as before.
 
 ## Disjoint private storage
 
@@ -63,8 +55,8 @@ Real Apple M1 direct checks execute all four policies (none/fusion/reuse/both)
 and both matmul kernels. The small two-bias example confirms fusion4→3 dispatches
 and reuse7→6 allocations/192→160 requested bytes with unchanged88 uploaded/
 8 read-back bytes and one command. Thirty independent calls also cover changed
-and partially aliased inputs, owning outputs, shared producers, unsupported
-parentheses staying split, i32 wrapping, separate non-FMA rounding, pre-round
+and partially aliased inputs, owning outputs, shared producers, grouped
+expressions (split before M22), i32 wrapping, separate non-FMA rounding, pre-round
 product FTZ and signed-zero preservation. Explicit resident-platform stub
 execution rejects required work and accepts identities. Physical device fault/
 OOM injection, GPU memory sanitizers and process RSS measurement were not done.

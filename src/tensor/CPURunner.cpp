@@ -194,9 +194,11 @@ std::vector<int32_t> runTensorCPU(const std::string &expression,
   return output;
 }
 
-ShapedTensorResult runShapedTensorCPU(
-    const std::string &expression, std::span<const ShapedTensorArgument> arguments,
-    std::string *loweredLLVMIR) {
+namespace {
+template <class Translate>
+ShapedTensorResult runShapedCPU(std::span<const ShapedTensorArgument> arguments,
+                                std::string *loweredLLVMIR,
+                                Translate translate) {
   if (loweredLLVMIR)
     loweredLLVMIR->clear();
   std::vector<ShapedTensorArgumentSpec> specs;
@@ -205,7 +207,7 @@ ShapedTensorResult runShapedTensorCPU(
   auto context = makeCPUContext();
   mlir::OwningOpRef<mlir::ModuleOp> module =
       mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
-  auto shape = translateShapedTensorExpression(*module, expression, specs);
+  std::vector<int64_t> shape = translate(*module, specs);
   const auto count =
       static_cast<size_t>(shape.size() == 1 ? shape[0] : shape[0] * shape[1]);
   ShapedTensorResult result{{}, std::move(shape)};
@@ -224,10 +226,10 @@ ShapedTensorResult runShapedTensorCPU(
   return result;
 }
 
+template <class Translate>
 ShapedTensorF32Result
-runShapedTensorF32CPU(const std::string &expression,
-                      std::span<const ShapedTensorF32Argument> arguments,
-                      std::string *loweredLLVMIR) {
+runShapedF32CPU(std::span<const ShapedTensorF32Argument> arguments,
+                std::string *loweredLLVMIR, Translate translate) {
   if (loweredLLVMIR)
     loweredLLVMIR->clear();
   if (std::fegetround() != FE_TONEAREST)
@@ -243,7 +245,7 @@ runShapedTensorF32CPU(const std::string &expression,
   auto context = makeCPUContext();
   mlir::OwningOpRef<mlir::ModuleOp> module =
       mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
-  auto shape = translateShapedTensorF32Expression(*module, expression, specs);
+  std::vector<int64_t> shape = translate(*module, specs);
   auto count =
       static_cast<size_t>(shape.size() == 1 ? shape[0] : shape[0] * shape[1]);
   ShapedTensorF32Result result{{}, std::move(shape)};
@@ -258,4 +260,48 @@ runShapedTensorF32CPU(const std::string &expression,
   return result;
 }
 
+// The JIT wrapper binds at most three buffers.
+void requireCPUArity(size_t count) {
+  if (count > 3)
+    throw std::invalid_argument("CPU map supports at most three inputs");
+}
+} // namespace
+ShapedTensorResult
+runShapedTensorCPU(const std::string &expression,
+                   std::span<const ShapedTensorArgument> arguments,
+                   std::string *loweredLLVMIR) {
+  return runShapedCPU(arguments, loweredLLVMIR,
+                      [&](mlir::ModuleOp module, const auto &specs) {
+                        return translateShapedTensorExpression(
+                            module, expression, specs);
+                      });
+}
+ShapedTensorF32Result
+runShapedTensorF32CPU(const std::string &expression,
+                      std::span<const ShapedTensorF32Argument> arguments,
+                      std::string *loweredLLVMIR) {
+  return runShapedF32CPU(arguments, loweredLLVMIR,
+                         [&](mlir::ModuleOp module, const auto &specs) {
+                           return translateShapedTensorF32Expression(
+                               module, expression, specs);
+                         });
+}
+ShapedTensorResult
+runShapedTensorCPU(const ScalarProgram &program,
+                   std::span<const ShapedTensorArgument> arguments) {
+  requireCPUArity(arguments.size());
+  return runShapedCPU(
+      arguments, nullptr, [&](mlir::ModuleOp module, const auto &specs) {
+        return translateShapedTensorMap(module, program, specs, false);
+      });
+}
+ShapedTensorF32Result
+runShapedTensorF32CPU(const ScalarProgram &program,
+                      std::span<const ShapedTensorF32Argument> arguments) {
+  requireCPUArity(arguments.size());
+  return runShapedF32CPU(
+      arguments, nullptr, [&](mlir::ModuleOp module, const auto &specs) {
+        return translateShapedTensorMap(module, program, specs, true);
+      });
+}
 } // namespace sconeml::tensor
