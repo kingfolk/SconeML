@@ -77,6 +77,12 @@ results](movement-and-results.md).
 M34 adds `sconeml_kernel_verify`, which runs the program z3. See
 [kernel verification](kernel-verification.md).
 
+M34 adds the dtype `SCONEML_F16`, whose storage is packed, the operation
+`SCONEML_CAST`, and dtypes of single inputs and nodes:
+`sconeml_builder_create_typed`, `sconeml_builder_constant_typed`,
+`sconeml_builder_range_typed`, `sconeml_builder_cast`, `sconeml_builder_dtype` and
+`sconeml_program_import_typed`. See [element types](element-types.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

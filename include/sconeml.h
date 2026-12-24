@@ -18,6 +18,10 @@ extern "C" {
 #define SCONEML_ABI_VERSION 1u
 #define SCONEML_I32 0u
 #define SCONEML_F32 1u
+/* Additive to ABI 1. IEEE binary16. Storage of F16 elements is packed, 2 bytes
+ * each: the bits pointers of this interface then point to it, and counts are
+ * still in elements. A constant has its bits in the lower half of the word. */
+#define SCONEML_F16 2u
 #define SCONEML_INPUT 0u
 #define SCONEML_CONSTANT 1u
 #define SCONEML_ADD 2u
@@ -40,8 +44,9 @@ extern "C" {
 #define SCONEML_TRANSPOSE 13u
 #define SCONEML_RESHAPE 14u
 #define SCONEML_MAX_RANK 8u
-/* Additive to ABI 1. F32 only, with one operand. The square root is correctly
- * rounded. The others have bounded error and the same bits on every backend. */
+/* Additive to ABI 1. F32 and F16, with one operand. The square root is
+ * correctly rounded. The others have bounded error and the same bits on every
+ * backend. */
 #define SCONEML_SQRT 15u
 #define SCONEML_EXP 16u
 #define SCONEML_LOG 17u
@@ -59,6 +64,8 @@ extern "C" {
 #define SCONEML_BROADCAST 25u
 /* Additive to ABI 1. Requires an axis; its extent is in the shape. */
 #define SCONEML_SCATTER_ADD 26u
+/* Additive to ABI 1. One operand of another dtype; the node has the new one. */
+#define SCONEML_CAST 27u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -152,12 +159,32 @@ void sconeml_run_options_default(sconeml_run_options *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_create(uint32_t dtype, const sconeml_argument *,
                                       size_t count, sconeml_builder **out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Arguments with a dtype of their own; dtypes has count
+ * entries, or is NULL. The program's dtype is that of constants and ranges
+ * without one. Operands of one operation have the same dtype, except that
+ * indices may have any. */
+sconeml_status sconeml_builder_create_typed(uint32_t dtype,
+                                            const sconeml_argument *,
+                                            const uint32_t *dtypes,
+                                            size_t count, sconeml_builder **out,
+                                            sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_input(sconeml_builder *, size_t index,
                                      size_t *out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_constant(sconeml_builder *, uint32_t bits,
                                         size_t *out,
                                         sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_constant_typed(sconeml_builder *, uint32_t dtype,
+                                              uint32_t bits, size_t *out,
+                                              sconeml_error *) SCONEML_NOEXCEPT;
+/* Rounds to nearest even; F16 is infinite from 65520 on. To I32, rounds toward
+ * zero and saturates, and NaN gives 0. */
+sconeml_status sconeml_builder_cast(sconeml_builder *, size_t operand,
+                                    uint32_t dtype, size_t *out,
+                                    sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_dtype(const sconeml_builder *, size_t node,
+                                     uint32_t *out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_binary(sconeml_builder *, uint32_t op,
                                       size_t left, size_t right, size_t *out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
@@ -199,8 +226,8 @@ sconeml_status sconeml_builder_concat(sconeml_builder *, const size_t *operands,
                                       size_t count, int64_t axis, size_t *out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 /* Selects elements of one axis, which the shape of indices replaces. Indices
- * have the program's dtype, truncate toward zero and are clamped to the axis;
- * NaN selects element 0. */
+ * of any dtype truncate toward zero and are clamped to the axis; NaN selects
+ * element 0. */
 sconeml_status sconeml_builder_gather(sconeml_builder *, size_t operand,
                                       size_t indices, int64_t axis, size_t *out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
@@ -212,18 +239,21 @@ sconeml_status sconeml_builder_scatter_add(sconeml_builder *, size_t operand,
                                            size_t indices, int64_t axis,
                                            int64_t size, size_t *out,
                                            sconeml_error *) SCONEML_NOEXCEPT;
-/* The numbers 0 to count-1; at most 2^24 of them for f32. */
+/* The numbers 0 to count-1; at most 2^24 of them for f32 and 2^11 for f16. */
 sconeml_status sconeml_builder_range(sconeml_builder *, int64_t count,
                                      size_t *out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_builder_range_typed(sconeml_builder *, uint32_t dtype,
+                                           int64_t count, size_t *out,
+                                           sconeml_error *) SCONEML_NOEXCEPT;
 /* Repeats elements along new leading axes and axes of extent 1. */
 sconeml_status sconeml_builder_broadcast(sconeml_builder *, size_t operand,
                                          const int64_t *shape, size_t rank,
                                          size_t *out,
                                          sconeml_error *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Derivatives of a value of one element with respect to
- * count nodes, as new nodes of their shapes; F32 only. The arrays must not
- * overlap. A failure adds no nodes. */
+ * count nodes, as new nodes of their shapes and dtypes; not I32. The arrays
+ * must not overlap. A failure adds no nodes. */
 sconeml_status sconeml_builder_gradients(sconeml_builder *, size_t scalar,
                                          const size_t *wrt, size_t count,
                                          size_t *out,
@@ -258,6 +288,12 @@ sconeml_program_import_many(uint32_t dtype, const sconeml_argument *,
                             size_t node_count, const size_t *results,
                             size_t result_count, sconeml_program **out,
                             sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. As sconeml_builder_create_typed. */
+sconeml_status sconeml_program_import_typed(
+    uint32_t dtype, const sconeml_argument *, const uint32_t *dtypes,
+    size_t argument_count, const sconeml_node *, size_t node_count,
+    const size_t *results, size_t result_count, sconeml_program **out,
+    sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_result_count(const sconeml_program *,
                                             size_t *out,
                                             sconeml_error *) SCONEML_NOEXCEPT;

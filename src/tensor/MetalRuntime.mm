@@ -61,7 +61,7 @@ void detail::runShapedMetalBytes(const std::string &source,
     NSString *sourceString =
         [NSString stringWithUTF8String:source.c_str()];
     MTLCompileOptions *compileOptions = nil;
-    if (layout.elementType == MetalElementType::F32) {
+    if (layout.floatProfile != MetalFloatProfile::None) {
       compileOptions = [MTLCompileOptions new];
       if (@available(macOS 15.0, *)) {
         compileOptions.mathMode = MTLMathModeSafe;
@@ -96,7 +96,7 @@ void detail::runShapedMetalBytes(const std::string &source,
         device.maxThreadsPerThreadgroup.width);
     std::vector<size_t> lengths;
     for (auto input : inputs)
-      lengths.push_back(input.size() / layout.elementByteSize);
+      lengths.push_back(input.size() / layout.inputBytes(lengths.size()));
     const auto shaped = planShapedMetalLaunch(
         layout, lengths, output.size() / layout.elementByteSize, elementCount,
         options, maxThreads, device.maxBufferLength);

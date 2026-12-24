@@ -1,10 +1,9 @@
 #include "src/tensor/TensorProgramAPI.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include <stdexcept>
-#include <type_traits>
 namespace sconeml::tensor {
 namespace {
-void validate(TensorProgramRunOptions o, bool f32) {
+void validate(TensorProgramRunOptions o, bool floating) {
   auto known = [](TensorProgramBackend backend) {
     switch (backend) {
     case TensorProgramBackend::CPU:
@@ -23,7 +22,7 @@ void validate(TensorProgramRunOptions o, bool f32) {
     throw std::invalid_argument("unknown tensor program matmul kernel");
   if ((o.kernel == MatmulKernel::Tiled16 ||
        o.kernel == MatmulKernel::Blocked) &&
-      (!f32 || o.backend == TensorProgramBackend::CPU))
+      (!floating || o.backend == TensorProgramBackend::CPU))
     throw std::invalid_argument(
         "tiled/blocked matmul kernel requires an explicit f32 Metal backend");
 }
@@ -50,18 +49,31 @@ std::vector<Result> execute(const TensorProgram &program,
                             TensorProgramRunStatistics *statistics) {
   if (statistics)
     *statistics = {};
-  constexpr bool f32 = std::is_same_v<Result, ShapedTensorF32Result>;
-  validate(options, f32);
+  validate(options, program.hasFloats());
+  return detail::executeTyped<Result>(
+      program, args, [&](auto inputs, auto outputs) {
+        executeTensorProgramBytes(program, inputs, outputs, options,
+                                  statistics);
+      });
+}
+} // namespace
+void executeTensorProgramBytes(
+    const TensorProgram &program,
+    std::span<const std::span<const std::byte>> inputs,
+    std::span<const std::span<std::byte>> outputs,
+    TensorProgramRunOptions options, TensorProgramRunStatistics *statistics) {
+  if (statistics)
+    *statistics = {};
+  validate(options, program.hasFloats());
   verifyTensorProgram(program);
-  detail::bindProgram(program, args, f32 ? TensorDType::F32 : TensorDType::I32);
-  std::vector<Result> results;
+  detail::checkBytes(program, inputs, outputs);
   TensorProgramRunStatistics report;
-  if (options.backend == TensorProgramBackend::CPU) {
-    results = executeTensorProgramCPU<Result>(program, args);
-  } else if (options.backend == TensorProgramBackend::MetalMaterialized) {
+  if (options.backend == TensorProgramBackend::CPU)
+    executeTensorProgramBytesCPU(program, inputs, outputs);
+  else if (options.backend == TensorProgramBackend::MetalMaterialized) {
     TensorProgramMetalStatistics stages;
-    results = executeTensorProgramGPU<Result>(
-        program, args, f32 ? options.kernel : MatmulKernel::Baseline, &stages);
+    executeTensorProgramBytesGPU(program, inputs, outputs, options.kernel,
+                                 &stages);
     MetalExecutionStats total;
     for (const auto &stage : stages.stages)
       add(total, stage.metal);
@@ -71,7 +83,7 @@ std::vector<Result> execute(const TensorProgram &program,
     auto plan = planTensorProgramResident(program, options.kernel);
     if (options.backend == TensorProgramBackend::MetalOptimized)
       plan = optimizeTensorProgramResident(plan, options.optimizations);
-    results = executeTensorProgramResidentGPU<Result>(plan, args, &native);
+    executeTensorProgramBytesResident(plan, inputs, outputs, &native);
     report.metal = native.metal;
     report.allocationCountersComplete = true;
     report.constantUploadBytes = native.constantUploadBytes;
@@ -79,9 +91,7 @@ std::vector<Result> execute(const TensorProgram &program,
   }
   if (statistics)
     *statistics = std::move(report);
-  return results;
 }
-} // namespace
 ShapedTensorF32Result runTensorProgramF32(
     const std::string &s, std::span<const ShapedTensorF32Argument> a,
     TensorProgramRunOptions o, TensorProgramRunStatistics *stats) {

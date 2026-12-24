@@ -106,6 +106,12 @@ void validateMatmulPlan(const MatmulPlan &p) {
   auto canonical = makeMatmulPlan(left, right);
   canonical.leftStrides = p.leftStrides;
   canonical.rightStrides = p.rightStrides;
+  canonical.leftType = p.leftType;
+  canonical.rightType = p.rightType;
+  canonical.outputType = p.outputType;
+  for (auto type : {p.leftType, p.rightType, p.outputType})
+    if (type != TensorDType::F32 && type != TensorDType::F16)
+      throw std::invalid_argument("matmul elements must be f32 or f16");
   if (p != canonical)
     throw std::invalid_argument("matmul metadata does not match dimensions");
   if ((!p.leftStrides.empty() && !isPermutedView(left, p.leftStrides)) ||

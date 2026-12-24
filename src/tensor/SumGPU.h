@@ -21,8 +21,17 @@ struct SumMetalProgram {
   std::string profile, source;
   std::vector<SumDispatch> dispatches;
 };
-SumMetalProgram exportSumMetal(const SumPlan &, bool f32,
+// F16 elements are reduced as F32 numbers, also between dispatches, and the
+// result is rounded once. The program tells the dispatches apart.
+SumMetalProgram exportSumMetal(const SumPlan &, MetalElementType,
                                MetalLaunchOptions = {});
+inline SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
+                                      MetalLaunchOptions options = {}) {
+  return exportSumMetal(
+      plan, f32 ? MetalElementType::F32 : MetalElementType::I32, options);
+}
+// Of the partial results that one dispatch leaves to the next.
+inline constexpr size_t SumPartialBytes = 4;
 struct SumGrid {
   size_t groups, threads; // per group
 };

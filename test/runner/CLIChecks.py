@@ -51,6 +51,13 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     if available:
         for backend in ('metal','resident','optimized'):assert json.loads(command(base+['--backend',backend]).stdout)['values']==[-2147483646]
     ints['arguments'][0]['values'][0]=2147483648;files('a',ints);command(base,2,'signed 32-bit')
+    mixed={'dtype':'f32','arguments':[{'name':'i','dtype':'i32','shape':[2],'values':[1,-3]},{'name':'h','dtype':'f16','shape':[2],'values':['0x3e00','0x0001']},{'name':'x','shape':[2],'values':['0x40000000','0x3f800000']}]}
+    base=files('gather(h,i,axis=0), i*3l, cast(h,f32)*x',mixed)
+    for backend in ('cpu','metal','resident','optimized') if available else ('cpu',):
+        result=json.loads(command(base+['--backend',backend]).stdout);assert result['dtype']=='f32'
+        assert result['results']==[{'dtype':'f16','shape':[2],'values':['0x0001','0x3e00']},{'dtype':'i32','shape':[2],'values':[3,-9]},{'shape':[2],'values':['0x40400000','0x33800000']}],result
+    mixed['arguments'][1]['values'][0]='0x3e000000';files('h',mixed);command(base,2,'four hex digits')
+    files('i+x',{**mixed,'arguments':[mixed['arguments'][0],mixed['arguments'][2]]});command(base,2,'dtype mismatch')
     leaf={'dtype':'f32','arguments':[{'name':'a','shape':[3],'values':['0x00000001','0x80000000','0x7f800001']}]}
     base=files('a',leaf)
     for backend in ('cpu','metal','resident','optimized'):assert json.loads(command(base+['--backend',backend]).stdout)['values']==leaf['arguments'][0]['values']
@@ -64,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     for backend in ('cpu','metal','resident','optimized') if available else ('cpu',):
         result=json.loads(command(base+['--backend',backend]).stdout);assert result['results']==several and 'values' not in result
     assert json.loads(command(base+['--explain']).stdout)['plan']['resultShapes']==[[2],[2],[]]
-    bad=json.loads(json.dumps(f32));bad['dtype']='f16';files('x',bad);command(base,2,'dtype must be')
+    bad=json.loads(json.dumps(f32));bad['dtype']='f64';files('x',bad);command(base,2,'dtype must be')
     bad=json.loads(json.dumps(f32));bad['arguments'][0]['shape']=[1]*8+[6];files('x',bad);command(base,2,'rank must be')
     bad=json.loads(json.dumps(f32));bad['arguments'][0]['name']='b';files('x',bad);command(base,2,'duplicate')
     source.write_text(' '*(1024*1024+1));command(base,2,'file exceeds supported size')

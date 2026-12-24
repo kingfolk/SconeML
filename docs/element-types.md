@@ -1,0 +1,107 @@
+# Element types (M34)
+
+Tensor programs have elements of type i32, f32 and f16. One program can use all of
+them: token numbers are i32, weights may be f16 to take half the memory, and the
+arithmetic stays f32.
+
+```ocaml
+open Scone
+
+(* Rows of f16 weights chosen by i32 tokens, times an f32 matrix. *)
+let lookup = [%scone fun (tokens : i32) (table : f16) w ->
+  let rows = to_f32 (gather ~axis:0 table tokens) in
+  matmul rows w, tokens + 1l]
+
+let () =
+  let p = Kernel.compile_any F32 [|"tokens",[|3|];"table",[|4;2|];"w",[|2;2|]|] lookup in
+  let results = execute_all p [|
+    "tokens",any_tensor (tensor_i32 ~shape:[|3|] [|2l;0l;3l|]);
+    "table",any_tensor (tensor_f16 ~shape:[|4;2|] [|1.;2.;3.;4.;5.;6.;7.;8.|]);
+    "w",any_tensor (tensor_f32 ~shape:[|2;2|] [|1.;0.;0.;1.|])|] in
+  assert (values_f32 (typed_tensor F32 results.(0)) = [|5.;6.;1.;2.;7.;8.|]);
+  assert (bits results.(1) = [|3l;1l;4l|])
+```
+
+| | `.scone` | PPX | OCaml | C |
+| --- | --- | --- | --- | --- |
+| Conversion | `cast(a, f16)` | `to_f16 a` | `cast F16 a`, `to_f16 a` | `sconeml_builder_cast` |
+| Constants | `1l`, `1.5f`, `1.5h` | `1l`, `1.5`, `1.5h` | `i32 b`, `f32 b`, `f16 b` | `sconeml_builder_constant_typed` |
+| Range | `range(8, i32)` | | `range (using I32 b) 8` | `sconeml_builder_range_typed` |
+| Inputs | JSON field `dtype` | `fun (x : i32) y -> ...` | `create_mixed` | `sconeml_builder_create_typed` |
+
+- A program has a type of its own: that of inputs, constants and ranges that name
+  none.
+- The operands of an operation have one type. Nothing converts implicitly. Indices
+  of `gather` and `scatter_add` are the exception: they may have any type.
+- `matmul`, `/`, `sqrt`, `exp`, `log`, `tanh` and gradients take f32 and f16.
+- In OCaml, a program with a single type at its boundary keeps it in its own type,
+  such as `f32 program`. Other programs are `any program`; `any_tensor` and
+  `typed_tensor` convert their inputs and results, and wrong types raise
+  `Invalid_argument`.
+- In C, f16 elements are packed, two in a word. Counts are in elements.
+
+## Numerical rules
+
+- **An f16 operation is the f32 operation on the same numbers, rounded once to
+  f16**: to nearest, ties to even, and to infinity from 65520 on. The f32 result of
+  two f16 numbers is never tiny, and it is precise enough that `+ - * / sqrt` are
+  correctly rounded. `exp log tanh` round the f32 result.
+- **Reductions, `matmul` and `scatter_add` of f16** compute in f32, in the order of
+  their f32 versions, and round the final result once. So partial sums may exceed
+  the f16 range, and a sum of many small numbers does not stop growing.
+- **Subnormal f16 numbers are kept.** f32 keeps its rule: subnormal operands and
+  results become zeros of the same sign.
+- **Casts** to f32 and f16 round to nearest even. The way from i32 to f16 rounds
+  once. Casts to i32 round toward zero and saturate, and NaN gives 0. A cast from
+  f32 treats subnormal numbers as zeros.
+- **Movement** keeps the bits of every type, including NaNs. The bits of NaNs that
+  arithmetic produces are not specified.
+- `range` gives at most 2^11 numbers in f16, which are exact.
+- The gradient of a cast between f32 and f16 is the cast in the other direction. A
+  value that passes through i32 has gradient 0.
+
+The CPU and all Metal backends give the same bits, except for matmuls with the kernel
+[`Fast`](fast-matmul.md).
+
+## Execution
+
+- Casts are maps, so the `Optimized` backend fuses them with other maps, and one
+  kernel reads and writes buffers of several types.
+- `matmul` reads an f16 operand directly where the program casts it to f32. No f32
+  copy of the weights exists, and `matmul x (to_f32 w)` has the bits of the f32
+  matmul.
+- The exact kernels need no checks for tiny numbers if both operands are f16, and
+  can fuse each product with its sum without changing a bit.
+
+## Measurements
+
+Time per matmul on an Apple M1, relative to f32 operands: medians of 15 paired
+samples of `bindings/ocaml/bench/half_bench.ml`, whose variants take turns in random
+order on a machine busy with other work ([data](benchmarks/m34-m1.csv); observations,
+not thresholds).
+
+| Rows x inner x columns | `Auto`: f32 x f16 | `Auto`: f16 x f16 | `Fast`: f32 x f16 | `Fast`: f16 x f16 |
+| --- | ---: | ---: | ---: | ---: |
+| 64x64x64 | 0.99 | 0.87 | 1.10 | 0.93 |
+| 256x256x256 | 1.01 | 0.63 | 0.98 | 1.06 |
+| 512x512x512 | 1.01 | 0.55 | 1.01 | 1.13 |
+| 1024x1024x1024 | 0.99 | 0.45 | 1.02 | 0.99 |
+| 64x768x3072 | 0.96 | 0.49 | 1.03 | 1.04 |
+| 1x768x3072 | 0.54 | 0.32 | 0.55 | 0.34 |
+| 1x768x50257 | 0.62 | 0.58 | 0.63 | 0.55 |
+
+f16 weights always take half the memory. They save time where reading them is the
+work, as in a product with one row, which generates text token by token. Products of
+large matrices are bound by arithmetic: f16 weights alone do not make them faster,
+and with `Fast` nothing does. The exact kernels take half the time if both operands
+are f16, but then the result is f16 too.
+
+## Verification
+
+`mixed_type_contracts` compares random graphs over all types with an interpreter that
+computes in double precision and rounds each node once. It converts every f16 value,
+and f32 values at and next to every rounding boundary, and checks the correct rounding
+of f16 arithmetic, moved bits, long sums, all matmul kernels and operand types, and
+the plans. More seeds: `build/mixed_type_contracts --require-metal 77 200`.
+`shape_contracts`, `gradient_contracts`, the C, CLI and OCaml contracts cover casts
+too.

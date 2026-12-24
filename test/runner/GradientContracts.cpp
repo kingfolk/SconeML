@@ -176,7 +176,7 @@ void randomGraph(std::mt19937 &random, bool again) {
     const auto axis = int64_t(random() % std::max<size_t>(from.size(), 1));
     size_t made;
     try {
-      switch (random() % 18) {
+      switch (random() % 19) {
       case 0:
         made =
             b.binary(random() % 2 ? TensorOp::Add : TensorOp::Subtract, x, y);
@@ -217,6 +217,12 @@ void randomGraph(std::mt19937 &random, bool again) {
       case 8:
         made = b.binary(TensorOp::Matmul, x, y);
         break;
+      case 18: { // the interpreter does not round
+        const auto half = b.cast(x, TensorDType::F16);
+        made =
+            b.cast(b.binary(TensorOp::Multiply, half, half), TensorDType::F32);
+        break;
+      }
       case 9:
         made = b.sum(x, axis);
         break;

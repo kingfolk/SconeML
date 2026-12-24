@@ -44,20 +44,13 @@ struct TensorProgramMetalSession::Impl {
   template <class Result, class Arg>
   Result execute(std::span<const Arg> args,
                  TensorProgramResidentStatistics *stats) const {
-    constexpr bool f32 = std::is_same_v<Result, ShapedTensorF32Result>;
-    using T = std::conditional_t<f32, float, int32_t>;
     const auto &p = plan->program();
-    auto bindings =
-        detail::bindProgram(p, args, f32 ? TensorDType::F32 : TensorDType::I32);
-    std::vector<detail::MetalByteInput> inputs;
-    for (auto index : bindings)
-      inputs.push_back(std::as_bytes(args[index].values));
-    Result result;
-    result.shape = p.values()[p.result()].shape;
-    result.values.resize(tensorProgramElements(result.shape));
-    const auto output = std::as_writable_bytes(std::span<T>(result.values));
-    executeBytes(inputs, {{output}}, stats);
-    return result;
+    return detail::single(p, [&] {
+      return detail::executeTyped<Result>(
+          p, args, [&](auto inputs, auto outputs) {
+            executeBytes(inputs, outputs, stats);
+          });
+    });
   }
 };
 TensorProgramMetalSession::TensorProgramMetalSession(std::unique_ptr<Impl> p)
@@ -144,7 +137,7 @@ compileTensorProgramMetal(const TensorProgram &p,
     throw std::invalid_argument("unknown Metal session kernel");
   if ((options.kernel == MatmulKernel::Tiled16 ||
        options.kernel == MatmulKernel::Blocked) &&
-      p.dtype() != TensorDType::F32)
+      !p.hasFloats())
     throw std::invalid_argument("tiled/blocked session requires f32");
   auto state = std::make_unique<TensorProgramMetalSession::Impl>();
   auto plan = planTensorProgramResident(p, measured ? MatmulKernel::Auto

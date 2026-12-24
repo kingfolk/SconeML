@@ -4,6 +4,7 @@
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <numeric>
 #include <stdexcept>
 namespace sconeml::tensor {
@@ -13,7 +14,8 @@ int64_t product(Shape::const_iterator begin, Shape::const_iterator end) {
   return std::accumulate(begin, end, int64_t{1}, std::multiplies<>());
 }
 // The operands that a value depends on smoothly.
-std::span<const size_t> smooth(const TensorValue &n) {
+std::span<const size_t> smooth(std::span<const TensorValue> nodes, size_t id) {
+  const auto &n = nodes[id];
   const std::span operands(n.operands);
   switch (n.op) {
   case TensorOp::Less:
@@ -24,6 +26,12 @@ std::span<const size_t> smooth(const TensorValue &n) {
   case TensorOp::Gather:
   case TensorOp::ScatterAdd:
     return operands.first(1);
+  case TensorOp::Cast:
+    // I32 values are steps.
+    return n.dtype == TensorDType::I32 ||
+                   nodes[operands[0]].dtype == TensorDType::I32
+               ? operands.first(0)
+               : operands;
   default:
     return operands;
   }
@@ -34,12 +42,15 @@ struct TensorProgramBuilder::Differentiation {
   TensorProgramBuilder &b;
   std::vector<bool> active; // depends on a requested node
   std::vector<std::optional<size_t>> gradient;
-  std::optional<size_t> zero, one;
+  std::map<std::pair<int32_t, TensorDType>, size_t> constants;
 
-  size_t constant(std::optional<size_t> &cached, int32_t value) {
-    if (!cached)
-      cached = b.constant(value);
-    return *cached;
+  // A number of the type of the node.
+  size_t constant(int32_t value, size_t like) {
+    const auto type = b.dtype(like);
+    const auto [found, added] = constants.try_emplace({value, type}, 0);
+    if (added)
+      found->second = b.constant(value, type);
+    return found->second;
   }
   size_t binary(TensorOp op, size_t x, size_t y) { return b.binary(op, x, y); }
   size_t times(size_t x, size_t y) { return binary(TensorOp::Multiply, x, y); }
@@ -50,7 +61,9 @@ struct TensorProgramBuilder::Differentiation {
   size_t repeated(size_t x, Shape shape) {
     return b.shape(x) == shape ? x : b.broadcast(x, shape);
   }
-  size_t zeros(Shape shape) { return repeated(constant(zero, 0), shape); }
+  size_t zeros(Shape shape, size_t like) {
+    return repeated(constant(0, like), shape);
+  }
   // Undoes the removal of a reduced axis, or of all.
   size_t unreduced(size_t x, const TensorValue &reduction) {
     const auto shape = b.shape(reduction.operands[0]);
@@ -122,10 +135,10 @@ struct TensorProgramBuilder::Differentiation {
     after[*n.axis] -= before[*n.axis] + n.shape[*n.axis];
     std::vector<size_t> parts;
     if (before[*n.axis])
-      parts.push_back(zeros(before));
+      parts.push_back(zeros(before, g));
     parts.push_back(g);
     if (after[*n.axis])
-      parts.push_back(zeros(after));
+      parts.push_back(zeros(after, g));
     return b.concatenate(parts, *n.axis);
   }
   // Equal extrema share the gradient.
@@ -143,8 +156,8 @@ struct TensorProgramBuilder::Differentiation {
     const auto g = *gradient[id];
     auto operand = [&](size_t i) { return n.operands[i]; };
     auto choose = [&](size_t condition, size_t yes, size_t no) {
-      add(yes, [&] { return b.select(condition, g, constant(zero, 0)); });
-      add(no, [&] { return b.select(condition, constant(zero, 0), g); });
+      add(yes, [&] { return b.select(condition, g, constant(0, g)); });
+      add(no, [&] { return b.select(condition, constant(0, g), g); });
     };
     switch (n.op) {
     case TensorOp::Input:
@@ -179,8 +192,10 @@ struct TensorProgramBuilder::Differentiation {
       return choose(operand(0), operand(1), operand(2));
     case TensorOp::SquareRoot:
       return add(operand(0), [&] {
-        return binary(TensorOp::Divide, times(g, b.constantBits(0x3f000000)),
-                      id);
+        const auto half =
+            b.dtype(id) == TensorDType::F16 ? 0x3800u : 0x3f000000u;
+        return binary(TensorOp::Divide,
+                      times(g, b.constantBits(half, b.dtype(id))), id);
       });
     case TensorOp::Exponential:
       return add(operand(0), [&] { return times(g, id); });
@@ -190,7 +205,7 @@ struct TensorProgramBuilder::Differentiation {
     case TensorOp::HyperbolicTangent:
       return add(operand(0), [&] {
         return times(
-            g, binary(TensorOp::Subtract, constant(one, 1), times(id, id)));
+            g, binary(TensorOp::Subtract, constant(1, id), times(id, id)));
       });
     case TensorOp::Matmul:
       return matmul(n, g);
@@ -230,18 +245,21 @@ struct TensorProgramBuilder::Differentiation {
       return add(operand(0), [&] { return b.gather(g, operand(1), *n.axis); });
     case TensorOp::Broadcast:
       return add(operand(0), [&] { return g; });
+    case TensorOp::Cast:
+      return add(operand(0), [&] { return b.cast(g, b.dtype(operand(0))); });
     }
     throw std::logic_error("operation has no gradient rule");
   }
 };
 std::vector<size_t>
 TensorProgramBuilder::gradients(size_t scalar, std::span<const size_t> wrt) {
-  if (type != TensorDType::F32)
-    throw std::invalid_argument("gradients require an f32 program");
+  if (dtype(scalar) == TensorDType::I32)
+    throw std::invalid_argument("gradients require an f32 or f16 value");
   if (tensorProgramElements(shape(scalar)) != 1)
     throw std::invalid_argument("gradients require a value of one element");
   for (auto id : wrt)
-    node(id);
+    if (dtype(id) == TensorDType::I32)
+      throw std::invalid_argument("i32 values have no gradients");
   const auto before = nodes.size();
   try {
     Differentiation d{*this,
@@ -252,16 +270,16 @@ TensorProgramBuilder::gradients(size_t scalar, std::span<const size_t> wrt) {
       if (id <= scalar)
         d.active[id] = true;
     for (size_t id = 0; id <= scalar; ++id)
-      for (auto operand : smooth(nodes[id]))
+      for (auto operand : smooth(nodes, id))
         if (d.active[operand])
           d.active[id] = true;
-    d.gradient[scalar] = d.repeated(d.constant(d.one, 1), shape(scalar));
+    d.gradient[scalar] = d.repeated(d.constant(1, scalar), shape(scalar));
     for (size_t id = scalar + 1; id-- > 0;)
       d.visit(id);
     std::vector<size_t> result;
     for (auto id : wrt)
       result.push_back(id <= scalar && d.gradient[id] ? *d.gradient[id]
-                                                      : d.zeros(shape(id)));
+                                                      : d.zeros(shape(id), id));
     return result;
   } catch (...) {
     nodes.resize(before);

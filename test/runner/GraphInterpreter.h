@@ -66,6 +66,8 @@ template <class T, class F> T elementwise(TensorOp op, T a, T b, F third) {
     return T(a == b);
   case TensorOp::Select:
     return a != T(0) ? b : third();
+  case TensorOp::Cast: // rounding is up to the caller
+    return a;
   default:
     break;
   }
@@ -88,9 +90,11 @@ template <class T, class F> T elementwise(TensorOp op, T a, T b, F third) {
   }
   throw std::logic_error("operation without a reference");
 }
-template <class T>
+// `finish` may change the value of each node, given its operands.
+template <class T, class Finish>
 std::vector<Dense<T>> interpret(const TensorProgram &p,
-                                const std::vector<std::vector<T>> &inputs) {
+                                const std::vector<std::vector<T>> &inputs,
+                                Finish finish) {
   std::vector<Dense<T>> v;
   for (const auto &n : p.values()) {
     Dense<T> r{n.shape, std::vector<T>(count(n.shape))};
@@ -103,7 +107,11 @@ std::vector<Dense<T>> interpret(const TensorProgram &p,
       if constexpr (std::is_integral_v<T>)
         r.values = {std::bit_cast<T>(n.literal)};
       else
-        r.values = {T(std::bit_cast<float>(n.literal))};
+        r.values = {
+            n.dtype == TensorDType::I32 ? T(double(int32_t(n.literal)))
+            : n.dtype == TensorDType::F16
+                ? T(double(std::bit_cast<_Float16>(uint16_t(n.literal))))
+                : T(std::bit_cast<float>(n.literal))};
       break;
     case TensorOp::Reshape:
       r.values = arg(0).values;
@@ -214,12 +222,21 @@ std::vector<Dense<T>> interpret(const TensorProgram &p,
         r.at(c) = elementwise(n.op, a, b, [&] { return arg(2).read(c); });
       });
     }
+    std::vector<Dense<T> *> operands;
+    for (auto id : n.operands)
+      operands.push_back(&v[id]);
+    finish(n, operands, r);
     v.push_back(std::move(r));
   }
   std::vector<Dense<T>> results;
   for (auto id : p.results())
     results.push_back(v[id]);
   return results;
+}
+template <class T>
+std::vector<Dense<T>> interpret(const TensorProgram &p,
+                                const std::vector<std::vector<T>> &inputs) {
+  return interpret(p, inputs, [](auto &, auto &, auto &) {});
 }
 } // namespace sconeml::test
 #endif

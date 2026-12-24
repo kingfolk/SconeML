@@ -243,39 +243,82 @@ mlir::Value translateF32Operation(mlir::OpBuilder &b, mlir::Location loc,
     return emitF32Operation(b, loc, op, x);
   }
 }
-mlir::Value translateScalarProgram(mlir::OpBuilder &b, mlir::Location loc,
-                                   const ScalarProgram &program,
-                                   mlir::ValueRange inputs, bool f32) {
-  llvm::SmallVector<mlir::Value> values;
+// How a map treats elements.
+enum class MapProfile { I32, F32, Mixed, Move };
+
+// The type of every node, after checking the program.
+std::vector<TensorDType> scalarTypes(const ScalarProgram &program,
+                                     std::span<const TensorDType> inputs) {
+  std::vector<TensorDType> types;
   for (const auto &node : program.nodes) {
     if (node.op == ScalarOp::Input) {
       if (node.input >= inputs.size() || !node.operands.empty())
         throw std::invalid_argument("scalar program input outside arguments");
-      values.push_back(inputs[node.input]);
+      types.push_back(inputs[node.input]);
+      continue;
+    }
+    if (node.operands.size() != scalarArity(node.op))
+      throw std::invalid_argument("scalar operand arity mismatch");
+    for (auto id : node.operands) {
+      if (id >= types.size())
+        throw std::invalid_argument("scalar operand must precede its user");
+      if (types[id] != types[node.operands[0]])
+        throw std::invalid_argument("scalar operands have different types");
+    }
+    types.push_back(node.op == ScalarOp::Cast ? node.type
+                                              : types[node.operands[0]]);
+  }
+  if (types.empty())
+    throw std::invalid_argument("empty scalar program");
+  return types;
+}
+// Operands and results of F16 operations are F32 values that F16 holds.
+mlir::Value translateScalarProgram(mlir::OpBuilder &b, mlir::Location loc,
+                                   const ScalarProgram &program,
+                                   std::span<const TensorDType> types,
+                                   mlir::ValueRange inputs) {
+  namespace arith = mlir::arith;
+  llvm::SmallVector<mlir::Value> values;
+  mlir::Value last; // as it is stored
+  for (size_t i = 0; i < program.nodes.size(); ++i) {
+    const auto &node = program.nodes[i];
+    if (node.op == ScalarOp::Input) {
+      last = inputs[node.input];
+      if (last.getType().isF16())
+        last = arith::ExtFOp::create(b, loc, b.getF32Type(), last);
+      values.push_back(last);
       continue;
     }
     llvm::SmallVector<mlir::Value> operands;
-    for (auto id : node.operands) {
-      if (id >= values.size())
-        throw std::invalid_argument("scalar operand must precede its user");
+    for (auto id : node.operands)
       operands.push_back(values[id]);
+    const auto from = types[node.operands[0]], to = types[i];
+    if (node.op != ScalarOp::Cast)
+      last = from == TensorDType::I32
+                 ? translateI32Operation(b, loc, node.op, operands)
+                 : translateF32Operation(b, loc, node.op, operands);
+    else if (from == TensorDType::I32 && to != from)
+      last = arith::SIToFPOp::create(b, loc, b.getF32Type(), operands[0]);
+    else if (to == TensorDType::I32 && to != from)
+      last = arith::FPToSIOp::create(b, loc, b.getI32Type(), operands[0]);
+    else
+      last = operands[0];
+    values.push_back(last);
+    if (to == TensorDType::F16) {
+      last = arith::TruncFOp::create(b, loc, b.getF16Type(), last);
+      if (i + 1 < program.nodes.size())
+        values.back() = arith::ExtFOp::create(b, loc, b.getF32Type(), last);
     }
-    if (operands.size() != scalarArity(node.op))
-      throw std::invalid_argument("scalar operand arity mismatch");
-    values.push_back(f32 ? translateF32Operation(b, loc, node.op, operands)
-                         : translateI32Operation(b, loc, node.op, operands));
   }
-  if (values.empty())
-    throw std::invalid_argument("empty scalar program");
-  return values.back();
+  return last;
 }
 
 // Checks the signature, then `translate` receives the body builder and the
 // normalized elements.
 std::vector<int64_t> translateShaped(
     mlir::ModuleOp module, std::span<const ShapedTensorArgumentSpec> arguments,
-    bool f32, size_t maxInputs, bool allowViews,
-    llvm::function_ref<void()> prepare,
+    MapProfile profile, std::span<const TensorDType> types, size_t maxInputs,
+    bool allowViews, llvm::function_ref<void()> prepare,
     llvm::function_ref<mlir::Value(mlir::OpBuilder &, mlir::Location,
                                    mlir::ValueRange)>
         translate) {
@@ -310,22 +353,30 @@ std::vector<int64_t> translateShaped(
   module.getContext()->getOrLoadDialect<mlir::math::MathDialect>();
   mlir::OpBuilder builder(module.getContext());
   auto loc = builder.getUnknownLoc();
-  mlir::Type elementType =
-      f32 ? mlir::Type(builder.getF32Type()) : mlir::Type(builder.getI32Type());
+  // `types` lists those of the arguments and the result.
+  auto elementType = [&](size_t i) -> mlir::Type {
+    if (profile == MapProfile::Move)
+      return builder.getIntegerType(8 * elementBytes(types[i]));
+    return types[i] == TensorDType::F32   ? mlir::Type(builder.getF32Type())
+           : types[i] == TensorDType::F16 ? mlir::Type(builder.getF16Type())
+                                          : mlir::Type(builder.getI32Type());
+  };
   llvm::SmallVector<mlir::Type> flatTypes;
   llvm::SmallVector<llvm::ArrayRef<int64_t>> viewShapes(inputShapes);
   viewShapes.push_back(shape);
-  for (auto viewShape : viewShapes)
+  for (size_t i = 0; i < viewShapes.size(); ++i)
     flatTypes.push_back(mlir::MemRefType::get(
-        {checkedDenseShape(viewShape).count}, elementType));
+        {checkedDenseShape(viewShapes[i]).count}, elementType(i)));
   builder.setInsertionPointToStart(module.getBody());
   auto function =
       mlir::func::FuncOp::create(builder, loc, "shaped_tensor_expression",
                                  builder.getFunctionType(flatTypes, {}));
   function->setAttr("llvm.emit_c_interface", builder.getUnitAttr());
-  if (f32)
+  if (profile == MapProfile::F32 || profile == MapProfile::Mixed)
     function->setAttr("sconeml.float_profile",
-                      builder.getStringAttr("f32-ftz"));
+                      builder.getStringAttr(profile == MapProfile::F32
+                                                ? "f32-ftz"
+                                                : MixedFloatProfile));
   auto *entry = function.addEntryBlock();
   builder.setInsertionPointToStart(entry);
   llvm::SmallVector<mlir::Value> views;
@@ -334,7 +385,7 @@ std::vector<int64_t> translateShaped(
     if (i < arguments.size() && !arguments[i].strides.empty())
       strides.assign(arguments[i].strides.begin(), arguments[i].strides.end());
     auto viewType = mlir::MemRefType::get(
-        viewShapes[i], elementType,
+        viewShapes[i], elementType(i),
         mlir::StridedLayoutAttr::get(module.getContext(), 0, strides));
     views.push_back(mlir::memref::ReinterpretCastOp::create(
         builder, loc, viewType, entry->getArgument(i), 0, viewShapes[i],
@@ -353,7 +404,8 @@ std::vector<int64_t> translateShaped(
           mlir::ValueRange elements) {
         llvm::SmallVector<mlir::Value> inputs;
         for (size_t i = 0; i < arguments.size(); ++i)
-          inputs.push_back(f32 ? flushF32(body, bodyLoc, elements[i])
+          inputs.push_back(elements[i].getType().isF32()
+                               ? flushF32(body, bodyLoc, elements[i])
                                : elements[i]);
         mlir::linalg::YieldOp::create(body, bodyLoc,
                                       translate(body, bodyLoc, inputs));
@@ -368,8 +420,11 @@ translateShapedSource(mlir::ModuleOp module, const std::string &source,
                       std::span<const ShapedTensorArgumentSpec> arguments,
                       bool f32) {
   auto expression = std::unique_ptr<ExprNode>{};
+  const std::vector types(arguments.size() + 1,
+                          f32 ? TensorDType::F32 : TensorDType::I32);
   return translateShaped(
-      module, arguments, f32, 3, false,
+      module, arguments, f32 ? MapProfile::F32 : MapProfile::I32, types, 3,
+      false,
       [&] {
         std::set<std::string> names;
         for (const auto &argument : arguments)
@@ -393,11 +448,27 @@ std::vector<int64_t>
 translateShapedTensorMap(mlir::ModuleOp module, const ScalarProgram &program,
                          std::span<const ShapedTensorArgumentSpec> arguments,
                          bool f32) {
+  const auto common = f32 ? TensorDType::F32 : TensorDType::I32;
+  std::vector<TensorDType> types;
+  for (const auto &argument : arguments)
+    types.push_back(argument.dtype.value_or(common));
+  const auto nodes = scalarTypes(program, types);
+  types.push_back(nodes.back());
+  auto profile = f32 ? MapProfile::F32 : MapProfile::I32;
+  if (!f32 && nodes.size() == 1)
+    profile = MapProfile::Move;
+  else {
+    auto differs = [&](auto type) { return type != common; };
+    if (llvm::any_of(types, differs) || llvm::any_of(nodes, differs))
+      profile = MapProfile::Mixed;
+  }
   return translateShaped(
-      module, arguments, f32, MaxMapInputs, true, [] {},
+      module, arguments, profile, types, MaxMapInputs, true, [] {},
       [&](mlir::OpBuilder &body, mlir::Location loc,
-          mlir::ValueRange elements) {
-        return translateScalarProgram(body, loc, program, elements, f32);
+          mlir::ValueRange elements) -> mlir::Value {
+        if (profile == MapProfile::Move)
+          return elements[program.nodes[0].input];
+        return translateScalarProgram(body, loc, program, nodes, elements);
       });
 }
 std::vector<int64_t> translateShapedTensorExpression(
@@ -445,11 +516,12 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
   auto firstBuffer = mlir::dyn_cast<mlir::MemRefType>(entry.getArgument(0).getType());
   shapedRequire(static_cast<bool>(firstBuffer), "expected flat memref arguments");
   auto elementType = firstBuffer.getElementType();
-  const bool f32 = elementType.isF32();
   auto profile =
       function->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
-  shapedRequire(f32 ? (profile && profile.getValue() == "f32-ftz")
-                    : !function->hasAttr("sconeml.float_profile"),
+  const bool mixed = profile && profile.getValue() == MixedFloatProfile;
+  const bool f32 = !mixed && elementType.isF32();
+  shapedRequire(mixed || (f32 ? (profile && profile.getValue() == "f32-ftz")
+                              : !function->hasAttr("sconeml.float_profile")),
                 "unsupported floating-point profile");
   // Exactly one canonical view per ABI argument, one map and a return.
   shapedRequire(entry.getOperations().size() == arity + 2,
@@ -463,9 +535,13 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
     shapedRequire(view && view.getSource() == entry.getArgument(i),
                   "view operand order");
     auto type = mlir::cast<mlir::MemRefType>(view.getType());
+    const auto element = type.getElementType();
     shapedRequire(type.hasStaticShape() &&
-                      (type.getElementType().isSignlessInteger(32) || f32) &&
-                      type.getElementType() == elementType &&
+                      (mixed ? element.isF32() || element.isF16() ||
+                                   element.isSignlessInteger(32)
+                             : (element.isSignlessInteger(32) ||
+                                element.isSignlessInteger(16) || f32) &&
+                                   element == elementType) &&
                       !type.getMemorySpace(),
                   "expected homogeneous static host i32/f32 views");
     auto layout = checkedDenseShape(type.getShape());
@@ -528,18 +604,21 @@ void validateShapedTensorExpression(mlir::ModuleOp module) {
   auto &body = map.getRegion().front();
   shapedRequire(body.getNumArguments() == arity,
                 "scalar argument count mismatch");
-  for (auto argument : body.getArguments())
-    shapedRequire(argument.getType() == elementType,
-                  "expected matching scalar arguments");
+  for (auto [argument, buffer] :
+       llvm::zip_equal(body.getArguments(), entry.getArguments()))
+    shapedRequire(
+        argument.getType() ==
+            mlir::cast<mlir::MemRefType>(buffer.getType()).getElementType(),
+        "expected matching scalar arguments");
   shapedRequire(body.getArguments().back().use_empty(),
                 "map must not read uninitialized output");
-  if (f32) {
+  if (f32 || mixed) {
     auto yield = mlir::dyn_cast<mlir::linalg::YieldOp>(body.getTerminator());
     shapedRequire(
         yield && yield.getValues().size() == 1 &&
             validateF32Scalars(body.begin(), std::prev(body.end()),
                                body.getArguments().drop_back(),
-                               yield.getValues().front()),
+                               yield.getValues().front(), mixed),
         "f32-ftz body requires normalized inputs/results and no fast-math");
   } else
     for (auto &scalar : body) {

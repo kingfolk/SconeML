@@ -22,7 +22,7 @@ Transformer, which `bindings/ocaml/examples/transformer.ml` writes in OCaml.
 - `concat` takes 1 to 8 tensors that differ at most in the extent of the axis.
   The OCaml function takes any number and builds several nodes.
 - The shape of the indices replaces the axis that `gather` selects from. Indices
-  have the dtype of the program. They truncate toward zero and are clamped to the
+  may have [any type](element-types.md). They truncate toward zero and are clamped to the
   axis, so every index is defined; NaN selects element 0. An f32 index is exact up
   to 2^24. Selecting from an empty axis is rejected.
 - `scatter_add` is the reverse of `gather`. The axes of the indices, which start at

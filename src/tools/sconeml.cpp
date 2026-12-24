@@ -4,8 +4,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
-#include <bit>
 #include <charconv>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -36,27 +36,43 @@ void fields(const llvm::json::Object &o,
     if (!names.contains(entry.first.str()))
       bad("unknown JSON field: " + entry.first.str());
 }
-std::string bits(uint32_t v) {
-  std::string s = "0x00000000";
-  constexpr char digits[] = "0123456789abcdef";
-  for (int i = 0; i < 8; ++i)
-    s[9 - i] = digits[(v >> (i * 4)) & 15];
+// Exact bits of an f32 or f16 value: 0x and all hex digits.
+std::string bits(uint32_t v, TensorDType type) {
+  const int digits = type == TensorDType::F16 ? 4 : 8;
+  std::string s = "0x" + std::string(digits, '0');
+  for (int i = 0; i < digits; ++i)
+    s[digits + 1 - i] = "0123456789abcdef"[(v >> (i * 4)) & 15];
   return s;
 }
-uint32_t parseBits(llvm::StringRef s) {
-  if (s.size() != 10 || !s.starts_with("0x"))
-    bad("f32 values require 0x followed by eight hex digits");
+uint32_t parseBits(llvm::StringRef s, TensorDType type) {
+  if (s.size() != (type == TensorDType::F16 ? 6 : 10) || !s.starts_with("0x"))
+    bad(type == TensorDType::F16
+            ? "f16 values require 0x followed by four hex digits"
+            : "f32 values require 0x followed by eight hex digits");
   uint32_t v = 0;
   auto r = std::from_chars(s.data() + 2, s.data() + s.size(), v, 16);
   if (r.ec != std::errc{} || r.ptr != s.data() + s.size())
-    bad("invalid f32 bit string");
+    bad("invalid floating-point bit string");
   return v;
 }
+TensorDType parseType(std::optional<llvm::StringRef> name) {
+  if (name && *name == "f32")
+    return TensorDType::F32;
+  if (name && *name == "f16")
+    return TensorDType::F16;
+  if (!name || *name != "i32")
+    bad("dtype must be f32, f16 or i32");
+  return TensorDType::I32;
+}
+const char *typeName(TensorDType type) {
+  return type == TensorDType::F32   ? "f32"
+         : type == TensorDType::F16 ? "f16"
+                                    : "i32";
+}
 struct Input {
-  bool f32;
+  TensorDType dtype;
   std::vector<ShapedTensorArgumentSpec> specs;
-  std::vector<std::vector<float>> floats;
-  std::vector<std::vector<int32_t>> ints;
+  std::vector<std::vector<std::byte>> values;
 };
 Input decode(const std::string &text) {
   auto value = llvm::json::parse(text);
@@ -66,19 +82,19 @@ Input decode(const std::string &text) {
   if (!root)
     bad("input JSON must be an object");
   fields(*root, {"dtype", "arguments"});
-  auto dtype = root->getString("dtype");
-  if (!dtype || (*dtype != "f32" && *dtype != "i32"))
-    bad("dtype must be f32 or i32");
+  const auto dtype = parseType(root->getString("dtype"));
   auto *args = root->getArray("arguments");
   if (!args || args->size() > MaxProgramInputs)
     bad("arguments must be an array of at most 1024 objects");
   Input result;
-  result.f32 = *dtype == "f32";
+  result.dtype = dtype;
   for (const auto &entry : *args) {
     auto *a = entry.getAsObject();
     if (!a)
       bad("each argument must be an object");
-    fields(*a, {"name", "shape", "values"});
+    fields(*a, {"name", "shape", "values", "dtype"});
+    const auto type =
+        a->get("dtype") ? parseType(a->getString("dtype")) : dtype;
     auto name = a->getString("name");
     auto *shape = a->getArray("shape"), *values = a->getArray("values");
     if (!name || !shape || !values)
@@ -93,27 +109,23 @@ Input decode(const std::string &text) {
     auto count = tensorProgramElements(dims);
     if (values->size() != count)
       bad("argument storage count does not match shape");
-    result.specs.push_back({name->str(), count, std::move(dims)});
-    if (result.f32) {
-      std::vector<float> storage;
-      storage.reserve(count);
-      for (const auto &v : *values) {
-        auto s = v.getAsString();
-        if (!s)
-          bad("f32 values must be explicit binary32 hex strings");
-        storage.push_back(std::bit_cast<float>(parseBits(*s)));
-      }
-      result.floats.push_back(std::move(storage));
-    } else {
-      std::vector<int32_t> storage;
-      storage.reserve(count);
-      for (const auto &v : *values) {
+    result.specs.push_back({name->str(), count, std::move(dims), {}, type});
+    auto &storage = result.values.emplace_back(count * elementBytes(type));
+    for (size_t i = 0; i < count; ++i) {
+      const auto &v = (*values)[i];
+      uint32_t word;
+      if (type == TensorDType::I32) {
         auto n = v.getAsInteger();
         if (!n || *n < INT32_MIN || *n > INT32_MAX)
           bad("i32 values require signed 32-bit integers");
-        storage.push_back(int32_t(*n));
+        word = uint32_t(int32_t(*n));
+      } else {
+        auto s = v.getAsString();
+        if (!s)
+          bad("floating-point values must be explicit hex strings");
+        word = parseBits(*s, type);
       }
-      result.ints.push_back(std::move(storage));
+      std::memcpy(&storage[i * elementBytes(type)], &word, elementBytes(type));
     }
   }
   return result;
@@ -186,7 +198,7 @@ llvm::json::Object explain(const TensorProgram &p,
     buffers.push_back(std::move(v));
   }
   for (const auto &a : plan.allocations())
-    allocations.push_back(llvm::json::Object{{"elements", int64_t(a.elements)},
+    allocations.push_back(llvm::json::Object{{"bytes", int64_t(a.bytes)},
                                              {"hostVisible", a.hostVisible}});
   for (const auto &step : plan.steps()) {
     llvm::json::Array inputs;
@@ -241,7 +253,8 @@ int main(int argc, char **argv) {
                "[--optimizations none|fuse|reuse|both] [--explain] "
                "[--dump-plan PATH]\nUse --capabilities to inspect device "
                "availability.\nf32 JSON values use exact 0xXXXXXXXX bit "
-               "strings; i32 values use signed integers.\n";
+               "strings, f16 values 0xXXXX; i32 values use signed "
+               "integers.\nAn argument may have a dtype of its own.\n";
         return 0;
       }
       if (arg == "--version") {
@@ -314,13 +327,13 @@ int main(int argc, char **argv) {
     auto input = decode(readFile(inputPath, 64 * 1024 * 1024));
     if ((options.kernel == MatmulKernel::Tiled16 ||
          options.kernel == MatmulKernel::Blocked) &&
-        (!input.f32 || options.backend == TensorProgramBackend::CPU))
+        (input.dtype == TensorDType::I32 ||
+         options.backend == TensorProgramBackend::CPU))
       bad(kernel + " kernel requires an explicit f32 Metal backend");
     stage = "frontend";
-    auto p = prepareTensorProgram(
-        source, input.specs, input.f32 ? TensorDType::F32 : TensorDType::I32);
+    auto p = prepareTensorProgram(source, input.specs, input.dtype);
     llvm::json::Object output{{"version", TensorProgramVersion},
-                              {"dtype", input.f32 ? "f32" : "i32"},
+                              {"dtype", typeName(input.dtype)},
                               {"backend", backend}};
     if (inspect || !dumpPath.empty()) {
       stage = "planning";
@@ -344,29 +357,34 @@ int main(int argc, char **argv) {
     stage = "execution";
     TensorProgramRunStatistics statistics;
     llvm::json::Array results;
-    auto add = [&](const auto &all, auto element) {
-      for (const auto &r : all) {
-        llvm::json::Array values;
-        for (auto x : r.values)
-          values.push_back(element(x));
-        results.push_back(llvm::json::Object{{"shape", shapeJSON(r.shape)},
-                                             {"values", std::move(values)}});
+    std::vector<std::span<const std::byte>> inputs(input.values.begin(),
+                                                   input.values.end());
+    std::vector<std::vector<std::byte>> storage;
+    for (auto id : p.results()) {
+      const auto &n = p.values()[id];
+      storage.emplace_back(tensorProgramElements(n.shape) *
+                           elementBytes(n.dtype));
+    }
+    std::vector<std::span<std::byte>> outputs(storage.begin(), storage.end());
+    executeTensorProgramBytes(p, inputs, outputs, options, &statistics);
+    for (size_t r = 0; r < storage.size(); ++r) {
+      const auto &n = p.values()[p.results()[r]];
+      const auto size = elementBytes(n.dtype);
+      llvm::json::Array values;
+      for (size_t i = 0; i < storage[r].size(); i += size) {
+        uint32_t word = 0;
+        std::memcpy(&word, &storage[r][i], size);
+        if (n.dtype == TensorDType::I32)
+          values.push_back(int64_t(int32_t(word)));
+        else
+          values.push_back(bits(word, n.dtype));
       }
-    };
-    if (input.f32) {
-      std::vector<ShapedTensorF32Argument> args;
-      for (size_t i = 0; i < input.specs.size(); ++i)
-        args.push_back(
-            {input.specs[i].name, input.floats[i], input.specs[i].shape});
-      add(executeTensorProgramResultsF32(p, args, options, &statistics),
-          [](float x) { return bits(std::bit_cast<uint32_t>(x)); });
-    } else {
-      std::vector<ShapedTensorArgument> args;
-      for (size_t i = 0; i < input.specs.size(); ++i)
-        args.push_back(
-            {input.specs[i].name, input.ints[i], input.specs[i].shape});
-      add(executeTensorProgramResultsI32(p, args, options, &statistics),
-          [](int32_t x) { return int64_t(x); });
+      llvm::json::Object result{{"shape", shapeJSON(n.shape)},
+                                {"values", std::move(values)}};
+      // The type of the program, unless the result says otherwise.
+      if (n.dtype != input.dtype)
+        result["dtype"] = typeName(n.dtype);
+      results.push_back(std::move(result));
     }
     // One result is given directly, several in a list.
     if (results.size() == 1)

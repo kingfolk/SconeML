@@ -20,7 +20,7 @@ let step = [%scone fun x target w b ->
 | C | `sconeml_builder_gradients` |
 | C++ | `TensorProgramBuilder::gradients` |
 
-- The program is f32, and the loss has one element.
+- The loss is f32 or f16 and has one element.
 - A gradient has the shape of its tensor. The tensor may be an input or any other
   value of the graph.
 - `grad` takes names: a new expression, such as `grad loss (w * 2)`, would be a
@@ -35,7 +35,7 @@ The text form of programs (`.scone`) has no gradients.
 
 | Operation | Derivative |
 | --- | --- |
-| Comparisons, indices of `gather` and `scatter_add`, the condition of `if` | 0 |
+| Comparisons, indices of `gather` and `scatter_add`, the condition of `if`, casts from or to i32 | 0 |
 | `min a b`, `max a b` of equal elements | goes to `a` |
 | `min a`, `max a` with several least or greatest elements | shared equally among them |
 | `gather` that selects an element several times | the sum |

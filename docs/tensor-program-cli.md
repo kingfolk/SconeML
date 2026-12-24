@@ -97,7 +97,9 @@ A source file contains the tensor expression itself, without test-runner
 }
 ```
 
-Homogeneous dtype is `f32` or `i32`; unknown fields/options are rejected. Shapes
+The dtype is `f32`, `f16` or `i32`. An argument may have a `dtype` field of its own, and
+a result of another type than the program has one too ([element
+types](element-types.md)). Unknown fields/options are rejected. Shapes
 have rank 0 to 8; scalar shape `[]` owns one value. Extents/counts must satisfy the
 program's checked ranges and values must exactly cover each shape. Names must
 be valid unique identifiers; all supplied bindings are validated, including
@@ -106,7 +108,8 @@ unused ones. At most64 bindings are accepted. Source/input file limits are
 
 F32 values are exact `0x` plus eight hex digits, including subnormals, signed
 zero and nonfinite inputs. This avoids accidental decimal/binary64 double
-rounding and represents values JSON numbers cannot express. Results use the
+rounding and represents values JSON numbers cannot express. F16 values have four hex
+digits. Results use the
 same lowercase bit-string form. NaN payload/sign are unspecified after
 arithmetic; direct input returns preserve original bits. Source f32 literals
 remain finite decimal/scientific literals with RNE/signed FTZ. I32 inputs/results

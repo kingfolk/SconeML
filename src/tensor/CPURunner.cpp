@@ -91,6 +91,10 @@ void lowerToLLVM(mlir::ModuleOp module, bool shaped) {
     callElementaryFunctions(module);
   }
   mlir::PassManager passes(module.getContext());
+  module.walk([](mlir::Operation *op) {
+    if (isMixedConversion(op))
+      throw std::invalid_argument("CPU maps have one element type");
+  });
   if (shaped) {
     passes.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
     passes.addPass(mlir::createLowerAffinePass());

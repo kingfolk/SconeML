@@ -5,10 +5,12 @@
 namespace sconeml::tensor {
 // Whole program validation precedes any target work. Each operation uses the
 // existing production MLIR/JIT implementation and owns its materialized output.
-// Results follow the program's order.
-template <class Result, class Arg>
-std::vector<Result> executeTensorProgramCPU(const TensorProgram &,
-                                            std::span<const Arg>);
+// Inputs and outputs are the bytes of the program's arguments and results, in
+// order. Outputs must not overlap.
+void executeTensorProgramBytesCPU(
+    const TensorProgram &, std::span<const std::span<const std::byte>>,
+    std::span<const std::span<std::byte>> outputs);
+// Functions for one type reject programs with other inputs or results.
 // Functions that return one result reject programs with several.
 ShapedTensorF32Result
 executeTensorProgramF32CPU(const TensorProgram &,

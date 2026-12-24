@@ -31,6 +31,17 @@ InputViews inputViews(mlir::linalg::GenericOp map) {
   return views;
 }
 } // namespace
+namespace {
+void setElementTypes(tensor::MetalKernelLayout &layout, mlir::ModuleOp module) {
+  auto function = *module.getOps<mlir::func::FuncOp>().begin();
+  std::vector<mlir::Type> types;
+  for (auto type : function.getArgumentTypes())
+    types.push_back(mlir::cast<mlir::MemRefType>(type).getElementType());
+  describeElements(
+      layout, types,
+      function->getAttrOfType<mlir::StringAttr>("sconeml.float_profile"));
+}
+} // namespace
 tensor::MetalKernelLayout validateShapedTensorGPU(mlir::ModuleOp module) {
   tensor::validateShapedTensorExpression(module);
   auto function = *module.getOps<mlir::func::FuncOp>().begin();
@@ -42,10 +53,7 @@ tensor::MetalKernelLayout validateShapedTensorGPU(mlir::ModuleOp module) {
   auto layout = makeBroadcastIndexPlan(views.shapes, views.strides,
                                        {shape.begin(), shape.end()})
                     .layout;
-  if (outputType.getElementType().isF32()) {
-    layout.elementType = tensor::MetalElementType::F32;
-    layout.floatProfile = tensor::MetalFloatProfile::SignedFTZ;
-  }
+  setElementTypes(layout, module);
   return layout;
 }
 
@@ -67,14 +75,13 @@ lowerBroadcast(mlir::linalg::GenericOp generic, const InputViews &views,
   builder.setInsertionPointToStart(device.getBody());
   auto global = mlir::gpu::AddressSpaceAttr::get(
       context, mlir::gpu::AddressSpace::Global);
-  auto elementType =
-      mlir::cast<mlir::MemRefType>(generic.getOutputs().front().getType())
-          .getElementType();
-  auto buffer =
-      mlir::MemRefType::get({mlir::ShapedType::kDynamic}, elementType,
-                            mlir::MemRefLayoutAttrInterface{}, global);
   const auto k = shapes.size();
-  llvm::SmallVector<mlir::Type> parameters(k + 1, buffer);
+  llvm::SmallVector<mlir::Type> parameters;
+  for (auto operand : generic->getOperands())
+    parameters.push_back(mlir::MemRefType::get(
+        {mlir::ShapedType::kDynamic},
+        mlir::cast<mlir::MemRefType>(operand.getType()).getElementType(),
+        mlir::MemRefLayoutAttrInterface{}, global));
   parameters.push_back(builder.getI32Type());
   auto kernel = mlir::gpu::GPUFuncOp::create(
       builder, loc, "tensor_map", builder.getFunctionType(parameters, {}));
@@ -167,7 +174,13 @@ lowerBroadcast(mlir::linalg::GenericOp generic, const InputViews &views,
   if (permuted)
     (*module)->setAttr("sconeml.input_strides",
                        builder.getArrayAttr(strideAttrs));
-  if (elementType.isF32()) {
+  const auto profile =
+      generic->getParentOfType<mlir::func::FuncOp>()
+          ->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
+  if (profile && profile.getValue() == MixedFloatProfile)
+    (*module)->setAttr("sconeml.float_profile", profile);
+  else if (profile) {
+    const auto elementType = builder.getF32Type();
     (*module)->setAttr("sconeml.element_type",
                        mlir::TypeAttr::get(elementType));
     (*module)->setAttr("sconeml.element_bytes", builder.getI64IntegerAttr(4));
@@ -208,9 +221,8 @@ lowerShapedTensorToGPU(mlir::ModuleOp module) {
         return mlir::isa<mlir::arith::CmpIOp, mlir::arith::SelectOp>(op);
       });
   if (!identical || !elementary ||
-      mlir::cast<mlir::MemRefType>(generic.getOutputs().front().getType())
-          .getElementType()
-          .isF32())
+      layout.floatProfile != tensor::MetalFloatProfile::None ||
+      layout.elementByteSize != 4)
     return lowerBroadcast(generic, views, outputShape);
   auto *context = module.getContext();
   context->getOrLoadDialect<letalg::LetAlgDialect>();

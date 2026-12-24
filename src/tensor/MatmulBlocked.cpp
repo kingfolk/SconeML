@@ -49,6 +49,10 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
 // produces -0 from it. Other chunks restart from the saved accumulator with
 // every normalization applied.
 //
+// All nonzero f16 numbers have biased f32 exponents of at least 103, so a
+// matmul of two f16 operands needs no check. Their products are even exact, and
+// fusing them with the sum changes no bit.
+//
 // The exact path detects a product that is tiny before rounding without 64-bit
 // arithmetic. Only a rounded magnitude of exactly 2^-126 is ambiguous. There
 // the 48-bit significand product is within 2^31 of a multiple of 2^32, and lies
@@ -91,10 +95,10 @@ inline float exact_product(float a, float b) {
 }
 // Orders magnitudes and maps zeros to the maximum, so a minimum ignores them.
 inline uint nonzero_key(float v) { return (as_type<uint>(v) << 1u) - 1u; }
-kernel void matmul_blocked(device const float *a [[buffer(0)]],
-                           device const float *b [[buffer(1)]],
-                           device float *output [[buffer(2)]],
-                           constant uint &count [[buffer(3)]],
+)";
+  p.source +=
+      matmulConversions(plan) + matmulParameters(plan, "matmul_blocked");
+  p.source += R"(constant uint &count [[buffer(3)]],
                            uint3 position [[thread_position_in_grid]]) {
   const uint row = position.y * R, column = position.x * C;
   if (row >= Rows || column >= Columns) return;
@@ -114,7 +118,24 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
       matmulOffset("min(column + j, Columns - 1u)", y.columnStride, "Columns",
                    plan.n) +
       ";\n";
-  p.source += R"(  float acc[R][C];
+  const bool exact =
+      plan.leftType == TensorDType::F16 && plan.rightType == TensorDType::F16;
+  if (exact)
+    p.source += R"(  float acc[R][C];
+  for (uint i = 0u; i < R; ++i)
+    for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
+  for (uint k = 0u; k < Inner; ++k) {
+    float x[R], y[C];
+    for (uint i = 0u; i < R; ++i) x[i] = a)" +
+                leftK + R"(;
+    for (uint j = 0u; j < C; ++j) y[j] = b)" +
+                rightK + R"(;
+    for (uint i = 0u; i < R; ++i)
+      for (uint j = 0u; j < C; ++j) acc[i][j] = fma(x[i], y[j], acc[i][j]);
+  }
+)";
+  else
+    p.source += R"(  float acc[R][C];
   for (uint i = 0u; i < R; ++i)
     for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
   for (uint chunk = 0u; chunk < Chunks; ++chunk) {
@@ -128,12 +149,12 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
       float x[R], y[C];
       for (uint i = 0u; i < R; ++i) {
         x[i] = a)" +
-              leftK + R"(;
+                leftK + R"(;
         minX = min(minX, nonzero_key(x[i]));
       }
       for (uint j = 0u; j < C; ++j) {
         y[j] = b)" +
-              rightK + R"(;
+                rightK + R"(;
         minY = min(minY, nonzero_key(y[j]));
       }
       for (uint i = 0u; i < R; ++i)
@@ -150,22 +171,21 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
     for (uint k = begin; k < end; ++k) {
       float x[R], y[C];
       for (uint i = 0u; i < R; ++i) x[i] = flush(a)" +
-              leftK + R"();
+                leftK + R"();
       for (uint j = 0u; j < C; ++j) y[j] = flush(b)" +
-              rightK + R"();
+                rightK + R"();
       for (uint i = 0u; i < R; ++i)
         for (uint j = 0u; j < C; ++j)
           acc[i][j] = accumulate(acc[i][j], exact_product(x[i], y[j]));
     }
   }
-  for (uint i = 0u; i < R; ++i)
+)";
+  p.source += R"(  for (uint i = 0u; i < R; ++i)
     for (uint j = 0u; j < C; ++j) {
       const uint index = outputBase + (row + i) * Columns + column + j;
       if (row + i < Rows && column + j < Columns && index < count)
-        output[index] = acc[i][j];
-    }
-}
-)";
+        output[index] = )" +
+              matmulResult(plan, "acc[i][j]") + ";\n    }\n}\n";
   return p;
 }
 MatmulVariant resolveMatmulKernel(MatmulKernel kernel, const MatmulPlan &plan) {

@@ -25,9 +25,12 @@ let integer ~loc text =
 let distinct ~message names =
   ignore (List.fold_left (fun seen n ->
     if Names.mem n.txt seen then fail ~loc:n.loc message else Names.add n.txt seen) Names.empty names)
-let parameters ~what params =
+let parameters ?(typed=ignore) ~what params =
   let names = List.map (fun p -> match p.pparam_desc with
     | Pparam_val(Nolabel,None,{ppat_desc=Ppat_var n;_}) -> n
+    | Pparam_val(Nolabel,None,{ppat_desc=Ppat_constraint ({ppat_desc=Ppat_var n;_},
+        {ptyp_desc=Ptyp_constr ({txt=Lident ("i32" | "f32" | "f16" as t);_},[]);_});_})
+      when what = "kernel" -> typed (n.txt,t); n
     | _ -> fail ~loc:p.pparam_loc (what ^ " inputs must be unlabelled variable parameters")) params in
   distinct ~message:("duplicate " ^ what ^ " input name") names;
   names
@@ -60,7 +63,8 @@ let binary_operators = [
   "<","less";"<=","less_equal";"=","equal";"<>","not_equal"]
 let swapped_operators = [">","less";">=","less_equal"]
 let unary_operators = [
-  "~-","neg";"sqrt","square_root";"exp","exponential";"log","logarithm";"tanh","hyperbolic_tangent"]
+  "~-","neg";"sqrt","square_root";"exp","exponential";"log","logarithm";"tanh","hyperbolic_tangent";
+  "to_i32","to_i32";"to_f32","to_f32";"to_f16","to_f16"]
 (* Operations with labels: function, number of operands, required and optional labels. *)
 let labelled_operators = [
   "sum",("sum",1,[],["axis";"keep"]);
@@ -147,6 +151,8 @@ let translate ~fresh ~builder =
        | Some 'l' -> scalar "Scone.i32" literal
        | _ -> fail ~loc "only unsuffixed decimal integers and i32 literals are supported")
     | Pexp_constant (Pconst_float (_,None)) -> scalar "Scone.f32" e
+    | Pexp_constant (Pconst_float (text,Some 'h')) ->
+      scalar "Scone.f16" (B.pexp_constant ~loc (Pconst_float (text,None)))
     | Pexp_tuple values -> in_order ~loc (tensors_of values) (B.pexp_tuple ~loc)
     | Pexp_extension ({txt="comptime";_},_) ->
       (match Ppx_kernel.comptime_payload e with
@@ -254,18 +260,19 @@ let translate ~fresh ~builder =
   translate
 
 (* The tuple at the end of a translated body, as the results of a program. *)
-let rec results e = match e.pexp_desc with
+let rec results ~each e = match e.pexp_desc with
   | Pexp_let (flag,bindings,body) ->
-    Option.map (fun body -> {e with pexp_desc=Pexp_let (flag,bindings,body)}) (results body)
-  | Pexp_tuple values -> Some (B.pexp_array ~loc:e.pexp_loc values)
+    Option.map (fun body -> {e with pexp_desc=Pexp_let (flag,bindings,body)}) (results ~each body)
+  | Pexp_tuple values -> Some (B.pexp_array ~loc:e.pexp_loc (List.map each values))
   | _ -> None
 
 let expand ~loc:_ ~path:_ expression =
   let fresh = fresh_names expression in
   let builder = fresh () in
+  let types = ref [] in
   let names,body = match expression.pexp_desc with
     | Pexp_function(params,None,Pfunction_body body) when params <> [] ->
-      let names = parameters ~what:"kernel" params in
+      let names = parameters ~typed:(fun t -> types := t :: !types) ~what:"kernel" params in
       List.iter (fun n ->
         if not (String.for_all (function 'a'..'z'|'A'..'Z'|'0'..'9'|'_' -> true | _ -> false) n.txt)
         then fail ~loc:n.loc "input names must use ASCII letters, digits and underscores") names;
@@ -274,16 +281,35 @@ let expand ~loc:_ ~path:_ expression =
     | _ -> [],expression
   in
   let body = translate ~fresh ~builder (tensors names []) body in
-  let constructor,body = match results body with
+  let mixed = !types <> [] in
+  let any e = plain ~loc:e.pexp_loc "Scone.any" [e] in
+  let constructor,body = match results ~each:(if mixed then any else Fun.id) body with
+    | Some body when mixed -> "Scone.Kernel.Mixed",body
+    | None when mixed -> "Scone.Kernel.Mixed",B.pexp_array ~loc:body.pexp_loc [any body]
     | Some body -> "Scone.Kernel.Results",body
     | None -> "Scone.Kernel.Definition",body in
+  let dtype ~loc name = Option.map (fun t ->
+    B.pexp_construct ~loc {txt=Longident.parse ("Scone." ^ String.uppercase_ascii t);loc} None)
+    (List.assoc_opt name !types) in
   let body = List.fold_right (fun (index,n) body ->
-    bind ~loc:n.loc n.txt (located ~loc:n.loc
-      (plain ~loc:n.loc "Scone.input" [ident ~loc:n.loc builder;B.eint ~loc:n.loc index])) body)
+    let loc = n.loc in
+    let arguments = [ident ~loc builder;B.eint ~loc index] in
+    bind ~loc n.txt (located ~loc (match dtype ~loc n.txt with
+      | Some t -> plain ~loc "Scone.input_as" (t :: arguments)
+      | None -> plain ~loc "Scone.input" arguments)) body)
     (List.mapi (fun i n -> i,n) names) body in
   let loc = expression.pexp_loc in
+  let declared n =
+    let loc = n.loc in
+    let name = B.estring ~loc n.txt in
+    if not mixed then name
+    else B.pexp_tuple ~loc [name;match dtype ~loc n.txt with
+      | Some t ->
+        let dtype = B.pexp_construct ~loc {txt=Longident.parse "Scone.Dtype";loc} (Some t) in
+        B.pexp_construct ~loc {txt=Lident "Some";loc} (Some dtype)
+      | None -> B.pexp_construct ~loc {txt=Lident "None";loc} None] in
   B.pexp_construct ~loc {txt=Longident.parse constructor;loc}
-    (Some (B.pexp_tuple ~loc [B.elist ~loc (List.map (fun n -> B.estring ~loc:n.loc n.txt) names);
+    (Some (B.pexp_tuple ~loc [B.elist ~loc (List.map declared names);
       B.pexp_fun ~loc Nolabel None (var ~loc builder) body]))
 
 (* let%tensor: an OCaml function over expressions. Labelled parameters are host

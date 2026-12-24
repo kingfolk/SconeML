@@ -22,6 +22,10 @@ struct MatmulPlan {
   // Elements between neighbours along [batch..., rows, columns] of an operand
   // whose buffer holds its axes in another order; empty if row-major.
   std::vector<int64_t> leftStrides = {}, rightStrides = {};
+  // F32 or F16, on Metal. F16 elements are multiplied and added as F32 numbers,
+  // and F16 results are rounded once.
+  TensorDType leftType = TensorDType::F32, rightType = TensorDType::F32,
+              outputType = TensorDType::F32;
   bool operator==(const MatmulPlan &) const = default;
   std::vector<int64_t> batchAxes() const;
   std::vector<int64_t> outputShape() const;

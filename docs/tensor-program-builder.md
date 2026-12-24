@@ -61,7 +61,8 @@ Node diagnostics include the node index. No partial program is returned.
 
 The contract is:
 
-- Homogeneous, known I32/F32 dtype; rank 0 to 8 dense row-major shapes with the
+- Known I32/F32/F16 dtypes, equal for the operands of a node except indices and
+  casts ([element types](element-types.md)); rank 0 to 8 dense row-major shapes with the
   existing checked u32 indexing, byte and capacity ranges.
 - At most 1024 inputs and 16384 nodes, with at least one node, and 1 to 1024 valid
   result IDs.

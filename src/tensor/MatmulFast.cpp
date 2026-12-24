@@ -27,7 +27,10 @@ MatmulTileLaunch planMatmulFast(const MatmulPlan &p, MetalLaunchOptions options,
     throw std::invalid_argument("fast matmul requires 32 threads");
   if (!p.outputCount || !p.k)
     return {};
-  const size_t shared = Fragment * Fragment * 4;
+  // A fragment of f32 numbers, and one of f16 for such operands.
+  const bool half =
+      p.leftType == TensorDType::F16 || p.rightType == TensorDType::F16;
+  const size_t shared = Fragment * Fragment * (half ? 6 : 4);
   if (limits.maxThreads < Lanes || limits.maxWidth < Lanes ||
       limits.maxSharedBytes < shared)
     throw std::invalid_argument("fast matmul exceeds threadgroup limits");
@@ -90,10 +93,11 @@ using namespace metal;
   p.source += constant("Rows", plan.m) + constant("Columns", plan.n) +
               constant("Inner", plan.k) + constant("R", block.rows) +
               constant("C", block.columns);
-  p.source += R"(kernel void matmul_fast(device const float *a [[buffer(0)]],
-                        device const float *b [[buffer(1)]],
-                        device float *output [[buffer(2)]],
-                        uint3 group [[threadgroup_position_in_grid]],
+  const bool halfResult = plan.outputType == TensorDType::F16,
+             halfLeft = plan.leftType == TensorDType::F16,
+             halfRight = plan.rightType == TensorDType::F16;
+  p.source += matmulConversions(plan) + matmulParameters(plan, "matmul_fast") +
+              R"(uint3 group [[threadgroup_position_in_grid]],
                         uint lane [[thread_index_in_simdgroup]]) {
   const uint firstRow = group.y * R, firstColumn = group.x * C;
   const uint row = min(firstRow, Rows - R), column = min(firstColumn, Columns - C);
@@ -106,11 +110,11 @@ using namespace metal;
   auto across = [&](const std::string &index, size_t stride) {
     return matmulOffset(index, stride, "Columns", plan.n);
   };
-  p.source += "  device const float *left = a + leftBase + " +
+  p.source += "  device const auto *left = a + leftBase + " +
               inner("row", x.rowStride) +
-              ";\n  device const float *right = b + rightBase + " +
+              ";\n  device const auto *right = b + rightBase + " +
               across("column", y.columnStride) +
-              ";\n  device float *result = output + outputBase;\n";
+              ";\n  device auto *result = output + outputBase;\n";
   // The step between the rows of a fragment. A fragment with contiguous columns
   // loads as its transpose.
   auto step = [](const MatmulOperand &from, const char *name, size_t extent) {
@@ -119,8 +123,10 @@ using namespace metal;
                : matmulStride(from.columnStride, name, extent) +
                      ", ulong2(0, 0), true);\n";
   };
-  if (partial || shifted)
+  if ((partial && !(halfLeft && halfRight)) || shifted || halfResult)
     p.source += "  threadgroup float scratch[64];\n";
+  if (partial && (halfLeft || halfRight))
+    p.source += "  threadgroup half scratch_half[64];\n";
   const std::string barrier =
       "simdgroup_barrier(mem_flags::mem_threadgroup);\n";
   const std::string elements = "for (uint z = lane; z < 64u; z += 32u)";
@@ -133,12 +139,14 @@ using namespace metal;
     return "    simdgroup_multiply_accumulate(" + sum + ", x" + i + ", y" + j +
            ", " + sum + ");\n";
   });
-  std::string declare = "    simdgroup_float8x8 ";
-  for (size_t i = 0; i < rows; ++i)
-    declare += (i ? ", x" : "x") + text(i);
-  for (size_t j = 0; j < columns; ++j)
-    declare += ", y" + text(j);
-  declare += ";\n";
+  std::string declare;
+  for (const bool left : {true, false}) {
+    declare += (left ? halfLeft : halfRight) ? "    simdgroup_half8x8 "
+                                             : "    simdgroup_float8x8 ";
+    for (size_t i = 0; i < (left ? rows : columns); ++i)
+      declare += (i ? ", " : "") + std::string(left ? "x" : "y") + text(i);
+    declare += ";\n";
+  }
   if (plan.k >= Fragment) {
     p.source += "  for (uint k = 0u; k < " +
                 text(plan.k / Fragment * Fragment) + "u; k += 8u) {\n" +
@@ -160,9 +168,12 @@ using namespace metal;
         "u;\n" + declare;
     auto load = [&](const std::string &name, const std::string &term,
                     const std::string &element) {
-      p.source += "    " + barrier + "    " + elements + " scratch[z] = k + " +
-                  term + " < Inner ? " + element + " : 0.0f;\n    " + barrier +
-                  "    simdgroup_load(" + name + ", scratch, 8);\n";
+      const bool half = name[0] == 'x' ? halfLeft : halfRight;
+      const std::string to = half ? "scratch_half" : "scratch";
+      p.source += "    " + barrier + "    " + elements + " " + to +
+                  "[z] = k + " + term + " < Inner ? " + element +
+                  (half ? " : 0.0h;\n    " : " : 0.0f;\n    ") + barrier +
+                  "    simdgroup_load(" + name + ", " + to + ", 8);\n";
     };
     for (size_t i = 0; i < rows; ++i)
       load("x" + text(i), "z % 8u",
@@ -177,23 +188,27 @@ using namespace metal;
               "]");
     p.source += accumulate + "  }\n";
   }
-  if (shifted)
-    p.source += "  if (row == firstRow && column == firstColumn) {\n";
-  p.source += each([](auto i, auto j, auto y, auto x) {
-    return "    simdgroup_store(sum" + i + j + ", result + (row + " + y +
-           ") * Columns + column + " + x + ", Columns);\n";
-  });
-  if (shifted)
-    p.source +=
-        "    return;\n  }\n" + each([&](auto i, auto j, auto y, auto x) {
-          return "  " + barrier + "  simdgroup_store(sum" + i + j +
-                 ", scratch, 8);\n  " + barrier + "  " + elements +
-                 " {\n    const uint r = row + " + y +
-                 " + z / 8u, c = column + " + x +
-                 " + z % 8u;\n    if (r >= firstRow && c >= "
-                 "firstColumn) result[r * Columns + c] = scratch[z];\n"
-                 "  }\n";
-        });
+  // F16 results are rounded one by one, from threadgroup memory.
+  if (!halfResult) {
+    if (shifted)
+      p.source += "  if (row == firstRow && column == firstColumn) {\n";
+    p.source += each([](auto i, auto j, auto y, auto x) {
+      return "    simdgroup_store(sum" + i + j + ", result + (row + " + y +
+             ") * Columns + column + " + x + ", Columns);\n";
+    });
+    if (shifted)
+      p.source += "    return;\n  }\n";
+  }
+  if (shifted || halfResult)
+    p.source += each([&](auto i, auto j, auto y, auto x) {
+      return "  " + barrier + "  simdgroup_store(sum" + i + j +
+             ", scratch, 8);\n  " + barrier + "  " + elements +
+             " {\n    const uint r = row + " + y + " + z / 8u, c = column + " +
+             x +
+             " + z % 8u;\n    if (r >= firstRow && c >= "
+             "firstColumn) result[r * Columns + c] = " +
+             matmulResult(plan, "scratch[z]") + ";\n  }\n";
+    });
   p.source += "}\n";
   return p;
 }

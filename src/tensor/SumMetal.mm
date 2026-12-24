@@ -51,7 +51,7 @@ void execute(const SumMetalProgram &p, MetalElementType type,
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device)
       throw std::runtime_error("no Metal GPU is available for sum");
-    validateSumMetal(p, type, p.plan.inputCount, output.size() / 4,
+    validateSumMetal(p, type, p.plan.inputCount, output.size() / p.elementBytes,
                      device.maxBufferLength);
     auto pipeline = compile(device, p.source, "sum_tree");
     if (const auto threads = sumGrid(p, p.dispatches.front()).threads;
@@ -139,7 +139,10 @@ void execute(const SumMetalProgram &p, MetalElementType type,
       auto mode = pass + 1 == p.dispatches.size()
                       ? MTLResourceStorageModeShared
                       : MTLResourceStorageModePrivate;
-      auto next = [device newBufferWithLength:d.groupCount * 4 options:mode];
+      auto next = [device
+          newBufferWithLength:d.groupCount *
+                              (d.parts > 1 ? SumPartialBytes : p.elementBytes)
+                      options:mode];
       if (!next)
         throw std::runtime_error("sum partial buffer allocation failed");
       [retained addObject:next];
@@ -198,9 +201,10 @@ void detail::runSumMetalBytes(const SumMetalProgram &p, MetalElementType type,
                               MetalExecutionStats *statistics) {
   if (statistics)
     *statistics = {};
-  if (input.size() % 4 || output.size() % 4)
+  const auto size = elementBytes(type);
+  if (input.size() % size || output.size() % size)
     throw std::invalid_argument("sum buffer bytes are not whole elements");
-  validateSumMetal(p, type, input.size() / 4, output.size() / 4);
+  validateSumMetal(p, type, input.size() / size, output.size() / size);
   if ((!input.empty() && !input.data()) || (!output.empty() && !output.data()))
     throw std::invalid_argument(
         "sum nonempty buffers require nonnull pointers");

@@ -48,6 +48,25 @@ std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
          declare("rightBase", plan.right().batch) +
          declare("outputBase", {IndexTerm{.stride = plan.m * plan.n}});
 }
+std::string detail::matmulParameters(const MatmulPlan &plan,
+                                     const char *kernel) {
+  auto name = [](TensorDType type) {
+    return std::string(type == TensorDType::F16 ? "half" : "float");
+  };
+  const auto start = std::string("kernel void ") + kernel + "(",
+             indent = ",\n" + std::string(start.size(), ' ');
+  return start + "device const " + name(plan.leftType) + " *a [[buffer(0)]]" +
+         indent + "device const " + name(plan.rightType) + " *b [[buffer(1)]]" +
+         indent + "device " + name(plan.outputType) + " *output [[buffer(2)]]" +
+         indent;
+}
+std::string detail::matmulConversions(const MatmulPlan &plan) {
+  return plan.outputType == TensorDType::F16 ? MetalConversions : "";
+}
+std::string detail::matmulResult(const MatmulPlan &plan,
+                                 const std::string &total) {
+  return plan.outputType == TensorDType::F16 ? "to_half(" + total + ")" : total;
+}
 std::string detail::matmulOffset(const std::string &index, size_t stride,
                                  const char *name, size_t extent) {
   return stride == 1 ? index
@@ -89,19 +108,23 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
   MatmulMetalProgram p{plan,
                        {{plan.leftCount, plan.rightCount},
                         plan.outputCount,
-                        MetalElementType::F32,
-                        4,
+                        plan.outputType,
+                        elementBytes(plan.outputType),
                         MetalFloatProfile::SignedFTZ},
                        MatmulF32Profile,
                        {},
                        "matmul_korder"};
+  if (plan.leftType != TensorDType::F32 || plan.rightType != TensorDType::F32 ||
+      plan.outputType != TensorDType::F32) {
+    p.layout.floatProfile = MetalFloatProfile::Mixed;
+    p.layout.inputTypes = {plan.leftType, plan.rightType};
+  }
   if (!plan.k || !plan.outputCount)
     return p;
   p.source = detail::matmulMetalArithmetic();
-  p.source += R"(kernel void matmul_korder(device const float *a [[buffer(0)]],
-                          device const float *b [[buffer(1)]],
-                          device float *output [[buffer(2)]],
-                          constant uint &count [[buffer(3)]],
+  p.source += detail::matmulConversions(plan) +
+              detail::matmulParameters(plan, "matmul_korder") +
+              R"(constant uint &count [[buffer(3)]],
                           uint group [[threadgroup_position_in_grid]],
                           uint lane [[thread_position_in_threadgroup]],
                           uint width [[threads_per_threadgroup]]) {
@@ -129,9 +152,8 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
   p.source += R"(    float product = matmul_product(left, right);
     acc = matmul_accumulator(acc + product);
   }
-  output[tid] = acc;
-}
-)";
+  output[tid] = )" +
+              detail::matmulResult(plan, "acc") + ";\n}\n";
   return p;
 }
 MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
@@ -140,8 +162,8 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
                                 MetalLaunchOptions options, size_t maxBytes) {
   validateMatmulPlan(p.plan);
   auto canonical = exportMatmulMetal(p.plan, p.variant);
-  if (actual != MetalElementType::F32)
-    throw std::invalid_argument("matmul buffer dtype must be f32");
+  if (actual != p.plan.outputType)
+    throw std::invalid_argument("matmul buffer dtype must be that of the plan");
   const auto &a = p.layout, &b = canonical.layout;
   if (p.profile != canonical.profile || p.source != canonical.source ||
       p.entrypoint != canonical.entrypoint ||
@@ -149,7 +171,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
       a.outputElementCount != b.outputElementCount ||
       a.elementType != b.elementType ||
       a.elementByteSize != b.elementByteSize ||
-      a.floatProfile != b.floatProfile)
+      a.floatProfile != b.floatProfile || a.inputTypes != b.inputTypes)
     throw std::invalid_argument(
         "matmul Metal metadata/source must be canonical");
   if (lengths.size() != 2 || lengths[0] != p.plan.leftCount ||
@@ -157,14 +179,16 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
     throw std::invalid_argument("matmul buffer lengths do not match metadata");
   if (auto grid = planMatmulGrid(p.variant, p.plan, options,
                                  {.maxBufferBytes = maxBytes}))
-    return {static_cast<uint32_t>(out), out * 4,
+    return {static_cast<uint32_t>(out), out * a.elementByteSize,
             uint32_t(grid->threadsX * grid->threadsY),
             grid->launch.groupsX * grid->launch.groupsY * grid->launch.groupsZ};
-  for (auto count : lengths)
-    planMetalLaunch(count, count, count, {1},
-                    std::numeric_limits<uint32_t>::max(), maxBytes);
+  for (size_t i = 0; i < 2; ++i)
+    planMetalLaunch(lengths[i], lengths[i], lengths[i], {1},
+                    std::numeric_limits<uint32_t>::max(), maxBytes,
+                    a.inputBytes(i));
   return planMetalLaunch(out, out, out, options,
-                         std::numeric_limits<uint32_t>::max(), maxBytes);
+                         std::numeric_limits<uint32_t>::max(), maxBytes,
+                         a.elementByteSize);
 }
 void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
                                  MetalElementType type,
@@ -176,19 +200,22 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
     *statistics = {};
   std::vector<size_t> lengths;
   for (auto in : inputs) {
-    if (in.size() % 4)
-      throw std::invalid_argument("matmul bytes must be whole f32 elements");
+    const auto size = lengths.empty() ? elementBytes(p.plan.leftType)
+                                      : elementBytes(p.plan.rightType);
+    if (in.size() % size)
+      throw std::invalid_argument("matmul bytes must be whole elements");
     if (!in.empty() && !in.data())
       throw std::invalid_argument(
           "matmul nonempty inputs require nonnull storage");
-    lengths.push_back(in.size() / 4);
+    lengths.push_back(in.size() / size);
   }
-  if (output.size() % 4)
-    throw std::invalid_argument("matmul bytes must be whole f32 elements");
+  const auto outputBytes = elementBytes(p.plan.outputType);
+  if (output.size() % outputBytes)
+    throw std::invalid_argument("matmul bytes must be whole elements");
   if (!output.empty() && !output.data())
     throw std::invalid_argument(
         "matmul nonempty output requires nonnull storage");
-  validateMatmulMetal(p, type, lengths, output.size() / 4, options);
+  validateMatmulMetal(p, type, lengths, output.size() / outputBytes, options);
   if (!p.plan.outputCount || !p.plan.k) {
     if (!output.empty())
       std::memset(output.data(), 0, output.size());

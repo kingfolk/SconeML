@@ -45,15 +45,22 @@ ShapedMetalLaunch planShapedMetalLaunch(const MetalKernelLayout &layout,
                                         MetalLaunchOptions options,
                                         size_t maxThreads,
                                         size_t maxBufferBytes) {
-  if (layout.elementByteSize != 4)
+  if (layout.elementByteSize != elementBytes(layout.elementType) ||
+      (!layout.inputTypes.empty() &&
+       layout.inputTypes.size() != layout.inputElementCounts.size()))
     throw std::runtime_error(
         "Metal element byte size does not match supported dtype");
-  if ((layout.elementType == MetalElementType::I32 &&
-       layout.floatProfile != MetalFloatProfile::None) ||
-      (layout.elementType == MetalElementType::F32 &&
-       layout.floatProfile != MetalFloatProfile::SignedFTZ) ||
-      (layout.elementType != MetalElementType::I32 &&
-       layout.elementType != MetalElementType::F32))
+  if (layout.floatProfile == MetalFloatProfile::Mixed ||
+      layout.elementType == MetalElementType::F16) {
+    if (layout.floatProfile == MetalFloatProfile::SignedFTZ)
+      throw std::runtime_error(
+          "Metal unsupported element dtype/float profile metadata");
+  } else if ((layout.elementType == MetalElementType::I32 &&
+              layout.floatProfile != MetalFloatProfile::None) ||
+             (layout.elementType == MetalElementType::F32 &&
+              layout.floatProfile != MetalFloatProfile::SignedFTZ) ||
+             (layout.elementType != MetalElementType::I32 &&
+              layout.elementType != MetalElementType::F32))
     throw std::runtime_error(
         "Metal unsupported element dtype/float profile metadata");
   // A kernel without inputs writes constants.
@@ -75,11 +82,13 @@ ShapedMetalLaunch planShapedMetalLaunch(const MetalKernelLayout &layout,
           "Metal input length does not match shaped metadata");
     result.inputByteCounts.push_back(
         planMetalLaunch(expected, expected, expected, {1},
-                        std::numeric_limits<uint32_t>::max(), maxBufferBytes)
+                        std::numeric_limits<uint32_t>::max(), maxBufferBytes,
+                        layout.inputBytes(i))
             .byteCount);
   }
-  result.output = planMetalLaunch(count, count, outputCapacity, options,
-                                  maxThreads, maxBufferBytes);
+  result.output =
+      planMetalLaunch(count, count, outputCapacity, options, maxThreads,
+                      maxBufferBytes, layout.elementByteSize);
   return result;
 }
 
@@ -153,14 +162,16 @@ void runShapedMetalKernelF32(const std::string &source,
 ShapedMetalLaunch detail::validateShapedMetalBytes(
     const MetalKernelLayout &layout, std::span<const MetalByteInput> inputs,
     std::span<std::byte> output, size_t count, MetalLaunchOptions options) {
-  if (layout.elementByteSize != 4)
+  if (layout.elementByteSize != elementBytes(layout.elementType) ||
+      (!layout.inputTypes.empty() && layout.inputTypes.size() != inputs.size()))
     throw std::runtime_error(
         "Metal element byte size does not match supported dtype");
   std::vector<size_t> lengths;
   for (auto input : inputs) {
-    if (input.size() % layout.elementByteSize)
+    const auto size = layout.inputBytes(lengths.size());
+    if (input.size() % size)
       throw std::runtime_error("Metal input bytes do not match element size");
-    lengths.push_back(input.size() / layout.elementByteSize);
+    lengths.push_back(input.size() / size);
     if (!input.empty() && !input.data())
       throw std::runtime_error(
           "Metal nonempty buffers require nonnull pointers");
@@ -176,16 +187,17 @@ ShapedMetalLaunch detail::validateShapedMetalBytes(
 MetalLaunch planMetalLaunch(std::size_t count, std::size_t inputCapacity,
                             std::size_t outputCapacity,
                             MetalLaunchOptions options, std::size_t maxThreads,
-                            std::size_t maxBufferBytes) {
+                            std::size_t maxBufferBytes,
+                            std::size_t bytesPerElement) {
   constexpr uint64_t u32Max = std::numeric_limits<uint32_t>::max();
   if (count > u32Max)
     throw std::runtime_error("Metal element count exceeds u32 range");
   if (count > inputCapacity || count > outputCapacity)
     throw std::runtime_error(
         "Metal buffer capacity is smaller than element count");
-  if (count > std::numeric_limits<std::size_t>::max() / sizeof(int32_t))
+  if (count > std::numeric_limits<std::size_t>::max() / bytesPerElement)
     throw std::runtime_error("Metal buffer byte size overflows size_t");
-  const auto bytes = count * sizeof(int32_t);
+  const auto bytes = count * bytesPerElement;
   if (bytes > maxBufferBytes)
     throw std::runtime_error("Metal buffer byte size exceeds device limit");
   const auto width = options.threadsPerThreadgroup

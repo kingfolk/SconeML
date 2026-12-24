@@ -27,7 +27,8 @@ bool isGlobalBuffer(mlir::Type type) {
   auto buffer = mlir::dyn_cast<mlir::MemRefType>(type);
   if (!buffer || buffer.getRank() != 1 || !buffer.isDynamicDim(0) ||
       (!buffer.getElementType().isSignlessInteger(32) &&
-       !buffer.getElementType().isF32()) ||
+       !buffer.getElementType().isSignlessInteger(16) &&
+       !buffer.getElementType().isF16() && !buffer.getElementType().isF32()) ||
       !buffer.getLayout().isIdentity())
     return false;
   auto space = mlir::dyn_cast_or_null<mlir::gpu::AddressSpaceAttr>(
@@ -48,6 +49,7 @@ bool supportedOperation(mlir::Operation *op) {
              mlir::arith::ShRUIOp, mlir::arith::ExtUIOp, mlir::arith::SelectOp,
              mlir::arith::XOrIOp, mlir::arith::DivFOp, mlir::arith::CmpFOp>(
              op) ||
+         tensor::isMixedConversion(op) ||
          !tensor::elementaryF32Function(op).empty();
 }
 
@@ -211,6 +213,9 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   }
   auto kernel = *kernels.begin();
   auto type = kernel.getFunctionType();
+  auto profile =
+      module->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
+  const bool mixed = profile && profile.getValue() == MixedFloatProfile;
   const auto parameters = type.getNumInputs();
   bool signature =
       kernel.isKernel() && llvm::hasSingleElement(kernel.getBody()) &&
@@ -223,7 +228,7 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
                 type.getInput(parameters - 1).isSignlessInteger(32);
     for (unsigned i = 0; i + 1 < parameters; ++i) {
       signature &= isGlobalBuffer(type.getInput(i));
-      if (signature)
+      if (signature && !mixed)
         signature &=
             mlir::cast<mlir::MemRefType>(type.getInput(i)).getElementType() ==
             mlir::cast<mlir::MemRefType>(type.getInput(0)).getElementType();
@@ -237,9 +242,16 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   }
   const auto elementType =
       mlir::cast<mlir::MemRefType>(type.getInput(0)).getElementType();
-  const bool f32 = elementType.isF32();
-  auto profile =
-      module->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
+  const bool f32 = !mixed && elementType.isF32();
+  bool integers = !mixed && !elementType.isF16();
+  for (unsigned i = 0; mixed && i + 1 < parameters; ++i)
+    integers |= mlir::cast<mlir::MemRefType>(type.getInput(i))
+                    .getElementType()
+                    .isSignlessInteger(16);
+  if (mixed ? integers || !module->hasAttr("sconeml.broadcast") : !integers) {
+    reject(kernel, "invalid element types for the floating-point profile");
+    return mlir::failure();
+  }
   auto element = module->getAttrOfType<mlir::TypeAttr>("sconeml.element_type");
   auto bytes =
       module->getAttrOfType<mlir::IntegerAttr>("sconeml.element_bytes");
@@ -247,7 +259,7 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
              element.getValue() != elementType || !bytes ||
              !bytes.getType().isSignlessInteger(64) || bytes.getInt() != 4 ||
              !module->hasAttr("sconeml.broadcast"))
-          : (module->hasAttr("sconeml.float_profile") ||
+          : ((!mixed && module->hasAttr("sconeml.float_profile")) ||
              module->hasAttr("sconeml.element_type") ||
              module->hasAttr("sconeml.element_bytes"))) {
     reject(
@@ -355,9 +367,9 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
     scalars.insert(load.getResult());
     loaded.push_back(load.getResult());
   }
-  if (f32) {
+  if (f32 || mixed) {
     if (!tensor::validateF32Scalars(scalarBegin, store->getIterator(), loaded,
-                                    store.getValue())) {
+                                    store.getValue(), mixed)) {
       reject(guard, "f32-ftz scalar body requires canonical normalization and "
                     "no fast-math");
       return mlir::failure();
@@ -401,6 +413,10 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
 const char *scalarName(mlir::Type type) {
   if (type.isF32())
     return "float";
+  if (type.isF16())
+    return "half";
+  if (type.isInteger(16))
+    return "ushort";
   if (type.isInteger(1))
     return "bool";
   if (type.isInteger(64))
@@ -450,6 +466,14 @@ public:
                  << names.lookup(load.getIndices()[0]) << "]";
         else if (auto name = tensor::elementaryF32Function(&op); !name.empty())
           stream << name << "(" << names.lookup(op.getOperand(0)) << ")";
+        else if (mlir::isa<mlir::arith::TruncFOp>(op))
+          stream << "to_half(" << names.lookup(op.getOperand(0)) << ")";
+        else if (mlir::isa<mlir::arith::ExtFOp>(op))
+          stream << "float(" << names.lookup(op.getOperand(0)) << ")";
+        else if (mlir::isa<mlir::arith::SIToFPOp>(op))
+          stream << "float(int(" << names.lookup(op.getOperand(0)) << "))";
+        else if (mlir::isa<mlir::arith::FPToSIOp>(op))
+          stream << "to_int(" << names.lookup(op.getOperand(0)) << ")";
         else if (mlir::isa<mlir::arith::IndexCastUIOp>(op))
           stream << names.lookup(op.getOperand(0));
         else if (mlir::isa<mlir::arith::BitcastOp>(op))
@@ -581,18 +605,24 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
   auto broadcast = readBroadcastPlan(module, *kernel, result.inputCount);
   if (mlir::failed(broadcast)) return mlir::failure();
   if (*broadcast) result.shapedLayout = (**broadcast).layout;
-  const bool f32 = mlir::cast<mlir::MemRefType>(entry.getArgument(0).getType())
-                       .getElementType()
-                       .isF32();
-  if (f32) {
-    result.shapedLayout->elementType = tensor::MetalElementType::F32;
-    result.shapedLayout->elementByteSize = 4;
-    result.shapedLayout->floatProfile = tensor::MetalFloatProfile::SignedFTZ;
-  }
+  std::vector<mlir::Type> types; // of the inputs and the output
+  for (unsigned i = 0; i <= result.inputCount; ++i)
+    types.push_back(mlir::cast<mlir::MemRefType>(entry.getArgument(i).getType())
+                        .getElementType());
+  const auto profile =
+      module->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
+  if (result.shapedLayout)
+    describeElements(*result.shapedLayout, types, profile);
   Emitter emitter(stream);
   stream << "#include <metal_stdlib>\nusing namespace metal;\n\n";
-  if (f32)
+  if (profile)
     stream << "#pragma STDC FP_CONTRACT OFF\n\n";
+  bool conversions = false;
+  (*kernel)->walk([&](mlir::Operation *op) {
+    conversions |= tensor::isMixedConversion(op);
+  });
+  if (conversions)
+    stream << tensor::MetalConversions << "\n";
   bool elementary = false;
   (*kernel)->walk([&](mlir::Operation *op) {
     elementary |= !tensor::elementaryF32Function(op).empty();
@@ -606,11 +636,11 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
     auto name = result.inputCount == 1 ? std::string("input")
                                        : "input" + std::to_string(i);
     stream << (i == 0 ? "kernel void tensor_map(" : "                       ")
-           << "device const " << (f32 ? "float" : "uint") << " *" << name
+           << "device const " << scalarName(types[i]) << " *" << name
            << " [[buffer(" << i << ")]],\n";
     emitter.names[entry.getArgument(i)] = name;
   }
-  stream << "                       device " << (f32 ? "float" : "uint")
+  stream << "                       device " << scalarName(types.back())
          << " *output [[buffer(" << result.inputCount << ")]],\n"
          << "                       constant uint &count [[buffer("
          << result.inputCount + 1 << ")]],\n"

@@ -40,10 +40,9 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
   if (!plan.k || !plan.outputCount)
     return p;
   p.source = detail::matmulMetalArithmetic();
-  p.source += R"(kernel void matmul_tiled16(device const float *a [[buffer(0)]],
-                           device const float *b [[buffer(1)]],
-                           device float *output [[buffer(2)]],
-                           constant uint &count [[buffer(3)]],
+  p.source += matmulConversions(plan) +
+              matmulParameters(plan, "matmul_tiled16") +
+              R"(constant uint &count [[buffer(3)]],
                            uint3 group [[threadgroup_position_in_grid]],
                            uint3 lane [[thread_position_in_threadgroup]]) {
   threadgroup float leftTile[16][16];
@@ -86,10 +85,8 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
   }
   if (row < rows && column < columns) {
     const uint index = outputBase + row * columns + column;
-    if (index < count) output[index] = acc;
-  }
-}
-)";
+    if (index < count) output[index] = )" +
+              matmulResult(plan, "acc") + ";\n  }\n}\n";
   return p;
 }
 } // namespace sconeml::tensor

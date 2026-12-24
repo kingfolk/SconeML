@@ -1,7 +1,9 @@
 # Typed tensor programs
 
 `prepareTensorProgram(source, signature, TensorDType::F32)` creates an owning,
-immutable topological program. The homogeneous dtype is explicit (F32 or I32),
+immutable topological program. The dtype of the program is explicit, and is that of
+all inputs and constants without another one; [element types](element-types.md)
+covers programs with several. The rest of this page is about programs of one type,
 and each value carries its checked dense shape and operand IDs. Let-bound values
 retain sharing rather than duplicating their defining operations. `dump()`
 exposes dependencies, types, shapes, constants and the selected result.
@@ -21,8 +23,7 @@ results](movement-and-results.md).
 [Elementwise operations](elementwise-operations.md) defines the operators added
 in M22, [shapes and views](shapes-and-views.md) those added in M23,
 and [elementary functions](elementary-functions.md) those added in M24. Signed finite
-decimal/scientific f32 literals and signed decimal i32 literals are supported. User-defined functions, recursion, casts and mixed
-dtypes are excluded.
+decimal/scientific f32 literals and signed decimal i32 literals are supported. User-defined functions and recursion are excluded.
 Input/let names cannot be keywords or operator names. Shadowing is lexical;
 self/forward references fail. Existing single-operator APIs are unchanged.
 

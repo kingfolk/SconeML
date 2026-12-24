@@ -309,13 +309,30 @@ inline mlir::Value matchF32Operation(mlir::Block::iterator &cursor,
   }
 }
 
+// Conversions of mixed maps, which only run on Metal. F16 values are computed
+// as F32 values and rounded by truncf. The exporter gives fptosi the semantics
+// of ScalarOp::Cast; MLIR leaves numbers outside i32 undefined.
+inline bool isMixedConversion(mlir::Operation *op) {
+  return mlir::isa<mlir::arith::TruncFOp, mlir::arith::ExtFOp,
+                   mlir::arith::SIToFPOp, mlir::arith::FPToSIOp>(op);
+}
+bool isI32ScalarOperation(mlir::Operation &);
+
 // Every scalar value is normalized, and no fast-math or foreign operand is
-// accepted. The same verifier protects CPU lowering and Metal export.
+// accepted. The same verifier protects CPU lowering and Metal export. Mixed
+// maps also have i32 and f16 inputs, conversions and wrapping i32 arithmetic.
 inline bool validateF32Scalars(mlir::Block::iterator cursor,
                                mlir::Block::iterator end,
-                               mlir::ValueRange inputs, mlir::Value output) {
-  llvm::DenseSet<mlir::Value> values;
+                               mlir::ValueRange inputs, mlir::Value output,
+                               bool mixed = false) {
+  llvm::DenseSet<mlir::Value> values, halves, integers;
   for (auto input : inputs) {
+    if (mixed && !input.getType().isF32()) {
+      if (!input.getType().isF16() && !input.getType().isSignlessInteger(32))
+        return false;
+      (input.getType().isF16() ? halves : integers).insert(input);
+      continue;
+    }
     auto value = matchF32Normalization(cursor, end, input);
     if (!value)
       return false;
@@ -327,6 +344,41 @@ inline bool validateF32Scalars(mlir::Block::iterator cursor,
       continue;
     }
     auto *op = &*cursor++;
+    if (mixed && isMixedConversion(op)) {
+      const auto from = op->getOperand(0);
+      const auto to = op->getResult(0);
+      const auto type = to.getType();
+      if (mlir::isa<mlir::arith::TruncFOp>(op)) {
+        auto truncate = mlir::cast<mlir::arith::TruncFOp>(op);
+        if (!values.contains(from) || !type.isF16() ||
+            truncate.getRoundingmode() || truncate.getFastmath())
+          return false;
+        halves.insert(to);
+      } else if (mlir::isa<mlir::arith::FPToSIOp>(op)) {
+        if (!values.contains(from) || !type.isSignlessInteger(32))
+          return false;
+        integers.insert(to);
+      } else {
+        auto extend = mlir::dyn_cast<mlir::arith::ExtFOp>(op);
+        if (!(extend ? halves : integers).contains(from) || !type.isF32() ||
+            (extend && extend.getFastmath()))
+          return false;
+        values.insert(to);
+      }
+      continue;
+    }
+    if (mixed && isI32ScalarOperation(*op)) {
+      if (!llvm::all_of(op->getOperands(),
+                        [&](mlir::Value v) { return integers.contains(v); }))
+        return false;
+      if (auto flags =
+              mlir::dyn_cast<mlir::arith::ArithIntegerOverflowFlagsInterface>(
+                  op);
+          flags && (flags.hasNoSignedWrap() || flags.hasNoUnsignedWrap()))
+        return false;
+      integers.insert(op->getResult(0));
+      continue;
+    }
     if (auto c = mlir::dyn_cast<mlir::arith::ConstantOp>(op)) {
       auto attr = mlir::dyn_cast<mlir::FloatAttr>(c.getValue());
       if (!attr || !c.getType().isF32() || !attr.getValue().isFinite() ||
@@ -365,7 +417,8 @@ inline bool validateF32Scalars(mlir::Block::iterator cursor,
       return false;
     values.insert(value);
   }
-  return values.contains(output);
+  return values.contains(output) || halves.contains(output) ||
+         integers.contains(output);
 }
 } // namespace sconeml::tensor
 #endif
