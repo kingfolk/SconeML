@@ -1,8 +1,8 @@
 # SconeML
 
 SconeML is an MLIR compiler prototype for typed tensor programs and ML-style
-syntax, with CPU JIT and Metal execution. The tensor subset supports homogeneous
-i32/f32 arithmetic, comparison and selection, broadcasting, sum, f32 matmul and
+syntax, with CPU JIT and Metal execution. The tensor subset supports
+i32/f32/f16 arithmetic, comparison and selection, broadcasting, sum, matmul and
 lexical expression composition. GPU residency and proven optimizations are explicit choices.
 
 Development source version: `0.3.0-dev` (not a published release/tag). Start with
@@ -34,6 +34,8 @@ memory, asynchronously and without host copies.
 [Measured selection](docs/autotune.md) runs competing kernels on the device and
 keeps the fastest. [Fast matmul](docs/fast-matmul.md) uses the matrix
 instructions of Apple GPUs where results may round differently from the CPU.
+Programs can mix [element types](docs/element-types.md): i32 indices, f16 weights and
+f32 arithmetic.
 A [small Transformer](docs/movement-and-results.md#the-transformer-example) in
 OCaml generates text on the device. [Gradients](docs/gradients.md) of tensor
 programs train it there.

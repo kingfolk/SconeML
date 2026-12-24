@@ -22,6 +22,64 @@ static void check(const sconeml_result *r, const int64_t *shape, size_t rank,
     assert(v.shape[i] == shape[i]);
   assert(!count || !memcmp(v.bits, bits, count * sizeof(*bits)));
 }
+/* f16 weights chosen by i32 tokens: packed storage, casts and typed nodes. */
+static void types(void) {
+  int64_t shape[] = {3}, two[] = {2};
+  const uint16_t halves[] = {0x3c00, 0x4000, 0x4200, 0xffff}; /* 1 2 3 */
+  const uint32_t tokens[] = {2, 0}, expected[] = {0x40400000, 0x3f800000};
+  const uint32_t dtypes[] = {SCONEML_F16, SCONEML_I32};
+  uint32_t words[2], unknown[] = {SCONEML_F16, 3}, dtype;
+  memcpy(words, halves, sizeof(words));
+  sconeml_argument specs[] = {{"w", shape, 1, 3}, {"i", two, 1, 2}};
+  sconeml_tensor inputs[] = {{specs[0], words}, {specs[1], tokens}};
+  sconeml_builder *b;
+  sconeml_program *p, *q;
+  sconeml_result *r[2];
+  size_t rows, wide, one, next, range, id;
+  bad(sconeml_builder_create_typed(SCONEML_F32, specs, unknown, 2, &b, &e));
+  ok(sconeml_builder_create_typed(SCONEML_F32, specs, dtypes, 2, &b, &e));
+  ok(sconeml_builder_gather(b, 0, 1, 0, &rows, &e));
+  ok(sconeml_builder_dtype(b, rows, &dtype, &e));
+  assert(dtype == SCONEML_F16);
+  bad(sconeml_builder_dtype(b, 99, &dtype, &e));
+  ok(sconeml_builder_cast(b, rows, SCONEML_F32, &wide, &e));
+  ok(sconeml_builder_cast(b, rows, SCONEML_F16, &id, &e));
+  assert(id == rows);
+  bad(sconeml_builder_cast(b, rows, 3, &id, &e));
+  ok(sconeml_builder_constant_typed(b, SCONEML_F16, 0x3c00, &one, &e));
+  bad(sconeml_builder_constant_typed(b, SCONEML_F16, 0x3f800000, &id, &e));
+  ok(sconeml_builder_binary(b, SCONEML_ADD, 0, one, &next, &e));
+  bad(sconeml_builder_binary(b, SCONEML_ADD, wide, one, &id, &e));
+  ok(sconeml_builder_range_typed(b, SCONEML_I32, 3, &range, &e));
+  ok(sconeml_builder_dtype(b, range, &dtype, &e));
+  assert(dtype == SCONEML_I32);
+  const size_t results[] = {wide, next};
+  ok(sconeml_builder_finish_many(b, results, 2, &p, &e));
+  sconeml_builder_release(b);
+  ok(sconeml_program_execute_many(p, inputs, 2, NULL, r, 2, &e));
+  check(r[0], two, 1, expected, 2);
+  sconeml_result_view v;
+  ok(sconeml_result_get_view(r[1], &v, &e));
+  const uint16_t more[] = {0x4000, 0x4200, 0x4400}; /* 2 3 4 */
+  assert(v.dtype == SCONEML_F16 && v.count == 3 &&
+         !memcmp(v.bits, more, sizeof(more)));
+  sconeml_result_release(r[0]);
+  sconeml_result_release(r[1]);
+  sconeml_program_release(p);
+  /* The same cast as imported nodes */
+  sconeml_node nodes[] = {
+      {SCONEML_INPUT, SCONEML_F16, shape, 1, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_INPUT, SCONEML_I32, two, 1, NULL, 0, 0, 0, 0, 1},
+      {SCONEML_CAST, SCONEML_F32, two, 1, (size_t[]){1}, 1, 0, 0, 0, 0}};
+  const size_t cast = 2;
+  bad(sconeml_program_import(SCONEML_F32, specs, 2, nodes, 3, 2, &q, &e));
+  ok(sconeml_program_import_typed(SCONEML_F32, specs, dtypes, 2, nodes, 3,
+                                  &cast, 1, &q, &e));
+  ok(sconeml_program_execute(q, inputs, 2, NULL, r, &e));
+  check(r[0], two, 1, (uint32_t[]){0x40000000, 0}, 2);
+  sconeml_result_release(r[0]);
+  sconeml_program_release(q);
+}
 /* The gradient of sum(w * w) + sum(b), with nodes as ordinary results */
 static void gradients(void) {
   int64_t shape[] = {3};
@@ -173,6 +231,7 @@ int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
   assert(sconeml_abi_version() == 1);
+  types();
   gradients();
   several_results();
   sconeml_builder *b = NULL;

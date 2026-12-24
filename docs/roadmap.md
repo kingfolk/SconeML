@@ -281,6 +281,18 @@ See [gradients](gradients.md).
 
 See [the cost of a training step](gradients.md#cost).
 
+## M34: Several element types
+
+1. [x] Add f16 and conversions to tensor programs, and let inputs, constants and
+   results have types of their own, with i32 indices in f32 and f16 programs.
+2. [x] Define the rounding: an f16 operation is the f32 operation, rounded once. The
+   CPU and Metal agree in every bit.
+3. [x] Expose them through the graph, text syntax, CLI, C ABI, OCaml, PPX, gradients
+   and device tensors.
+4. [x] Read f16 weights in place in f32 matmuls, and measure the effect.
+
+See [element types](element-types.md).
+
 ## Further milestones
 
 - Combine maps with the reductions that read them, and maps with several results.

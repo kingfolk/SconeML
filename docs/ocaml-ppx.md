@@ -27,13 +27,16 @@ let program = Kernel.compile F32
 Parameter names declare all inputs. `Kernel.compile` accepts the signature in
 any order, requires exactly one entry for each declared name, creates the builder
 in declaration order and closes it after producing an independent program.
+A parameter can name its [type](element-types.md), as in `fun (tokens : i32) x ->
+...`; such kernels are compiled by `Kernel.compile_any`.
 Tensor binding order at execution remains independent. Constant-only expressions
 are also supported: `[%scone -2147483648 - 1]` compiles with an empty signature.
 
 ## Supported expressions and types
 
 The subset contains input/local variables, signed decimal i32-range integer
-literals, OCaml float literals, `+`, `-`, `*`, `/`, unary `-`, `min a b`, `max a
+literals, OCaml float literals, f16 literals such as `1.5h`, `to_i32`, `to_f32` and
+`to_f16`, `+`, `-`, `*`, `/`, unary `-`, `min a b`, `max a
 b`, `sqrt`, `exp`, `log`, `tanh`, the comparisons `<`, `<=`, `>`, `>=`, `=` and
 `<>`, `matmul a b`, the reductions `sum a`, `min a` and `max a` with optional
 `~axis` and `~keep`, `transpose a`, `transpose ~axes:[|...|] a`, `reshape
@@ -85,7 +88,7 @@ let kernel = [%scone fun x gain -> normalize ~epsilon:1e-5 gain x]
 - Labelled parameters and arguments are host values: ordinary OCaml code that
   runs while the graph is built. So are the arguments of `~axis`, `~axes`,
   `~shape`, `~start`, `~stop` and `~keep`, and the count of `range`.
-- `[%comptime e]` inserts a host `int` as a number of either dtype. Write
+- `[%comptime e]` inserts a host `int` as a number of any dtype. Write
   `[%comptime (e : float)]` for a `float`, which makes the program f32.
 - `let%comptime n = e in` names a host value, and `if%comptime c then a else b`
   builds only one branch.

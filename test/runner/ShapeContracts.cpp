@@ -126,7 +126,7 @@ TensorProgram randomProgram(std::mt19937 &random,
     const auto axis = int64_t(random() % std::max<size_t>(shape.size(), 1));
     size_t made;
     try {
-      switch (random() % (f32 ? 17 : 16)) {
+      switch (random() % (f32 ? 19 : 18)) {
       case 0:
       case 1: {
         Shape axes(shape.size());
@@ -210,12 +210,22 @@ TensorProgram randomProgram(std::mt19937 &random,
         made = builder.broadcast(a, to);
         break;
       }
+      case 16: // through another type that holds these numbers
+        made = builder.cast(
+            builder.cast(a, f32 ? TensorDType::I32 : TensorDType::F32),
+            builder.dtype(a));
+        break;
+      case 17:
+        made = builder.cast(builder.cast(builder.binary(TensorOp::Less, a, b),
+                                         TensorDType::F16),
+                            builder.dtype(a));
+        break;
       case 13:
         if (shape.empty())
           continue;
         made = builder.range(shape.back());
         break;
-      case 16: {
+      case 18: {
         if (shape.size() < 2)
           continue;
         Shape axes(shape.size());

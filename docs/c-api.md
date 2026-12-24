@@ -74,6 +74,12 @@ of one node by several others. See [gradients](gradients.md).
 M33 adds `sconeml_builder_scatter_add`, the reverse of `gather`. See [movement and
 results](movement-and-results.md).
 
+M34 adds the dtype `SCONEML_F16`, whose storage is packed, the operation
+`SCONEML_CAST`, and dtypes of single inputs and nodes:
+`sconeml_builder_create_typed`, `sconeml_builder_constant_typed`,
+`sconeml_builder_range_typed`, `sconeml_builder_cast`, `sconeml_builder_dtype` and
+`sconeml_program_import_typed`. See [element types](element-types.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner
