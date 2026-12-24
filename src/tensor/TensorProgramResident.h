@@ -51,15 +51,20 @@ public:
   const std::vector<size_t> &allocationForBuffers() const { return placement; }
   const std::vector<ResidentMapFusion> &fusions() const { return fused; }
   bool isOptimized() const { return optimized; }
-  // Buffer holding the program result: an input, a constant or a computed one.
-  size_t resultBuffer() const {
-    return detail::tensorValueStorage(graph, graph.result());
-  }
+  // The buffer that holds each program result: an input, a constant, a range or
+  // a computed one. Results may share a buffer.
+  const std::vector<size_t> &resultBuffers() const { return outputs; }
+  // Whether a computed buffer holds a result.
+  bool isComputedResult(size_t buffer) const;
 
 private:
-  explicit TensorProgramResidentPlan(const TensorProgram &p) : graph(p) {}
+  explicit TensorProgramResidentPlan(const TensorProgram &);
+  bool isHostVisible(size_t buffer) const;
+  // Recomputes which buffers exist and their lifetimes from the steps.
+  void trackLifetimes();
   TensorProgram graph;
   detail::ProgramMetalStages exported;
+  std::vector<size_t> outputs;
   std::vector<ResidentTensorBuffer> storage;
   std::vector<ResidentTensorStep> work;
   size_t bytes = 0;

@@ -1,10 +1,13 @@
-// Transpose, reshape, rank above 2 and batched matmul: random graphs against an
-// independent coordinate-loop interpreter on every backend, bit preservation,
-// syntax, storage sharing, view fusion and rejected graphs.
+// Operations that move elements, reductions, rank above 2, batched matmul and
+// programs with several results: random graphs against an independent
+// coordinate-loop interpreter on every backend, bit preservation, syntax,
+// storage sharing, view fusion and rejected graphs.
 #include "src/tensor/TensorProgramAPI.h"
 #include "src/tensor/TensorProgramSession.h"
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <numeric>
@@ -58,8 +61,8 @@ void each(const Shape &shape, const std::function<void(const Shape &)> &f) {
   }
 }
 template <class T>
-Dense<T> interpret(const TensorProgram &p,
-                   const std::vector<std::vector<T>> &inputs) {
+std::vector<Dense<T>> interpret(const TensorProgram &p,
+                                const std::vector<std::vector<T>> &inputs) {
   std::vector<Dense<T>> v;
   for (const auto &n : p.values()) {
     Dense<T> r{n.shape, std::vector<T>(count(n.shape))};
@@ -94,6 +97,60 @@ Dense<T> interpret(const TensorProgram &p,
         r.at(to) += arg(0).at(c);
       });
       break;
+    case TensorOp::ReduceMinimum:
+    case TensorOp::ReduceMaximum: {
+      const bool maximum = n.op == TensorOp::ReduceMaximum;
+      std::fill(r.values.begin(), r.values.end(), T(maximum ? -1e9 : 1e9));
+      each(arg(0).shape, [&](const Shape &c) {
+        Shape to;
+        if (n.axis) {
+          to = c;
+          to.erase(to.begin() + *n.axis);
+        }
+        auto &best = r.at(to);
+        best = maximum ? std::max(best, arg(0).at(c))
+                       : std::min(best, arg(0).at(c));
+      });
+      break;
+    }
+    case TensorOp::Slice:
+      each(n.shape, [&](const Shape &c) {
+        auto from = c;
+        from[*n.axis] += n.literal;
+        r.at(c) = arg(0).at(from);
+      });
+      break;
+    case TensorOp::Concatenate: {
+      int64_t begin = 0;
+      for (size_t i = 0; i < n.operands.size(); ++i) {
+        each(arg(i).shape, [&](const Shape &c) {
+          auto to = c;
+          to[*n.axis] += begin;
+          r.at(to) = arg(i).at(c);
+        });
+        begin += arg(i).shape[*n.axis];
+      }
+      break;
+    }
+    case TensorOp::Gather: {
+      const auto rank = arg(1).shape.size();
+      each(n.shape, [&](const Shape &c) {
+        const auto begin = c.begin() + *n.axis;
+        const auto index = int64_t(arg(1).at({begin, begin + rank}));
+        Shape from(c.begin(), begin);
+        from.push_back(
+            std::clamp<int64_t>(index, 0, arg(0).shape[*n.axis] - 1));
+        from.insert(from.end(), begin + rank, c.end());
+        r.at(c) = arg(0).at(from);
+      });
+      break;
+    }
+    case TensorOp::Range:
+      std::iota(r.values.begin(), r.values.end(), T(0));
+      break;
+    case TensorOp::Broadcast:
+      each(n.shape, [&](const Shape &c) { r.at(c) = arg(0).read(c); });
+      break;
     case TensorOp::Matmul:
       each(n.shape, [&](const Shape &c) {
         const auto inner = arg(0).shape.back();
@@ -121,7 +178,10 @@ Dense<T> interpret(const TensorProgram &p,
     }
     v.push_back(std::move(r));
   }
-  return v[p.result()];
+  std::vector<Dense<T>> results;
+  for (auto id : p.results())
+    results.push_back(v[id]);
+  return results;
 }
 template <class T>
 using Argument =
@@ -134,9 +194,9 @@ auto run(const TensorProgram &p, const std::vector<std::vector<T>> &inputs,
   for (size_t i = 0; i < inputs.size(); ++i)
     args.push_back({p.arguments()[i].name, inputs[i], p.arguments()[i].shape});
   if constexpr (std::is_same_v<T, float>)
-    return executeTensorProgramF32(p, args, options);
+    return executeTensorProgramResultsF32(p, args, options);
   else
-    return executeTensorProgramI32(p, args, options);
+    return executeTensorProgramResultsI32(p, args, options);
 }
 template <class T>
 void compare(const TensorProgram &p, const std::vector<std::vector<T>> &inputs,
@@ -144,12 +204,18 @@ void compare(const TensorProgram &p, const std::vector<std::vector<T>> &inputs,
   auto expected = interpret<T>(p, inputs);
   for (const auto &options : targets) {
     auto actual = run<T>(p, inputs, options);
-    require(actual.shape == expected.shape, "result shape\n" + p.dump());
-    for (size_t i = 0; i < expected.values.size(); ++i)
-      require(actual.values[i] == expected.values[i],
-              "backend " + std::to_string(int(options.backend)) + " kernel " +
-                  std::to_string(int(options.kernel)) + " element " +
-                  std::to_string(i) + "\n" + p.dump());
+    require(actual.size() == expected.size(), "result count\n" + p.dump());
+    for (size_t r = 0; r < expected.size(); ++r) {
+      require(actual[r].shape == expected[r].shape &&
+                  actual[r].values.size() == expected[r].values.size(),
+              "result shape\n" + p.dump());
+      for (size_t i = 0; i < expected[r].values.size(); ++i)
+        require(actual[r].values[i] == expected[r].values[i],
+                "backend " + std::to_string(int(options.backend)) + " kernel " +
+                    std::to_string(int(options.kernel)) + " result " +
+                    std::to_string(r) + " element " + std::to_string(i) + "\n" +
+                    p.dump());
+    }
   }
 }
 // Small integers keep every f32 result exact, so the interpreter's plain
@@ -186,17 +252,15 @@ TensorProgram randomProgram(std::mt19937 &random,
                                f32 ? TensorDType::F32 : TensorDType::I32);
   std::vector<size_t> values{0, 1, 2};
   size_t last = 0, additions = 0;
-  // Shapes are tracked by building a snapshot; unsuitable choices are skipped.
-  auto shapeOf = [&](size_t id) {
-    return builder.build(id).values()[id].shape;
-  };
+  // Unsuitable choices are skipped.
   while (additions < 9) {
     const auto a = random() % 3 ? last : values[random() % values.size()];
     const auto b = values[random() % values.size()];
-    const auto shape = shapeOf(a);
+    const auto shape = builder.shape(a);
+    const auto axis = int64_t(random() % std::max<size_t>(shape.size(), 1));
     size_t made;
     try {
-      switch (random() % (f32 ? 9 : 8)) {
+      switch (random() % (f32 ? 16 : 15)) {
       case 0:
       case 1: {
         Shape axes(shape.size());
@@ -218,9 +282,60 @@ TensorProgram randomProgram(std::mt19937 &random,
       case 3:
         if (shape.size() < 2 || random() % 2)
           continue;
-        made = builder.sum(a, int64_t(random() % shape.size()));
+        made = random() % 2   ? builder.sum(a, axis)
+               : random() % 2 ? builder.minimum(a, axis)
+                              : builder.maximum(a, axis);
         break;
-      case 8: {
+      case 8:
+      case 9: {
+        if (shape.empty())
+          continue;
+        const auto start = int64_t(random() % shape[axis]);
+        made = builder.slice(a, axis, start,
+                             start + 1 +
+                                 int64_t(random() % (shape[axis] - start)));
+        break;
+      }
+      case 10: {
+        // Operands of other extents come from slices and earlier values.
+        std::vector<size_t> operands{a, b};
+        while (random() % 2 && operands.size() < MaxMapInputs)
+          operands.push_back(values[random() % values.size()]);
+        std::erase_if(operands, [&](size_t id) {
+          auto other = builder.shape(id);
+          if (other.size() == shape.size() && !shape.empty())
+            other[axis] = shape[axis];
+          return other != shape;
+        });
+        made = builder.concatenate(operands, axis);
+        if (tensorProgramElements(builder.shape(made)) > 4000)
+          continue;
+        break;
+      }
+      case 11: {
+        made = builder.gather(a, b, axis);
+        if (tensorProgramElements(builder.shape(made)) > 4000)
+          continue;
+        break;
+      }
+      case 12: {
+        auto to = shape;
+        for (auto &extent : to)
+          if (extent == 1)
+            extent = 1 + int64_t(random() % 3);
+        if (random() % 2)
+          to.insert(to.begin(), 2);
+        if (tensorProgramElements(to) > 4000)
+          continue;
+        made = builder.broadcast(a, to);
+        break;
+      }
+      case 13:
+        if (shape.empty())
+          continue;
+        made = builder.range(shape.back());
+        break;
+      case 15: {
         if (shape.size() < 2)
           continue;
         Shape axes(shape.size());
@@ -246,7 +361,14 @@ TensorProgram randomProgram(std::mt19937 &random,
     last = made;
     ++additions;
   }
-  return builder.build(last);
+  // Results may repeat, share storage and be inputs.
+  std::vector<size_t> results{last};
+  while (random() % 2)
+    results.push_back(random() % 3
+                          ? values[random() % values.size()]
+                          : builder.reshape(last, std::array{int64_t(-1)}));
+  std::shuffle(results.begin(), results.end(), random);
+  return builder.build(results);
 }
 void batches(std::span<const TensorProgramRunOptions> targets) {
   std::mt19937 random(23);
@@ -289,19 +411,172 @@ void movement(std::span<const TensorProgramRunOptions> targets) {
                            0x80000000u, 0x7f800000u, 0x00800000u}[i]
               : uint32_t(random())));
   std::vector<ShapedTensorArgumentSpec> specs{{"a", 24, {2, 3, 4}}};
-  for (auto text : {"transpose(a)", "transpose(transpose(a),axes=[1,2,0])",
-                    "transpose(reshape(transpose(a,axes=[2,0,1]),shape=[4,6]))",
-                    "reshape(a,shape=[4,-1])", "transpose(a,axes=[0,1,2])"}) {
+  for (auto text :
+       {"transpose(a)", "transpose(transpose(a),axes=[1,2,0])",
+        "transpose(reshape(transpose(a,axes=[2,0,1]),shape=[4,6]))",
+        "reshape(a,shape=[4,-1])", "transpose(a,axes=[0,1,2])",
+        "slice(a,axis=1,start=1,stop=3)", "slice(a,axis=0,start=1,stop=2)",
+        "concat(a,slice(a,axis=2,start=1,stop=3),a,axis=2)",
+        "concat(a,a,axis=0)", "gather(a,range(5),axis=2)",
+        "gather(a,reshape(3-range(4),shape=[2,2]),axis=1)",
+        "broadcast(a,shape=[2,2,3,4])",
+        "transpose(broadcast(slice(a,axis=1,start=2,stop=3),"
+        "shape=[2,3,4]),axes=[1,2,0])"}) {
     auto p = prepareTensorProgram(text, specs);
-    auto expected = interpret<float>(p, inputs);
+    auto expected = interpret<float>(p, inputs)[0];
     for (const auto &options : targets) {
-      auto actual = run<float>(p, inputs, options);
-      for (size_t i = 0; i < 24; ++i)
+      auto actual = run<float>(p, inputs, options)[0];
+      require(actual.shape == expected.shape &&
+                  actual.values.size() == expected.values.size(),
+              std::string(text) + " shape");
+      for (size_t i = 0; i < expected.values.size(); ++i)
         require(std::bit_cast<uint32_t>(actual.values[i]) ==
                     std::bit_cast<uint32_t>(expected.values[i]),
                 std::string(text) + " changed bits");
     }
   }
+}
+float number(uint32_t bits) { return std::bit_cast<float>(bits); }
+// Indices of every kind, and extrema of values that arithmetic orders badly.
+void elements(std::span<const TensorProgramRunOptions> targets) {
+  auto check = [&](const std::string &text,
+                   const std::vector<ShapedTensorArgumentSpec> &specs,
+                   const std::vector<std::vector<float>> &inputs,
+                   const std::vector<uint32_t> &expected) {
+    auto p = prepareTensorProgram(text, specs);
+    for (const auto &options : targets) {
+      auto actual = run<float>(p, inputs, options)[0];
+      require(actual.values.size() == expected.size(), text + " count");
+      for (size_t i = 0; i < expected.size(); ++i)
+        require(std::bit_cast<uint32_t>(actual.values[i]) == expected[i],
+                text + " element " + std::to_string(i) + " backend " +
+                    std::to_string(int(options.backend)) + " bits " +
+                    std::to_string(std::bit_cast<uint32_t>(actual.values[i])));
+    }
+  };
+  const float inf = INFINITY;
+  check("gather(a,i,axis=0)", {{"a", 3, {3}}, {"i", 11, {11}}},
+        {{10, 11, 12},
+         {-5, -0.5f, 0.99f, 1, 1.99f, 2, 3, 5e9f, inf, -inf,
+          number(0xffc00001u)}},
+        [] {
+          std::vector<uint32_t> bits;
+          for (int i : {0, 0, 0, 1, 1, 2, 2, 2, 2, 0, 0})
+            bits.push_back(std::bit_cast<uint32_t>(10.0f + i));
+          return bits;
+        }());
+  const auto zero = 0u, minus = 0x80000000u, nan = 0x7fc00000u;
+  const std::vector<float> rows{number(minus),
+                                0,
+                                number(minus),
+                                number(minus), // zeros
+                                number(1),
+                                0,
+                                number(0x807fffffu),
+                                number(minus), // subnormals
+                                -inf,
+                                -1,
+                                inf,
+                                5, // infinities
+                                3,
+                                2,
+                                number(0x7f800001u),
+                                inf, // NaN
+                                -7,
+                                -3.5,
+                                number(0xffc12345u),
+                                -inf}; // negative NaN
+  const std::vector<ShapedTensorArgumentSpec> specs{{"a", 20, {5, 4}}};
+  auto bitsOf = [](float v) { return std::bit_cast<uint32_t>(v); };
+  check("max(a,axis=1)", specs, {rows}, {zero, zero, bitsOf(inf), nan, nan});
+  check("min(a,axis=1)", specs, {rows}, {minus, minus, bitsOf(-inf), nan, nan});
+  check("max(a)", specs, {rows}, {nan});
+  check("min(slice(a,axis=0,start=0,stop=3),axis=0)", specs, {rows},
+        {bitsOf(-inf), bitsOf(-1), minus, minus});
+  // More than one pass of 256 lanes, and one element in the last group.
+  for (size_t n : {256, 257, 65536, 65537, 70001}) {
+    std::vector<float> values(n);
+    for (size_t i = 0; i < n; ++i)
+      values[i] = float((i * 7919) % 65521) - 30000;
+    const auto [least, greatest] =
+        std::minmax_element(values.begin(), values.end());
+    const std::vector<uint32_t> expected{bitsOf(*least), bitsOf(*greatest)};
+    check("concat(reshape(min(a),shape=[1]),reshape(max(a),shape=[1]),axis=0)",
+          {{"a", n, {int64_t(n)}}}, {values}, expected);
+  }
+}
+// Results that are inputs, constants, repeated, shared or read by later steps.
+void results(std::span<const TensorProgramRunOptions> targets, bool metal) {
+  std::mt19937 random(31);
+  const std::vector<ShapedTensorArgumentSpec> specs{{"x", 12, {3, 4}},
+                                                    {"y", 12, {4, 3}}};
+  std::vector<std::vector<float>> inputs{numbers<float>(12, random),
+                                         numbers<float>(12, random)};
+  for (auto text :
+       {"x, y", "x+1, x+1, x", "let a=x+1 in a, a*a, reshape(a,shape=[12]), a",
+        "let a=x*x in let b=a+1 in sum(b,axis=0), a, b*2", "range(5), 7, x, x",
+        "sum(slice(x,axis=0,start=1,stop=1),axis=0), x-1, 2",
+        "sum(slice(x,axis=0,start=1,stop=1),axis=0)",
+        "matmul(x,y), transpose(x), slice(y,axis=1,start=0,stop=2)"}) {
+    auto p = prepareTensorProgram(text, specs);
+    compare(p, inputs, targets);
+    if (!metal)
+      continue;
+    const auto expected = interpret<float>(p, inputs);
+    for (auto backend : {TensorProgramBackend::MetalResident,
+                         TensorProgramBackend::MetalOptimized}) {
+      auto session = compileTensorProgramMetal(p, {backend});
+      // Host storage, then device buffers; twice, so that buffers are reused.
+      for (int round = 0; round < 2; ++round) {
+        std::vector<std::span<const std::byte>> bytes;
+        std::vector<std::unique_ptr<sconeml::runtime::DeviceBuffer>> buffers;
+        std::vector<sconeml::runtime::DeviceBuffer *> bound, written;
+        auto buffer = [&](size_t elements) {
+          buffers.push_back(
+              std::make_unique<sconeml::runtime::DeviceBuffer>(elements * 4));
+          return buffers.back().get();
+        };
+        for (const auto &input : inputs) {
+          bytes.push_back(std::as_bytes(std::span(input)));
+          bound.push_back(buffer(input.size()));
+          bound.back()->write(0, bytes.back());
+        }
+        std::vector<std::vector<float>> storage;
+        std::vector<std::span<std::byte>> outputs;
+        for (const auto &e : expected)
+          storage.emplace_back(e.values.size(), -99.0f);
+        for (auto &s : storage) {
+          outputs.push_back(std::as_writable_bytes(std::span(s)));
+          written.push_back(buffer(s.size()));
+        }
+        session.executeBytes(bytes, outputs);
+        session.launch(bound, written);
+        for (size_t r = 0; r < expected.size(); ++r) {
+          const auto device = written[r]->contents();
+          require(storage[r] == expected[r].values &&
+                      device.size() == storage[r].size() * 4 &&
+                      std::memcmp(device.data(), expected[r].values.data(),
+                                  device.size()) == 0,
+                  std::string(text) + " session result " + std::to_string(r));
+        }
+        if (expected.size() > 1) {
+          rejects([&] { session.executeBytes(bytes, outputs[0]); },
+                  "one of several outputs");
+          rejects([&] { session.launch(bound, *written[0]); },
+                  "one of several device outputs");
+          written[1] = written[0];
+          rejects([&] { session.launch(bound, written); }, "repeated output");
+        }
+        written[0] = bound[0];
+        rejects([&] { session.launch(bound, written); }, "input as output");
+      }
+    }
+  }
+  std::vector<ShapedTensorF32Argument> args{{"x", inputs[0], {3, 4}},
+                                            {"y", inputs[1], {4, 3}}};
+  auto p = prepareTensorProgram("x, y", specs);
+  rejects([&] { executeTensorProgramF32(p, args); }, "several results as one");
+  rejects([&] { p.result(); }, "the only result of several");
 }
 struct Expected {
   std::string text;
@@ -336,7 +611,25 @@ void plans(std::span<const TensorProgramRunOptions> targets) {
            // Matmul, sum and reshape read contiguous storage.
            {"matmul(x,transpose(x))", 2, 2, {}},
            {"let t=transpose(y) in sum(t)+t", 3, 3, {}},
-           {"reshape(transpose(x),shape=[12])", 1, 1, {}}}) {
+           {"reshape(transpose(x),shape=[12])", 1, 1, {}},
+           // Broadcasts are views, but a map infers its shape from its inputs.
+           {"broadcast(v,shape=[3,4])+x", 2, 1, {"p0+p1"}},
+           {"exp(broadcast(v,shape=[3,4]))*0", 3, 2, {"exp(p0)*p1"}},
+           {"transpose(broadcast(v,shape=[3,4]))+y",
+            3,
+            1,
+            {"transpose(p0)+p1"}},
+           {"transpose(broadcast(v,shape=[3,4]))", 2, 2, {}},
+           // Whole slices and broadcasts to the same count own no storage.
+           {"slice(x,axis=1,start=0,stop=4)", 0, 0, {}},
+           {"broadcast(v,shape=[1,1,4])", 0, 0, {}},
+           // Other movement and extrema read contiguous storage.
+           {"concat(x,x+x,axis=0)", 2, 2, {}},
+           {"slice(x+x,axis=0,start=1,stop=2)*2", 3, 3, {}},
+           {"max(x-1)", 2, 2, {}},
+           // Results stay materialized.
+           {"let s=x+1 in s*2", 2, 1, {"(p0+p1)*p2"}},
+           {"let s=x+1 in s*2, s", 2, 2, {}}}) {
     auto p = prepareTensorProgram(e.text, specs);
     auto plan = planTensorProgramResident(p);
     auto optimized = optimizeTensorProgramResident(plan);
@@ -374,16 +667,71 @@ void syntax() {
                   .back()
                   .shape.empty(),
           "scalar and maximum rank");
-  for (auto text :
-       {"transpose(reshape,axes=[1])", "transpose(transpose,axes=[0,0])",
-        "transpose(transpose,axes=[0])", "transpose(transpose,axes=[0,-1])",
-        "transpose(transpose,axes=0)", "transpose(transpose,[1,0])",
-        "reshape(reshape,shape=[4])", "reshape(reshape,shape=[4,-1])",
-        "reshape(reshape,shape=[-1,-1])", "reshape(reshape,shape=[-2,-3])",
-        "reshape(reshape,shape=[0,-1])", "reshape(reshape)",
-        "reshape(reshape,shape=[6,])", "reshape(s,shape=[1,1,1,1,1,1,1,1,1])",
-        "sum(transpose,axis=2)", "sum(s)"})
+  for (auto text : {"transpose(reshape,axes=[1])",
+                    "transpose(transpose,axes=[0,0])",
+                    "transpose(transpose,axes=[0])",
+                    "transpose(transpose,axes=[0,-1])",
+                    "transpose(transpose,axes=0)",
+                    "transpose(transpose,[1,0])",
+                    "reshape(reshape,shape=[4])",
+                    "reshape(reshape,shape=[4,-1])",
+                    "reshape(reshape,shape=[-1,-1])",
+                    "reshape(reshape,shape=[-2,-3])",
+                    "reshape(reshape,shape=[0,-1])",
+                    "reshape(reshape)",
+                    "reshape(reshape,shape=[6,])",
+                    "reshape(s,shape=[1,1,1,1,1,1,1,1,1])",
+                    "sum(transpose,axis=2)",
+                    "sum(s)",
+                    "max(s)",
+                    "min(transpose,axis=2)",
+                    "max(slice(reshape,axis=0,start=1,stop=1))",
+                    "slice(reshape,axis=0,start=0,stop=7)",
+                    "slice(reshape,axis=0,start=4,stop=3)",
+                    "slice(reshape,axis=0,start=-1,stop=3)",
+                    "slice(reshape,axis=1,start=0,stop=1)",
+                    "slice(s,axis=0,start=0,stop=1)",
+                    "slice(reshape,start=0,stop=1)",
+                    "concat(reshape,axis=1)",
+                    "concat(axis=0)",
+                    "concat(s,s,axis=0)",
+                    "concat(reshape,transpose,axis=0)",
+                    "concat(transpose,transpose,axis=2)",
+                    "concat(transpose,transpose(transpose),axis=0)",
+                    "concat(s,s,s,s,s,s,s,s,s,axis=0)",
+                    "gather(s,s,axis=0)",
+                    "gather(reshape,s,axis=1)",
+                    "gather(reshape,s)",
+                    "gather(slice(reshape,axis=0,start=2,stop=2),s,axis=0)",
+                    "range(-1)",
+                    "range(16777217)",
+                    "range(s)",
+                    "range()",
+                    "broadcast(reshape,shape=[5])",
+                    "broadcast(reshape,shape=[])",
+                    "broadcast(transpose,shape=[3])",
+                    "broadcast(reshape,shape=[-1])",
+                    "s,",
+                    ",s",
+                    "(s,s)",
+                    "let a=(s,s) in a",
+                    "s s"})
     rejects([&] { prepareTensorProgram(text, specs); }, text);
+  require(prepareTensorProgram("concat(reshape,axis=0)", specs)
+                      .values()
+                      .back()
+                      .shape == Shape{6} &&
+              prepareTensorProgram("gather(transpose,transpose,axis=1)", specs)
+                      .values()
+                      .back()
+                      .shape == Shape{2, 2, 3} &&
+              prepareTensorProgram("range(16777216)", specs)
+                      .values()
+                      .back()
+                      .shape == Shape{16777216} &&
+              prepareTensorProgram("let a=s in a, a+1", specs).results() ==
+                  std::vector<size_t>{2, 4},
+          "accepted movement syntax");
   // Imported nodes: permutations are canonical and shapes are checked.
   std::vector<ShapedTensorArgumentSpec> input{{"a", 6, {2, 3}}};
   const TensorValue leaf{TensorOp::Input, TensorDType::F32, {2, 3}, {}, {}};
@@ -406,6 +754,35 @@ void syntax() {
           "reshape count");
   rejects([&] { import({TensorOp::Reshape, F, {-3, -2}, {0}, {}}); },
           "reshape negative extents");
+  import({TensorOp::Slice, F, {2, 1}, {0}, 1, 2});
+  import({TensorOp::Broadcast, F, {4, 2, 3}, {0}, {}});
+  import({TensorOp::Range, F, {3}, {}, {}});
+  import({TensorOp::Concatenate, F, {2, 9}, {0, 0, 0}, 1});
+  import({TensorOp::Gather, F, {2, 2, 3}, {0, 0}, 1});
+  rejects([&] { import({TensorOp::Slice, F, {2, 1}, {0}, 1, 3}); },
+          "slice start");
+  rejects([&] { import({TensorOp::Slice, F, {2, 2}, {0}, 1, 0xffffffffu}); },
+          "slice start wraps");
+  rejects([&] { import({TensorOp::Slice, F, {1, 1}, {0}, 1}); },
+          "slice of two axes");
+  rejects([&] { import({TensorOp::Slice, F, {2, 1}, {0}, {}}); },
+          "slice without axis");
+  rejects([&] { import({TensorOp::Slice, F, {2, -1}, {0}, 1}); },
+          "slice of negative extent");
+  rejects([&] { import({TensorOp::Broadcast, F, {2, 1}, {0}, {}}); },
+          "broadcast that shrinks");
+  rejects([&] { import({TensorOp::Broadcast, F, {2, 3}, {0}, 0}); },
+          "broadcast axis");
+  rejects([&] { import({TensorOp::Range, F, {1, 3}, {}, {}}); }, "range rank");
+  rejects([&] { import({TensorOp::Range, F, {3}, {0}, {}}); }, "range operand");
+  rejects([&] { import({TensorOp::Concatenate, F, {2, 6}, {0, 0, 0}, 1}); },
+          "concatenation shape");
+  rejects([&] { import({TensorOp::Concatenate, F, {2, 0}, {}, 1}); },
+          "concatenation of nothing");
+  rejects([&] { import({TensorOp::Gather, F, {2, 2, 3}, {0}, 1}); },
+          "gather without indices");
+  rejects([&] { buildTensorProgram(input, {{leaf}}, std::span<size_t>{}); },
+          "no result");
   input[0].strides = {3, 1};
   rejects([&] { import({TensorOp::Reshape, F, {6}, {0}, {}}); },
           "strided program input");
@@ -434,6 +811,8 @@ int main(int argc, char **argv) {
     syntax();
     batches(kernels);
     movement(all);
+    elements(all);
+    results(all, metal);
     plans(all);
     std::mt19937 random(argc == 4 ? std::stoul(argv[2]) : 2301);
     const int graphs = argc == 4 ? std::stoi(argv[3]) : 40;
@@ -448,8 +827,8 @@ int main(int argc, char **argv) {
       auto n = randomProgram<int32_t>(random, ints);
       compare<int32_t>(n, ints, chosen);
     }
-    std::cout << "Shapes: random graphs, batches, bit movement, plans and "
-                 "syntax passed; Metal="
+    std::cout << "Shapes: random graphs, batches, bit movement, extrema, "
+                 "indices, several results, plans and syntax passed; Metal="
               << metal << '\n';
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

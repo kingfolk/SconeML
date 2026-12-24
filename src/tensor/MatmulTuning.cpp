@@ -68,7 +68,8 @@ public:
   }
   void launch(size_t candidate) {
     runtime::DeviceBuffer *inputs[] = {&a, &b};
-    compiled[candidate]->launch(inputs, output, nullptr);
+    runtime::DeviceBuffer *outputs[] = {&output};
+    compiled[candidate]->launch(inputs, outputs, nullptr);
   }
 };
 } // namespace

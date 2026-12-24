@@ -13,23 +13,26 @@ struct TensorProgramMetalSession::Impl {
   TensorProgramMetalCompilationStatistics statistics;
 
   void executeBytes(std::span<const detail::MetalByteInput> inputs,
-                    std::span<std::byte> output,
+                    std::span<const std::span<std::byte>> outputs,
                     TensorProgramResidentStatistics *stats) const {
     if (native)
-      return native->execute(inputs, output, stats);
-    detail::validateResidentTensorBytes(*plan, inputs, output);
-    if (output.empty())
-      return;
+      return native->execute(inputs, outputs, stats);
+    detail::validateResidentTensorBytes(*plan, inputs, outputs);
+    for (size_t i = 0; i < outputs.size(); ++i)
+      if (!outputs[i].empty())
+        store(plan->resultBuffers()[i], inputs, outputs[i]);
+  }
+  void store(size_t buffer, std::span<const detail::MetalByteInput> inputs,
+             std::span<std::byte> output) const {
     // No compute dispatch exists in this plan. Non-leaf nonempty identities
     // are empty reductions or K=0 matmul and produce positive zero.
-    const auto &p = plan->program();
-    const auto &out = p.values()[plan->resultBuffer()];
+    const auto &out = plan->program().values()[buffer];
     if (out.op == TensorOp::Input)
       std::memcpy(output.data(), inputs[out.input].data(), output.size());
-    else if (out.op == TensorOp::Constant)
-      std::memcpy(output.data(), &out.literal, sizeof(out.literal));
+    else if (detail::isLeaf(out.op))
+      detail::writeLeaf(out, output);
     else {
-      const auto &stage = plan->shaders().stages[plan->resultBuffer()];
+      const auto &stage = plan->shaders().stages[buffer];
       const auto *sum = std::get_if<SumMetalProgram>(&stage);
       const auto *matmul = std::get_if<MatmulMetalProgram>(&stage);
       if (!(sum && !sum->plan.length) && !(matmul && !matmul->plan.k))
@@ -52,8 +55,8 @@ struct TensorProgramMetalSession::Impl {
     Result result;
     result.shape = p.values()[p.result()].shape;
     result.values.resize(tensorProgramElements(result.shape));
-    executeBytes(inputs, std::as_writable_bytes(std::span<T>(result.values)),
-                 stats);
+    const auto output = std::as_writable_bytes(std::span<T>(result.values));
+    executeBytes(inputs, {{output}}, stats);
     return result;
   }
 };
@@ -103,25 +106,26 @@ ShapedTensorResult TensorProgramMetalSession::executeI32(
 }
 void TensorProgramMetalSession::executeBytes(
     std::span<const std::span<const std::byte>> inputs,
-    std::span<std::byte> output, TensorProgramResidentStatistics *stats) const {
+    std::span<const std::span<std::byte>> outputs,
+    TensorProgramResidentStatistics *stats) const {
   if (stats)
     *stats = {};
   if (!impl)
     throw std::logic_error("moved-from Metal session");
-  impl->executeBytes(inputs, output, stats);
+  impl->executeBytes(inputs, outputs, stats);
 }
 void TensorProgramMetalSession::launch(
     std::span<runtime::DeviceBuffer *const> inputs,
-    runtime::DeviceBuffer &output,
+    std::span<runtime::DeviceBuffer *const> outputs,
     TensorProgramResidentStatistics *stats) const {
   if (stats)
     *stats = {};
   if (!impl)
     throw std::logic_error("moved-from Metal session");
   if (impl->native)
-    return impl->native->launch(inputs, output, stats);
-  detail::validateResidentTensorBuffers(*impl->plan, inputs, output);
-  detail::storeLeafResult(*impl->plan, inputs, output);
+    return impl->native->launch(inputs, outputs, stats);
+  detail::validateResidentTensorBuffers(*impl->plan, inputs, outputs);
+  detail::storeUncomputedResults(*impl->plan, inputs, outputs);
 }
 TensorProgramMetalSession
 compileTensorProgramMetal(const TensorProgram &p,

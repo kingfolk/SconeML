@@ -59,6 +59,11 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     for backend in ('cpu','metal','resident','optimized'):
         result=json.loads(command(base+['--backend',backend]).stdout);assert result['values']==['0x00000000']*6 and result['shape']==[2,3]
     base=files('-0',{'dtype':'f32','arguments':[]});assert json.loads(command(base).stdout)['values']==['0x80000000']
+    base=files('let y=a+1 in y, a, max(y)',{'dtype':'i32','arguments':[{'name':'a','shape':[2],'values':[3,-4]}]})
+    several=[{'shape':[2],'values':[4,-3]},{'shape':[2],'values':[3,-4]},{'shape':[],'values':[4]}]
+    for backend in ('cpu','metal','resident','optimized') if available else ('cpu',):
+        result=json.loads(command(base+['--backend',backend]).stdout);assert result['results']==several and 'values' not in result
+    assert json.loads(command(base+['--explain']).stdout)['plan']['resultShapes']==[[2],[2],[]]
     bad=json.loads(json.dumps(f32));bad['dtype']='f16';files('x',bad);command(base,2,'dtype must be')
     bad=json.loads(json.dumps(f32));bad['arguments'][0]['shape']=[1]*8+[6];files('x',bad);command(base,2,'rank must be')
     bad=json.loads(json.dumps(f32));bad['arguments'][0]['name']='b';files('x',bad);command(base,2,'duplicate')

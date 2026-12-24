@@ -245,9 +245,20 @@ See [fast matmul](fast-matmul.md).
 
 See [compute kernels](kernels.md#vectors-and-half-precision).
 
+## M31: Movement, extrema and several results
+
+1. [x] Add reductions by minimum and maximum, slices, concatenation, selection by
+   index, ranges and explicit broadcasting, with the same bits on all backends.
+2. [x] Let programs return several tensors, also into device memory, so that a
+   session can update a state without host copies.
+3. [x] Add OCaml functions over tensors with host parameters: `let%tensor`,
+   `let%comptime` and shapes known while the graph is built.
+4. [x] Generate text with a small Transformer written in OCaml, and compare it
+   with independent loops.
+
+See [movement and results](movement-and-results.md).
+
 ## Further milestones
 
-- M31: Reductions by maximum and minimum, slices, concatenation, indexing and
-  several results per program, up to a small Transformer in OCaml.
 - M32: Automatic differentiation of tensor programs.
 - Further hardware backends against the M25 kernel form.

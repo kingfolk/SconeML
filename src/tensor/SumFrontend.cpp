@@ -58,13 +58,14 @@ SumExpression parseSumExpression(const std::string &source) {
   }
   return result;
 }
-SumPlan makeSumPlan(std::span<const int64_t> shape,
-                    std::optional<int64_t> axis) {
+SumPlan makeSumPlan(std::span<const int64_t> shape, std::optional<int64_t> axis,
+                    Reduction reduction) {
   if (shape.empty() || shape.size() > MaxTensorRank)
     throw std::invalid_argument("sum input rank must be between 1 and 8");
   if (axis && static_cast<uint64_t>(*axis) >= shape.size())
     throw std::invalid_argument("sum axis is outside input rank");
   SumPlan p;
+  p.reduction = reduction;
   p.inputShape.assign(shape.begin(), shape.end());
   p.axis = axis;
   p.inputCount = count(shape);
@@ -83,6 +84,8 @@ SumPlan makeSumPlan(std::span<const int64_t> shape,
       p.baseStride = p.length * p.inputStride;
     }
   }
+  if (reduction != Reduction::Sum && p.outputCount && !p.length)
+    throw std::invalid_argument("min and max require at least one element");
   // Padding/scratch sizes are bounded before allocation, including empty cases.
   auto groups = p.length / 256 + (p.length % 256 != 0);
   if (groups &&
@@ -91,7 +94,7 @@ SumPlan makeSumPlan(std::span<const int64_t> shape,
   return p;
 }
 void validateSumPlan(const SumPlan &p) {
-  if (p != makeSumPlan(p.inputShape, p.axis))
+  if (p != makeSumPlan(p.inputShape, p.axis, p.reduction))
     throw std::invalid_argument("sum metadata does not match shape/axis");
 }
 SumPlan prepareSum(const std::string &source,

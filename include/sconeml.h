@@ -46,6 +46,17 @@ extern "C" {
 #define SCONEML_EXP 16u
 #define SCONEML_LOG 17u
 #define SCONEML_TANH 18u
+/* Additive to ABI 1. REDUCE_MIN and REDUCE_MAX take an optional axis as SUM
+ * does. SLICE, CONCAT and GATHER require one. An imported SLICE node has its
+ * first index in literal and its extent in the shape. RANGE has no operand: its
+ * shape {n} means the numbers 0 to n-1. */
+#define SCONEML_REDUCE_MIN 19u
+#define SCONEML_REDUCE_MAX 20u
+#define SCONEML_SLICE 21u
+#define SCONEML_CONCAT 22u
+#define SCONEML_GATHER 23u
+#define SCONEML_RANGE 24u
+#define SCONEML_BROADCAST 25u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -170,9 +181,52 @@ sconeml_status sconeml_builder_reshape(sconeml_builder *, size_t operand,
                                        const int64_t *shape, size_t rank,
                                        size_t *out,
                                        sconeml_error *) SCONEML_NOEXCEPT;
+/* SUM, REDUCE_MIN or REDUCE_MAX. Extrema order elements as MINIMUM and MAXIMUM
+ * do, give the NaN 0x7fc00000 for any NaN, and need at least one element. */
+sconeml_status sconeml_builder_reduce(sconeml_builder *, uint32_t op,
+                                      size_t operand, int32_t has_axis,
+                                      int64_t axis, size_t *out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* Elements start <= index < stop of one axis. */
+sconeml_status sconeml_builder_slice(sconeml_builder *, size_t operand,
+                                     int64_t axis, int64_t start, int64_t stop,
+                                     size_t *out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+/* 1 to 8 operands that differ at most in the extent of the axis. */
+sconeml_status sconeml_builder_concat(sconeml_builder *, const size_t *operands,
+                                      size_t count, int64_t axis, size_t *out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* Selects elements of one axis, which the shape of indices replaces. Indices
+ * have the program's dtype, truncate toward zero and are clamped to the axis;
+ * NaN selects element 0. */
+sconeml_status sconeml_builder_gather(sconeml_builder *, size_t operand,
+                                      size_t indices, int64_t axis, size_t *out,
+                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* The numbers 0 to count-1; at most 2^24 of them for f32. */
+sconeml_status sconeml_builder_range(sconeml_builder *, int64_t count,
+                                     size_t *out,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+/* Repeats elements along new leading axes and axes of extent 1. */
+sconeml_status sconeml_builder_broadcast(sconeml_builder *, size_t operand,
+                                         const int64_t *shape, size_t rank,
+                                         size_t *out,
+                                         sconeml_error *) SCONEML_NOEXCEPT;
+/* Writes the rank and the extents of a node, at most SCONEML_MAX_RANK. */
+sconeml_status sconeml_builder_shape(const sconeml_builder *, size_t node,
+                                     int64_t *shape, size_t *rank,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_builder_finish(sconeml_builder *, size_t result,
                                       sconeml_program **out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1: programs with several results, up to 1024 and possibly
+ * repeated. Functions without _many reject them, and the _many functions accept
+ * a program with one result. Every result_count must be the program's; on
+ * failure all out-handles are NULL. */
+sconeml_status sconeml_builder_finish_many(sconeml_builder *,
+                                           const size_t *results,
+                                           size_t result_count,
+                                           sconeml_program **out,
+                                           sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_builder_release(sconeml_builder *) SCONEML_NOEXCEPT;
 /* Import preserves all IDs/order and validates unused nodes too. Fields unused
  * by an operation must be zero (has_axis=0 requires axis=0). */
@@ -181,6 +235,20 @@ sconeml_status sconeml_program_import(uint32_t dtype, const sconeml_argument *,
                                       const sconeml_node *, size_t node_count,
                                       size_t result, sconeml_program **out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status
+sconeml_program_import_many(uint32_t dtype, const sconeml_argument *,
+                            size_t argument_count, const sconeml_node *,
+                            size_t node_count, const size_t *results,
+                            size_t result_count, sconeml_program **out,
+                            sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_program_result_count(const sconeml_program *,
+                                            size_t *out,
+                                            sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status
+sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
+                             size_t count, const sconeml_run_options *,
+                             sconeml_result **out, size_t result_count,
+                             sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_verify(const sconeml_program *,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_execute(const sconeml_program *,
@@ -220,6 +288,20 @@ sconeml_status sconeml_session_execute_into(const sconeml_session *,
                                             const sconeml_tensor *,
                                             size_t count, uint32_t *output,
                                             size_t output_count,
+                                            sconeml_session_run_statistics *,
+                                            sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. The index is that of a result. */
+sconeml_status sconeml_session_result_count(const sconeml_session *,
+                                            size_t *out,
+                                            sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status
+sconeml_session_result_signature_at(const sconeml_session *, size_t index,
+                                    sconeml_result_view *,
+                                    sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_session_execute_many(const sconeml_session *,
+                                            const sconeml_tensor *,
+                                            size_t count, sconeml_result **out,
+                                            size_t result_count,
                                             sconeml_session_run_statistics *,
                                             sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_session_release(sconeml_session *) SCONEML_NOEXCEPT;
@@ -270,6 +352,11 @@ sconeml_status sconeml_session_launch(const sconeml_session *,
                                       size_t count, sconeml_buffer *output,
                                       sconeml_session_run_statistics *,
                                       sconeml_error *) SCONEML_NOEXCEPT;
+/* One distinct output for each result. */
+sconeml_status sconeml_session_launch_many(
+    const sconeml_session *, const sconeml_device_tensor *, size_t count,
+    sconeml_buffer *const *outputs, size_t result_count,
+    sconeml_session_run_statistics *, sconeml_error *) SCONEML_NOEXCEPT;
 /* Waits for all submitted work and reports a failure of any since the last
  * call. Buffer reads wait by themselves. */
 sconeml_status sconeml_synchronize(sconeml_error *) SCONEML_NOEXCEPT;

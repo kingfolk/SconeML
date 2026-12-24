@@ -60,6 +60,14 @@ M29 adds the kernel `SCONEML_FAST`; see [fast matmul](fast-matmul.md).
 M30 adds `sconeml_buffer_create_bytes`, `sconeml_buffer_write_bytes` and
 `sconeml_buffer_read_bytes` for kernels over f16 and vectors.
 
+M31 adds `sconeml_builder_reduce/slice/concat/gather/range/broadcast`, the shape
+query `sconeml_builder_shape`, and programs with several results:
+`sconeml_builder_finish_many`, `sconeml_program_import_many`,
+`sconeml_program_result_count`, `sconeml_program_execute_many`,
+`sconeml_session_result_count`, `sconeml_session_result_signature_at`,
+`sconeml_session_execute_many` and `sconeml_session_launch_many`. A program takes
+1024 inputs instead of 64. See [movement and results](movement-and-results.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

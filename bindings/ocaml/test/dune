@@ -50,3 +50,11 @@
 (rule
  (alias runtest)
  (action (run ./tune_contracts.exe)))
+
+(executable
+ (name transformer_contracts)
+ (modules transformer_contracts)
+ (libraries scone transformer))
+(rule
+ (alias runtest)
+ (action (run ./transformer_contracts.exe)))

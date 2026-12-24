@@ -245,7 +245,7 @@ int main(int argc, char **argv) {
     require(prepareTensorProgram("min(min,max)+max", names).values().size() ==
                 4,
             "min and max remain usable as input names");
-    for (auto text : {"min(min)", "if min then max", "min<max<min", "min//max",
+    for (auto text : {"min(min,)", "if min then max", "min<max<min", "min//max",
                       "-", "min<", "if min max else min"})
       rejects([&] { prepareTensorProgram(text, names); }, text);
     rejects([&] { prepareTensorProgram("min/max", names, I); }, "i32 division");

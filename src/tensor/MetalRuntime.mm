@@ -104,7 +104,7 @@ void detail::runShapedMetalBytes(const std::string &source,
     const std::size_t byteCount = launch.byteCount;
     if (statistics) statistics->prepareMs = detail::metalElapsed(phase);
     phase = detail::MetalClock::now();
-    id<MTLBuffer> inputBuffers[3] = {nil, nil, nil};
+    std::vector<__strong id<MTLBuffer>> inputBuffers(inputs.size());
     for (std::size_t i = 0; i < inputs.size(); ++i) {
       inputBuffers[i] = [device newBufferWithBytes:inputs[i].data()
                                           length:shaped.inputByteCounts[i]

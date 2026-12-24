@@ -1,0 +1,5 @@
+(library
+ (name transformer)
+ (modules transformer)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))

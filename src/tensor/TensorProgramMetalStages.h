@@ -12,6 +12,8 @@ struct ProgramMetalStages {
   std::vector<ProgramMetalStage> stages;
   bool device = false;
 };
+// The operands a node's kernel reads, in the order it binds them.
+std::vector<size_t> stageOperands(const TensorProgram &, size_t);
 ProgramMetalStages prepareTensorProgramStages(const TensorProgram &,
                                               MatmulKernel);
 } // namespace sconeml::tensor::detail

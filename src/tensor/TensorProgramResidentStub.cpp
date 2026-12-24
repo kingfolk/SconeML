@@ -9,7 +9,7 @@ compileResidentTensorMetal(std::shared_ptr<const TensorProgramResidentPlan>,
 }
 void executeResidentTensorMetal(const TensorProgramResidentPlan &p,
                                 std::span<const MetalByteInput> inputs,
-                                std::span<std::byte> out,
+                                std::span<const std::span<std::byte>> out,
                                 TensorProgramResidentStatistics *s) {
   if (s)
     *s = {};

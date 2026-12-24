@@ -17,8 +17,16 @@ std::vector<int64_t> transposeStrides(std::span<const TensorValue>,
                                       const TensorValue &);
 // Whether a verified Transpose node reorders its operand's elements.
 bool transposeMovesData(std::span<const TensorValue>, const TensorValue &);
-// The value whose storage a verified value shares: reshapes, and transposes
-// that keep element order, own no storage.
+// Whether a verified node has its operand's elements in the same order.
+bool keepsStorageOrder(std::span<const TensorValue>, const TensorValue &);
+// Nodes without operands. Their elements are known without computation.
+bool isLeaf(TensorOp);
+// Writes the elements of a Constant or Range node.
+void writeLeaf(const TensorValue &, std::span<std::byte>);
+// Slice, Concatenate, Gather, Range and Broadcast, see Movement.h.
+bool isMovement(TensorOp);
+// The value whose storage a verified value shares: reshapes, and other nodes
+// that keep every element in order, own no storage.
 size_t tensorValueStorage(const TensorProgram &, size_t);
 } // namespace sconeml::tensor::detail
 #endif

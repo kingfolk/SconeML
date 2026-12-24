@@ -47,7 +47,8 @@ reproducibility or distributed binary package is claimed.
 The default backend is CPU. The example returns shape `[2]` and values
 `["0x43460000","0x43d80000"]` (198 and432). Successful execution writes exactly
 one JSON object to stdout, with version, selected backend, dtype, shape, values
-and statistics. CPU statistics are null. Help/version are plain text;
+and statistics. A program with several results has a list `results` of shapes and
+values instead. CPU statistics are null. Help/version are plain text;
 capabilities and explain are JSON. Parser token/AST debug logging no longer
 pollutes library or CLI output; source-language semantics are unchanged.
 
@@ -101,7 +102,7 @@ have rank 0 to 8; scalar shape `[]` owns one value. Extents/counts must satisfy 
 program's checked ranges and values must exactly cover each shape. Names must
 be valid unique identifiers; all supplied bindings are validated, including
 unused ones. At most64 bindings are accepted. Source/input file limits are
-1MiB/64MiB respectively; model node/nesting limits are4096/128.
+1MiB/64MiB respectively; model node/nesting limits are 16384/128.
 
 F32 values are exact `0x` plus eight hex digits, including subnormals, signed
 zero and nonfinite inputs. This avoids accidental decimal/binary64 double

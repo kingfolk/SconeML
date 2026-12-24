@@ -5,14 +5,25 @@
 namespace sconeml::tensor {
 TensorProgram buildTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
                                  std::span<const TensorValue> nodes,
-                                 size_t result, TensorDType dtype) {
-  verifyTensorProgram(args, nodes, result, dtype);
+                                 std::span<const size_t> results,
+                                 TensorDType dtype) {
+  verifyTensorProgram(args, nodes, results, dtype);
   TensorProgram p;
   p.type = dtype;
   p.inputs.assign(args.begin(), args.end());
   p.nodes.assign(nodes.begin(), nodes.end());
-  p.output = result;
+  p.outputs.assign(results.begin(), results.end());
   return p;
+}
+TensorProgram buildTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
+                                 std::span<const TensorValue> nodes,
+                                 size_t result, TensorDType dtype) {
+  return buildTensorProgram(args, nodes, std::span(&result, 1), dtype);
+}
+size_t TensorProgram::result() const {
+  if (outputs.size() != 1)
+    throw std::invalid_argument("the tensor program has several results");
+  return outputs[0];
 }
 TensorProgramBuilder::TensorProgramBuilder(
     std::span<const ShapedTensorArgumentSpec> args, TensorDType dtype)
@@ -28,7 +39,7 @@ size_t TensorProgramBuilder::input(size_t index) const {
   return index;
 }
 size_t TensorProgramBuilder::append(TensorValue n) {
-  if (nodes.size() >= 4096)
+  if (nodes.size() >= MaxProgramNodes)
     throw std::invalid_argument("tensor program node limit exceeded");
   n.shape = detail::inferTensorValueShape(n, nodes, inputs, type);
   tensorProgramElements(n.shape);
@@ -60,9 +71,16 @@ size_t TensorProgramBuilder::constant(int32_t value) {
                           ? std::bit_cast<uint32_t>(float(value))
                           : uint32_t(value));
 }
-size_t TensorProgramBuilder::negate(size_t a) {
-  if (a >= nodes.size())
+const TensorValue &TensorProgramBuilder::node(size_t id) const {
+  if (id >= nodes.size())
     throw std::invalid_argument("tensor program operand must precede its user");
+  return nodes[id];
+}
+const std::vector<int64_t> &TensorProgramBuilder::shape(size_t id) const {
+  return node(id).shape;
+}
+size_t TensorProgramBuilder::negate(size_t a) {
+  node(a);
   return binary(TensorOp::Multiply, a, constant(-1));
 }
 size_t TensorProgramBuilder::lessEqual(size_t a, size_t b) {
@@ -76,12 +94,18 @@ size_t TensorProgramBuilder::notEqual(size_t a, size_t b) {
 size_t TensorProgramBuilder::sum(size_t operand, std::optional<int64_t> axis) {
   return append({TensorOp::Sum, type, {}, {operand}, axis});
 }
+size_t TensorProgramBuilder::minimum(size_t operand,
+                                     std::optional<int64_t> axis) {
+  return append({TensorOp::ReduceMinimum, type, {}, {operand}, axis});
+}
+size_t TensorProgramBuilder::maximum(size_t operand,
+                                     std::optional<int64_t> axis) {
+  return append({TensorOp::ReduceMaximum, type, {}, {operand}, axis});
+}
 size_t
 TensorProgramBuilder::transpose(size_t operand,
                                 std::optional<std::span<const int64_t>> axes) {
-  if (operand >= nodes.size())
-    throw std::invalid_argument("tensor program operand must precede its user");
-  const auto rank = nodes[operand].shape.size();
+  const auto rank = shape(operand).size();
   if (axes && axes->size() != rank)
     throw std::invalid_argument("transpose requires one axis per dimension");
   uint32_t packed = 0;
@@ -95,21 +119,58 @@ TensorProgramBuilder::transpose(size_t operand,
 }
 size_t TensorProgramBuilder::reshape(size_t operand,
                                      std::span<const int64_t> shape) {
-  if (operand >= nodes.size())
-    throw std::invalid_argument("tensor program operand must precede its user");
+  const auto count = tensorProgramElements(this->shape(operand));
   std::vector<int64_t> resolved(shape.begin(), shape.end());
   const auto inferred = std::find(resolved.begin(), resolved.end(), -1);
   if (inferred != resolved.end()) {
     *inferred = 1;
-    const auto known = tensorProgramElements(resolved),
-               count = tensorProgramElements(nodes[operand].shape);
+    const auto known = tensorProgramElements(resolved);
     if (!known || count % known)
       throw std::invalid_argument("reshape cannot infer the -1 extent");
     *inferred = int64_t(count / known);
   }
   return append({TensorOp::Reshape, type, std::move(resolved), {operand}, {}});
 }
+size_t TensorProgramBuilder::slice(size_t operand, int64_t axis, int64_t start,
+                                   int64_t stop) {
+  auto result = shape(operand);
+  if (axis < 0 || uint64_t(axis) >= result.size())
+    throw std::invalid_argument("axis is outside the operand rank");
+  if (start < 0 || stop < start || stop > result[axis])
+    throw std::invalid_argument("slice is outside the operand axis");
+  result[axis] = stop - start;
+  return append({TensorOp::Slice,
+                 type,
+                 std::move(result),
+                 {operand},
+                 axis,
+                 uint32_t(start)});
+}
+size_t TensorProgramBuilder::concatenate(std::span<const size_t> operands,
+                                         int64_t axis) {
+  return append({TensorOp::Concatenate,
+                 type,
+                 {},
+                 {operands.begin(), operands.end()},
+                 axis});
+}
+size_t TensorProgramBuilder::gather(size_t operand, size_t indices,
+                                    int64_t axis) {
+  return append({TensorOp::Gather, type, {}, {operand, indices}, axis});
+}
+size_t TensorProgramBuilder::range(int64_t count) {
+  return append({TensorOp::Range, type, {count}, {}, {}});
+}
+size_t TensorProgramBuilder::broadcast(size_t operand,
+                                       std::span<const int64_t> shape) {
+  return append(
+      {TensorOp::Broadcast, type, {shape.begin(), shape.end()}, {operand}, {}});
+}
 TensorProgram TensorProgramBuilder::build(size_t result) const {
-  return buildTensorProgram(inputs, nodes, result, type);
+  return build(std::span(&result, 1));
+}
+TensorProgram
+TensorProgramBuilder::build(std::span<const size_t> results) const {
+  return buildTensorProgram(inputs, nodes, results, type);
 }
 } // namespace sconeml::tensor

@@ -13,10 +13,124 @@ static void ok(sconeml_status s) {
 static void bad(sconeml_status s) {
   assert(s == SCONEML_INVALID_ARGUMENT && e.code == s && e.message[0]);
 }
+static void check(const sconeml_result *r, const int64_t *shape, size_t rank,
+                  const uint32_t *bits, size_t count) {
+  sconeml_result_view v;
+  ok(sconeml_result_get_view(r, &v, &e));
+  assert(v.rank == rank && v.count == count);
+  for (size_t i = 0; i < rank; ++i)
+    assert(v.shape[i] == shape[i]);
+  assert(!count || !memcmp(v.bits, bits, count * sizeof(*bits)));
+}
+/* Movement, extrema and several results, built, imported and executed */
+static void several_results(void) {
+  int64_t shape[] = {2, 3}, wide[] = {2, 2, 1}, seen[SCONEML_MAX_RANK];
+  uint32_t data[] = {5, (uint32_t)-1, 7, 0, 9, (uint32_t)-3};
+  sconeml_argument spec = {"a", shape, 2, 6};
+  sconeml_tensor input = {spec, data};
+  sconeml_builder *b;
+  sconeml_program *p, *imported;
+  size_t a, least, part, both, count, picked, wider, id, rank;
+  ok(sconeml_builder_create(SCONEML_I32, &spec, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &a, &e));
+  bad(sconeml_builder_reduce(b, SCONEML_ADD, a, 0, 0, &id, &e));
+  bad(sconeml_builder_reduce(b, SCONEML_REDUCE_MIN, a, 1, 2, &id, &e));
+  bad(sconeml_builder_slice(b, a, 1, 1, 4, &id, &e));
+  bad(sconeml_builder_slice(b, a, 2, 0, 1, &id, &e));
+  bad(sconeml_builder_slice(b, a, 0, INT64_MAX, INT64_MIN, &id, &e));
+  bad(sconeml_builder_concat(b, NULL, 1, 0, &id, &e));
+  bad(sconeml_builder_concat(b, &a, 0, 0, &id, &e));
+  bad(sconeml_builder_gather(b, a, SIZE_MAX, 0, &id, &e));
+  bad(sconeml_builder_range(b, -1, &id, &e));
+  bad(sconeml_builder_broadcast(b, a, wide, 3, &id, &e));
+  bad(sconeml_builder_shape(b, SIZE_MAX, seen, &rank, &e));
+  bad(sconeml_builder_shape(b, a, NULL, &rank, &e));
+  assert(id == SIZE_MAX && !rank);
+  ok(sconeml_builder_reduce(b, SCONEML_REDUCE_MIN, a, 1, 1, &least, &e));
+  ok(sconeml_builder_slice(b, a, 1, 1, 2, &part, &e));
+  const size_t joined[] = {part, a};
+  ok(sconeml_builder_concat(b, joined, 2, 1, &both, &e));
+  ok(sconeml_builder_range(b, 2, &count, &e));
+  ok(sconeml_builder_gather(b, a, count, 1, &picked, &e));
+  ok(sconeml_builder_broadcast(b, part, wide, 3, &wider, &e));
+  ok(sconeml_builder_shape(b, both, seen, &rank, &e));
+  assert(rank == 2 && seen[0] == 2 && seen[1] == 4);
+  const size_t results[] = {least, both, a, picked, wider, both};
+  bad(sconeml_builder_finish_many(b, results, 0, &p, &e));
+  bad(sconeml_builder_finish_many(b, NULL, 1, &p, &e));
+  bad(sconeml_builder_finish_many(b, results, 1025, &p, &e));
+  ok(sconeml_builder_finish_many(b, results, 6, &p, &e));
+  sconeml_builder_release(b);
+  int64_t row[] = {2}, one[] = {2, 1}, four[] = {2, 4}, square[] = {2, 2};
+  const size_t from_both[] = {2, 0}, from_count[] = {0, 4};
+  sconeml_node nodes[] = {
+      {SCONEML_INPUT, SCONEML_I32, shape, 2, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_REDUCE_MIN, SCONEML_I32, row, 1, &from_both[1], 1, 1, 1, 0, 0},
+      {SCONEML_SLICE, SCONEML_I32, one, 2, &from_both[1], 1, 1, 1, 1, 0},
+      {SCONEML_CONCAT, SCONEML_I32, four, 2, from_both, 2, 1, 1, 0, 0},
+      {SCONEML_RANGE, SCONEML_I32, row, 1, NULL, 0, 0, 0, 0, 0},
+      {SCONEML_GATHER, SCONEML_I32, square, 2, from_count, 2, 1, 1, 0, 0},
+      {SCONEML_BROADCAST, SCONEML_I32, wide, 3, from_both, 1, 0, 0, 0, 0}};
+  const size_t ids[] = {1, 3, 0, 5, 6, 3};
+  bad(sconeml_program_import_many(SCONEML_I32, &spec, 1, nodes, 7, ids, 0,
+                                  &imported, &e));
+  nodes[2].literal = 3;
+  bad(sconeml_program_import_many(SCONEML_I32, &spec, 1, nodes, 7, ids, 6,
+                                  &imported, &e));
+  nodes[2].literal = 1;
+  nodes[4].literal = 1;
+  bad(sconeml_program_import_many(SCONEML_I32, &spec, 1, nodes, 7, ids, 6,
+                                  &imported, &e));
+  nodes[4].literal = 0;
+  nodes[5].has_axis = 0;
+  bad(sconeml_program_import_many(SCONEML_I32, &spec, 1, nodes, 7, ids, 6,
+                                  &imported, &e));
+  assert(!imported);
+  nodes[5].has_axis = 1;
+  ok(sconeml_program_import_many(SCONEML_I32, &spec, 1, nodes, 7, ids, 6,
+                                 &imported, &e));
+  const uint32_t minima[] = {(uint32_t)-1, (uint32_t)-3},
+                 whole[] = {(uint32_t)-1, 5, (uint32_t)-1, 7, 9, 0, 9,
+                            (uint32_t)-3},
+                 chosen[] = {5, (uint32_t)-1, 0, 9},
+                 repeated[] = {(uint32_t)-1, 9, (uint32_t)-1, 9};
+  sconeml_run_options options;
+  sconeml_run_options_default(&options);
+  sconeml_result *r[6];
+  for (int which = 0; which < 2; ++which) {
+    sconeml_program *program = which ? imported : p;
+    ok(sconeml_program_result_count(program, &id, &e));
+    assert(id == 6);
+    for (options.backend = SCONEML_CPU;
+         options.backend <=
+         (sconeml_metal_available() ? SCONEML_OPTIMIZED : SCONEML_CPU);
+         ++options.backend) {
+      ok(sconeml_program_execute_many(program, &input, 1, &options, r, 6, &e));
+      check(r[0], row, 1, minima, 2);
+      check(r[1], four, 2, whole, 8);
+      check(r[2], shape, 2, data, 6);
+      check(r[3], square, 2, chosen, 4);
+      check(r[4], wide, 3, repeated, 4);
+      check(r[5], four, 2, whole, 8);
+      for (int i = 0; i < 6; ++i)
+        sconeml_result_release(r[i]);
+    }
+  }
+  bad(sconeml_program_execute_many(p, &input, 1, NULL, r, 5, &e));
+  for (int i = 0; i < 5; ++i)
+    assert(!r[i]);
+  bad(sconeml_program_execute_many(p, &input, 1, NULL, NULL, 6, &e));
+  bad(sconeml_program_execute(p, &input, 1, NULL, r, &e));
+  bad(sconeml_program_result_count(NULL, &id, &e));
+  assert(!r[0] && !id);
+  sconeml_program_release(p);
+  sconeml_program_release(imported);
+}
 int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
   assert(sconeml_abi_version() == 1);
+  several_results();
   sconeml_builder *b = NULL;
   sconeml_program *p = NULL;
   sconeml_result *r = NULL;
@@ -26,7 +140,7 @@ int main(int argc, char **argv) {
   bad(sconeml_builder_create(99, &arg, 1, &b, &e));
   assert(b == NULL);
   bad(sconeml_builder_create(SCONEML_I32, NULL, 1, &b, &e));
-  bad(sconeml_builder_create(SCONEML_I32, &arg, 65, &b, &e));
+  bad(sconeml_builder_create(SCONEML_I32, &arg, 1025, &b, &e));
   sconeml_argument invalid = arg;
   invalid.rank = SCONEML_MAX_RANK + 1;
   bad(sconeml_builder_create(SCONEML_I32, &invalid, 1, &b, &e));
@@ -119,7 +233,7 @@ int main(int argc, char **argv) {
   nodes[2].literal = 0;
   nodes[2].dtype = 99;
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 3, 2, &p, &e));
-  bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 4097, 2, &p, &e));
+  bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 16385, 2, &p, &e));
   /* select(less(a, 5), 1, a), imported and built */
   size_t compared[] = {0, 1}, chosen[] = {2, 1, 0};
   sconeml_node selection[] = {

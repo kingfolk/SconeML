@@ -73,7 +73,7 @@ void invalidGraphs(const TensorProgram &valid) {
   bad[2].elementCount = 0;
   rejects([&] { TensorProgramBuilder builder(bad); });
   std::vector<ShapedTensorArgumentSpec> many;
-  for (int i = 0; i < 65; ++i)
+  for (size_t i = 0; i <= MaxProgramInputs; ++i)
     many.push_back({"a" + std::to_string(i), 1, {}});
   rejects([&] { TensorProgramBuilder builder(many); });
   rejects([&] { verifyTensorProgram(many, nodes, 0); });
@@ -104,15 +104,15 @@ void invalidGraphs(const TensorProgram &valid) {
   constant[0].operands = {0};
   rejects([&] { buildTensorProgram({}, constant, 0); });
   std::vector<TensorValue> limit(
-      4096, {TensorOp::Constant, TensorDType::I32, {}, {}, {}, 0});
+      MaxProgramNodes, {TensorOp::Constant, TensorDType::I32, {}, {}, {}, 0});
   verifyTensorProgram({}, limit, 0, TensorDType::I32);
   limit.push_back(limit.back());
   rejects([&] { buildTensorProgram({}, limit, 0, TensorDType::I32); });
   TensorProgramBuilder bounded({}, TensorDType::I32);
-  for (int i = 0; i < 4096; ++i)
+  for (size_t i = 0; i < MaxProgramNodes; ++i)
     bounded.constantBits(0);
   rejects([&] { bounded.constantBits(0); });
-  verifyTensorProgram(bounded.build(4095));
+  verifyTensorProgram(bounded.build(MaxProgramNodes - 1));
   std::array<ShapedTensorArgumentSpec, 1> padded{
       {{"a", UINT32_MAX, {UINT32_MAX}}}};
   TensorProgramBuilder sumLimit(padded);

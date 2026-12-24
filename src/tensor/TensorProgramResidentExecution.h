@@ -25,6 +25,13 @@ struct TensorProgramResidentStatistics {
   MetalCompilationEvents compilation;
 };
 bool residentTensorMetalIsAvailable();
+// Results follow the program's order. Functions that return one result reject
+// programs with several.
+template <class Result, class Arg>
+std::vector<Result>
+executeTensorProgramResidentGPU(const TensorProgramResidentPlan &,
+                                std::span<const Arg>,
+                                TensorProgramResidentStatistics *);
 ShapedTensorF32Result
 executeTensorProgramF32ResidentGPU(const TensorProgramResidentPlan &,
                                    std::span<const ShapedTensorF32Argument>,

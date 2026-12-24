@@ -58,27 +58,46 @@ struct Parser {
   size_t binary(TensorOp op, size_t a, size_t b) {
     return builder.binary(op, a, b);
   }
+  // The rest of a let after its keyword; `body` parses what follows "in".
+  template <class Body> auto binding(Body body) {
+    auto n = name();
+    if (!detail::tensorProgramIdentifier(n))
+      error("invalid let name");
+    need("=");
+    auto value = expression();
+    need("in");
+    auto old = names.find(n);
+    std::optional<size_t> previous;
+    if (old != names.end())
+      previous = old->second;
+    names[n] = value;
+    auto result = body();
+    if (previous)
+      names[n] = *previous;
+    else
+      names.erase(n);
+    return result;
+  }
+  // Results separated by commas, which may follow outer lets.
+  std::vector<size_t> program() {
+    if (++depth > 128)
+      error("nesting limit exceeded");
+    std::vector<size_t> results;
+    if (eat("let"))
+      results = binding([&] { return program(); });
+    else
+      do
+        results.push_back(expression());
+      while (eat(","));
+    --depth;
+    return results;
+  }
   size_t expression() {
     if (++depth > 128)
       error("nesting limit exceeded");
     size_t result;
     if (eat("let")) {
-      auto n = name();
-      if (!detail::tensorProgramIdentifier(n))
-        error("invalid let name");
-      need("=");
-      auto value = expression();
-      need("in");
-      auto old = names.find(n);
-      std::optional<size_t> previous;
-      if (old != names.end())
-        previous = old->second;
-      names[n] = value;
-      result = expression();
-      if (previous)
-        names[n] = *previous;
-      else
-        names.erase(n);
+      result = binding([&] { return expression(); });
     } else if (eat("if")) {
       auto condition = comparison();
       need("then");
@@ -153,6 +172,65 @@ struct Parser {
     need(")");
     return binary(op, a, b);
   }
+  // min and max of two operands, or of the elements of one.
+  size_t extremum(bool maximum) {
+    need("(");
+    auto a = expression();
+    std::optional<int64_t> axis;
+    if (eat(",")) {
+      if (!eat("axis")) {
+        auto b = expression();
+        need(")");
+        return binary(maximum ? TensorOp::Maximum : TensorOp::Minimum, a, b);
+      }
+      need("=");
+      axis = integer("invalid axis");
+    }
+    need(")");
+    return maximum ? builder.maximum(a, axis) : builder.minimum(a, axis);
+  }
+  int64_t named(const char *name) {
+    need(",");
+    need(name);
+    need("=");
+    return integer("expected an integer");
+  }
+  size_t slice() {
+    need("(");
+    auto a = expression();
+    const auto axis = named("axis"), start = named("start"),
+               stop = named("stop");
+    need(")");
+    return builder.slice(a, axis, start, stop);
+  }
+  size_t concatenate() {
+    need("(");
+    std::vector<size_t> operands{expression()};
+    need(",");
+    while (!eat("axis")) {
+      operands.push_back(expression());
+      need(",");
+    }
+    need("=");
+    const auto axis = integer("invalid axis");
+    need(")");
+    return builder.concatenate(operands, axis);
+  }
+  size_t gather() {
+    need("(");
+    auto a = expression();
+    need(",");
+    auto indices = expression();
+    const auto axis = named("axis");
+    need(")");
+    return builder.gather(a, indices, axis);
+  }
+  size_t range() {
+    need("(");
+    const auto count = integer("invalid range count");
+    need(")");
+    return builder.range(count);
+  }
   int64_t integer(const char *message) {
     space();
     auto start = pos;
@@ -192,15 +270,15 @@ struct Parser {
     need(")");
     return axes ? builder.transpose(a, *axes) : builder.transpose(a);
   }
-  size_t reshape() {
+  size_t reshape(bool broadcast) {
     need("(");
     auto a = expression();
     need(",");
     need("shape");
     need("=");
-    auto shape = integers("invalid reshape extent");
+    auto shape = integers("invalid extent");
     need(")");
-    return builder.reshape(a, shape);
+    return broadcast ? builder.broadcast(a, shape) : builder.reshape(a, shape);
   }
   size_t atom() {
     if (eat("(")) {
@@ -211,9 +289,9 @@ struct Parser {
     if (eat("matmul"))
       return call(TensorOp::Matmul);
     if (callee("min"))
-      return call(TensorOp::Minimum);
+      return extremum(false);
     if (callee("max"))
-      return call(TensorOp::Maximum);
+      return extremum(true);
     for (auto [name, op] : {std::pair{"sqrt", TensorOp::SquareRoot},
                             {"exp", TensorOp::Exponential},
                             {"log", TensorOp::Logarithm},
@@ -231,7 +309,17 @@ struct Parser {
     if (callee("transpose"))
       return transpose();
     if (callee("reshape"))
-      return reshape();
+      return reshape(false);
+    if (callee("broadcast"))
+      return reshape(true);
+    if (callee("slice"))
+      return slice();
+    if (callee("concat"))
+      return concatenate();
+    if (callee("gather"))
+      return gather();
+    if (callee("range"))
+      return range();
     if (eat("sum")) {
       need("(");
       auto a = expression();
@@ -323,19 +411,20 @@ prepareTensorProgram(const std::string &source,
   Parser p{source, dtype, TensorProgramBuilder(args, dtype), {}};
   for (size_t i = 0; i < args.size(); ++i)
     p.names[args[i].name] = p.builder.input(i);
-  auto output = p.expression();
+  auto outputs = p.program();
   p.space();
   if (p.pos != source.size())
     p.error("unexpected trailing syntax");
-  return p.builder.build(output);
+  return p.builder.build(outputs);
 }
 std::string TensorProgram::dump() const {
   std::ostringstream s;
-  constexpr const char *ops[] = {"input",    "constant",  "add",     "subtract",
-                                 "multiply", "matmul",    "sum",     "divide",
-                                 "minimum",  "maximum",   "less",    "equal",
-                                 "select",   "transpose", "reshape", "sqrt",
-                                 "exp",      "log",       "tanh"};
+  constexpr const char *ops[] = {
+      "input",  "constant",   "add",        "subtract", "multiply", "matmul",
+      "sum",    "divide",     "minimum",    "maximum",  "less",     "equal",
+      "select", "transpose",  "reshape",    "sqrt",     "exp",      "log",
+      "tanh",   "reduce_min", "reduce_max", "slice",    "concat",   "gather",
+      "range",  "broadcast"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "
@@ -361,9 +450,14 @@ std::string TensorProgram::dump() const {
         separator = ",";
       }
     }
+    if (n.op == TensorOp::Slice)
+      s << " start=" << n.literal;
     s << '\n';
   }
-  s << "return %" << output << '\n';
+  s << "return";
+  for (auto output : outputs)
+    s << " %" << output;
+  s << '\n';
   return s.str();
 }
 } // namespace sconeml::tensor
