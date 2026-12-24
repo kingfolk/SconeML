@@ -322,6 +322,11 @@ See [model files](model-files.md).
 
 See [fusion](elementwise-operations.md#fusion).
 
+## M37: Version 0.3.0
+
+1. [x] Describe the first tagged version in the [changelog](../CHANGELOG.md), and
+   publish it on GitHub.
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.
