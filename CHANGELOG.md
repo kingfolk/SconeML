@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (in development)
+
+Nothing yet.
+
 ## 0.3.0 (2026-12-24)
 
 The first tagged version. SconeML compiles tensor programs and compute kernels written in

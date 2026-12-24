@@ -2,7 +2,7 @@
 #define SCONEML_TENSOR_PROGRAM_API_H
 #include "src/tensor/TensorProgramResidentExecution.h"
 namespace sconeml::tensor {
-inline constexpr char TensorProgramVersion[] = "0.3.0";
+inline constexpr char TensorProgramVersion[] = "0.4.0-dev";
 enum class TensorProgramBackend {
   CPU,
   MetalMaterialized,
