@@ -12,8 +12,8 @@ no target execution; the execution APIs below consume its explicit choices.
 M22 replaced the original adjacent, three-input serialization. The current rules
 are in [elementwise operations](elementwise-operations.md#fusion). Regions are
 bounded, keep the exact operation graph and compute shared values once.
-[Transposes](shapes-and-views.md#execution) become strides of the maps that read
-them. No
+[Transposes](shapes-and-views.md#execution) become strides of the maps and
+matmuls that read them. No
 fast-math profile is introduced: every operator retains its own rounding and FTZ.
 Matmul, sum, zero initialization and changed-shape broadcasts remain separate
 boundaries. NaN payload/sign remain unspecified as before.

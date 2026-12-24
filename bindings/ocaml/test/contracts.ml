@@ -111,6 +111,11 @@ let () =
     [|concat ~axis:(-1) [x;slice ~axis:1 ~start:0 ~stop:1 x];gather ~axis:1 x (sub (range b 2) (i32 b 1l));
       gather ~axis:0 x (i32 b 1l);broadcast ~shape:[|2;2;1|] (slice ~axis:1 ~start:0 ~stop:1 x);range b 3|])
     [|[|2;4|],[5;-1;7;5;0;9;-3;0];[|2;2|],[5;5;0;0];[|3|],[0;9;-3];[|2;2;1|],[5;0;5;0];[|3|],[0;1;2]|];
+  check "scattered sums" (fun b x ->
+    [|scatter_add ~axis:1 ~size:2 x (i32 b 1l |> broadcast ~shape:[|3|]);
+      scatter_add ~axis:(-1) ~size:4 x (range b 3);
+      scatter_add ~axis:0 ~size:2 (slice ~axis:0 ~stop:1 x |> reshape ~shape:[|3|]) (i32 b 5l)|])
+    [|[|2;2|],[0;11;0;6];[|2;4|],[5;-1;7;0;0;9;-3;0];[|2;3|],[0;0;0;5;-1;7]|];
   check "many operands and repeated results" (fun _ x ->
     let row i = slice ~axis:0 ~start:(i mod 2) ~stop:(i mod 2+1) x in
     [|sum ~axis:0 (concat ~axis:0 (List.init 70 row));x;x|])
@@ -125,6 +130,7 @@ let () =
     (fun () -> ignore (slice ~axis:0 ~stop:3 x)); (fun () -> ignore (slice ~axis:0 ~start:(-3) x));
     (fun () -> ignore (concat ~axis:0 [])); (fun () -> ignore (concat ~axis:0 [x;foreign]));
     (fun () -> ignore (concat ~axis:0 [x;i32 b 1l])); (fun () -> ignore (gather ~axis:0 x foreign));
+    (fun () -> ignore (scatter_add ~axis:1 ~size:2 x x)); (fun () -> ignore (scatter_add ~axis:0 ~size:0 x x));
     (fun () -> ignore (gather ~axis:2 x x)); (fun () -> ignore (range b (-1)));
     (fun () -> ignore (broadcast ~shape:[|3;3|] x)); (fun () -> ignore (finish_all [||]));
     (fun () -> ignore (finish_all [|x;foreign|]))];

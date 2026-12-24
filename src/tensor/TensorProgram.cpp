@@ -225,6 +225,15 @@ struct Parser {
     need(")");
     return builder.gather(a, indices, axis);
   }
+  size_t scatterAdd() {
+    need("(");
+    auto a = expression();
+    need(",");
+    auto indices = expression();
+    const auto axis = named("axis"), size = named("size");
+    need(")");
+    return builder.scatterAdd(a, indices, axis, size);
+  }
   size_t range() {
     need("(");
     const auto count = integer("invalid range count");
@@ -318,6 +327,8 @@ struct Parser {
       return concatenate();
     if (callee("gather"))
       return gather();
+    if (callee("scatter_add"))
+      return scatterAdd();
     if (callee("range"))
       return range();
     if (eat("sum")) {
@@ -424,7 +435,7 @@ std::string TensorProgram::dump() const {
       "sum",    "divide",     "minimum",    "maximum",  "less",     "equal",
       "select", "transpose",  "reshape",    "sqrt",     "exp",      "log",
       "tanh",   "reduce_min", "reduce_max", "slice",    "concat",   "gather",
-      "range",  "broadcast"};
+      "range",  "broadcast",  "scatter_add"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "

@@ -71,6 +71,7 @@ let labelled_operators = [
   "broadcast",("broadcast",1,["shape"],[]);
   "slice",("slice",1,["axis"],["start";"stop"]);
   "gather",("gather",2,["axis"],[]);
+  "scatter_add",("scatter_add",2,["axis";"size"],[]);
   "concat",("concat",1,["axis"],[]);
   "range",("range",1,[],[])]
 let operands ~loc name (_,count,required,optional) args =

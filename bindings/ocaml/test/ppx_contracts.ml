@@ -193,6 +193,10 @@ let () =
       a,b,c,half,gather ~axis:1 x (range columns + 1),min x + max x,transpose ~axes:[|-1;0|] d] [|"x",x|]
     = [|[|2|],[|-1.;-5.|];[|2|],[|4.;8.|];[|3|],[|0.;-1.;-5.|];[|2;3|],[|-1.;2.;4.;8.;-5.;0.|];
         [|2;2|],[|-1.;2.;8.;-5.|];[||],[|3.|];[|2;2|],[|-1.;8.;2.;-5.|]|]) "tuples, movement and reductions";
+  require (run [%scone fun x ->
+      let positions = range columns in
+      scatter_add ~axis:1 ~size:(columns+1) (gather ~axis:1 x positions) positions] [|"x",x|]
+    = [|[|2;3|],[|4.;-1.;0.;0.;8.;0.|]|]) "scattered selection";
   let flat = tensor_f32 ~shape:[|2|] [|3.;4.|] in
   require (run [%scone fun x ->
       let y = x+1 in

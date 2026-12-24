@@ -69,7 +69,7 @@ static void several_results(void) {
   sconeml_tensor input = {spec, data};
   sconeml_builder *b;
   sconeml_program *p, *imported;
-  size_t a, least, part, both, count, picked, wider, id, rank;
+  size_t a, least, part, both, count, picked, wider, added, id, rank;
   ok(sconeml_builder_create(SCONEML_I32, &spec, 1, &b, &e));
   ok(sconeml_builder_input(b, 0, &a, &e));
   bad(sconeml_builder_reduce(b, SCONEML_ADD, a, 0, 0, &id, &e));
@@ -92,6 +92,10 @@ static void several_results(void) {
   ok(sconeml_builder_range(b, 2, &count, &e));
   ok(sconeml_builder_gather(b, a, count, 1, &picked, &e));
   ok(sconeml_builder_broadcast(b, part, wide, 3, &wider, &e));
+  bad(sconeml_builder_scatter_add(b, picked, count, 1, 0, &id, &e));
+  ok(sconeml_builder_scatter_add(b, picked, count, 1, 3, &added, &e));
+  ok(sconeml_builder_shape(b, added, seen, &rank, &e));
+  assert(rank == 2 && seen[0] == 2 && seen[1] == 3);
   ok(sconeml_builder_shape(b, both, seen, &rank, &e));
   assert(rank == 2 && seen[0] == 2 && seen[1] == 4);
   const size_t results[] = {least, both, a, picked, wider, both};

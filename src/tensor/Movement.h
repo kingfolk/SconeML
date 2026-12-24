@@ -5,14 +5,15 @@
 #include <span>
 #include <vector>
 namespace sconeml::tensor::detail {
-// Slice, Concatenate, Gather and Broadcast nodes of a verified graph. Each
-// result element is the bits of one operand element.
+// Slice, Concatenate, Gather, Broadcast and ScatterAdd nodes of a verified
+// graph. Each result element is the bits of one operand element, except that
+// ScatterAdd adds elements that meet, as Sum adds two.
 //
 // The operands that have elements, in order. These are what a node reads.
 std::vector<size_t> movementOperands(std::span<const TensorValue>,
                                      const TensorValue &);
-// One thread writes one element. Buffers are movementOperands, the output and
-// the element count.
+// One thread per element, some of which do nothing. Buffers are
+// movementOperands, the output and the element count.
 ShapedMetalProgram exportMovementMetal(std::span<const TensorValue>,
                                        const TensorValue &);
 // `operands` follows movementOperands.

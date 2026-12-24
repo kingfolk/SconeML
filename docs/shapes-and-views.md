@@ -45,12 +45,16 @@ kernels do. That makes many rearrangements free:
 - Fusion turns a transpose into strides of the map that reads it. When only maps
   read a transpose, its dispatch disappears. A transpose of a map result is
   computed by that map directly.
-- Otherwise a transpose runs as one copy kernel. `matmul` and `sum` read
-  contiguous storage, so a transposed operand of theirs is copied first.
+- `matmul` reads a transposed operand in place (M33) when each element is read
+  few times: at most 1024 times by the `Fast` kernel, at most 64 times by the
+  exact ones. A copy with contiguous rows is faster beyond that. The `Fast`
+  kernel needs contiguous rows or columns.
+- Otherwise a transpose runs as one copy kernel, as for every operand of `sum`.
 
 The optimization plan prints such inputs as `transpose(pN)`: `x + transpose(y)`
 is one dispatch, `p0+transpose(p1)`. A computed value read in two different
-orders stays materialized, so no work is repeated.
+orders is stored, unless [computing it again](elementwise-operations.md#fusion)
+moves fewer elements.
 
 A matmul batch is one dispatch. On Metal each product gets its own threadgroups,
 so small products of a batch run at the same time.

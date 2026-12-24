@@ -6,16 +6,17 @@ runs:
     pipeline: sum-i32-msl
     arguments:
       - name: a
-        values: [1,2,3,4,5,6]
-        shape: [2,3]
+        values: [1,2,3,4,5,6,7,8,9,10]
+        shape: [2,5]
 *)
 (* @assert:ir:text-check
-CHECK: threadgroup Element scratch[256]
-CHECK: k < length ?
+CHECK: threadgroup Partial scratch[2u]
+CHECK: (at) < length ?
+CHECK: scratch[lane] = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), sum_add(leaf(k + 2u), leaf(k + 3u)))
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
 CHECK: stride *= 2u
 CHECK: scratch[lane] = sum_add(scratch[lane], scratch[lane + stride])
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: output[group] = scratch[0]
+CHECK: output[group] = sum_element(scratch[0])
 *)
 sum(a, axis=1)

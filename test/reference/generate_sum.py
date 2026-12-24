@@ -207,11 +207,12 @@ def acceptance():
     return text
 
 def sum_goldens():
+    # Five leaves take two threads; three are reduced by the thread of the row.
     text=''
-    for dtype in ('i32','f32'):
+    for dtype,columns in (('i32',5),('f32',3)):
         expected=(Path(__file__).parent/'msl'/f'sum-{dtype}.msl').read_text()
         profile='    profile: f32-sum-tree256-ftz\n' if dtype=='f32' else ''
-        text+=f'(* @case full-{dtype}-shader *)\n(* @test\nversion: 1\ninput: source\nruns:\n  - name: shader\n    pipeline: sum-{dtype}-msl\n'+profile+f'    arguments:\n      - name: a\n        dtype: {dtype}\n        values: [1,2,3,4,5,6]\n        shape: [2,3]\n*)\n'
+        text+=f'(* @case full-{dtype}-shader *)\n(* @test\nversion: 1\ninput: source\nruns:\n  - name: shader\n    pipeline: sum-{dtype}-msl\n'+profile+f'    arguments:\n      - name: a\n        dtype: {dtype}\n        values: {list(range(1,2*columns+1))}\n        shape: [2,{columns}]\n*)\n'
         text+='(* @assert:shader:text-equal\n'+expected+'*)\n(* @assert:shader:entrypoint\nsum_tree\n*)\nsum(a, axis=1)\n\n'
     return text
 
@@ -274,16 +275,17 @@ sum(a, axis=1)
         dtype='f32' if f32 else 'i32'
         gpu+=case(name,shape,data,axis,f32,[('cpu',f'sum-{dtype}-cpu'),('metal',f'sum-{dtype}-metal')])
     gpu_invalid=invalid().replace('sum-i32-cpu','sum-i32-metal')
-    msl=structure.replace('sum-i32-ir','sum-i32-msl')
+    msl=structure.replace('sum-i32-ir','sum-i32-msl').replace('[1,2,3,4,5,6]','[1,2,3,4,5,6,7,8,9,10]').replace('[2,3]','[2,5]')
     start=msl.index('(* @assert:ir:ir-check');end=msl.index('*)',start)+2
     msl=msl[:start]+'''(* @assert:ir:text-check
-CHECK: threadgroup Element scratch[256]
-CHECK: k < length ?
+CHECK: threadgroup Partial scratch[2u]
+CHECK: (at) < length ?
+CHECK: scratch[lane] = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), sum_add(leaf(k + 2u), leaf(k + 3u)))
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
 CHECK: stride *= 2u
 CHECK: scratch[lane] = sum_add(scratch[lane], scratch[lane + stride])
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: output[group] = scratch[0]
+CHECK: output[group] = sum_element(scratch[0])
 *)'''+msl[end:]
     return {'sum_cpu/semantics.ml':body,'sum_cpu/invalid.ml':invalid(),'sum_cpu/structure.ml':structure,
             'sum_gpu/semantics.ml':gpu,'sum_gpu/invalid.ml':gpu_invalid,'sum_gpu/structure.ml':msl,'map_sum/semantics.ml':composition_cases(),'acceptance_m5/numerics.ml':acceptance(),'acceptance_m5/shaders.ml':sum_goldens(),'acceptance_m5/invalid.ml':acceptance_errors()}

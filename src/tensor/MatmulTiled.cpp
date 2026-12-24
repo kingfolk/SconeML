@@ -61,11 +61,20 @@ MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
   for (uint tile = 0u; tile < tiles; ++tile) {
     const uint base = tile * 16u;
     const uint leftK = base + lane.x, rightK = base + lane.y;
-    leftTile[lane.y][lane.x] = (row < rows && leftK < inner)
-        ? matmul_input(a[leftBase + row * inner + leftK]) : 0.0f;
-    rightTile[lane.y][lane.x] = (rightK < inner && column < columns)
-        ? matmul_input(b[rightBase + rightK * columns + column]) : 0.0f;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+)";
+  const auto left = plan.left(), right = plan.right();
+  p.source +=
+      "    leftTile[lane.y][lane.x] = (row < rows && leftK < inner)\n"
+      "        ? matmul_input(a[leftBase + " +
+      matmulOffset("row", left.rowStride, "inner", plan.k) + " + " +
+      matmulOffset("leftK", left.columnStride, "inner", plan.k) +
+      "]) : 0.0f;\n"
+      "    rightTile[lane.y][lane.x] = (rightK < inner && column < columns)\n"
+      "        ? matmul_input(b[rightBase + " +
+      matmulOffset("rightK", right.rowStride, "columns", plan.n) + " + " +
+      matmulOffset("column", right.columnStride, "columns", plan.n) +
+      "]) : 0.0f;\n";
+  p.source += R"(    threadgroup_barrier(mem_flags::mem_threadgroup);
     if (row < rows && column < columns) {
       const uint valid = min(16u, inner - base);
       for (uint k = 0u; k < valid; ++k) {

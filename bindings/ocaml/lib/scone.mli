@@ -102,6 +102,13 @@ val concat : axis:int -> 'a expr list -> 'a expr
     to the axis; NaN selects element 0. *)
 val gather : axis:int -> 'a expr -> 'a expr -> 'a expr
 
+(** [scatter_add ~axis ~size a indices] is the reverse of [gather]. The shape of
+    [a] holds the shape of [indices] from [axis] on; one axis of extent [size]
+    replaces it. Each element of [a] is added where [gather ~axis] would select
+    it, in ascending order from zero and with the rounding of [sum]. A negative
+    [axis] counts from the end of the result. *)
+val scatter_add : axis:int -> size:int -> 'a expr -> 'a expr -> 'a expr
+
 (** The numbers from 0 to [count - 1]; at most 2{^24} of them for f32. *)
 val range : 'a builder -> int -> 'a expr
 

@@ -111,6 +111,14 @@ std::optional<MatmulBlock> fastMatmulBlock(const MatmulPlan &);
 // MSL declarations of element offsets leftBase, rightBase and outputBase for a
 // batch index expression.
 std::string matmulBatchOffsets(const MatmulPlan &, const std::string &batch);
+// A stride in MSL: `name` holds `extent`.
+std::string matmulStride(size_t stride, const char *name, size_t extent);
+// The product of an index and a stride.
+std::string matmulOffset(const std::string &index, size_t stride,
+                         const char *name, size_t extent);
+// Whether a kernel reads operands with the strides of the plan efficiently:
+// rows or columns must be contiguous.
+bool matmulReadsStrides(const MatmulPlan &);
 } // namespace detail
 // Returns count/bytes/total groups; use planMatmulTiled for tiled x/y geometry.
 MetalLaunch

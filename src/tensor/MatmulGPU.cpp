@@ -31,8 +31,7 @@ std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
                                        const std::string &batch) {
   if (plan.batch == 1)
     return "  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;\n";
-  auto declare = [&](const char *name, const std::vector<IndexTerm> &terms,
-                     size_t elements) {
+  auto declare = [&](const char *name, const std::vector<IndexTerm> &terms) {
     std::string text = std::string("  const uint ") + name + " = ";
     for (size_t i = 0; i < terms.size(); ++i) {
       const auto &t = terms[i];
@@ -41,14 +40,27 @@ std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
         value = "(" + value + " / " + std::to_string(t.divisor) + "u)";
       if (t.modulus)
         value = "(" + value + " % " + std::to_string(t.modulus) + "u)";
-      text += (i ? " + " : "") + value + " * " +
-              std::to_string(t.stride * elements) + "u";
+      text += (i ? " + " : "") + value + " * " + std::to_string(t.stride) + "u";
     }
     return text + (terms.empty() ? "0u;\n" : ";\n");
   };
-  return declare("leftBase", plan.leftBatch(), plan.m * plan.k) +
-         declare("rightBase", plan.rightBatch(), plan.k * plan.n) +
-         declare("outputBase", {IndexTerm{}}, plan.m * plan.n);
+  return declare("leftBase", plan.left().batch) +
+         declare("rightBase", plan.right().batch) +
+         declare("outputBase", {IndexTerm{.stride = plan.m * plan.n}});
+}
+std::string detail::matmulOffset(const std::string &index, size_t stride,
+                                 const char *name, size_t extent) {
+  return stride == 1 ? index
+                     : index + " * " + matmulStride(stride, name, extent);
+}
+std::string detail::matmulStride(size_t stride, const char *name,
+                                 size_t extent) {
+  return stride == extent ? name : std::to_string(stride) + "u";
+}
+bool detail::matmulReadsStrides(const MatmulPlan &plan) {
+  const auto left = plan.left(), right = plan.right();
+  return (left.rowStride == 1 || left.columnStride == 1) &&
+         (right.rowStride == 1 || right.columnStride == 1);
 }
 MatmulKernel detail::supportedMatmulKernel(MatmulKernel kernel) {
   return kernel == MatmulKernel::Fast && metalIsAvailable() &&
@@ -104,9 +116,17 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
       R"(  const uint row = (tid - outputBase) / columns, column = tid % columns;
   float acc = 0.0f;
   for (uint k = 0u; k < inner; ++k) {
-    float left = matmul_input(a[leftBase + row * inner + k]);
-    float right = matmul_input(b[rightBase + k * columns + column]);
-    float product = matmul_product(left, right);
+)";
+  const auto left = plan.left(), right = plan.right();
+  p.source +=
+      "    float left = matmul_input(a[leftBase + " +
+      detail::matmulOffset("row", left.rowStride, "inner", plan.k) + " + " +
+      detail::matmulOffset("k", left.columnStride, "inner", plan.k) +
+      "]);\n    float right = matmul_input(b[rightBase + " +
+      detail::matmulOffset("k", right.rowStride, "columns", plan.n) + " + " +
+      detail::matmulOffset("column", right.columnStride, "columns", plan.n) +
+      "]);\n";
+  p.source += R"(    float product = matmul_product(left, right);
     acc = matmul_accumulator(acc + product);
   }
   output[tid] = acc;
