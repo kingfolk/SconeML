@@ -1,5 +1,4 @@
 #include "src/tensor/MatmulGPU.h"
-#include "src/tensor/MatmulMetal.h"
 #include <algorithm>
 #include <stdexcept>
 namespace sconeml::tensor {
@@ -31,62 +30,5 @@ MatmulTileLaunch planMatmulTiled(const MatmulPlan &p,
       throw std::invalid_argument(
           "tiled matmul padded index exceeds u32 range");
   return result;
-}
-MatmulMetalProgram detail::exportMatmulTiled(const MatmulPlan &plan) {
-  auto launch = planMatmulTiled(plan);
-  auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
-  p.variant = {MatmulKernel::Tiled16};
-  p.entrypoint = "matmul_tiled16";
-  if (!plan.k || !plan.outputCount)
-    return p;
-  p.source = detail::matmulMetalArithmetic();
-  p.source += matmulConversions(plan) +
-              matmulParameters(plan, "matmul_tiled16") +
-              R"(constant uint &count [[buffer(3)]],
-                           uint3 group [[threadgroup_position_in_grid]],
-                           uint3 lane [[thread_position_in_threadgroup]]) {
-  threadgroup float leftTile[16][16];
-  threadgroup float rightTile[16][16];
-)";
-  p.source += matmulBatchOffsets(plan, "group.z");
-  p.source += "  const uint rows = " + std::to_string(plan.m) + "u;\n";
-  p.source += "  const uint columns = " + std::to_string(plan.n) + "u;\n";
-  p.source += "  const uint inner = " + std::to_string(plan.k) + "u;\n";
-  p.source +=
-      "  const uint tiles = " + std::to_string(launch.innerTiles) + "u;\n";
-  p.source += R"(  const uint row = group.y * 16u + lane.y;
-  const uint column = group.x * 16u + lane.x;
-  float acc = 0.0f;
-  for (uint tile = 0u; tile < tiles; ++tile) {
-    const uint base = tile * 16u;
-    const uint leftK = base + lane.x, rightK = base + lane.y;
-)";
-  const auto left = plan.left(), right = plan.right();
-  p.source +=
-      "    leftTile[lane.y][lane.x] = (row < rows && leftK < inner)\n"
-      "        ? matmul_input(a[leftBase + " +
-      matmulOffset("row", left.rowStride, "inner", plan.k) + " + " +
-      matmulOffset("leftK", left.columnStride, "inner", plan.k) +
-      "]) : 0.0f;\n"
-      "    rightTile[lane.y][lane.x] = (rightK < inner && column < columns)\n"
-      "        ? matmul_input(b[rightBase + " +
-      matmulOffset("rightK", right.rowStride, "columns", plan.n) + " + " +
-      matmulOffset("column", right.columnStride, "columns", plan.n) +
-      "]) : 0.0f;\n";
-  p.source += R"(    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (row < rows && column < columns) {
-      const uint valid = min(16u, inner - base);
-      for (uint k = 0u; k < valid; ++k) {
-        float product = matmul_product(leftTile[lane.y][k], rightTile[k][lane.x]);
-        acc = matmul_accumulator(acc + product);
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  if (row < rows && column < columns) {
-    const uint index = outputBase + row * columns + column;
-    if (index < count) output[index] = )" +
-              matmulResult(plan, "acc") + ";\n  }\n}\n";
-  return p;
 }
 } // namespace sconeml::tensor

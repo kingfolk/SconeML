@@ -516,7 +516,12 @@ module Compute = struct
   let bool x = { text = Printf.sprintf "(bool %b)" x; kind = Bool }
 
   let same name a b = { a with text = apply name [a.text; b.text] }
-  let condition name a b = { text = apply name [a.text; b.text]; kind = Bool }
+  (* The kernel form compares vectors by component, but a bool is one value. *)
+  let condition : type a. string -> a exp -> a exp -> bool exp = fun name a b ->
+    match a.kind with
+    | Number (X2 _ | X4 _) ->
+      invalid_arg (Printf.sprintf "kernel %s: comparisons are not for vectors" (context ()).place)
+    | _ -> { text = apply name [a.text; b.text]; kind = Bool }
   let map name a = { a with text = apply name [a.text] }
   let add a b = same "add" a b
   let sub a b = same "sub" a b

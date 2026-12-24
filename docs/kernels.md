@@ -167,7 +167,7 @@ STATEMENT (let NAME E)  (var NAME E)  (set NAME E)  (array NAME T COUNT)
 T         f32 f16 i32 u32, and with x2 or x4 a vector: f16x4
 E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (f16 0xBITS)  (bool true)
           (vector T E...)  (component E N)
-          (load ARRAY INDEX)  (length ARRAY)  (select E E E)  (convert T E)  (bits T E)
+          (load ARRAY INDEX [N])  (length ARRAY)  (select E E E)  (convert T E)  (bits T E)
           add sub mul div rem neg abs min max fma floor sqrt exp log tanh
           and or xor not shl shr lt le eq ne
           (global_id AXIS) local_id group_id group_count global_count (local_index) (lane) (lane_count) (subgroup_id)
@@ -178,7 +178,10 @@ LET ONLY  (atomic_add ARRAY INDEX E) atomic_min atomic_max
 
 A `;@ ` comment names the source position of the statements after it. A kernel has
 at most 16 buffers, 64 parameters and 1024 threads per group. `vector` takes every
-component or one for all.
+component or one for all. `(load ARRAY INDEX N)`, for an array of numbers and N = 2 or 4,
+loads N neighbours as a vector, each as if by its own load. `lt le eq ne` compare vectors
+by component; `select` takes the result to choose components, `component` takes one of it,
+and no other operation accepts it.
 
 C clients use `sconeml_kernel_create`, `sconeml_kernel_launch` and the
 `sconeml_buffer_*` functions of [ABI 1](c-api.md). In C++,

@@ -621,6 +621,11 @@ The runner pipelines `matmul-f32-tiled-metal` and `matmul-f32-tiled-msl` require
 fail before device availability is considered. Runner mutations cover strict
 failure, ordinary skip, no-device identities and schema/profile failures.
 
+`matmul_kernel_contracts` (since M43) runs the baseline, tiled and blocked kernels in the
+interpreter, also without Metal, against a reference that follows the profile term by term,
+and [proves](kernel-verification.md#built-in-matmuls) with z3 that they have no data race and
+no index outside their buffers.
+
 `test/reference/generate_m10.py --check` independently derives 23 cross-tile
 numeric expectations with integer/Fraction binary32 arithmetic, plus invalid
 and full-shader fixtures. Its anchors remain active under `python3 -O`.

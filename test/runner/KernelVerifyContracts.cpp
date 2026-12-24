@@ -359,6 +359,33 @@ void known(bool verbose) {
            "(store "
            "y (and i (u32 4294967295)) w))))",
        Proven, Refuted},
+      {"neighbours inside an array",
+       kernel("4 1 1", "(shared s u32 8) (store s (local_index) (u32 1)) "
+                       "(barrier) (let v (load s (local_index) 4))"),
+       Proven, Proven},
+      {"neighbours behind an array",
+       kernel("4 1 1", "(shared s u32 8) (store s (local_index) (u32 1)) "
+                       "(barrier) (let v (load s (add (local_index) (u32 2)) "
+                       "4))"),
+       Proven, Refuted, "index 8 is outside s of 8 elements"},
+      {"a write to a neighbour",
+       kernel("4 1 1",
+              "(shared s u32 8) (let i (mul (local_index) (u32 2))) (store s "
+              "i (u32 1)) (let v (load s (rem (add i (u32 1)) (u32 6)) 2))"),
+       Refuted, Proven, "data race on s["},
+      {"neighbours of no other thread",
+       kernel("4 1 1",
+              "(shared s u32 8) (let i (mul (local_index) (u32 2))) (store s "
+              "i (u32 1)) (let v (load s i 2))"),
+       Proven, Proven},
+      {"a selected vector as an index",
+       kernel("4 1 1",
+              "(shared s u32 4) (let i (vector u32x2 (local_index) (mul "
+              "(local_index) (u32 3)))) (let four (vector u32x2 (u32 4))) "
+              "(let j (select (lt i four) i (vector u32x2 (u32 3)))) (store s "
+              "(component j 0) (component j 1)) (barrier) (let v (load s "
+              "(component j 1)))"),
+       Proven, Proven},
       {"signed arithmetic",
        kernel("8 1 1",
               line +
@@ -644,6 +671,11 @@ private:
     case 7:
       return "(select " + condition() + " " + a + " " + leaf() + ")";
     default:
+      if (chance(3)) {
+        const std::string wide = pick({"2", "4"});
+        return "(component (load " + pick({"x", "s", "y"}) + " " + a + " " +
+               wide + ") " + pick({"0", "1"}) + ")";
+      }
       return "(load " + pick({"x", "x", "s", "y"}) + " " + a + ")";
     }
   }

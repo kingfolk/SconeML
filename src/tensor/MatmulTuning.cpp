@@ -108,7 +108,7 @@ MatmulVariant measuredMatmulVariant(const MatmulPlan &plan,
   for (const auto &candidate : matmulCandidates())
     names.push_back(candidate.name);
   // The number changes whenever the generated kernels do.
-  std::string key = "matmul-2";
+  std::string key = "matmul-3";
   for (auto extent : {batch, m, k, n})
     key += " " + std::to_string(extent);
   // Operands of two types are measured as f32.

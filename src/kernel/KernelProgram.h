@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,7 +12,8 @@ namespace sconeml::kernel {
 // come only from parseKernel, which checks names, types, scopes and barrier
 // placement. docs/kernels.md defines the text form and the semantics.
 enum class Element : uint8_t { Bool, I32, U32, F32, F16 };
-// One value, or a vector of 2 or 4 numbers.
+// One value, or a vector of 2 or 4 numbers. Comparisons of vectors give vectors
+// of bool.
 struct Type {
   Element element;
   uint8_t width = 1;
@@ -52,7 +54,8 @@ enum class Op : uint8_t {
   Variable,
   Parameter,
   Length,
-  Load,
+  Load, // a vector from an array of numbers: neighbours, as if loaded one by
+        // one
   // The axis is in `literal`.
   GlobalId,
   LocalId,
@@ -80,7 +83,7 @@ enum class Op : uint8_t {
   LessEqual,
   Equal,
   NotEqual,
-  Select,
+  Select,    // by component if the condition is a vector
   Convert,   // value conversion to the expression type
   Bits,      // reinterpretation as the expression type
   Vector,    // of one operand per component, or of the same one in all
@@ -168,9 +171,12 @@ struct ComputedInput {
 };
 // Checked kernels read zero outside an array and ignore stores there.
 // Unchecked ones have undefined behavior instead. After the buffers follows one
-// block of words: the lengths of all buffers and the bits of the parameters.
+// block of words: the lengths of all buffers and the bits of the parameters. If
+// these words are given, they become constants, which the Metal compiler makes
+// use of. Such a kernel has no block and is only for launches with them.
 KernelMetalSource
 exportKernelMetal(const Kernel &, bool checked = true,
-                  const std::optional<ComputedInput> &computed = {});
+                  const std::optional<ComputedInput> &computed = {},
+                  std::span<const uint32_t> constants = {});
 } // namespace sconeml::kernel
 #endif

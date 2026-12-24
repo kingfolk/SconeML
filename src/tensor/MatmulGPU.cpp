@@ -1,81 +1,11 @@
 #include "src/tensor/MatmulGPU.h"
+#include "src/kernel/KernelRuntime.h"
 #include "src/tensor/MatmulMetal.h"
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
 namespace sconeml::tensor {
-std::string_view detail::matmulMetalArithmetic() {
-  return R"(#include <metal_stdlib>
-using namespace metal;
-#pragma STDC FP_CONTRACT OFF
-inline float matmul_input(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? (bits & 0x80000000u) : bits);
-}
-inline float matmul_accumulator(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
-}
-inline float matmul_product(float a, float b) {
-  float raw = a * b;
-  uint x = as_type<uint>(a), y = as_type<uint>(b);
-  uint exponents = ((x & 0x7f800000u) >> 23u) + ((y & 0x7f800000u) >> 23u);
-  ulong significands = ulong((x & 0x007fffffu) | 0x00800000u) * ulong((y & 0x007fffffu) | 0x00800000u);
-  bool tiny = exponents < 127u || (exponents == 127u && significands < (ulong(1) << 47u));
-  return matmul_input(as_type<float>(tiny ? (as_type<uint>(raw) & 0x80000000u) : as_type<uint>(raw)));
-}
-)";
-}
-std::string detail::matmulBatchOffsets(const MatmulPlan &plan,
-                                       const std::string &batch) {
-  if (plan.batch == 1)
-    return "  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;\n";
-  auto declare = [&](const char *name, const std::vector<IndexTerm> &terms) {
-    std::string text = std::string("  const uint ") + name + " = ";
-    for (size_t i = 0; i < terms.size(); ++i) {
-      const auto &t = terms[i];
-      auto value = batch;
-      if (t.divisor != 1)
-        value = "(" + value + " / " + std::to_string(t.divisor) + "u)";
-      if (t.modulus)
-        value = "(" + value + " % " + std::to_string(t.modulus) + "u)";
-      text += (i ? " + " : "") + value + " * " + std::to_string(t.stride) + "u";
-    }
-    return text + (terms.empty() ? "0u;\n" : ";\n");
-  };
-  return declare("leftBase", plan.left().batch) +
-         declare("rightBase", plan.right().batch) +
-         declare("outputBase", {IndexTerm{.stride = plan.m * plan.n}});
-}
-std::string detail::matmulParameters(const MatmulPlan &plan,
-                                     const char *kernel) {
-  auto name = [](TensorDType type) {
-    return std::string(type == TensorDType::F16 ? "half" : "float");
-  };
-  const auto start = std::string("kernel void ") + kernel + "(",
-             indent = ",\n" + std::string(start.size(), ' ');
-  return start + "device const " + name(plan.leftType) + " *a [[buffer(0)]]" +
-         indent + "device const " + name(plan.rightType) + " *b [[buffer(1)]]" +
-         indent + "device " + name(plan.outputType) + " *output [[buffer(2)]]" +
-         indent;
-}
-std::string detail::matmulConversions(const MatmulPlan &plan) {
-  return plan.outputType == TensorDType::F16 ? MetalConversions : "";
-}
-std::string detail::matmulResult(const MatmulPlan &plan,
-                                 const std::string &total) {
-  return plan.outputType == TensorDType::F16 ? "to_half(" + total + ")" : total;
-}
-std::string detail::matmulOffset(const std::string &index, size_t stride,
-                                 const char *name, size_t extent) {
-  return stride == 1 ? index
-                     : index + " * " + matmulStride(stride, name, extent);
-}
-std::string detail::matmulStride(size_t stride, const char *name,
-                                 size_t extent) {
-  return stride == extent ? name : std::to_string(stride) + "u";
-}
 bool detail::matmulReadsStrides(const MatmulPlan &plan) {
   const auto left = plan.left(), right = plan.right();
   return (left.rowStride == 1 || left.columnStride == 1) &&
@@ -91,69 +21,111 @@ MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
                                      MatmulKernel kernel) {
   return exportMatmulMetal(plan, resolveMatmulKernel(kernel, plan));
 }
-MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
-                                     const MatmulVariant &variant) {
-  if (variant.kernel == MatmulKernel::Blocked)
-    return detail::exportMatmulBlocked(plan, variant.block);
-  if (variant.kernel == MatmulKernel::Fast)
-    return detail::exportMatmulFast(plan, variant.block);
-  if (variant.block != MatmulBlock{})
-    throw std::invalid_argument(
-        "only blocked and fast matmul kernels have blocks");
-  if (variant.kernel == MatmulKernel::Tiled16)
-    return detail::exportMatmulTiled(plan);
-  if (variant.kernel != MatmulKernel::Baseline)
-    throw std::invalid_argument("unsupported matmul kernel");
+MatmulMetalProgram detail::matmulProgram(const MatmulPlan &plan,
+                                         const MatmulVariant &variant) {
   validateMatmulPlan(plan);
+  const bool fast = variant.kernel == MatmulKernel::Fast;
   MatmulMetalProgram p{plan,
                        {{plan.leftCount, plan.rightCount},
                         plan.outputCount,
                         plan.outputType,
                         elementBytes(plan.outputType),
                         MetalFloatProfile::SignedFTZ},
-                       MatmulF32Profile,
+                       fast ? MatmulF32FastProfile : MatmulF32Profile,
                        {},
-                       "matmul_korder"};
+                       fast ? "matmul_fast" : "compute_kernel",
+                       variant};
   if (plan.leftType != TensorDType::F32 || plan.rightType != TensorDType::F32 ||
       plan.outputType != TensorDType::F32) {
     p.layout.floatProfile = MetalFloatProfile::Mixed;
     p.layout.inputTypes = {plan.leftType, plan.rightType};
   }
+  return p;
+}
+namespace {
+uint32_t number(size_t n) {
+  if (n > std::numeric_limits<uint32_t>::max())
+    throw std::invalid_argument("matmul extent exceeds the u32 range");
+  return uint32_t(n);
+}
+// Whether the matrices of a batch are one after another, or all the same one.
+bool isPlain(const std::vector<IndexTerm> &batch) {
+  return batch.empty() ||
+         (batch.size() == 1 && batch[0].divisor == 1 && !batch[0].modulus);
+}
+} // namespace
+MatmulKernelShape detail::matmulKernelShape(const MatmulPlan &plan,
+                                            const MatmulVariant &variant) {
+  MatmulKernelShape s;
+  s.kernel = variant.kernel;
+  const bool blocked = variant.kernel == MatmulKernel::Blocked;
+  const auto operand = [&](const MatmulOperand &o, TensorDType type,
+                           size_t line, size_t term) {
+    return MatmulOperandShape{type == TensorDType::F16,
+                              blocked && term == 1   ? MatmulLayout::Terms
+                              : blocked && line == 1 ? MatmulLayout::Lines
+                                                     : MatmulLayout::Strided,
+                              isPlain(o.batch) ? 0 : o.batch.size()};
+  };
+  const auto left = plan.left(), right = plan.right();
+  s.left = operand(left, plan.leftType, left.rowStride, left.columnStride);
+  s.right = operand(right, plan.rightType, right.columnStride, right.rowStride);
+  s.halfResult = plan.outputType == TensorDType::F16;
+  if (blocked) {
+    s.block = matmulOutputs(plan, variant.block);
+    s.held = holdsMatmulTerms(plan);
+  }
+  return s;
+}
+MatmulMetalProgram exportMatmulMetal(const MatmulPlan &plan,
+                                     const MatmulVariant &variant) {
+  const auto grid = planMatmulGrid(variant, plan);
+  if (variant.kernel == MatmulKernel::Fast)
+    return detail::exportMatmulFast(plan, variant.block);
+  if (variant.kernel != MatmulKernel::Blocked && variant.block != MatmulBlock{})
+    throw std::invalid_argument(
+        "only blocked and fast matmul kernels have blocks");
+  if (!grid && variant.kernel != MatmulKernel::Baseline)
+    throw std::invalid_argument("unsupported matmul kernel");
+  auto p = detail::matmulProgram(plan, variant);
   if (!plan.k || !plan.outputCount)
     return p;
-  p.source = detail::matmulMetalArithmetic();
-  p.source += detail::matmulConversions(plan) +
-              detail::matmulParameters(plan, "matmul_korder") +
-              R"(constant uint &count [[buffer(3)]],
-                          uint group [[threadgroup_position_in_grid]],
-                          uint lane [[thread_position_in_threadgroup]],
-                          uint width [[threads_per_threadgroup]]) {
-  const uint tid = group * width + lane;
-  if (tid >= count) return;
-)";
-  p.source += "  const uint columns = " + std::to_string(plan.n) + "u;\n";
-  p.source += "  const uint inner = " + std::to_string(plan.k) + "u;\n";
-  p.source += "  const uint batch = tid / " + std::to_string(plan.m * plan.n) +
-              "u;\n" + detail::matmulBatchOffsets(plan, "batch");
-  p.source +=
-      R"(  const uint row = (tid - outputBase) / columns, column = tid % columns;
-  float acc = 0.0f;
-  for (uint k = 0u; k < inner; ++k) {
-)";
+  p.shape = detail::matmulKernelShape(plan, variant);
+  for (size_t n : {plan.leftCount, plan.rightCount, plan.outputCount, plan.m,
+                   plan.n, plan.k, plan.m * plan.n})
+    p.arguments.push_back(number(n));
+  if (!grid)
+    p.arguments.push_back(number(plan.batch));
+  const auto operand = [&](const MatmulOperandShape &shape,
+                           const MatmulOperand &o, size_t line, size_t term) {
+    if (shape.layout != MatmulLayout::Lines)
+      p.arguments.push_back(number(line));
+    if (shape.layout != MatmulLayout::Terms)
+      p.arguments.push_back(number(term));
+    if (!shape.batchTerms)
+      p.arguments.push_back(o.batch.empty() ? 0 : number(o.batch[0].stride));
+    else
+      for (const auto &t : o.batch)
+        for (size_t n :
+             {t.divisor, t.modulus ? t.modulus : plan.batch / t.divisor,
+              t.stride})
+          p.arguments.push_back(number(n));
+  };
   const auto left = plan.left(), right = plan.right();
-  p.source +=
-      "    float left = matmul_input(a[leftBase + " +
-      detail::matmulOffset("row", left.rowStride, "inner", plan.k) + " + " +
-      detail::matmulOffset("k", left.columnStride, "inner", plan.k) +
-      "]);\n    float right = matmul_input(b[rightBase + " +
-      detail::matmulOffset("k", right.rowStride, "columns", plan.n) + " + " +
-      detail::matmulOffset("column", right.columnStride, "columns", plan.n) +
-      "]);\n";
-  p.source += R"(    float product = matmul_product(left, right);
-    acc = matmul_accumulator(acc + product);
-  }
-  output[tid] = )" +
-              detail::matmulResult(plan, "acc") + ";\n}\n";
+  operand(p.shape->left, left, left.rowStride, left.columnStride);
+  operand(p.shape->right, right, right.columnStride, right.rowStride);
+  // Tests prove that a launch that meets the requirements of its kernel has no
+  // index outside the buffers and no data race. Threads of the baseline kernel
+  // know only their position in the grid, not their group.
+  const auto k = kernel::parseKernel(matmulKernelText(*p.shape));
+  p.source = exportKernelMetal(k, false, {}, p.arguments).source;
+  const std::span arguments(p.arguments);
+  std::array<uint32_t, 3> groups{number(plan.outputCount), 1, 1};
+  if (grid)
+    groups = {number(grid->launch.groupsX), number(grid->launch.groupsY),
+              number(grid->launch.groupsZ)};
+  kernel::validateKernelLaunch(
+      k, {arguments.first(3), arguments.subspan(3), groups});
   return p;
 }
 MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
@@ -167,6 +139,7 @@ MetalLaunch validateMatmulMetal(const MatmulMetalProgram &p,
   const auto &a = p.layout, &b = canonical.layout;
   if (p.profile != canonical.profile || p.source != canonical.source ||
       p.entrypoint != canonical.entrypoint ||
+      p.arguments != canonical.arguments || p.shape != canonical.shape ||
       a.inputElementCounts != b.inputElementCounts ||
       a.outputElementCount != b.outputElementCount ||
       a.elementType != b.elementType ||
@@ -221,19 +194,14 @@ void detail::runMatmulMetalBytes(const MatmulMetalProgram &p,
       std::memset(output.data(), 0, output.size());
     return;
   }
-  if (p.variant.kernel != MatmulKernel::Baseline) {
-    auto start = std::chrono::steady_clock::now();
-    auto executor = compileMatmulMetal(p, MatmulBufferPolicy::FreshPerCall);
-    auto compileMs = std::chrono::duration<double, std::milli>(
-                         std::chrono::steady_clock::now() - start)
-                         .count();
-    executor->execute(inputs, output, options, statistics);
-    if (statistics)
-      statistics->prepareMs += compileMs;
-    return;
-  }
-  runShapedMetalBytes(p.source, p.entrypoint, p.layout, inputs, output,
-                      p.plan.outputCount, options, statistics);
+  auto start = std::chrono::steady_clock::now();
+  auto executor = compileMatmulMetal(p, MatmulBufferPolicy::FreshPerCall);
+  auto compileMs = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - start)
+                       .count();
+  executor->execute(inputs, output, options, statistics);
+  if (statistics)
+    statistics->prepareMs += compileMs;
 }
 struct CompiledMatmulF32GPU::Impl {
   detail::MatmulSignature signature;

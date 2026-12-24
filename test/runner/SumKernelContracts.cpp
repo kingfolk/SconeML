@@ -199,8 +199,9 @@ void refutations() {
     auto text = sumKernelText(shape);
     const auto at = text.find(from);
     require(at != std::string::npos, "nothing to change: " + from);
+    // The time limit leaves room for other tests at the same time.
     return kernel::verifyKernel(
-        kernel::parseKernel(text.replace(at, from.size(), to)));
+        kernel::parseKernel(text.replace(at, from.size(), to)), 20000);
   };
   SumKernelShape shared, alone;
   shared.threads = 8;

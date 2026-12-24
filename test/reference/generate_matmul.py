@@ -138,7 +138,7 @@ def shader():
     begin=text.index('(* @assert:msl:result')
     end=text.index('matmul(a,b)',begin)
     expected=(HERE/'msl'/'matmul-korder.msl').read_text()
-    return text[:begin]+'(* @assert:msl:text-equal\n'+expected+'*)\n(* @assert:msl:entrypoint\nmatmul_korder\n*)\n'+text[end:]
+    return text[:begin]+'(* @assert:msl:text-equal\n'+expected+'*)\n(* @assert:msl:entrypoint\ncompute_kernel\n*)\n'+text[end:]
 
 def files():
     structure=f'''(* @test

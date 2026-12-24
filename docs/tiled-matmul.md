@@ -8,10 +8,13 @@ This is not a fast-math, SIMD-matrix or FMA profile.
 ## Shader and launch contract
 
 `exportMatmulMetal(plan, MatmulKernel::Tiled16)` returns owning canonical source,
-entrypoint `matmul_tiled16`, unchanged f32 argument layout/profile and an explicit
-kernel tag. Canonical validation reconstructs the selected variant, rejecting
-altered source, entrypoint, layout or a mismatched tag. Both variants use the
-same arithmetic helper text; the baseline's complete source remains unchanged.
+entrypoint `compute_kernel` (`matmul_tiled16` until M42), unchanged f32 argument
+layout/profile and an explicit kernel tag. Canonical validation reconstructs the
+selected variant, rejecting altered source, entrypoint, layout or a mismatched tag.
+Since M43 this kernel and the baseline are written in the [kernel
+form](kernels.md#text-form-and-c-abi), and the tests
+[prove](kernel-verification.md#built-in-matmuls) that they have no data race and no
+index outside a buffer.
 
 `planMatmulTiled` is a device-free preflight for a fixed 16x16 group (256 total
 threads), ceil(N/16) x ceil(M/16) groups, and ceil(K/16) inner blocks. It checks

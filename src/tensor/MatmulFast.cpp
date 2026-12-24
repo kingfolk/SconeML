@@ -17,6 +17,59 @@ void validateBlock(const MatmulPlan &p, MatmulBlock block) {
   if (p.outputCount && (block.rows > p.m || block.columns > p.n))
     throw std::invalid_argument("fast matmul block exceeds the result");
 }
+// MSL declarations of element offsets leftBase, rightBase and outputBase for a
+// batch index expression.
+std::string matmulBatchOffsets(const MatmulPlan &plan,
+                               const std::string &batch) {
+  if (plan.batch == 1)
+    return "  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;\n";
+  auto declare = [&](const char *name, const std::vector<IndexTerm> &terms) {
+    std::string text = std::string("  const uint ") + name + " = ";
+    for (size_t i = 0; i < terms.size(); ++i) {
+      const auto &t = terms[i];
+      auto value = batch;
+      if (t.divisor != 1)
+        value = "(" + value + " / " + std::to_string(t.divisor) + "u)";
+      if (t.modulus)
+        value = "(" + value + " % " + std::to_string(t.modulus) + "u)";
+      text += (i ? " + " : "") + value + " * " + std::to_string(t.stride) + "u";
+    }
+    return text + (terms.empty() ? "0u;\n" : ";\n");
+  };
+  return declare("leftBase", plan.left().batch) +
+         declare("rightBase", plan.right().batch) +
+         declare("outputBase", {IndexTerm{.stride = plan.m * plan.n}});
+}
+// The parameters of a kernel for the operands and the result.
+std::string matmulParameters(const MatmulPlan &plan, const char *kernel) {
+  auto name = [](TensorDType type) {
+    return std::string(type == TensorDType::F16 ? "half" : "float");
+  };
+  const auto start = std::string("kernel void ") + kernel + "(",
+             indent = ",\n" + std::string(start.size(), ' ');
+  return start + "device const " + name(plan.leftType) + " *a [[buffer(0)]]" +
+         indent + "device const " + name(plan.rightType) + " *b [[buffer(1)]]" +
+         indent + "device " + name(plan.outputType) + " *output [[buffer(2)]]" +
+         indent;
+}
+// Functions for the conversion of results, if they are F16.
+std::string matmulConversions(const MatmulPlan &plan) {
+  return plan.outputType == TensorDType::F16 ? MetalConversions : "";
+}
+// A total as an element of the result.
+std::string matmulResult(const MatmulPlan &plan, const std::string &total) {
+  return plan.outputType == TensorDType::F16 ? "to_half(" + total + ")" : total;
+}
+// A stride in MSL: `name` holds `extent`.
+std::string matmulStride(size_t stride, const char *name, size_t extent) {
+  return stride == extent ? name : std::to_string(stride) + "u";
+}
+// The product of an index and a stride.
+std::string matmulOffset(const std::string &index, size_t stride,
+                         const char *name, size_t extent) {
+  return stride == 1 ? index
+                     : index + " * " + matmulStride(stride, name, extent);
+}
 } // namespace
 MatmulTileLaunch planMatmulFast(const MatmulPlan &p, MetalLaunchOptions options,
                                 MatmulTileLimits limits, MatmulBlock block) {
@@ -69,10 +122,7 @@ std::optional<MatmulBlock> detail::fastMatmulBlock(const MatmulPlan &p) {
 MatmulMetalProgram detail::exportMatmulFast(const MatmulPlan &plan,
                                             MatmulBlock block) {
   planMatmulFast(plan, {}, {}, block);
-  auto p = exportMatmulMetal(plan, MatmulKernel::Baseline);
-  p.variant = {MatmulKernel::Fast, block};
-  p.profile = MatmulF32FastProfile;
-  p.entrypoint = "matmul_fast";
+  auto p = matmulProgram(plan, {MatmulKernel::Fast, block});
   if (!plan.k || !plan.outputCount)
     return p;
   const size_t rows = block.rows / Fragment, columns = block.columns / Fragment;

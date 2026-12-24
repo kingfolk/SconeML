@@ -379,8 +379,23 @@ See [releasing](releasing.md).
 
 See [built-in reductions](kernel-verification.md#built-in-reductions).
 
+## M43: Verified matmuls
+
+1. [x] Write the blocked, the tiled and the baseline matmul as kernels, and derive their
+   Metal source from these.
+2. [x] Let kernels load neighbours of an array of numbers as a vector, and compare and
+   select vectors by component.
+3. [x] Prove for all sizes that the matmuls have no data race and no index outside a
+   buffer. Check each launch against the conditions of the proofs.
+4. [x] Keep all bits, with the sizes as constants of the Metal source. Most products take
+   [0.8 to 1.1 of the time](blocked-matmul.md#as-a-verified-kernel-m43); 2048x2048x2048
+   takes 1.23.
+
+See [built-in matmuls](kernel-verification.md#built-in-matmuls). `Fast` remains outside,
+since the kernel form has no matrix instructions.
+
 ## Further milestones
 
-- The same for products of matrices and maps.
+- The same for maps.
 
 - Further hardware backends against the M25 kernel form.

@@ -98,7 +98,9 @@ private:
   std::string_view text;
   size_t position = 0, nodes = 0, depth = 0;
   Kernel kernel;
-  std::map<std::string, Binding, std::less<>> scope;
+  using Scope = std::map<std::string, Binding, std::less<>>;
+  Scope scope;
+  std::vector<Scope::iterator> declared; // in this order
 
   // Start offsets of lines, and of comments that name a source position.
   std::vector<size_t> lines{0};
@@ -225,8 +227,15 @@ private:
                                                     : 4)};
   }
   void declare(const Node &name, Binding binding) {
-    if (!scope.emplace(identifier(name), binding).second)
+    const auto [place, isNew] = scope.emplace(identifier(name), binding);
+    if (!isNew)
       fail(name.offset, "duplicate name " + std::string(name.atom));
+    declared.push_back(place);
+  }
+  // Names never hide others, so leaving a block only removes its own.
+  void leave(size_t outer) {
+    for (; declared.size() > outer; declared.pop_back())
+      scope.erase(declared.back());
   }
   size_t variable(const Node &name, Type type, bool isMutable) {
     const auto index = kernel.variables.size();
@@ -387,6 +396,10 @@ private:
     return elements[size_t(type.element)] +
            (type.width > 1 ? "x" + std::to_string(type.width) : "");
   }
+  // The result of comparing vectors, which only select and component take.
+  static bool isMask(Type type) {
+    return type.element == Element::Bool && type.width > 1;
+  }
   Expression expression(const Node &node, bool effects = false) {
     if (++depth > 200)
       fail(node.offset, "expression is nested too deeply");
@@ -458,10 +471,19 @@ private:
       return result;
     }
     if (op == "load") {
-      size(node, 3);
+      if (items.size() != 4)
+        size(node, 3);
       Expression result{Op::Load, Type::U32};
       result.type = arrayOperand(items[1], result).type;
       result.operands.push_back(typed(items[2], Type::U32));
+      if (items.size() == 4) {
+        const auto width = number<uint32_t>(items[3], "a number of elements");
+        if (width != 2 && width != 4)
+          fail(items[3].offset, "a load takes 2 or 4 neighbours, or one");
+        if (result.type.width != 1)
+          fail(items[1].offset, "only numbers load as a vector of neighbours");
+        result.type.width = uint8_t(width);
+      }
       return result;
     }
     if (op == "atomic_add" || op == "atomic_min" || op == "atomic_max") {
@@ -483,9 +505,16 @@ private:
     if (op == "select") {
       size(node, 4);
       Expression result{Op::Select, Type::U32};
-      result.operands.push_back(typed(items[1], Type::Bool));
+      auto condition = expression(items[1]);
+      if (condition.type.element != Element::Bool)
+        fail(items[1].offset, "expected bool, found " + name(condition.type));
+      const auto width = condition.type.width;
+      result.operands.push_back(std::move(condition));
       result.operands.push_back(expression(items[2]));
       result.type = result.operands[1].type;
+      if (width > 1 && result.type.width != width)
+        fail(items[2].offset, "expected a vector of " + std::to_string(width) +
+                                  ", found " + name(result.type));
       result.operands.push_back(typed(items[3], result.type));
       return result;
     }
@@ -494,8 +523,11 @@ private:
       const auto to = type(items[1]);
       auto value = expression(items[2]);
       const auto from = value.type;
-      if (op == "bits" ? from == Type::Bool || from.bytes() != to.bytes()
-                       : from.width != to.width)
+      if (isMask(from))
+        fail(items[2].offset, "expected numbers, found " + name(from));
+      if (op == "bits"
+              ? from.element == Element::Bool || from.bytes() != to.bytes()
+              : from.width != to.width)
         fail(items[2].offset, name(from) + " and " + name(to) + " differ in " +
                                   (op == "bits" ? "size" : "width"));
       return {op == "bits" ? Op::Bits : Op::Convert, to, 0, 0, {value}};
@@ -529,7 +561,7 @@ private:
                         Type::U32};
       result.operands.push_back(expression(items[1]));
       result.type = result.operands[0].type;
-      if (result.type == Type::Bool)
+      if (result.type.element == Element::Bool)
         fail(items[1].offset, "expected a number");
       result.operands.push_back(typed(items[2], Type::U32));
       if (result.op == Op::SubgroupBroadcast &&
@@ -556,12 +588,10 @@ private:
     for (size_t i = 2; i < items.size(); ++i)
       result.operands.push_back(
           typed(items[i], signature.rule == Rule::Shift ? Type::U32 : operand));
-    bool ok = operand != Type::Bool;
+    bool ok = operand.element != Element::Bool;
     switch (signature.rule) {
     case Rule::Same:
-      break;
     case Rule::Comparison:
-      ok = ok && operand.width == 1;
       break;
     case Rule::Float:
       ok = operand.isFloat();
@@ -571,10 +601,10 @@ private:
       ok = operand.isInteger();
       break;
     case Rule::Bitwise:
-      ok = !operand.isFloat();
+      ok = !operand.isFloat() && !isMask(operand);
       break;
     case Rule::Equality:
-      ok = operand.width == 1;
+      ok = !isMask(operand);
       break;
     }
     if (signature.op == Op::Absolute || signature.op == Op::Negate)
@@ -584,16 +614,16 @@ private:
            std::string(op) + " is not defined for " + name(operand));
     result.type =
         signature.rule == Rule::Comparison || signature.rule == Rule::Equality
-            ? Type::Bool
+            ? Type{Element::Bool, operand.width}
             : operand;
     return result;
   }
 
   // Statements.
   std::vector<Statement> block(std::span<const Node> items) {
-    const auto outer = scope;
+    const auto outer = declared.size();
     auto result = statements(items);
-    scope = outer;
+    leave(outer);
     return result;
   }
   std::vector<Statement> statements(std::span<const Node> items) {
@@ -668,10 +698,10 @@ private:
                        {typed(items[2], Type::U32), typed(items[3], Type::U32)},
                        {},
                        {}};
-      const auto outer = scope;
+      const auto outer = declared.size();
       result.reference = variable(items[1], Type::U32, false);
       result.body = statements(all.subspan(4));
-      scope = outer;
+      leave(outer);
       return result;
     }
     if (op == "while") {
@@ -681,13 +711,13 @@ private:
       std::span<const Node> test(items[1].items);
       if (test.size() < 2)
         fail(items[1].offset, "test expects a condition");
-      const auto outer = scope;
+      const auto outer = declared.size();
       Statement result{Kind::While};
       result.otherwise = statements(test.subspan(1, test.size() - 2));
       result.values.push_back(typed(test.back(), Type::Bool));
       // Names of the test are visible in the body.
       result.body = statements(all.subspan(2));
-      scope = outer;
+      leave(outer);
       return result;
     }
     if (op == "barrier" || op == "storage_barrier") {

@@ -374,6 +374,78 @@ void vectors(bool metal) {
            6, 10, 1, 3, 3, 3, 0, 1, 1, 1, 1, 2, //
            6, 10, 3, 6, 3, 3, 0, 1, 1, 1, 0, 1}}},
         metal);
+  // Neighbours from an input, shared and private memory at any index.
+  check({"(kernel neighbours (group 4 1 1) (input x f16) (output y u32)\n"
+         " (shared s u32 6) (array t i32 5)\n"
+         " (let i (local_index))\n"
+         " (store s i (add i (u32 10))) (barrier)\n"
+         " (for j (u32 0) (u32 4) (store t j (convert i32 (mul i j))))\n"
+         " (let a (bits u32x2 (load x (add i (u32 1)) 4)))\n"
+         " (let b (load s (rem i (u32 3)) 2)) (let c (load t (u32 1) 4))\n"
+         " (let n (mul i (u32 5)))\n"
+         " (store y n (component a 0))\n"
+         " (store y (add n (u32 1)) (component a 1))\n"
+         " (store y (add n (u32 2)) (component b 0))\n"
+         " (store y (add n (u32 3)) (component b 1))\n"
+         " (store y (add n (u32 4)) (bits u32 (component c 3))))",
+         {{0x20001, 0x40003, 0x60005, 0x80007}, Words(20)},
+         {},
+         {1, 1, 1},
+         {{0x20001, 0x40003, 0x60005, 0x80007},
+          {0x30002, 0x50004, 10, 11, 0, 0x40003, 0x60005, 11, 12, 4,
+           0x50004, 0x70006, 12, 13, 8, 0x60005, 0x80007, 10, 11, 12}}},
+        metal);
+  // Beyond the end, checked loads give zeros, also where the index wraps.
+  check({"(kernel beyond (group 4 1 1) (input x u32) (output y u32x4)\n"
+         " (let i (local_index))\n"
+         " (store y i (load x (mul (sub i (u32 1)) (u32 2)) 4)))",
+         {{1, 2, 3, 4, 5}, Words(16)},
+         {},
+         {1, 1, 1},
+         {{1, 2, 3, 4, 5}, {0, 0, 1, 2, 1, 2, 3, 4, 3, 4, 5, 0, 5, 0, 0, 0}}},
+        metal, false);
+  // Components are compared and selected one by one.
+  check({"(kernel masks (group 4 1 1) (input x f32) (output y u32x4)\n"
+         " (let i (local_index))\n"
+         " (let a (load x (u32 0) 4)) (let b (load x (u32 4) 4))\n"
+         " (let one (vector u32x4 (u32 1))) (let zero (vector u32x4 (u32 "
+         "0)))\n"
+         " (store y i (select (eq i (u32 0)) (select (lt a b) one zero)\n"
+         "  (select (eq i (u32 1)) (select (le a b) one zero)\n"
+         "   (select (eq i (u32 2)) (bits u32x4 (select (ne a b) a b))\n"
+         "    (vector u32x4 (convert u32 (component (eq a b) 1)))))))"
+         " (let h (vector i32x2 (i32 -1) (i32 1)))\n"
+         " (let u (bits u32x2 h)) (let zeros (vector u32x2 (u32 0)))\n"
+         " (store y (add i (u32 4)) (vector u32x4\n"
+         "  (component (select (lt h (bits i32x2 zeros)) u zeros) 0)\n"
+         "  (component (select (lt h (bits i32x2 zeros)) u zeros) 1)\n"
+         "  (component (select (lt u zeros) zeros u) 0)\n"
+         "  (component (select (lt zeros u) zeros u) 1))))",
+         {words({1, -0.0f, NAN, 3, 2, 0, NAN, 2}), Words(32)},
+         {},
+         {1, 1, 1},
+         {words({1, -0.0f, NAN, 3, 2, 0, NAN, 2}),
+          {1,          0, 0,          0,       1,          1, 0,          0,
+           bits(1),    0, bits(NAN),  bits(3), 1,          1, 1,          1,
+           UINT32_MAX, 0, UINT32_MAX, 0,       UINT32_MAX, 0, UINT32_MAX, 0,
+           UINT32_MAX, 0, UINT32_MAX, 0,       UINT32_MAX, 0, UINT32_MAX, 0}}},
+        metal);
+  // Loops whose last value is one less than a bound, small and large.
+  check({"(kernel turns (group 1 1 1) (output y u32) (parameter p u32)\n"
+         " (var a (u32 0)) (var b (u32 0)) (var c (u32 0)) (var d (u32 0))\n"
+         " (for i (u32 0) (sub (and p (u32 3)) (u32 1)) (set a (add a (u32 "
+         "1))))\n"
+         " (for i (u32 0) (sub (rem p (u32 4)) (u32 2)) (set b (add b (u32 "
+         "1))))\n"
+         " (for i (u32 2) (sub (min p (u32 6)) (u32 1)) (set c (add c i)))\n"
+         " (for i (sub p (u32 8)) (sub p (u32 5)) (set d (add d (u32 1))))\n"
+         " (store y (u32 0) a) (store y (u32 1) b)\n"
+         " (store y (u32 2) c) (store y (u32 3) d))",
+         {Words(4)},
+         {4},
+         {1, 1, 1},
+         {{0, 0, 5, 4}}},
+        metal);
   const std::vector<std::pair<std::string, uint32_t>> edges{
       // Rounded once, to even: 1 + 2^-11, and with a bit below the f32 range.
       {"(bits u32 (vector f16x2 (convert f16 " + literal(0x1.002p0f) +
@@ -554,6 +626,12 @@ struct Generator {
         return "(load fv (and i (u32 7)))";
       if (type == Type{Element::F16, 2} && random() % 2)
         return "(load hv i)";
+      if (random() % 3 == 0) {
+        const char *arrays[] = {"", "s", "u", "f", "h"};
+        return std::string("(load ") + arrays[size_t(type.element)] + " " +
+               (random() % 2 ? "i" : "(and i (u32 15))") + " " +
+               std::to_string(type.width) + ")";
+      }
       std::string text = "(vector " + name(type);
       for (size_t c = 0, n = random() % 4 ? type.width : 1; c < n; ++c)
         text += " " + leaf({type.element});
@@ -588,6 +666,12 @@ struct Generator {
     };
     if (random() % 8 == 0)
       return "(select" + of(Type::Bool) + of(type) + of(type) + ")";
+    if (type.width > 1 && random() % 6 == 0) {
+      const auto operand = any(type.width);
+      return std::string("(select (") +
+             std::array{"lt", "le", "eq", "ne"}[random() % 4] + of(operand) +
+             of(operand) + ")" + of(type) + of(type) + ")";
+    }
     if (type == Type::Bool) {
       const auto operand = any(1);
       switch (random() % 3) {
@@ -748,6 +832,33 @@ void boundsChecks() {
                body.find("if (v") != std::string::npos) == guarded,
               (guarded ? "missing check: " : "needless check: ") + access);
     }
+  for (const auto &[load, guarded] : std::vector<std::pair<std::string, bool>>{
+           {"(load s (rem p (u32 5)) 4)", false},
+           {"(load s (rem p (u32 6)) 4)", true},
+           {"(load s (rem p (u32 7)) 2)", false},
+           {"(load s (rem p (u32 8)) 2)", true}}) {
+    const auto k = parseKernel("(kernel k (group 1 1 1) (parameter p u32) "
+                               "(shared s u32 8)\n(let r " +
+                               load + "))");
+    const auto source = exportKernelMetal(k).source;
+    require((source.find("k_load", source.find("kernel void")) !=
+             std::string::npos) == guarded,
+            (guarded ? "missing check: " : "needless check: ") + load);
+  }
+  // Given sizes and parameters are constants of the source.
+  const auto k = parseKernel("(kernel k (group 1 1 1) (parameter p u32) "
+                             "(parameter q f32) (output y f32)\n"
+                             "(store y (rem p (length y)) q))");
+  const Words constants{7, 12345, bits(2)};
+  const auto source = exportKernelMetal(k, true, {}, constants).source;
+  require(source.find("arguments") == std::string::npos &&
+              source.find("12345u") != std::string::npos &&
+              source.find("7u") != std::string::npos,
+          "constants remain arguments");
+  require(message([&] {
+            exportKernelMetal(k, true, {}, std::span(constants).first(2));
+          }).find("every parameter") != std::string::npos,
+          "missing constants are accepted");
 }
 void rejected() {
   const std::string head = "(kernel k (group 8 1 1) (input x f32) (output y "
@@ -797,10 +908,20 @@ void rejected() {
       {"(let a (component p 0))", "u32 has no component 0"},
       {"(let v (vector u32x2 p)) (let a (add v p))",
        "expected u32x2, found u32"},
-      {"(let v (vector u32x2 p)) (let a (lt v v))", "lt is not defined for "
-                                                    "u32x2"},
-      {"(let v (vector u32x2 p)) (let a (eq v v))", "eq is not defined for "
-                                                    "u32x2"},
+      {"(let v (vector u32x2 p)) (if (lt v v) (then))",
+       "expected bool, found boolx2"},
+      {"(let v (vector u32x2 p)) (let a (and (lt v v) (lt v v)))",
+       "and is not defined for boolx2"},
+      {"(let v (vector u32x2 p)) (let a (eq (lt v v) (lt v v)))",
+       "eq is not defined for boolx2"},
+      {"(let v (vector u32x2 p)) (let a (convert u32x2 (lt v v)))",
+       "expected numbers, found boolx2"},
+      {"(let v (vector u32x2 p)) (let a (select (lt v v) p p))",
+       "expected a vector of 2, found u32"},
+      {"(let a (select p p p))", "expected bool, found u32"},
+      {"(array t f32 8) (let a (load t p 3))",
+       "a load takes 2 or 4 neighbours"},
+      {"(array t f32x2 8) (let a (load t p 2))", "only numbers load"},
       {"(let v (vector u32x2 p)) (let a (exp v))", "exp is not defined for "
                                                    "u32x2"},
       {"(let v (vector u32x2 p)) (let a (shl v v))",
