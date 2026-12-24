@@ -1,0 +1,54 @@
+# Changelog
+
+## 0.3.0 (2026-12-24)
+
+The first tagged version. SconeML compiles tensor programs and compute kernels written in
+OCaml, and runs them on Apple GPUs through Metal. A CPU backend gives the same bits and
+serves as the reference.
+
+### Tensor programs
+
+- Elements of type i32, f32 and f16, also several in one program, with exactly defined
+  rounding ([element types](docs/element-types.md)).
+- Arithmetic, comparison, selection and [elementary
+  functions](docs/elementary-functions.md); reductions, batched `matmul`, transposes,
+  reshapes, slices, joins, `gather` and `scatter_add`; up to rank 8, and several results
+  ([movement and results](docs/movement-and-results.md)).
+- [Gradients](docs/gradients.md) of any order, as part of the program.
+- The CPU and all Metal backends give the same bits. The opt-in kernel
+  [`Fast`](docs/fast-matmul.md) trades this for faster products of matrices.
+
+### Compute kernels
+
+- `let%kernel` and `let%cube` write GPU [kernels](docs/kernels.md) in OCaml, with threads,
+  groups, shared memory, barriers, atomics, SIMD-group operations, vectors and f16, and
+  specialize them when they are built.
+- An interpreter runs them on the CPU and reports data races.
+  [Verification](docs/kernel-verification.md) proves the absence of races and outer indices
+  for all launches with the program z3.
+
+### Execution
+
+- [Sessions](docs/metal-sessions.md) keep compiled kernels and memory between calls.
+- [Device tensors](docs/device-tensors.md) stay in GPU memory between programs and kernels,
+  which run asynchronously in the order of their launches.
+- [Fusion](docs/elementwise-operations.md#fusion) of maps with each other and with
+  reductions, reuse of memory, and kernels chosen from the shape or by
+  [measurement](docs/autotune.md).
+
+### Files and examples
+
+- [Safetensors files](docs/model-files.md) for weights and for the state of training.
+- A Transformer that is trained and generates text on the GPU, and GPT-2 small with its
+  published weights.
+
+### Interfaces
+
+- OCaml 5.4 or later with the PPX `sconeml.ppx`, a C library with ABI 1, a C++ API, and
+  the command `sconeml`.
+
+### Limits
+
+- The GPU backend needs macOS and Metal. All measurements and device tests ran on an Apple
+  M1; other GPUs are untested.
+- Building needs LLVM and MLIR 22. There are no binary packages.
