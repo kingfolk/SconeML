@@ -61,6 +61,8 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          # Another attempt of the same run replaces the file.
+          overwrite: true
 
   linux:
     name: Linux
@@ -103,6 +105,8 @@ jobs:
           name: package
           path: dist/
           if-no-files-found: error
+          # Another attempt of the same run replaces the file.
+          overwrite: true
 
   publish:
     name: Publish

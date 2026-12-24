@@ -55,8 +55,8 @@ GitHub is sometimes short of Macs. A job that gets none within 15 minutes is can
 else is wrong, delete the tag, correct `main` and tag again. A published version stays as it
 is: a correction gets a new number.
 
-Pull requests that touch the package run the second-last job and the comparison of versions,
-and so does the workflow when it is started by hand. They publish nothing.
+Pull requests that touch the package compare the versions, and build and check the package.
+So does the workflow when it is started by hand. Neither publishes anything.
 
 ## The version
 
