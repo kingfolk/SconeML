@@ -13,7 +13,7 @@ The existing source API and optional generated-source output remain available. `
 
 `GPURunner.cpp` retains the limited host-literal recovery step: the program must contain exactly one map whose output is the top-level result. Input values come from the translated literal's constant stores. The compiler-facing `lowerTensorMapToGPU` and `exportMetalKernel` functions remain independent of literal recovery and device APIs.
 
-`runMetalKernel` accepts exported source, the returned entrypoint, input/output spans, an element count, and launch options. Input/output capacities must cover the count. Runtime allocation and readback cover only that prefix. Buffers 0 and 1 are separate shared Metal allocations; buffer 2 receives the unsigned 32-bit element count. The function looks up the supplied entrypoint rather than hardcoding its name.
+`runMetalKernel` accepts exported source, the returned entrypoint, input/output spans, an element count, and launch options. Input/output capacities must cover the count. Runtime allocation and readback cover only that prefix. Buffers 0 and 1 are separate shared Metal allocations; buffer 2 receives the lengths of both and the element count as unsigned 32-bit words. The function looks up the supplied entrypoint rather than hardcoding its name.
 
 The source frontend still rejects empty tensor literals. At the lower runtime boundary, count zero is a no-op: no device lookup, compilation, zero-length buffer allocation, or dispatch occurs. This behavior is available on the non-Apple stub as well.
 
@@ -24,13 +24,13 @@ The default width is `min(256, pipeline limit, device x-dimension limit)`. A non
 For count `N` and width `W`, the runtime dispatches `N / W + (N % W != 0)` threadgroups via `dispatchThreadgroups`. Every group has width `W`, including the last. Exported MSL computes:
 
 ```cpp
-uint index = group_id.x * group_size.x + local_id.x;
+uint index = global_id.x;
 if (index < count) {
   // Load, compute and store one element.
 }
 ```
 
-For `N = 5, W = 4`, group 0 handles indices 0–3, and group 1 has indices 4–7. Index 4 executes; indices 5–7 skip. A nonuniform final group would invalidate this index formula, so `dispatchThreads` is not used.
+For `N = 5, W = 4`, group 0 handles indices 0–3, and group 1 has indices 4–7. Index 4 executes; indices 5–7 skip.
 
 `planMetalLaunch` is a pure C++ helper shared by the real runtime and stub. It checks count fits u32, host capacities, byte multiplication, buffer-size limits, group width and the final padded u32 index. A padded total of 2^32 threads is allowed because its last index is UINT32_MAX. Larger totals are rejected. Device and pipeline limits are checked before buffer allocation and command submission. Metal resource/command creation failures, shader compilation failures, missing entrypoints and unsuccessful command completion throw exceptions; host output is copied only after successful completion.
 
@@ -60,7 +60,7 @@ checks that list length matches metadata, and checks each input capacity. The
 existing plan checks apply to output, byte count, device limits and padded u32
 indices. These validations also run on the stub and for empty calls.
 
-Inputs bind at 0..K-1, output at K and count at K+1. Each input has its own
+Inputs bind at 0..K-1 and output at K; the lengths of all buffers and the count follow at K+1. Each input has its own
 Metal allocation; read-only host inputs may alias. Output is always separate.
 The original single-input runMetalKernel signature wraps its span in a one-item
 list and delegates, preserving K=1 behavior and one launch implementation.

@@ -47,45 +47,32 @@ cpu
 (* @assert:device:text-equal
 #include <metal_stdlib>
 using namespace metal;
-
 #pragma STDC FP_CONTRACT OFF
-
-kernel void tensor_map(device const float *input [[buffer(0)]],
-                       device float *output [[buffer(1)]],
-                       constant uint &count [[buffer(2)]],
-                       uint3 group_id [[threadgroup_position_in_grid]],
-                       uint3 group_size [[threads_per_threadgroup]],
-                       uint3 local_id [[thread_position_in_threadgroup]]) {
-  const uint v0 = group_id.x;
-  const uint v1 = group_size.x;
-  const uint v2 = local_id.x;
-  const uint v3 = v0 * v1;
-  const uint v4 = v3 + v2;
-  const uint v5 = count;
-  const bool v6 = v4 < v5;
-  if (v6) {
-    const float v7 = input[v4];
-    const uint v8 = 2147483647u;
-    const uint v9 = 8388608u;
-    const uint v10 = 2147483648u;
-    const uint v11 = as_type<uint>(v7);
-    const uint v12 = v11 & v8;
-    const bool v13 = v12 < v9;
-    const uint v14 = v11 & v10;
-    const uint v15 = v13 ? v14 : v11;
-    const float v16 = as_type<float>(v15);
-    const float v17 = as_type<float>(1056964608u);
-    const float v18 = v16 + v17;
-    const uint v19 = 2147483647u;
-    const uint v20 = 8388608u;
-    const uint v21 = 2147483648u;
-    const uint v22 = as_type<uint>(v18);
-    const uint v23 = v22 & v19;
-    const bool v24 = v23 < v20;
-    const uint v25 = v22 & v21;
-    const uint v26 = v24 ? v25 : v22;
-    const float v27 = as_type<float>(v26);
-    output[v4] = v27;
+kernel void compute_kernel(
+    device const float *a0 [[buffer(0)]],
+    device float *a1 [[buffer(1)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  const uint v0 = global_id.x;
+  if ((v0 < 3u)) {
+    const float v1 = a0[v0];
+    const uint v2 = as_type<uint>(v1);
+    const uint v3 = (v2 & 2147483647u);
+    const bool v4 = (v3 < 8388608u);
+    const uint v5 = (v2 & 2147483648u);
+    const uint v6 = (v4 ? v5 : v2);
+    const float v7 = as_type<float>(v6);
+    const float v8 = (v7 + as_type<float>(1056964608u));
+    const uint v9 = as_type<uint>(v8);
+    const uint v10 = (v9 & 2147483647u);
+    const bool v11 = (v10 < 8388608u);
+    const uint v12 = (v9 & 2147483648u);
+    const uint v13 = (v11 ? v12 : v9);
+    const float v14 = as_type<float>(v13);
+    a1[v0] = v14;
   }
 }
 *)
@@ -93,7 +80,7 @@ kernel void tensor_map(device const float *input [[buffer(0)]],
 true
 *)
 (* @assert:device:entrypoint
-tensor_map
+compute_kernel
 *)
 a + 0.5
 

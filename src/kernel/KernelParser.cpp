@@ -272,7 +272,8 @@ private:
         if (kernel.arrays.size() != kernel.bufferCount())
           fail(item.offset, "buffers must precede shared arrays");
         if (kernel.arrays.size() == MaxKernelBuffers)
-          fail(item.offset, "a kernel has at most 16 buffers");
+          fail(item.offset, "a kernel has at most " +
+                                std::to_string(MaxKernelBuffers) + " buffers");
         declare(item.items[1], {Binding::Kind::Array, kernel.arrays.size()});
         kernel.arrays.push_back(
             {std::string(item.items[1].atom), type(item.items[2]),
@@ -280,7 +281,9 @@ private:
       } else if (kind == "parameter") {
         size(item, 3);
         if (kernel.parameters.size() == MaxKernelParameters)
-          fail(item.offset, "a kernel has at most 64 parameters");
+          fail(item.offset, "a kernel has at most " +
+                                std::to_string(MaxKernelParameters) +
+                                " parameters");
         declare(item.items[1],
                 {Binding::Kind::Parameter, kernel.parameters.size()});
         kernel.parameters.push_back(

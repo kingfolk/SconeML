@@ -87,33 +87,45 @@ true
 (* @assert:msl:text-equal
 #include <metal_stdlib>
 using namespace metal;
-
-kernel void tensor_map(device const uint *input0 [[buffer(0)]],
-                       device const uint *input1 [[buffer(1)]],
-                       device const uint *input2 [[buffer(2)]],
-                       device uint *output [[buffer(3)]],
-                       constant uint &count [[buffer(4)]],
-                       uint3 group_id [[threadgroup_position_in_grid]],
-                       uint3 group_size [[threads_per_threadgroup]],
-                       uint3 local_id [[thread_position_in_threadgroup]]) {
-  const uint v0 = group_id.x;
-  const uint v1 = group_size.x;
-  const uint v2 = local_id.x;
-  const uint v3 = v0 * v1;
-  const uint v4 = v3 + v2;
-  const uint v5 = count;
-  const bool v6 = v4 < v5;
-  if (v6) {
-    const uint v7 = input0[v4];
-    const uint v8 = 3u;
-    const uint v9 = v4 % v8;
-    const uint v10 = input1[v9];
-    const uint v11 = 3u;
-    const uint v12 = v4 / v11;
-    const uint v13 = input2[v12];
-    const uint v14 = v7 + v10;
-    const uint v15 = v14 + v13;
-    output[v4] = v15;
+#pragma STDC FP_CONTRACT OFF
+inline int k_int(uint x) { return as_type<int>(x); }
+inline uint k_uint(int x) { return as_type<uint>(x); }
+// The Metal compiler divides before it tests a condition and then assumes that
+// the divisor was valid. So the division never gets an invalid one, and masks
+// instead of conditions correct its result.
+inline uint k_div(uint a, uint b) {
+  const uint zero = uint(b == 0u);
+  return a / (b | zero) & (zero - 1u);
+}
+inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
+inline int k_divisor(int b) { // 1 in place of 0 and -1
+  const uint one = uint(b == 0 || b == -1);
+  return k_int(k_uint(b) & (one - 1u) | one);
+}
+inline int k_div(int a, int b) {
+  const uint zero = uint(b == 0), minus = uint(b == -1);
+  const uint result = k_uint(a / k_divisor(b));
+  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
+}
+inline int k_rem(int a, int b) { return a % k_divisor(b); }
+kernel void compute_kernel(
+    device const uint *a0 [[buffer(0)]],
+    device const uint *a1 [[buffer(1)]],
+    device const uint *a2 [[buffer(2)]],
+    device uint *a3 [[buffer(3)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  const uint v0 = global_id.x;
+  if ((v0 < 6u)) {
+    const uint v1 = a0[v0];
+    const uint v2 = a1[k_rem(v0, 3u)];
+    const uint v3 = a2[k_div(v0, 3u)];
+    const uint v4 = (v1 + v2);
+    const uint v5 = (v4 + v3);
+    a3[v0] = v5;
   }
 }
 *)
@@ -449,27 +461,22 @@ true
 (* @assert:msl:text-equal
 #include <metal_stdlib>
 using namespace metal;
-
-kernel void tensor_map(device const uint *input0 [[buffer(0)]],
-                       device const uint *input1 [[buffer(1)]],
-                       device uint *output [[buffer(2)]],
-                       constant uint &count [[buffer(3)]],
-                       uint3 group_id [[threadgroup_position_in_grid]],
-                       uint3 group_size [[threads_per_threadgroup]],
-                       uint3 local_id [[thread_position_in_threadgroup]]) {
-  const uint v0 = group_id.x;
-  const uint v1 = group_size.x;
-  const uint v2 = local_id.x;
-  const uint v3 = v0 * v1;
-  const uint v4 = v3 + v2;
-  const uint v5 = count;
-  const bool v6 = v4 < v5;
-  if (v6) {
-    const uint v7 = input0[v4];
-    const uint v8 = 0u;
-    const uint v9 = input1[v8];
-    const uint v10 = v7 * v9;
-    output[v4] = v10;
+#pragma STDC FP_CONTRACT OFF
+kernel void compute_kernel(
+    device const uint *a0 [[buffer(0)]],
+    device const uint *a1 [[buffer(1)]],
+    device uint *a2 [[buffer(2)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  const uint v0 = global_id.x;
+  if ((v0 < 6u)) {
+    const uint v1 = a0[v0];
+    const uint v2 = a1[0u];
+    const uint v3 = (v1 * v2);
+    a2[v0] = v3;
   }
 }
 *)

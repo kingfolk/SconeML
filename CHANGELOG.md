@@ -13,6 +13,11 @@
   proofs](docs/kernel-verification.md#built-in-matmuls) and the same bits.
   Most take [0.8 to 1.1 of the time](docs/blocked-matmul.md#as-a-verified-kernel-m43), and
   `Tiled16` about half, but 2048x2048x2048 takes 1.23.
+- And so are elementwise maps, slices, joins, `gather` and `scatter_add`, with [the same
+  proofs](docs/kernel-verification.md#built-in-maps) and the same bits. Thus all shaders of
+  tensor programs but those of `Fast` come from proven kernels. `gelu` takes 0.8 of the time,
+  `scatter_add` 0.85 to 0.95, and on the CPU programs that multiply f32 numbers take 0.83 to 1.
+- A kernel can have 30 buffers and 256 parameters, instead of 16 and 64.
 - [Verification](docs/kernel-verification.md) proves more kernels that find a row with a
   division, or that multiply a loop counter, and takes less time.
 - In the [text form](docs/kernels.md#text-form-and-c-abi) of kernels, `load` can load 2 or 4

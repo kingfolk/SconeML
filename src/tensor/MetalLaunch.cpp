@@ -1,4 +1,3 @@
-#include "ElementaryF32Source.h"
 #include "src/tensor/MetalRuntime.h"
 #include "src/tensor/ScalarProgram.h"
 
@@ -7,26 +6,6 @@
 #include <array>
 
 namespace sconeml::tensor {
-std::string metalPrelude(bool conversions, bool elementary) {
-  std::string source = "#include <metal_stdlib>\nusing namespace metal;\n"
-                       "#pragma STDC FP_CONTRACT OFF\n";
-  if (conversions)
-    source += MetalConversions;
-  if (elementary)
-    source += std::string("inline uint elementary_bits(float x) { return "
-                          "as_type<uint>(x); }\ninline float "
-                          "elementary_float(uint x) { return "
-                          "as_type<float>(x); }\n") +
-              ElementaryF32Source;
-  return source;
-}
-std::string MetalElementFunction::define(const std::string &name) const {
-  auto text = "inline " + resultType + " " + name + "(";
-  for (size_t i = 0; i < inputTypes.size(); ++i)
-    text +=
-        "device const " + inputTypes[i] + " *input" + std::to_string(i) + ", ";
-  return text + "uint index) {\n" + body + "}\n";
-}
 void validateMetalInputs(std::size_t exportedInputCount,
                          std::span<const MetalInput> inputs, std::size_t count) {
   if (!exportedInputCount || exportedInputCount > 3 || inputs.size() != exportedInputCount)

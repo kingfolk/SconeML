@@ -1,3 +1,4 @@
+#include "src/kernel/KernelProgram.h"
 #include "src/tensor/TensorIndexing.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include "src/tensor/TensorProgramResident.h"
@@ -207,59 +208,37 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
 }
 // Buffers of a dispatch for several maps.
 constexpr size_t MaxJoinedBuffers = 24;
-// Computes the elements of all maps before storing any, so that the compiler
-// can share loads and arithmetic between them.
+static_assert(MaxJoinedBuffers <= kernel::MaxKernelBuffers);
+// At least the parameters of a kernel for a map, besides the count.
+size_t mapParameters(const MapElement &map) {
+  size_t result = 0;
+  for (const auto &input : map.inputs)
+    result += 3 * input.terms.size() + 1;
+  return result;
+}
+// One kernel for several maps.
 ShapedMetalProgram
 exportJoined(const detail::ProgramMetalStages &stages,
              const std::vector<size_t> &maps,
              const std::map<size_t, std::vector<size_t>> &operands,
              const ResidentTensorStep &step) {
-  bool conversions = false, elementary = false;
-  std::string functions, parameters, compute, store;
-  std::vector<std::string> types(step.inputs.size());
-  for (size_t i = 0; i < maps.size(); ++i) {
-    const auto &element =
-        std::get<ShapedMetalProgram>(stages.stages[maps[i]]).element;
-    conversions |= element.conversions;
-    elementary |= element.elementary;
-    const auto n = std::to_string(i);
-    functions += element.define("element" + n);
-    compute +=
-        "  const " + element.resultType + " value" + n + " = element" + n + "(";
-    const auto &reads = operands.at(maps[i]);
-    for (size_t k = 0; k < reads.size(); ++k) {
-      const auto slot =
-          size_t(std::find(step.inputs.begin(), step.inputs.end(), reads[k]) -
-                 step.inputs.begin());
-      types[slot] = element.inputTypes[k];
-      compute += "input" + std::to_string(slot) + ", ";
-    }
-    compute += "i);\n";
-    store += "  output" + n + "[i] = value" + n + ";\n";
+  std::vector<MapUse> uses;
+  for (auto map : maps) {
+    MapUse use{std::get<ShapedMetalProgram>(stages.stages[map]).element, {}};
+    for (auto id : operands.at(map))
+      use.buffers.push_back(
+          std::find(step.inputs.begin(), step.inputs.end(), id) -
+          step.inputs.begin());
+    uses.push_back(std::move(use));
   }
-  auto buffer = [&](const std::string &declaration, size_t slot) {
-    parameters +=
-        declaration + " [[buffer(" + std::to_string(slot) + ")]],\n    ";
-  };
-  for (size_t i = 0; i < types.size(); ++i)
-    buffer("device const " + types[i] + " *input" + std::to_string(i), i);
-  for (size_t i = 0; i < maps.size(); ++i)
-    buffer("device " +
-               std::get<ShapedMetalProgram>(stages.stages[maps[i]])
-                   .element.resultType +
-               " *output" + std::to_string(i),
-           types.size() + i);
-  buffer("constant uint &count", types.size() + maps.size());
   auto program = std::get<ShapedMetalProgram>(stages.stages[maps[0]]);
+  auto joined = mapKernel(uses, program.layout.outputElementCount);
+  program.source = exportMapMetal(joined);
+  program.kernel = std::move(joined.text);
+  program.element = {};
   // Only the elements decide the geometry of the launch.
   program.layout.inputElementCounts.clear();
   program.layout.inputTypes.clear();
-  program.entrypoint = "tensor_maps";
-  program.source = metalPrelude(conversions, elementary) + functions +
-                   "kernel void tensor_maps(" + parameters +
-                   "uint i [[thread_position_in_grid]]) {\n"
-                   "  if (i >= count)\n    return;\n" +
-                   compute + store + "}\n";
   return program;
 }
 } // namespace
@@ -551,6 +530,16 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
           shares |= step == &b && reads(a, id);
     if (!shares || inputs.size() + a.outputs().size() + b.outputs().size() >
                        MaxJoinedBuffers)
+      return false;
+    size_t parameters = 1;
+    for (const auto *step : {&a, &b}) {
+      const auto known = joined.find(step->value);
+      for (auto map :
+           known == joined.end() ? std::vector{step->value} : known->second)
+        parameters += mapParameters(
+            std::get<ShapedMetalProgram>(plan.exported.stages[map]).element);
+    }
+    if (parameters > kernel::MaxKernelParameters)
       return false;
     // The first one moves down to the second, or else that one up.
     auto depends = [&](const ResidentTensorStep &later,

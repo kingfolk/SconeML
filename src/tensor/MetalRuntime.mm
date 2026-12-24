@@ -60,16 +60,13 @@ void detail::runShapedMetalBytes(const std::string &source,
     NSError *error = nil;
     NSString *sourceString =
         [NSString stringWithUTF8String:source.c_str()];
-    MTLCompileOptions *compileOptions = nil;
-    if (layout.floatProfile != MetalFloatProfile::None) {
-      compileOptions = [MTLCompileOptions new];
-      if (@available(macOS 15.0, *)) {
-        compileOptions.mathMode = MTLMathModeSafe;
-        compileOptions.mathFloatingPointFunctions =
-            MTLMathFloatingPointFunctionsPrecise;
-      } else {
-        compileOptions.fastMathEnabled = NO;
-      }
+    MTLCompileOptions *compileOptions = [MTLCompileOptions new];
+    if (@available(macOS 15.0, *)) {
+      compileOptions.mathMode = MTLMathModeSafe;
+      compileOptions.mathFloatingPointFunctions =
+          MTLMathFloatingPointFunctionsPrecise;
+    } else {
+      compileOptions.fastMathEnabled = NO;
     }
     id<MTLLibrary> library = [device newLibraryWithSource:sourceString
                                                   options:compileOptions
@@ -132,11 +129,15 @@ void detail::runShapedMetalBytes(const std::string &source,
     for (std::size_t i = 0; i < inputs.size(); ++i)
       [encoder setBuffer:inputBuffers[i] offset:0 atIndex:i];
     [encoder setBuffer:outputBuffer offset:0 atIndex:inputs.size()];
-    uint32_t count = launch.count;
-    [encoder setBytes:&count length:sizeof(count) atIndex:inputs.size() + 1];
+    // Kernels without constant sizes take the lengths of all buffers and the
+    // count.
+    const std::vector<uint32_t> sizes(inputs.size() + 2, launch.count);
+    [encoder setBytes:sizes.data()
+               length:sizes.size() * sizeof(uint32_t)
+              atIndex:inputs.size() + 1];
 
-    // All groups have the same width, including the padded final group.
-    // This matches group_id.x * group_size.x + local_id.x in exported MSL.
+    // All groups have the same width, including the padded final group, whose
+    // surplus threads the kernel stops by their global index.
     MTLSize groups = MTLSizeMake(launch.threadgroupCount, 1, 1);
     MTLSize group = MTLSizeMake(launch.threadsPerThreadgroup, 1, 1);
     [encoder dispatchThreadgroups:groups threadsPerThreadgroup:group];

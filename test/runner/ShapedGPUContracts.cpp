@@ -87,8 +87,8 @@ int main(int argc, char **argv) {
                   exported->shapedLayout->outputElementCount == 6,
               "shaped export metadata/preservation failed");
       owned = *exported;
-      // The old validated same-index shader envelope and emitted text are
-      // reused.
+      // The kernel is the same without sizes. Only then does its shader take
+      // them from a buffer.
       mlir::OwningOpRef<mlir::ModuleOp> flat =
           mlir::ModuleOp::create(mlir::UnknownLoc::get(&context));
       std::array<TensorArgumentSpec, 3> specs{{{"a", 6}, {"b", 6}, {"c", 6}}};
@@ -98,8 +98,10 @@ int main(int argc, char **argv) {
       auto flatDevice = sconeml::lowerTensorMapToGPU(map);
       auto flatExport = sconeml::exportMetalKernel(**flatDevice);
       require(mlir::succeeded(flatExport) && !flatExport->shapedLayout &&
-                  flatExport->source == owned.source,
-              "shaped extraction changed the legacy shader envelope");
+                  !owned.kernel.empty() && flatExport->kernel == owned.kernel &&
+                  flatExport->source.find("arguments[") != std::string::npos &&
+                  owned.source.find("arguments[") == std::string::npos,
+              "a shape changed the kernel of a flat map");
       auto corrupt = [&](auto mutation) {
         mlir::OwningOpRef<mlir::ModuleOp> bad = (**device).clone();
         mlir::OpBuilder builder(&context);

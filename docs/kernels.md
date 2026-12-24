@@ -177,7 +177,7 @@ LET ONLY  (atomic_add ARRAY INDEX E) atomic_min atomic_max
 ```
 
 A `;@ ` comment names the source position of the statements after it. A kernel has
-at most 16 buffers, 64 parameters and 1024 threads per group. `vector` takes every
+at most 30 buffers, 256 parameters and 1024 threads per group. `vector` takes every
 component or one for all. `(load ARRAY INDEX N)`, for an array of numbers and N = 2 or 4,
 loads N neighbours as a vector, each as if by its own load. `lt le eq ne` compare vectors
 by component; `select` takes the result to choose components, `component` takes one of it,

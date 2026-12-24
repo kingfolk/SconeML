@@ -419,9 +419,6 @@ private:
         [encoder setBytes:arguments.data()
                    length:arguments.size() * 4
                   atIndex:slot];
-      } else if (std::holds_alternative<ShapedMetalProgram>(stage)) {
-        uint32_t count = uint32_t(plan.buffers()[step.output].elements);
-        [encoder setBytes:&count length:4 atIndex:slot];
       }
       const auto &launch = geometry_[stepIndex];
       [encoder dispatchThreadgroups:launch.groups

@@ -75,13 +75,12 @@ introduced.
 | --- | --- |
 | 0..K-1 | Input buffers in declaration order |
 | K | Independent output buffer |
-| K+1 | One unsigned i32 element count |
+| K+1 | One unsigned i32 element count; in Metal, the lengths of all buffers and the count |
 
 The exporter validates K input loads at the same index, in parameter order,
 followed by supported scalar operations, a store to output and the terminator.
 It emits one local per SSA result and returns the arity used by that signature.
-K=1 retains the original `input` name, full shader text and 0/1/2 bindings.
-K>1 uses `input0`, `input1`, and optionally `input2`.
+The Metal names of the buffers are `a0`, `a1` and so on.
 
 The generalized runtime receives the exported count and the supplied input span
 list. `validateMetalInputs` rejects arity mismatch and checks every input's

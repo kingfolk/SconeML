@@ -150,8 +150,8 @@ template <class Translate> ShapedMetalProgram exportShaped(Translate translate) 
   auto kernel = sconeml::exportMetalKernel(**device);
   if (mlir::failed(kernel) || !kernel->shapedLayout)
     throw std::runtime_error("shaped Metal export failed");
-  return {kernel->source, kernel->entrypoint, *kernel->shapedLayout,
-          std::move(shape), kernel->element};
+  return {kernel->source,   kernel->entrypoint, *kernel->shapedLayout,
+          std::move(shape), kernel->kernel,     kernel->element};
 }
 } // namespace
 ShapedMetalProgram prepareShapedMetal(const std::string &expression,

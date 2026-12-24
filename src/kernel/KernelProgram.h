@@ -153,7 +153,8 @@ struct Kernel {
   // Device buffers precede all other arrays, in binding order.
   size_t bufferCount() const;
 };
-inline constexpr size_t MaxKernelBuffers = 16, MaxKernelParameters = 64,
+// Metal binds 31 buffers, of which one has the lengths and parameters.
+inline constexpr size_t MaxKernelBuffers = 30, MaxKernelParameters = 256,
                         MaxGroupThreads = 1024;
 // Throws std::invalid_argument with a source label or a line and column.
 Kernel parseKernel(std::string_view text);
@@ -161,13 +162,15 @@ Kernel parseKernel(std::string_view text);
 struct KernelMetalSource {
   std::string source, entrypoint;
 };
-// Metal code that computes the first buffer of a kernel, an input, instead of
-// loading it: a function of its own buffers and of an index below the length
-// that the launch states. The source must precede that of the kernel, and its
-// buffers take the place of the input in the binding order.
+// An elementwise map that computes the first buffer of another kernel, an
+// input, so that nobody stores it. The map is a kernel with one output, its
+// last buffer, whose thread i stores element i alone. The inputs of the map
+// take the place of the first buffer in the binding order. Its sizes are
+// constants, as below, and its elements are at least as many as the launch
+// states.
 struct ComputedInput {
-  std::string function;
-  std::vector<std::string> bufferTypes;
+  const Kernel &map;
+  std::span<const uint32_t> constants;
 };
 // Checked kernels read zero outside an array and ignore stores there.
 // Unchecked ones have undefined behavior instead. After the buffers follows one

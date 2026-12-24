@@ -295,7 +295,7 @@ def files():
     text=text[:first_end]+device+text[first_end:]
     marker="(* @assert:device:text-equal\n"+golden+"*)\n"
     marker+="(* @assert:device:source-unchanged\ntrue\n*)\n"
-    marker+="(* @assert:device:entrypoint\ntensor_map\n*)\n"
+    marker+="(* @assert:device:entrypoint\ncompute_kernel\n*)\n"
     text=text.replace("a + 0.5\n",marker+"a + 0.5\n")
     out["structure.ml"]=text
     return out

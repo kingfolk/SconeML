@@ -394,8 +394,19 @@ See [built-in reductions](kernel-verification.md#built-in-reductions).
 See [built-in matmuls](kernel-verification.md#built-in-matmuls). `Fast` remains outside,
 since the kernel form has no matrix instructions.
 
-## Further milestones
+## M44: Verified maps
 
-- The same for maps.
+1. [x] Write elementwise maps, also joined and fused ones, and all movements as kernels, and
+   derive their Metal source from these.
+2. [x] Prove for all sizes that they have no data race and no index outside a buffer. Check
+   each launch against the conditions of the proofs.
+3. [x] Keep all bits. GPU times are 0.8 to 1.0 of what they were: `gelu` takes 0.80,
+   `scatter_add` 0.85 to 0.95 and most others the same. The test for tiny products needs no
+   64-bit numbers any more, by which the CPU gains up to 17 %.
+
+See [built-in maps](kernel-verification.md#built-in-maps). All shaders of tensor programs but
+those of `Fast` now come from proven kernels.
+
+## Further milestones
 
 - Further hardware backends against the M25 kernel form.

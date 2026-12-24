@@ -1,17 +1,19 @@
 #include "src/conversion/MetalExporter.h"
-#include "ElementaryF32Source.h"
 #include "src/conversion/ShapedGPUIndexing.h"
+#include "src/kernel/KernelProgram.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/TensorFrontend.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/Support/raw_ostream.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #include <iterator>
 #include <limits>
@@ -46,7 +48,7 @@ bool supportedOperation(mlir::Operation *op) {
              mlir::scf::YieldOp, mlir::memref::LoadOp, mlir::memref::StoreOp,
              mlir::arith::AddFOp, mlir::arith::SubFOp, mlir::arith::MulFOp,
              mlir::arith::BitcastOp, mlir::arith::AndIOp, mlir::arith::OrIOp,
-             mlir::arith::ShRUIOp, mlir::arith::ExtUIOp, mlir::arith::SelectOp,
+             mlir::arith::ShRUIOp, mlir::arith::ShRSIOp, mlir::arith::SelectOp,
              mlir::arith::XOrIOp, mlir::arith::DivFOp, mlir::arith::CmpFOp>(
              op) ||
          tensor::isMixedConversion(op) ||
@@ -180,9 +182,18 @@ mlir::Value readInputIndex(mlir::Block &body, mlir::Block::iterator &cursor,
   return sum;
 }
 
+// A validated kernel. Its thread i loads one element of each input, evaluates
+// the scalar operations and stores the result as element i.
+struct Map {
+  mlir::gpu::GPUFuncOp kernel;
+  std::optional<BroadcastIndexPlan> broadcast;
+  llvm::SmallVector<mlir::Value> loaded;
+  mlir::Block::iterator scalars, store;
+  mlir::Value result;
+};
 // Validate the complete envelope before emitting any source. This is a
 // restricted exporter, not a general lowering of arbitrary MLIR index values.
-mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
+mlir::FailureOr<Map> validate(mlir::ModuleOp module) {
   if (mlir::failed(mlir::verify(module))) {
     reject(module, "input IR verification failed");
     return mlir::failure();
@@ -243,12 +254,12 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
   const auto elementType =
       mlir::cast<mlir::MemRefType>(type.getInput(0)).getElementType();
   const bool f32 = !mixed && elementType.isF32();
-  bool integers = !mixed && !elementType.isF16();
+  bool words = !mixed && !elementType.isF16();
   for (unsigned i = 0; mixed && i + 1 < parameters; ++i)
-    integers |= mlir::cast<mlir::MemRefType>(type.getInput(i))
-                    .getElementType()
-                    .isSignlessInteger(16);
-  if (mixed ? integers || !module->hasAttr("sconeml.broadcast") : !integers) {
+    words |= mlir::cast<mlir::MemRefType>(type.getInput(i))
+                 .getElementType()
+                 .isSignlessInteger(16);
+  if (mixed ? words || !module->hasAttr("sconeml.broadcast") : !words) {
     reject(kernel, "invalid element types for the floating-point profile");
     return mlir::failure();
   }
@@ -374,7 +385,9 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
                     "no fast-math");
       return mlir::failure();
     }
-    return kernel;
+    return Map{
+        kernel,          broadcast, loaded, scalarBegin, store->getIterator(),
+        store.getValue()};
   }
   for (auto it = scalarBegin; &*it != store.getOperation(); ++it) {
     auto *op = &*it;
@@ -407,155 +420,137 @@ mlir::FailureOr<mlir::gpu::GPUFuncOp> validate(mlir::ModuleOp module) {
     reject(store, "stored value must be a local i32 element result");
     return mlir::failure();
   }
-  return kernel;
+  return Map{
+      kernel,          broadcast, loaded, scalarBegin, store->getIterator(),
+      store.getValue()};
 }
 
-const char *scalarName(mlir::Type type) {
-  if (type.isF32())
-    return "float";
-  if (type.isF16())
-    return "half";
-  if (type.isInteger(16))
-    return "ushort";
-  if (type.isInteger(1))
-    return "bool";
-  if (type.isInteger(64))
-    return "ulong";
-  return "uint";
+// Words of 16 bits only move, which the kernel form does with F16 elements.
+tensor::TensorDType elementType(mlir::Type type) {
+  return type.isF32()                         ? tensor::TensorDType::F32
+         : type.getIntOrFloatBitWidth() == 16 ? tensor::TensorDType::F16
+                                              : tensor::TensorDType::I32;
 }
-class Emitter {
-public:
-  // For an element function, the stored value is returned instead.
-  explicit Emitter(llvm::raw_ostream &stream, bool element = false)
-      : stream(stream), element(element) {}
-
-  void emitBlock(mlir::Block &block, unsigned indent) {
-    for (auto &op : block) {
-      if (auto guard = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-        stream.indent(indent)
-            << "if (" << names.lookup(guard.getCondition()) << ") {\n";
-        emitBlock(guard.getThenRegion().front(), indent + 2);
-        stream.indent(indent) << "}\n";
-      } else if (auto store = mlir::dyn_cast<mlir::memref::StoreOp>(op)) {
-        if (element)
-          stream.indent(indent)
-              << "return " << names.lookup(store.getValue()) << ";\n";
-        else
-          stream.indent(indent)
-              << "output[" << names.lookup(store.getIndices()[0])
-              << "] = " << names.lookup(store.getValue()) << ";\n";
-      } else if (mlir::isa<mlir::gpu::ReturnOp, mlir::scf::YieldOp>(op)) {
-        // Function/block delimiters represent these zero-value terminators.
-      } else {
-        auto name = "v" + std::to_string(nextValue++);
-        names[op.getResult(0)] = name;
-        stream.indent(indent)
-            << "const " << scalarName(op.getResult(0).getType()) << " " << name
-            << " = ";
-        if (mlir::isa<mlir::gpu::BlockIdOp>(op))
-          stream << "group_id.x";
-        else if (mlir::isa<mlir::gpu::BlockDimOp>(op))
-          stream << "group_size.x";
-        else if (mlir::isa<mlir::gpu::ThreadIdOp>(op))
-          stream << "local_id.x";
-        else if (auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op)) {
-          if (auto value = mlir::dyn_cast<mlir::FloatAttr>(constant.getValue()))
-            stream << "as_type<float>("
-                   << value.getValue().bitcastToAPInt().getZExtValue() << "u)";
-          else
-            stream << mlir::cast<mlir::IntegerAttr>(constant.getValue())
-                          .getValue()
-                          .getZExtValue()
-                   << (constant.getType().isInteger(64) ? "ul" : "u");
-        } else if (auto load = mlir::dyn_cast<mlir::memref::LoadOp>(op))
-          stream << names.lookup(load.getMemref()) << "["
-                 << names.lookup(load.getIndices()[0]) << "]";
-        else if (auto name = tensor::elementaryF32Function(&op); !name.empty())
-          stream << name << "(" << names.lookup(op.getOperand(0)) << ")";
-        else if (mlir::isa<mlir::arith::TruncFOp>(op))
-          stream << "to_half(" << names.lookup(op.getOperand(0)) << ")";
-        else if (mlir::isa<mlir::arith::ExtFOp>(op))
-          stream << "float(" << names.lookup(op.getOperand(0)) << ")";
-        else if (mlir::isa<mlir::arith::SIToFPOp>(op))
-          stream << "float(int(" << names.lookup(op.getOperand(0)) << "))";
-        else if (mlir::isa<mlir::arith::FPToSIOp>(op))
-          stream << "to_int(" << names.lookup(op.getOperand(0)) << ")";
-        else if (mlir::isa<mlir::arith::IndexCastUIOp>(op))
-          stream << names.lookup(op.getOperand(0));
-        else if (mlir::isa<mlir::arith::BitcastOp>(op))
-          stream << "as_type<" << scalarName(op.getResult(0).getType()) << ">("
-                 << names.lookup(op.getOperand(0)) << ")";
-        else if (mlir::isa<mlir::arith::ExtUIOp>(op))
-          stream << "ulong(" << names.lookup(op.getOperand(0)) << ")";
-        else if (auto select = mlir::dyn_cast<mlir::arith::SelectOp>(op))
-          stream << names.lookup(select.getCondition()) << " ? "
-                 << names.lookup(select.getTrueValue()) << " : "
-                 << names.lookup(select.getFalseValue());
-        else if (auto compare = mlir::dyn_cast<mlir::arith::CmpIOp>(op);
-                 compare && compare.getPredicate() ==
-                                mlir::arith::CmpIPredicate::slt)
-          stream << "int(" << names.lookup(compare.getLhs()) << ") < int("
-                 << names.lookup(compare.getRhs()) << ")";
-        else if (auto compare = mlir::dyn_cast<mlir::arith::CmpFOp>(op)) {
-          // Validation admits exactly these predicates; C++ comparisons give
-          // the ordered forms and unordered inequality.
-          auto predicate = compare.getPredicate();
-          stream << names.lookup(compare.getLhs())
-                 << (predicate == mlir::arith::CmpFPredicate::OLT   ? " < "
-                     : predicate == mlir::arith::CmpFPredicate::OGT ? " > "
-                     : predicate == mlir::arith::CmpFPredicate::OEQ ? " == "
-                                                                    : " != ")
-                 << names.lookup(compare.getRhs());
-        } else {
-          const char *symbol =
-              mlir::isa<mlir::arith::AddIOp, mlir::arith::AddFOp>(op)   ? " + "
-              : mlir::isa<mlir::arith::SubIOp, mlir::arith::SubFOp>(op) ? " - "
-              : mlir::isa<mlir::arith::MulIOp, mlir::arith::MulFOp>(op) ? " * "
-              : mlir::isa<mlir::arith::AndIOp>(op)                      ? " & "
-              : mlir::isa<mlir::arith::OrIOp>(op)                       ? " | "
-              : mlir::isa<mlir::arith::ShRUIOp>(op)                     ? " >> "
-              : mlir::isa<mlir::arith::XOrIOp>(op)                      ? " ^ "
-              : mlir::isa<mlir::arith::DivFOp>(op)                      ? " / "
-              : (mlir::isa<mlir::arith::CmpIOp>(op) &&
-                 mlir::cast<mlir::arith::CmpIOp>(op).getPredicate() ==
-                     mlir::arith::CmpIPredicate::ne)
-                  ? " != "
-              : (mlir::isa<mlir::arith::CmpIOp>(op) &&
-                 mlir::cast<mlir::arith::CmpIOp>(op).getPredicate() ==
-                     mlir::arith::CmpIPredicate::eq)
-                  ? " == "
-              : mlir::isa<mlir::arith::DivUIOp>(op) ? " / "
-              : mlir::isa<mlir::arith::RemUIOp>(op) ? " % "
-                                                    : " < ";
-          stream << names.lookup(op.getOperand(0)) << symbol
-                 << names.lookup(op.getOperand(1));
-        }
-        stream << ";\n";
-      }
-    }
+std::string call(llvm::StringRef operation, const std::string &a,
+                 const std::string &b = {}) {
+  return ("(" + operation + " " + a + (b.empty() ? "" : " ") + b + ")").str();
+}
+// The value of a scalar operation in the kernel form, where I32 numbers are u32
+// words.
+std::string scalarValue(mlir::Operation &op,
+                        llvm::ArrayRef<std::string> operands) {
+  namespace arith = mlir::arith;
+  const auto signedWord = [](const std::string &x) {
+    return call("bits i32", x);
+  };
+  const auto &a = operands.empty() ? std::string() : operands[0];
+  const auto &b = operands.size() < 2 ? std::string() : operands[1];
+  if (auto constant = mlir::dyn_cast<arith::ConstantOp>(op)) {
+    const auto number = mlir::dyn_cast<mlir::FloatAttr>(constant.getValue());
+    const auto bits =
+        number ? number.getValue().bitcastToAPInt()
+               : mlir::cast<mlir::IntegerAttr>(constant.getValue()).getValue();
+    return number ? call("f32", "0x" + llvm::utohexstr(bits.getZExtValue()))
+                  : call("u32", std::to_string(bits.getZExtValue()));
   }
-
+  if (auto compare = mlir::dyn_cast<arith::CmpIOp>(op))
+    switch (compare.getPredicate()) {
+    case arith::CmpIPredicate::eq:
+      return call("eq", a, b);
+    case arith::CmpIPredicate::ne:
+      return call("ne", a, b);
+    case arith::CmpIPredicate::ult:
+      return call("lt", a, b);
+    case arith::CmpIPredicate::slt:
+      return call("lt", signedWord(a), signedWord(b));
+    default:
+      return {};
+    }
+  if (auto compare = mlir::dyn_cast<arith::CmpFOp>(op))
+    // The ordered comparisons and unordered inequality, as in the kernel form.
+    switch (compare.getPredicate()) {
+    case arith::CmpFPredicate::OEQ:
+      return call("eq", a, b);
+    case arith::CmpFPredicate::UNE:
+      return call("ne", a, b);
+    case arith::CmpFPredicate::OLT:
+      return call("lt", a, b);
+    case arith::CmpFPredicate::OGT:
+      return call("lt", b, a);
+    default:
+      return {};
+    }
+  return llvm::TypeSwitch<mlir::Operation *, std::string>(&op)
+      .Case<arith::AddIOp, arith::AddFOp>(
+          [&](auto) { return call("add", a, b); })
+      .Case<arith::SubIOp, arith::SubFOp>(
+          [&](auto) { return call("sub", a, b); })
+      .Case<arith::MulIOp, arith::MulFOp>(
+          [&](auto) { return call("mul", a, b); })
+      .Case<arith::DivFOp>([&](auto) { return call("div", a, b); })
+      .Case<arith::AndIOp>([&](auto) { return call("and", a, b); })
+      .Case<arith::OrIOp>([&](auto) { return call("or", a, b); })
+      .Case<arith::XOrIOp>([&](auto) { return call("xor", a, b); })
+      .Case<arith::ShRUIOp>([&](auto) { return call("shr", a, b); })
+      .Case<arith::ShRSIOp>(
+          [&](auto) { return call("bits u32", call("shr", signedWord(a), b)); })
+      .Case<arith::SelectOp>(
+          [&](auto) { return call("select", a, b + " " + operands[2]); })
+      .Case<arith::BitcastOp>([&](auto cast) {
+        return call(cast.getType().isF32() ? "bits f32" : "bits u32", a);
+      })
+      .Case<arith::TruncFOp>([&](auto) { return call("convert f16", a); })
+      .Case<arith::ExtFOp>([&](auto) { return call("convert f32", a); })
+      .Case<arith::SIToFPOp>(
+          [&](auto) { return call("convert f32", signedWord(a)); })
+      .Case<arith::FPToSIOp>(
+          [&](auto) { return call("bits u32", call("convert i32", a)); })
+      .Case<mlir::math::SqrtOp>([&](auto) { return call("sqrt", a); })
+      .Case<mlir::math::ExpOp>([&](auto) { return call("exp", a); })
+      .Case<mlir::math::LogOp>([&](auto) { return call("log", a); })
+      .Case<mlir::math::TanhOp>([&](auto) { return call("tanh", a); })
+      .Default([](auto) { return std::string(); });
+}
+// The scalar operations as statements. Constants have no name of their own.
+mlir::LogicalResult writeScalars(const Map &map, tensor::MapElement &element) {
   llvm::DenseMap<mlir::Value, std::string> names;
-
-private:
-  llvm::raw_ostream &stream;
-  bool element;
-  unsigned nextValue = 0;
-};
+  size_t next = 0;
+  const auto define = [&](mlir::Value value) {
+    return names[value] = "%" + std::to_string(next++);
+  };
+  for (auto value : map.loaded)
+    define(value);
+  for (auto it = map.scalars; it != map.store; ++it) {
+    llvm::SmallVector<std::string> operands;
+    for (auto operand : it->getOperands())
+      operands.push_back(names.lookup(operand));
+    const auto value = scalarValue(*it, operands);
+    if (value.empty()) {
+      reject(&*it, "unsupported scalar operation");
+      return mlir::failure();
+    }
+    if (mlir::isa<mlir::arith::ConstantOp>(*it))
+      names[it->getResult(0)] = value;
+    else
+      element.body += "(let " + define(it->getResult(0)) + " " + value + ")\n";
+  }
+  element.result = names.lookup(map.result);
+  return mlir::success();
+}
 
 } // namespace
 
 mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
-  auto kernel = validate(module);
-  if (mlir::failed(kernel))
+  auto map = validate(module);
+  if (mlir::failed(map))
     return mlir::failure();
+  auto kernel = map->kernel;
   MetalKernelSource result;
-  result.entrypoint = "tensor_map";
-  llvm::raw_string_ostream stream(result.source);
-  auto &entry = (*kernel).getBody().front();
+  result.entrypoint = "compute_kernel";
+  auto &entry = kernel.getBody().front();
   result.inputCount = entry.getNumArguments() - 2;
   const auto shapedAttr = module->getAttr("sconeml.shaped");
-  const auto marker = (*kernel)->getAttr("sconeml.shaped_kernel");
+  const auto marker = kernel->getAttr("sconeml.shaped_kernel");
   if (static_cast<bool>(shapedAttr) != static_cast<bool>(marker) ||
       (marker && !mlir::isa<mlir::UnitAttr>(marker))) {
     reject(module, "invalid shaped kernel metadata marker");
@@ -609,74 +604,41 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
     }
     result.shapedLayout = std::move(layout);
   }
-  auto broadcast = readBroadcastPlan(module, *kernel, result.inputCount);
-  if (mlir::failed(broadcast)) return mlir::failure();
-  if (*broadcast) result.shapedLayout = (**broadcast).layout;
+  if (map->broadcast)
+    result.shapedLayout = map->broadcast->layout;
   std::vector<mlir::Type> types; // of the inputs and the output
   for (unsigned i = 0; i <= result.inputCount; ++i)
     types.push_back(mlir::cast<mlir::MemRefType>(entry.getArgument(i).getType())
                         .getElementType());
-  const auto profile =
-      module->getAttrOfType<mlir::StringAttr>("sconeml.float_profile");
-  if (result.shapedLayout)
-    describeElements(*result.shapedLayout, types, profile);
-  Emitter emitter(stream);
-  stream << "#include <metal_stdlib>\nusing namespace metal;\n\n";
-  if (profile)
-    stream << "#pragma STDC FP_CONTRACT OFF\n\n";
-  bool conversions = false;
-  (*kernel)->walk([&](mlir::Operation *op) {
-    conversions |= tensor::isMixedConversion(op);
-  });
-  if (conversions)
-    stream << tensor::MetalConversions << "\n";
-  bool elementary = false;
-  (*kernel)->walk([&](mlir::Operation *op) {
-    elementary |= !tensor::elementaryF32Function(op).empty();
-  });
-  if (elementary)
-    stream << "inline uint elementary_bits(float x) { return as_type<uint>(x); "
-              "}\ninline float elementary_float(uint x) { return "
-              "as_type<float>(x); }\n"
-           << tensor::ElementaryF32Source << "\n";
+  auto &element = result.element;
+  element.type = elementType(types.back());
   for (unsigned i = 0; i < result.inputCount; ++i) {
-    auto name = result.inputCount == 1 ? std::string("input")
-                                       : "input" + std::to_string(i);
-    stream << (i == 0 ? "kernel void tensor_map(" : "                       ")
-           << "device const " << scalarName(types[i]) << " *" << name
-           << " [[buffer(" << i << ")]],\n";
-    emitter.names[entry.getArgument(i)] = name;
+    tensor::MapInput input{elementType(types[i])};
+    if (result.shapedLayout)
+      input.length = result.shapedLayout->inputElementCounts[i];
+    if (map->broadcast)
+      input.terms = map->broadcast->inputs[i];
+    element.inputs.push_back(std::move(input));
   }
-  stream << "                       device " << scalarName(types.back())
-         << " *output [[buffer(" << result.inputCount << ")]],\n"
-         << "                       constant uint &count [[buffer("
-         << result.inputCount + 1 << ")]],\n"
-         << "                       uint3 group_id "
-            "[[threadgroup_position_in_grid]],\n"
-         << "                       uint3 group_size "
-            "[[threads_per_threadgroup]],\n"
-         << "                       uint3 local_id "
-            "[[thread_position_in_threadgroup]]) {\n";
-  emitter.names[entry.getArgument(result.inputCount)] = "output";
-  emitter.names[entry.getArgument(result.inputCount + 1)] = "count";
-  emitter.emitBlock(entry, 2);
-  stream << "}\n";
-  // The same computation as a function: the guarded body for a given index.
-  auto &function = result.element;
-  function.conversions = conversions;
-  function.elementary = elementary;
-  function.resultType = scalarName(types.back());
-  llvm::raw_string_ostream body(function.body);
-  Emitter elements(body, true);
-  for (unsigned i = 0; i < result.inputCount; ++i) {
-    function.inputTypes.push_back(scalarName(types[i]));
-    elements.names[entry.getArgument(i)] = "input" + std::to_string(i);
+  if (mlir::failed(writeScalars(*map, element)))
+    return mlir::failure();
+  if (!result.shapedLayout) {
+    // The kernel takes the lengths of its buffers and the count from a block.
+    result.kernel = tensor::mapKernel(element, 1).text;
+    result.source =
+        kernel::exportKernelMetal(kernel::parseKernel(result.kernel), false)
+            .source;
+    return result;
   }
-  auto guard = *entry.getOps<mlir::scf::IfOp>().begin();
-  auto &guarded = guard.getThenRegion().front();
-  auto store = mlir::cast<mlir::memref::StoreOp>(*std::prev(guarded.end(), 2));
-  elements.names[store.getIndices()[0]] = "index";
-  elements.emitBlock(guarded, 2);
+  describeElements(
+      *result.shapedLayout, types,
+      module->getAttrOfType<mlir::StringAttr>("sconeml.float_profile"));
+  const auto count = result.shapedLayout->outputElementCount;
+  if (count) {
+    const auto sized = tensor::mapKernel(element, count);
+    result.kernel = sized.text;
+    result.source = tensor::exportMapMetal(sized);
+  }
   return result;
 }
 
