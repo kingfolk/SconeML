@@ -2,6 +2,8 @@
 
 ## 0.4.0 (in development)
 
+- A [package](docs/install.md) for Macs with Apple silicon holds the C library, the command
+  line tool and the OCaml library. It needs neither LLVM nor Homebrew.
 - SconeML is available under the [MIT license](LICENSE).
 - Exact matmuls are faster with the same bits: 0.65 to 0.85 of the time for f32 matrices and
   0.57 to 0.65 with f16 weights, which now also beat f32 weights by a quarter. `Fast`

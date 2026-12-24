@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Check a package of tools/package.sh as a user without LLVM and Homebrew would use it.
+if [[ "$#" -lt 1 || "$#" -gt 2 || "$1" == "--help" || "${2:---require-metal}" != "--require-metal" ]]; then
+  printf 'usage: tools/validate-package.sh ARCHIVE [--require-metal]\n'
+  [[ "${1:-}" == "--help" ]] && exit 0 || exit 2
+fi
+task_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+task_archive="$1"
+task_mode="${2:-}"
+task_folder="$(mktemp -d "${TMPDIR:-/tmp}/sconeml-package.XXXXXX")"
+task_folder="$(cd "$task_folder" && pwd -P)"
+task_server=""
+finish() {
+  if [[ -n "$task_server" ]]; then
+    kill "$task_server" || true
+    wait "$task_server" 2>/dev/null || true
+  fi
+  rm -rf "$task_folder"
+}
+trap finish EXIT
+tar -xf "$task_archive" -C "$task_folder"
+task_package="$(echo "$task_folder"/sconeml-*-macos-arm64)"
+task_library="$task_package/lib/libsconeml.1.dylib"
+fail() { printf 'package: %s\n' "$1" >&2; exit 1; }
+
+# Only libraries of macOS, only the C ABI, and valid signatures.
+for task_file in "$task_library" "$task_package/bin/sconeml"; do
+  if otool -L "$task_file" | tail -n +2 |
+    grep -v -E '^[[:space:]](/usr/lib/|/System/Library/|@rpath/libsconeml\.1\.dylib)'; then
+    fail "$task_file needs other libraries"
+  fi
+  codesign --verify --strict "$task_file"
+  [[ "$(vtool -show-build "$task_file" | awk '$1 == "minos" { print $2 }')" == "15.0" ]] ||
+    fail "$task_file needs another version of macOS"
+done
+if nm -gU "$task_library" | awk '{ print $3 }' | grep -v '^_sconeml_'; then
+  fail "the library exports more than the C ABI"
+fi
+grep -o 'sconeml_[a-z0-9_]*(' "$task_root/include/sconeml.h" | tr -d '(' | sort -u > "$task_folder/declared"
+nm -gU "$task_library" | awk '{ print substr($3, 2) }' | sort -u > "$task_folder/exported"
+[[ -z "$(comm -23 "$task_folder/declared" "$task_folder/exported")" ]] ||
+  fail "the library misses functions: $(comm -23 "$task_folder/declared" "$task_folder/exported")"
+if grep -r '@VERSION@' "$task_package" --include='*.opam' --include='*.pc' --include=README.md; then
+  fail "a version is missing"
+fi
+
+# Neither Homebrew nor this checkout can be read from here on. Only the verification of
+# kernels needs another program, z3, which its test gets as a copy.
+cp -L "$(command -v z3)" "$task_folder/z3"
+clean() {
+  env -i HOME="$task_folder" TMPDIR="$task_folder" PATH=/usr/bin:/bin \
+    SCONEML_Z3="$task_folder/z3" sandbox-exec -p "(version 1)
+(allow default)
+(deny file-read* (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"$task_root\"))" "$@"
+}
+if clean cat "$task_root/LICENSE" > "$task_folder/leak" 2>&1; then fail "the checkout is visible"; fi
+# Move the package: no path may be fixed.
+mv "$task_package" "$task_folder/moved"
+task_package="$task_folder/moved"
+clean "$task_package/bin/sconeml" --version
+mkdir "$task_folder/tests"
+cp "$task_root/test/runner/"CAPI*.c* "$task_root/test/runner/CLIChecks.py" "$task_folder/tests/"
+cp "$task_package/share/doc/sconeml/examples/c/main.c" "$task_folder/tests/Example.c"
+task_flags=(-O1 "-I$task_package/include" "-L$task_package/lib" -lsconeml "-Wl,-rpath,$task_package/lib")
+clean cc "$task_folder/tests/Example.c" "${task_flags[@]}" -o "$task_folder/tests/Example"
+clean "$task_folder/tests/Example"
+clean python3 "$task_folder/tests/CLIChecks.py" --cli "$task_package/bin/sconeml" ${task_mode:+"$task_mode"}
+for task_source in "$task_folder/tests/"CAPI*; do
+  task_program="${task_source%.*}"
+  case "$task_source" in
+    *.c) clean cc -std=c11 "$task_source" "${task_flags[@]}" -o "$task_program" ;;
+    *) clean c++ -std=c++20 "$task_source" "${task_flags[@]}" -o "$task_program" ;;
+  esac
+  clean "$task_program" ${task_mode:+"$task_mode"}
+done
+
+# The OCaml library, in a copy of the opam folder: the installation of the user stays as
+# it is.
+if [[ -n "${OPAMSWITCH:-}" ]]; then
+  cp -Rc "$(opam var root)" "$task_folder/opam"
+  export OPAMROOT="$task_folder/opam"
+  unset OPAM_SWITCH_PREFIX SCONEML_INCLUDE_DIR SCONEML_LIBRARY_DIR
+  # opam unpacks archives from web addresses, as in a release, but not from local files.
+  mkdir "$task_folder/served"
+  cp "$task_archive" "$task_folder/served/archive.tar.xz"
+  python3 -c 'import functools, http.server, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_port, flush=True)
+server.serve_forever()' "$task_folder/served" > "$task_folder/port" 2> "$task_folder/server.log" &
+  task_server="$!"
+  while [[ ! -s "$task_folder/port" ]]; do
+    kill -0 "$task_server" || fail "the local server does not start"
+    sleep 0.1
+  done
+  opam pin add -y "http://127.0.0.1:$(cat "$task_folder/port")/archive.tar.xz" \
+    > "$task_folder/opam.log" 2>&1 ||
+    { cat "$task_folder/opam.log"; fail "opam cannot install the archive"; }
+  clean "$(opam var bin)/sconeml" --version
+  cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/examples/ocaml" "$task_folder/consumer"
+  opam exec -- dune build --root "$task_folder/consumer" ./main.exe
+  clean "$task_folder/consumer/_build/default/main.exe" ${task_mode:+"$task_mode"}
+  opam remove -y sconeml libsconeml > "$task_folder/opam.log" 2>&1
+  if [[ -e "$(opam var lib)/libsconeml" || -e "$(opam var bin)/sconeml" ]]; then
+    fail "opam leaves files behind"
+  fi
+else
+  printf 'Skipped the OCaml library: run this with opam exec --set-switch --switch SWITCH --\n'
+fi
+printf 'Package: %s passed\n' "$(basename "$task_archive")"

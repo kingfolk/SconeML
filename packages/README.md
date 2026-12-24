@@ -1,0 +1,23 @@
+# SconeML @VERSION@ for Apple silicon
+
+This package needs macOS 15 or later on an Apple silicon Mac. LLVM and MLIR do not have
+to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
+
+- `bin/sconeml`: the command line tool.
+- `include/sconeml.h`, `lib/` and `lib/pkgconfig/sconeml.pc`: the C library.
+- `ocaml/`, `libsconeml.opam` and `sconeml.opam`: the OCaml library and PPX. Install them
+  with `opam pin add` and the address of this archive.
+- `share/doc/sconeml/`: the licenses and an example each for C and OCaml.
+
+The folder can be moved. From this folder, try:
+
+```sh
+bin/sconeml --capabilities
+cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
+./example
+```
+
+The files are not signed by Apple. If a browser downloaded the archive, macOS refuses to
+load them until `xattr -dr com.apple.quarantine .` removes the mark. `curl` sets none.
+
+The guides are at https://github.com/kingfolk/SconeML/tree/v@VERSION@/docs.

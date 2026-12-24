@@ -4,8 +4,8 @@
 `libsconeml` library with ABI major 1. `sconeml_abi_version()` must match the
 caller's `SCONEML_ABI_VERSION`. This version describes the C interface, separately
 from the development compiler version; incompatible layouts require a new ABI
-major. It is an initial source-tested interface, not a portable binary bundle
-of LLVM, MLIR or platform dependencies.
+major. The [package](install.md#c-and-the-command-line) for Apple silicon holds the
+header and a library that needs no LLVM.
 
 ## Graphs and execution
 
@@ -124,8 +124,8 @@ cmake --build build/c-consumer
 ```
 
 Use the appropriate shared-library filename on another platform. CMake install
-rules install the C header and shared library; dependent compiler/platform
-libraries remain prerequisites. No complete non-Apple packaging is established.
+rules install the C header and shared library; without `SCONEML_STATIC_LLVM`, the
+libraries of LLVM and MLIR remain prerequisites. Only Apple silicon has a package.
 
 `c_api_contracts` validates failure outputs, malformed graph metadata, input
 validation before copying, snapshots and owning results. `--require-metal`

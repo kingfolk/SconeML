@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: sconeml
+Description: Compiler for tensor programs and compute kernels on Apple GPUs
+Version: @VERSION@
+Libs: -L${libdir} -lsconeml -Wl,-rpath,${libdir}
+Cflags: -I${includedir}

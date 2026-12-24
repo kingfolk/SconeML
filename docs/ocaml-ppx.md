@@ -158,8 +158,7 @@ inputs. Local acceptance uses OCaml 5.5.2, Dune 3.25.0, ppxlib 0.39.0 and Apple 
 
 The script also installs the public Dune package into the build directory and
 builds/runs `examples/ocaml-consumer` as a separate project against those installed
-public names, including its required-Metal mode. The initial package remains a
-source build with an external C ABI library, not a relocatable compiler/runtime
-bundle. See the [binding](ocaml-binding.md), [C ABI](c-api.md) and
+public names, including its required-Metal mode. The [package](install.md#ocaml)
+installs the PPX without LLVM. See the [binding](ocaml-binding.md), [C ABI](c-api.md) and
 [roadmap](roadmap.md) for the surrounding interfaces and later session/kernel
 language work.

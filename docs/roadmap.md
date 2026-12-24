@@ -339,6 +339,15 @@ See [fusion](elementwise-operations.md#fusion).
 See [blocked matmul](blocked-matmul.md#loading-and-testing-m38) and [element
 types](element-types.md#measurements).
 
+## M39: Packages
+
+1. [x] Link the parts of LLVM and MLIR in use into `libsconeml`, and export only the C ABI.
+2. [x] Package the library, the tool and the OCaml binding for Apple silicon. opam installs
+   them from one address.
+3. [x] Check the archive without Homebrew, LLVM and the checkout.
+
+See [installing](install.md).
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.

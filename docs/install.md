@@ -1,0 +1,73 @@
+# Installing SconeML
+
+[Releases](https://github.com/kingfolk/SconeML/releases) have a package for Macs with Apple
+silicon and macOS 15 or later. It holds the C library, the command line tool and the OCaml
+library. The parts of LLVM and MLIR that SconeML uses are inside, so neither they nor
+Homebrew have to be installed. Everything else, such as Linux, needs a [build from the
+sources](tensor-program-cli.md#configure-and-build).
+
+## OCaml
+
+With opam and a switch with OCaml 5.4 or later:
+
+```sh
+opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.4.0/sconeml-0.4.0-macos-arm64.tar.xz
+```
+
+This installs two packages from the archive: `libsconeml`, the compiled library with the
+tool `sconeml`, and `sconeml`, the [binding](ocaml-binding.md) with its
+[PPX](ocaml-ppx.md) and the reader for [model files](model-files.md). A Dune project then
+needs no variables or flags:
+
+```lisp
+(executable
+ (name main)
+ (libraries sconeml)
+ (preprocess (pps sconeml.ppx)))
+```
+
+For another version, pin its address. `opam remove sconeml libsconeml` removes both.
+
+## C and the command line
+
+Compiling programs needs a C compiler, such as the Command Line Tools of Xcode
+(`xcode-select --install`), and so does OCaml.
+
+```sh
+curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.4.0/sconeml-0.4.0-macos-arm64.tar.xz
+tar -xf sconeml-0.4.0-macos-arm64.tar.xz
+cd sconeml-0.4.0-macos-arm64
+bin/sconeml --capabilities
+cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
+./example
+```
+
+The folder can be moved. `lib/pkgconfig/sconeml.pc` gives the flags to pkg-config, and
+CMake finds the library with `find_library` if `CMAKE_PREFIX_PATH` names the folder. See
+the [C ABI](c-api.md) and the [tool](tensor-program-cli.md).
+
+The files are not signed by Apple. If a browser downloaded the archive, macOS refuses to
+load them until `xattr -dr com.apple.quarantine FOLDER` removes the mark. `curl` and opam
+set none. The SHA-256 of the archive is next to it in the release.
+
+[Verification](kernel-verification.md) of kernels is the only part that needs another
+program, z3.
+
+## Making a package
+
+```sh
+tools/package.sh build-package
+opam exec --set-switch --switch sconeml -- \
+  tools/validate-package.sh build-package/sconeml-*-macos-arm64.tar.xz --require-metal
+```
+
+The first command needs LLVM 22 and zstd from Homebrew. It links their static archives
+(`SCONEML_STATIC_LLVM`) and drops unused code: 17 MB in the archive and 80 MB installed,
+against 310 MB for the shared libraries of LLVM and MLIR alone. The library exports only
+the C ABI, so another LLVM in the same process does not meet this one.
+
+The second command checks the archive without access to Homebrew and this checkout: which
+libraries it needs, what it exports, the signatures, the command line tool, the C example
+and all contracts of the C ABI, from a folder that was moved. It also installs the OCaml
+library in a copy of the opam folder, builds an independent project with it and removes
+it again. OCaml itself comes from the switch.
