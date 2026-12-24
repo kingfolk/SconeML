@@ -9,8 +9,15 @@
   [prove](docs/kernel-verification.md#built-in-reductions) that they have no data race and
   no index outside their buffers, whatever the sizes. Results keep their bits. Reductions of
   long f16 rows take 0.8 of the time.
+- So are the matmuls, all but `Fast`, with [the same
+  proofs](docs/kernel-verification.md#built-in-matmuls) and the same bits.
+  Most take [0.8 to 1.1 of the time](docs/blocked-matmul.md#as-a-verified-kernel-m43), and
+  `Tiled16` about half, but 2048x2048x2048 takes 1.23.
 - [Verification](docs/kernel-verification.md) proves more kernels that find a row with a
-  division, or that multiply a loop counter.
+  division, or that multiply a loop counter, and takes less time.
+- In the [text form](docs/kernels.md#text-form-and-c-abi) of kernels, `load` can load 2 or 4
+  neighbours of an array of numbers as a vector, and vectors are compared and selected by
+  component.
 - A tensor expression that is rejected no longer leaks memory, and the OCaml binding builds
   from a checkout with OCaml 5.4.
 

@@ -78,7 +78,7 @@ def shader():
     begin = text.index('(* @assert:tiled-msl:result')
     end = text.index('matmul(a,b)',begin)
     golden = (HERE/'msl/matmul-tiled16.msl').read_text()
-    return text[:begin] + '(* @assert:tiled-msl:text-equal\n'+golden+'*)\n(* @assert:tiled-msl:entrypoint\nmatmul_tiled16\n*)\n' + text[end:]
+    return text[:begin] + '(* @assert:tiled-msl:text-equal\n'+golden+'*)\n(* @assert:tiled-msl:entrypoint\ncompute_kernel\n*)\n' + text[end:]
 
 
 def main():

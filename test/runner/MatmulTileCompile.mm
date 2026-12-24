@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
       if (!library)
         throw std::runtime_error(error ? [error.localizedDescription UTF8String]
                                        : "shader compilation failed");
-      auto function = [library newFunctionWithName:@"matmul_tiled16"];
+      auto function = [library newFunctionWithName:@"compute_kernel"];
       if (!function)
         throw std::runtime_error("missing tiled entrypoint");
       auto pipeline = [device newComputePipelineStateWithFunction:function

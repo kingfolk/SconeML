@@ -226,11 +226,15 @@ int main(int argc, char **argv) {
                 automatic(plan(1, 9, 4096)) == blocked(2, 2) &&
                 automatic(plan(128, 9, 129)) == blocked(4, 4) &&
                 automatic(plan(UINT32_MAX, 1, 1)) == blocked(4, 4) &&
-                automatic(plan(1024, 1024, 1023)) == blocked(4, 4) &&
-                automatic(plan(1024, 1024, 1024)) == blocked(8, 4) &&
-                automatic(plan(32, 1024, 4096)) == blocked(8, 4) &&
-                automatic(plan(31, 1024, 4096)) == blocked(4, 4) &&
-                automatic(plan(32, 4096, 4092)) == blocked(4, 4) &&
+                automatic(plan(1024, 1024, 1024)) == blocked(4, 4) &&
+                automatic(plan(1024, 1024, 1025)) == blocked(8, 4) &&
+                automatic(plan(8192, 1024, 1023)) == blocked(4, 4) &&
+                automatic(plan(1025, 1024, 1024)) == blocked(8, 4) &&
+                automatic(plan(512, 768, 2730)) == blocked(4, 4) &&
+                automatic(plan(512, 768, 2731)) == blocked(8, 4) &&
+                automatic(plan(32, 8192, 4097)) == blocked(8, 4) &&
+                automatic(plan(31, 8192, 4097)) == blocked(4, 4) &&
+                automatic(plan(32, 16384, 4092)) == blocked(4, 4) &&
                 automatic(makeMatmulPlan(std::array<int64_t, 3>{2, 128, 9},
                                          std::array<int64_t, 2>{9, 128})) ==
                     blocked(4, 4),
@@ -256,7 +260,7 @@ int main(int argc, char **argv) {
             [&] { exportMatmulMetal(plan(3, 5, 7), MatmulKernel::Measured); });
     auto program = exportMatmulMetal(plan(3, 5, 7), MatmulKernel::Auto);
     require(program.variant == blocked(2, 2) &&
-                program.entrypoint == "matmul_blocked" &&
+                program.entrypoint == "compute_kernel" &&
                 program.source ==
                     exportMatmulMetal(plan(3, 5, 7), blocked(2, 2)).source &&
                 program.source.find("ulong") == std::string::npos,

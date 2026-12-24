@@ -59,11 +59,45 @@ compileMatmulF32GPU(const std::string &,
                     MatmulBufferPolicy = MatmulBufferPolicy::FreshPerCall,
                     MatmulKernel = MatmulKernel::Baseline);
 
+// Which elements of an operand are neighbours in memory: those of one line (a
+// row of the left matrix, a column of the right one) for successive terms,
+// those of one term for successive lines, or neither.
+enum class MatmulLayout { Terms, Lines, Strided };
+struct MatmulOperandShape {
+  bool half = false;
+  MatmulLayout layout = MatmulLayout::Strided;
+  // Matrix b begins at b * stride, or, if some axes of the batch broadcast but
+  // not all, at the sum of so many terms b / divisor % extent * stride.
+  size_t batchTerms = 0;
+  bool operator==(const MatmulOperandShape &) const = default;
+};
+// Everything that a kernel other than Fast depends on. All sizes of tensors are
+// parameters. So there are finitely many kernels for each number of batch
+// terms, and tests prove for them that no launch that meets their requirements
+// has a data race or an index outside a buffer.
+struct MatmulKernelShape {
+  MatmulKernel kernel = MatmulKernel::Baseline;
+  MatmulOperandShape left, right;
+  bool halfResult = false;
+  // Of the blocked kernel: the outputs of a thread, 1, 2, 3, 4 or 8 in each
+  // direction, and whether each thread tests the terms that it holds.
+  MatmulBlock block{1, 1};
+  bool held = false;
+  bool operator==(const MatmulKernelShape &) const = default;
+};
+inline constexpr size_t MatmulChunk = 32; // terms that are tested together
+// In the text form of docs/kernels.md. The buffers are a, b and output.
+std::string matmulKernelText(const MatmulKernelShape &);
 struct MatmulMetalProgram {
   MatmulPlan plan;
   MetalKernelLayout layout;
   std::string profile, source, entrypoint;
   MatmulVariant variant = {};
+  // Constants of the source: the lengths of the buffers, then the parameters of
+  // the kernel.
+  std::vector<uint32_t> arguments = {};
+  // Not of the fast kernel, or if there is nothing to compute.
+  std::optional<MatmulKernelShape> shape = {};
 };
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &, const MatmulVariant &);
 MatmulMetalProgram exportMatmulMetal(const MatmulPlan &,
@@ -102,27 +136,20 @@ std::optional<MatmulGrid> planMatmulGrid(const MatmulVariant &,
                                          MetalLaunchOptions = {},
                                          MatmulTileLimits = {});
 namespace detail {
-MatmulMetalProgram exportMatmulTiled(const MatmulPlan &);
-MatmulMetalProgram exportMatmulBlocked(const MatmulPlan &, MatmulBlock);
+// All but the source, for the fast kernel and for the others.
+MatmulMetalProgram matmulProgram(const MatmulPlan &, const MatmulVariant &);
 MatmulMetalProgram exportMatmulFast(const MatmulPlan &, MatmulBlock);
+// The kernel that computes a nonempty result other than Fast.
+MatmulKernelShape matmulKernelShape(const MatmulPlan &, const MatmulVariant &);
+// Outputs of a thread of the blocked kernel. Results smaller than the block
+// take a smaller one.
+MatmulBlock matmulOutputs(const MatmulPlan &, MatmulBlock);
+// Whether threads of the blocked kernel test the terms that they hold.
+bool holdsMatmulTerms(const MatmulPlan &);
 // Auto in place of Fast if the device lacks matrix instructions.
 MatmulKernel supportedMatmulKernel(MatmulKernel);
 // The block of the fast kernel, or nothing if the result is too small for it.
 std::optional<MatmulBlock> fastMatmulBlock(const MatmulPlan &);
-// MSL declarations of element offsets leftBase, rightBase and outputBase for a
-// batch index expression.
-std::string matmulBatchOffsets(const MatmulPlan &, const std::string &batch);
-// A stride in MSL: `name` holds `extent`.
-std::string matmulStride(size_t stride, const char *name, size_t extent);
-// The product of an index and a stride.
-std::string matmulOffset(const std::string &index, size_t stride,
-                         const char *name, size_t extent);
-// The parameters of a kernel for the operands and the result.
-std::string matmulParameters(const MatmulPlan &, const char *kernel);
-// Functions for the conversion of results, if they are F16.
-std::string matmulConversions(const MatmulPlan &);
-// A total as an element of the result.
-std::string matmulResult(const MatmulPlan &, const std::string &total);
 // Whether a kernel reads operands with the strides of the plan efficiently:
 // rows or columns must be contiguous.
 bool matmulReadsStrides(const MatmulPlan &);

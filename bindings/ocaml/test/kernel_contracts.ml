@@ -300,7 +300,7 @@ let () =
   let%kernel remainder (y : f32 output) = y.(0) <- 1. mod 2. in
   reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+7)) (fun () -> C.compile ~backend:Scone.CPU remainder);
   let%kernel ordered (y : f32x2 output) = y.(0) <- (if y.(0) < y.(1) then y.(0) else y.(1)) in
-  reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+9)) (fun () -> C.compile ~backend:Scone.CPU ordered);
+  reports (Printf.sprintf "kernel_contracts.ml:%d:43: comparisons are not for vectors" (line+9)) (fun () -> C.compile ~backend:Scone.CPU ordered);
   let%kernel integers (y : i32 output) = y.(0) <- sqrt y.(0) in
   reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+11)) (fun () -> C.compile ~backend:Scone.CPU integers);
   let%kernel race (y : u32 output) =

@@ -97,8 +97,10 @@ public:
     for (size_t axis = 0; axis < 3; ++axis) {
       const auto count = launch.groups[axis];
       auto &g = group[axis];
-      g[0] = t.symbol();
-      g[1] = sameGroup ? g[0] : t.symbol();
+      // Below the largest count, so that no position in the grid wraps.
+      const auto last = Terms::WordMax / kernel.group[axis] - 1;
+      g[0] = t.symbol(0, last);
+      g[1] = sameGroup ? g[0] : t.symbol(0, last);
       for (size_t k = 0; k < 2; ++k) {
         facts = t.both(facts, t.less(g[k], count));
         local[axis][k] = t.symbol(0, kernel.group[axis] - 1);
@@ -148,7 +150,7 @@ private:
   std::array<Threads, 3> group, local;
   Threads lane, subgroup;
   Term replayable = 0;
-  size_t accesses = 0;
+  size_t accesses = 0, whole = 0; // the first access of the same load
   // Pairs of accesses from here on are known from an earlier iteration.
   size_t repeated = SIZE_MAX;
   const std::string *location = nullptr;
@@ -157,14 +159,16 @@ private:
     Access::Kind kind;
     size_t array;
     Term path, index;
+    bool follows = false; // the element before it, in the same load
   };
   std::vector<Touched> touched;
 
   Value unknown(Type type) {
     Value result;
     for (size_t c = 0; c < type.width; ++c)
-      result.push_back(type == Type::Bool ? t.condition()
-                                          : t.symbol(0, largest(type.element)));
+      result.push_back(type.element == Element::Bool
+                           ? t.condition()
+                           : t.symbol(0, largest(type.element)));
     return result;
   }
   static uint64_t largest(Element element) {
@@ -217,6 +221,14 @@ private:
     case Op::Load:
       return load(e, k, path);
     case Op::Select: {
+      if (e.operands[0].type.width > 1) { // evaluates both
+        const auto c = evaluate(e.operands[0], k, path),
+                   b = evaluate(e.operands[2], k, path);
+        auto a = evaluate(e.operands[1], k, path);
+        for (size_t i = 0; i < a.size(); ++i)
+          a[i] = t.choose(c[i], a[i], b[i]);
+        return a;
+      }
       const auto c = single(e.operands[0], k, path);
       auto a = evaluate(e.operands[1], k, t.both(path, c));
       const auto b = evaluate(e.operands[2], k, t.both(path, t.negate(c)));
@@ -267,21 +279,24 @@ private:
     return result;
   }
   Value load(const Expression &e, size_t k, Term path) {
-    const auto index = single(e.operands[0], k, path);
-    touched.push_back({Access::Read, e.reference, path, index});
-    if (kernel.arrays[e.reference].space != Space::Input)
-      return unknown(e.type);
-    // Inputs have the same arbitrary contents for all threads.
-    const auto inside = t.less(index, length(e.reference));
+    const auto first = single(e.operands[0], k, path);
+    const auto &array = kernel.arrays[e.reference];
     Value result;
-    for (size_t c = 0; c < e.type.width; ++c)
-      result.push_back(
-          t.choose(inside,
-                   t.function("in" + std::to_string(e.reference) + "_" +
-                                  std::to_string(c),
-                              {index}, Sort::Word, largest(e.type.element)),
-                   t.word(0)));
-    return result;
+    for (size_t i = 0; i < e.type.width / array.type.width; ++i) {
+      const auto index = i ? t.add(first, t.word(i)) : first;
+      touched.push_back({Access::Read, e.reference, path, index, i > 0});
+      // Inputs have the same arbitrary contents for all threads.
+      const auto inside = t.less(index, length(e.reference));
+      for (size_t c = 0; c < array.type.width && array.space == Space::Input;
+           ++c)
+        result.push_back(
+            t.choose(inside,
+                     t.function("in" + std::to_string(e.reference) + "_" +
+                                    std::to_string(c),
+                                {index}, Sort::Word, largest(e.type.element)),
+                     t.word(0)));
+    }
+    return array.space == Space::Input ? result : unknown(e.type);
   }
   Value reinterpret(Type from, Type to, const Value &x) {
     if (from.componentBytes() == to.componentBytes())
@@ -395,7 +410,7 @@ private:
       const auto &a = made[0][i], &b = made[1][i];
       record(
           {a.kind, 0, a.array, *location, {a.path, b.path}, {a.index, b.index}},
-          state);
+          state, a.follows);
     }
     return result;
   }
@@ -403,12 +418,14 @@ private:
     const auto value = both(e, state);
     return {value[0][0], value[1][0]};
   }
-  void record(Access b, State &state) {
+  void record(Access b, State &state, bool follows = false) {
     const auto space = kernel.arrays[b.array].space;
     b.id = accesses++;
+    if (!follows)
+      whole = b.id;
     const auto inside = t.less(b.index[0], length(b.array));
     if (kind == Case::Foreign)
-      add({t.both(b.path[0], t.negate(inside)), false, b.id,
+      add({t.both(b.path[0], t.negate(inside)), false, whole,
            describe(b, false)});
     if (space != (kind == Case::Shared ? Space::Shared : Space::Output))
       return;
@@ -933,18 +950,20 @@ private:
     parallel((queries.size() + Chunk - 1) / Chunk, [&](size_t chunk) {
       const auto begin = chunk * Chunk,
                  end = std::min(begin + Chunk, queries.size());
-      std::vector<Term> roots;
-      for (auto q = begin; q < end; ++q)
+      // Each one has only the facts that it needs, and the solver simplifies
+      // them, which it does not between (push) and (pop). Its older solver for
+      // linear arithmetic decides these questions several times faster.
+      std::string text;
+      for (auto q = begin; q < end; ++q) {
+        std::vector<Term> roots{sizes};
         for (auto o : queries[q])
           roots.push_back(obligations[o].formula);
-      roots.push_back(sizes);
-      const Script script(t, Encoding::Linear, roots);
-      auto text = script.text() + "(assert " + script.name(sizes) + ")\n";
-      for (auto q = begin; q < end; ++q) {
-        text += "(push)\n(assert (or false";
+        const Script script(t, Encoding::Linear, roots);
+        text += "(set-option :smt.arith.solver 2)\n" + script.text() +
+                "(assert " + script.name(sizes) + ")\n(assert (or false";
         for (auto o : queries[q])
           text += " " + script.name(obligations[o].formula);
-        text += "))\n(check-sat)\n(pop)\n";
+        text += "))\n(check-sat)\n(reset)\n";
       }
       const auto results = answers(solve(text, timeoutMs, end - begin));
       for (size_t i = 0; i < results.size() && begin + i < end; ++i)

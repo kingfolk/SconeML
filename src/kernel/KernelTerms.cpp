@@ -591,7 +591,10 @@ std::string Script::linear(Term t) {
   }
   case TermOp::Multiply: {
     const auto p = product(n.operands[0], n.operands[1]);
-    return a.high * b.high < Word ? p : apply("mod", {p, WordText});
+    // The solver is faster if the usual case, that nothing wraps, is explicit.
+    return a.high * b.high < Word ? p
+                                  : apply("ite", {apply("<", {p, WordText}), p,
+                                                  apply("mod", {p, WordText})});
   }
   case TermOp::Divide:
     return byConstant ? apply("div", {x(0), x(1)})

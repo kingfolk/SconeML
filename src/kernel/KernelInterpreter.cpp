@@ -564,6 +564,14 @@ private:
       [[fallthrough]];
     case Op::Select: {
       const auto first = evaluate(e.operands[0], mask);
+      if (e.operands[0].type.width > 1) {
+        const auto a = evaluate(e.operands[1], mask),
+                   b = evaluate(e.operands[2], mask);
+        fillComponents([&](auto t, auto at) {
+          return first[at + t] ? a[at + t] : b[at + t];
+        });
+        return result;
+      }
       Mask yes(threads), no(threads);
       for (uint32_t t = 0; t < threads; ++t)
         (first[t] ? yes : no)[t] = mask[t];
@@ -604,9 +612,12 @@ private:
       x[i].resize(threads * width);
     if (e.op == Op::Load)
       for (uint32_t t = 0; t < threads; ++t) {
-        if (mask[t] && access(e.reference, x[0][t], t, Kind::Read))
-          for (size_t c = 0; c < width; ++c)
-            result[c * threads + t] = read(e.reference, x[0][t], t, c);
+        const auto components = kernel.arrays[e.reference].type.width;
+        for (size_t c = 0; mask[t] && c < width; c += components)
+          if (const auto at = uint32_t(x[0][t] + c / components);
+              access(e.reference, at, t, Kind::Read))
+            for (size_t i = 0; i < components; ++i)
+              result[(c + i) * threads + t] = read(e.reference, at, t, i);
       }
     else if (e.op >= Op::AtomicAdd && e.op <= Op::AtomicMaximum)
       fill([&](auto t) {

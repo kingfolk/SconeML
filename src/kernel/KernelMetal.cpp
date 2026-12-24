@@ -184,10 +184,15 @@ std::string name(Type type) {
 class Exporter {
 public:
   Exporter(const Kernel &kernel, bool checked,
-           const std::optional<ComputedInput> &computed)
+           const std::optional<ComputedInput> &computed,
+           std::span<const uint32_t> constants)
       : kernel(kernel), checked(checked), computed(computed),
-        bounds(kernel.variables.size(), Unbounded) {}
+        constants(constants), bounds(kernel.variables.size(), Unbounded) {}
   KernelMetalSource run() {
+    if (!constants.empty() &&
+        constants.size() != kernel.bufferCount() + kernel.parameters.size())
+      throw std::invalid_argument("a kernel needs the length of every buffer "
+                                  "and the bits of every parameter");
     if (computed && (!kernel.bufferCount() ||
                      kernel.arrays[0].space != Space::Input || checked))
       throw std::invalid_argument(
@@ -223,7 +228,8 @@ public:
            (array.space == Space::Input ? "const " : "") + name(array.type) +
            " *" + arrayName(i));
     }
-    bind("constant uint *arguments");
+    if (constants.empty())
+      bind("constant uint *arguments");
     out += "    uint3 global_id [[thread_position_in_grid]],\n"
            "    uint3 local_id [[thread_position_in_threadgroup]],\n"
            "    uint3 group_id [[threadgroup_position_in_grid]],\n"
@@ -261,6 +267,7 @@ private:
   const Kernel &kernel;
   bool checked, elementary = false, vectors = false;
   const std::optional<ComputedInput> &computed;
+  const std::span<const uint32_t> constants;
   std::string code;
   std::set<Op> used;
   static constexpr uint64_t Unbounded = 0xffffffff;
@@ -280,6 +287,9 @@ private:
       return e.literal;
     case Op::Variable:
       return bounds[e.reference];
+    case Op::Parameter:
+      return constants.empty() ? Unbounded
+                               : constants[kernel.bufferCount() + e.reference];
     case Op::LocalId:
       return kernel.group[e.literal] - 1;
     case Op::LocalIndex:
@@ -327,9 +337,16 @@ private:
     // A sum or product beyond u32 wraps, so nothing is known about it.
     return std::min(result, Unbounded);
   }
-  bool guarded(size_t array, const Expression &index) const {
+  // Whether an access to elements that begin at an index needs a check.
+  bool guarded(size_t array, const Expression &index, int elements = 1) const {
     const auto count = kernel.arrays[array].count;
-    return checked && !(count && bound(index) < count);
+    return checked && !(count && bound(index) + elements <= count);
+  }
+  static std::string addressSpace(Space space) {
+    return space == Space::Input    ? "device const "
+           : space == Space::Output ? "device "
+           : space == Space::Shared ? "threadgroup "
+                                    : "thread ";
   }
 
   static std::string arrayName(size_t i) { return "a" + std::to_string(i); }
@@ -341,8 +358,11 @@ private:
   }
   std::string length(size_t array) const {
     const auto count = kernel.arrays[array].count;
-    return count ? std::to_string(count) + "u"
-                 : "arguments[" + std::to_string(array) + "]";
+    return count ? std::to_string(count) + "u" : argument(array);
+  }
+  std::string argument(size_t i) const {
+    return constants.empty() ? "arguments[" + std::to_string(i) + "]"
+                             : std::to_string(constants[i]) + "u";
   }
   // The value of a number with the given bits.
   static std::string cast(Type to, const std::string &bits) {
@@ -386,24 +406,39 @@ private:
     case Op::Variable:
       return variableName(e.reference);
     case Op::Parameter:
-      return cast(e.type,
-                  "arguments[" +
-                      std::to_string(kernel.bufferCount() + e.reference) + "]");
+      return cast(e.type, argument(kernel.bufferCount() + e.reference));
     case Op::Length:
       return length(e.reference);
     case Op::Load: {
       const auto index = value(e.operands[0]);
-      if (computed && !e.reference) {
-        auto result =
-            "as_type<" + name(e.type) + ">(" + computed->function + "(";
-        for (size_t i = 0; i < computed->bufferTypes.size(); ++i)
-          result += computedName(i) + ", ";
-        return result + index + "))";
-      }
-      return guarded(e.reference, e.operands[0])
-                 ? "k_load(" + arrayName(e.reference) + ", " +
-                       length(e.reference) + ", " + index + ")"
-                 : arrayName(e.reference) + "[" + index + "]";
+      const auto &array = kernel.arrays[e.reference];
+      const auto count = e.type.width / array.type.width;
+      const bool isComputed = computed && !e.reference,
+                 isGuarded = guarded(e.reference, e.operands[0], count);
+      const auto load = [&](const std::string &at) {
+        if (isComputed) {
+          auto result =
+              "as_type<" + name(array.type) + ">(" + computed->function + "(";
+          for (size_t i = 0; i < computed->bufferTypes.size(); ++i)
+            result += computedName(i) + ", ";
+          return result + at + "))";
+        }
+        return isGuarded ? "k_load(" + arrayName(e.reference) + ", " +
+                               length(e.reference) + ", " + at + ")"
+                         : arrayName(e.reference) + "[" + at + "]";
+      };
+      if (count == 1)
+        return load(index);
+      auto result = name(e.type) + "(";
+      if (!isComputed && !isGuarded)
+        return result + "*(" + addressSpace(array.space) + "packed_" +
+               name(e.type) + " *)(" + arrayName(e.reference) + " + " + index +
+               "))";
+      for (int i = 0; i < count; ++i)
+        result +=
+            i ? ", " + load("(" + index + " + " + std::to_string(i) + "u)")
+              : load(index);
+      return result + ")";
     }
     case Op::GlobalId:
       return axis("global_id", e.literal);
@@ -466,6 +501,9 @@ private:
     case Op::NotEqual:
       return infix(e, " != ");
     case Op::Select:
+      if (e.operands[0].type.width > 1)
+        return "select(" + value(e.operands[2]) + ", " + value(e.operands[1]) +
+               ", " + value(e.operands[0]) + ")";
       return "(" + value(e.operands[0]) + " ? " + value(e.operands[1]) + " : " +
              value(e.operands[2]) + ")";
     case Op::Convert: {
@@ -596,17 +634,33 @@ private:
         line(indent, "}");
         break;
       case Kind::For: {
-        // Counting to the last value avoids overflow at the i32 maximum.
-        const auto i = variableName(s.reference), last = i + "_last";
-        // Bounds compare as signed: with a last value below 2^31 a counter that
-        // starts at 2^31 or more is negative and runs up through zero.
-        if (bound(s.values[0]) < 0x80000000 && bound(s.values[1]) < 0x80000000)
-          bounds[s.reference] = bound(s.values[1]);
-        line(indent, "const uint " + last + " = " + value(s.values[1]) + ";");
-        line(indent, "for (uint " + i + " = " + value(s.values[0]) +
-                         ", more = k_int(" + i + ") <= k_int(" + last +
-                         "); more; more = " + i + " != " + last + ", " + i +
-                         " += more) {");
+        constexpr uint64_t Half = 0x80000000;
+        const auto i = variableName(s.reference), first = value(s.values[0]);
+        const auto &last = s.values[1];
+        const auto start = "for (uint " + i + " = " + first;
+        // Bounds compare as signed. The usual ones are neither negative nor the
+        // greatest number, so that a plain loop does.
+        const bool small = bound(s.values[0]) < Half;
+        if (const auto &x = last.operands;
+            small && last.op == Op::Subtract && x[1].op == Op::Literal &&
+            x[1].literal == 1 && bound(x[0]) < Half) {
+          bounds[s.reference] = std::max<uint64_t>(bound(x[0]), 1) - 1;
+          line(indent, "const uint " + i + "_end = " + value(x[0]) + ";");
+          line(indent, start + "; " + i + " < " + i + "_end; ++" + i + ") {");
+        } else {
+          line(indent, "const uint " + i + "_last = " + value(last) + ";");
+          // With a last value below 2^31 a counter that starts at 2^31 or more
+          // is negative and runs up through zero.
+          if (small && bound(last) < Half)
+            bounds[s.reference] = bound(last);
+          if (small && bound(last) < Half - 1)
+            line(indent,
+                 start + "; " + i + " <= " + i + "_last; ++" + i + ") {");
+          else // counting to the last value avoids overflow
+            line(indent, start + ", more = k_int(" + i + ") <= k_int(" + i +
+                             "_last); more; more = " + i + " != " + i +
+                             "_last, " + i + " += more) {");
+        }
         statements(s.body, indent + 1);
         line(indent, "}");
         break;
@@ -631,7 +685,8 @@ private:
 } // namespace
 KernelMetalSource
 exportKernelMetal(const Kernel &kernel, bool checked,
-                  const std::optional<ComputedInput> &computed) {
-  return Exporter(kernel, checked, computed).run();
+                  const std::optional<ComputedInput> &computed,
+                  std::span<const uint32_t> constants) {
+  return Exporter(kernel, checked, computed, constants).run();
 }
 } // namespace sconeml::kernel

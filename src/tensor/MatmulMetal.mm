@@ -191,13 +191,8 @@ public:
         for (std::size_t i = 0; i < inputs.size(); ++i)
           [encoder setBuffer:inputBuffers[i] offset:0 atIndex:i];
         [encoder setBuffer:outputBuffer offset:0 atIndex:inputs.size()];
-        uint32_t count = launch.count;
-        [encoder setBytes:&count
-                   length:sizeof(count)
-                  atIndex:inputs.size() + 1];
 
         // All groups have the same width, including the padded final group.
-        // This matches group_id.x * group_size.x + local_id.x in exported MSL.
         MTLSize groups =
             tiled ? MTLSizeMake(tile->launch.groupsX, tile->launch.groupsY,
                                 tile->launch.groupsZ)

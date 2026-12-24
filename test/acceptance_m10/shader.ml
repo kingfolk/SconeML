@@ -20,62 +20,82 @@ runs:
 #include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
-inline float matmul_input(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? (bits & 0x80000000u) : bits);
+inline int k_int(uint x) { return as_type<int>(x); }
+inline uint k_uint(int x) { return as_type<uint>(x); }
+// The Metal compiler divides before it tests a condition and then assumes that
+// the divisor was valid. So the division never gets an invalid one, and masks
+// instead of conditions correct its result.
+inline uint k_div(uint a, uint b) {
+  const uint zero = uint(b == 0u);
+  return a / (b | zero) & (zero - 1u);
 }
-inline float matmul_accumulator(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
+inline int k_divisor(int b) { // 1 in place of 0 and -1
+  const uint one = uint(b == 0 || b == -1);
+  return k_int(k_uint(b) & (one - 1u) | one);
 }
-inline float matmul_product(float a, float b) {
-  float raw = a * b;
-  uint x = as_type<uint>(a), y = as_type<uint>(b);
-  uint exponents = ((x & 0x7f800000u) >> 23u) + ((y & 0x7f800000u) >> 23u);
-  ulong significands = ulong((x & 0x007fffffu) | 0x00800000u) * ulong((y & 0x007fffffu) | 0x00800000u);
-  bool tiny = exponents < 127u || (exponents == 127u && significands < (ulong(1) << 47u));
-  return matmul_input(as_type<float>(tiny ? (as_type<uint>(raw) & 0x80000000u) : as_type<uint>(raw)));
+inline int k_div(int a, int b) {
+  const uint zero = uint(b == 0), minus = uint(b == -1);
+  const uint result = k_uint(a / k_divisor(b));
+  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
 }
-kernel void matmul_tiled16(device const float *a [[buffer(0)]],
-                           device const float *b [[buffer(1)]],
-                           device float *output [[buffer(2)]],
-                           constant uint &count [[buffer(3)]],
-                           uint3 group [[threadgroup_position_in_grid]],
-                           uint3 lane [[thread_position_in_threadgroup]]) {
-  threadgroup float leftTile[16][16];
-  threadgroup float rightTile[16][16];
-  const uint leftBase = 0u, rightBase = 0u, outputBase = 0u;
-  const uint rows = 17u;
-  const uint columns = 23u;
-  const uint inner = 19u;
-  const uint tiles = 2u;
-  const uint row = group.y * 16u + lane.y;
-  const uint column = group.x * 16u + lane.x;
-  float acc = 0.0f;
-  for (uint tile = 0u; tile < tiles; ++tile) {
-    const uint base = tile * 16u;
-    const uint leftK = base + lane.x, rightK = base + lane.y;
-    leftTile[lane.y][lane.x] = (row < rows && leftK < inner)
-        ? matmul_input(a[leftBase + row * inner + leftK]) : 0.0f;
-    rightTile[lane.y][lane.x] = (rightK < inner && column < columns)
-        ? matmul_input(b[rightBase + rightK * columns + column]) : 0.0f;
+template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
+kernel void compute_kernel(
+    device const float *a0 [[buffer(0)]],
+    device const float *a1 [[buffer(1)]],
+    device float *a2 [[buffer(2)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  threadgroup float a3[256];
+  threadgroup float a4[256];
+  const uint v0 = global_id.y;
+  const uint v1 = global_id.x;
+  const bool v2 = ((v0 < 17u) && (v1 < 23u));
+  const uint v3 = ((group_id.z * 0u) + (v0 * 19u));
+  const uint v4 = ((group_id.z * 0u) + (v1 * 1u));
+  const uint v5 = 2147483647u;
+  const uint v6 = 8388608u;
+  const uint v7 = 2147483648u;
+  const uint v8 = 8388607u;
+  const float v9 = as_type<float>(0u);
+  float v10 = as_type<float>(0u);
+  const uint v11_last = k_div((19u - 1u), 16u);
+  for (uint v11 = 0u; v11 <= v11_last; ++v11) {
+    const uint v12 = (v11 * 16u);
+    const uint v13 = (v12 + local_id.x);
+    const float v14 = (((v0 < 17u) && (v13 < 19u)) ? a0[(v3 + (v13 * 1u))] : as_type<float>(0u));
+    const uint v15 = as_type<uint>(v14);
+    const float v16 = (((v15 & v5) < v6) ? as_type<float>((v15 & v7)) : v14);
+    a3[local_index] = v16;
+    const uint v17 = (v12 + local_id.y);
+    const float v18 = (((v1 < 23u) && (v17 < 19u)) ? a1[(v4 + (v17 * 23u))] : as_type<float>(0u));
+    const uint v19 = as_type<uint>(v18);
+    const float v20 = (((v19 & v5) < v6) ? as_type<float>((v19 & v7)) : v18);
+    a4[local_index] = v20;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (row < rows && column < columns) {
-      const uint valid = min(16u, inner - base);
-      for (uint k = 0u; k < valid; ++k) {
-        float product = matmul_product(leftTile[lane.y][k], rightTile[k][lane.x]);
-        acc = matmul_accumulator(acc + product);
+    if (v2) {
+      const uint v21_end = k_min((19u - v12), 16u);
+      for (uint v21 = 0u; v21 < v21_end; ++v21) {
+        const float v22 = a3[((local_id.y * 16u) + v21)];
+        const float v23 = a4[((v21 * 16u) + local_id.x)];
+        const uint v24 = ((as_type<uint>(v22) & v8) | v6);
+        const uint v25 = ((as_type<uint>(v23) & v8) | v6);
+        const float v26 = (v22 * v23);
+        const uint v27 = as_type<uint>(v26);
+        const float v28 = (v10 + ((((v27 & v5) + as_type<uint>((as_type<int>((v24 * v25)) >> (31u & 31u)))) < v6) ? as_type<float>((v27 & v7)) : v26));
+        v10 = (((as_type<uint>(v28) & v5) < v6) ? v9 : v28);
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  if (row < rows && column < columns) {
-    const uint index = outputBase + row * columns + column;
-    if (index < count) output[index] = acc;
+  if (v2) {
+    a2[(((group_id.z * 391u) + (v0 * 23u)) + v1)] = v10;
   }
 }
 *)
 (* @assert:tiled-msl:entrypoint
-matmul_tiled16
+compute_kernel
 *)
 matmul(a,b)
