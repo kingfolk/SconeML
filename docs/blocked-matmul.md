@@ -15,9 +15,9 @@ block size on the device; see [measured selection](autotune.md).
 
 The older kernels normalize every operand, product and accumulator, and test
 each product with a 64-bit significand multiplication. The blocked kernel works
-in chunks of 32 inner steps. It first runs plain multiply-add while tracking the
-smallest nonzero operand exponent of each side. If both sides are normal and
-their biased exponents sum to at least 152, no normalization could have acted:
+in chunks of 32 inner steps. It first finds the smallest nonzero operand exponent
+of each side in the chunk. If both sides are normal and their biased exponents sum
+to at least 152, no normalization could act, and plain products and sums suffice:
 
 - Every nonzero product has magnitude at least 2^-102, so it is a multiple of
   2^-125.
@@ -26,18 +26,54 @@ their biased exponents sum to at least 152, no normalization could have acted:
 - Otherwise the sum exceeds 2^-103 in magnitude.
 - The accumulator starts at +0, and nearest rounding never turns it into -0.
 
-If the test fails, the chunk restarts from its saved accumulator with every
-normalization applied. That path uses only 32-bit arithmetic: a product rounded
-to exactly 2^-126 was tiny before rounding exactly when the low word of its
-significand product is negative.
+If the test fails, the chunk applies every normalization. That path uses only
+32-bit arithmetic: a product rounded to exactly 2^-126 was tiny before rounding
+exactly when the low word of its significand product is negative.
+
+An f16 operand needs no test. Its smallest nonzero numbers have the biased f32
+exponent 103, so an f32 operand passes from 49, that is, 2^-78. Products of two f16
+operands are exact and never tiny: they need no test and can fuse with the sum.
 
 The argument relies on safe math and disabled FP contraction, as all f32 kernels
 here do.
 
+## Loading and testing (M38)
+
+Since M38, four neighbours load as one vector: four terms of a row, or four rows or
+columns of a term, whichever are contiguous. Blocks at the end of the result move
+back inside, so that these loads stay in the matrix.
+
+The test comes before a chunk, not with it. The eight threads that share rows
+divide the left operand among them, the four that share columns the right one, and
+the SIMD group combines the results. Until M37 every thread tested all its operands
+and kept a copy of its accumulators to restart from, which took as long as the
+arithmetic. Where at most 16 outputs use an operand whose terms lie apart, as in a
+row times a matrix, a second load would cost more than it saves. There each thread
+tests the four terms that it holds.
+
+GPU time relative to M37 on an Apple M1: medians of paired samples in random order, on a
+machine busy with other work ([data](benchmarks/m38-m1.csv), with the times).
+
+| Rows x inner x columns | f32 x f32 | f32 x f16 | f16 x f16 |
+| --- | ---: | ---: | ---: |
+| 256x256x256 | 0.84 | 0.57 | 0.78 |
+| 512x512x512 | 0.79 | 0.60 | 0.77 |
+| 1024x1024x1024 | 0.80 | 0.61 | 0.76 |
+| 64x768x3072 | 0.83 | 0.59 | 0.77 |
+| 256x1024x4096 | 0.65 | 0.65 | 0.35 |
+| 512x2048x4096 | 0.67 | 0.61 | 0.38 |
+| 1x768x3072 | 0.94 | 0.64 | 0.69 |
+| 1x768x50257 | 1.00 | 0.87 | 0.94 |
+
+`Auto` takes blocks of 8x4 outputs since M38 if the right operand has 4 MiB or more, such
+as large weights, and the result has at least 32 rows and enough blocks. Every row of
+blocks reads the whole right operand, and the caches cannot keep it. `Measured` follows
+`Auto` there, because the limited extents that it measures would not show this.
 ## Measurements
 
-Median GPU time on Apple M1, observational. The first table uses normally
-distributed operands in warm C++ sessions (21 samples).
+These older measurements led to the kernel. They are median GPU times on Apple M1,
+observational. The first table uses normally distributed operands in warm C++
+sessions (21 samples).
 
 | Shape | Baseline kernel | Blocked |
 | --- | ---: | ---: |
@@ -60,6 +96,8 @@ Small matrices with many tiny operands are therefore slower than Tiled16. The
 difference is below 0.1 ms, less than command submission. Select `Tiled16`
 explicitly if a workload is dominated by such data.
 
-`matmul_blocked_contracts` compares 56 shape/data combinations with the CPU JIT
-and the baseline kernel. The kernel also runs the independent rational fixtures
+`matmul_blocked_contracts` compares over 2500 combinations of shape, block, data,
+element types and transposed operands with the CPU JIT and the baseline kernel. Some
+data have sums that are tiny and negative in a single chunk: there a wrong test shows
+as -0. The kernel also runs the independent rational fixtures
 of `compiled_matmul_acceptance` and `resident_tensor_acceptance`.

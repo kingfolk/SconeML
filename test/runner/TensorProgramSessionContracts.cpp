@@ -265,9 +265,9 @@ int main(int argc, char **argv) {
          ("sconeml-session-tuning-" + std::to_string(std::random_device{}())))
             .string();
     std::ofstream(tuning) << "sconeml-tuning 1\n"
-                          << runtime::deviceName() << "\tmatmul-1 2 70 9 33\t"
+                          << runtime::deviceName() << "\tmatmul-2 2 70 9 33\t"
                           << "1x1\n"
-                          << runtime::deviceName() << "\tmatmul-1 2 70 33 3\t"
+                          << runtime::deviceName() << "\tmatmul-2 2 70 33 3\t"
                           << "tiled16\n";
     require(runtime::loadTuning(tuning), "tuning file");
     std::filesystem::remove(tuning);

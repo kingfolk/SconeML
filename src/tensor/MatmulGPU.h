@@ -25,7 +25,8 @@ struct MatmulBlock {
 };
 struct MatmulVariant {
   MatmulKernel kernel = MatmulKernel::Baseline; // not Auto or Measured
-  // Of the blocked kernel, or for a SIMD group of the fast kernel: 8, 16 or 32.
+  // Of the blocked kernel, or for a SIMD group of the fast kernel: 8, 16 or 32,
+  // and also 64 rows.
   MatmulBlock block = {};
   bool operator==(const MatmulVariant &) const = default;
 };

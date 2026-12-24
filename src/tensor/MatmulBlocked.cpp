@@ -1,9 +1,14 @@
 #include "src/tensor/MatmulGPU.h"
 #include <algorithm>
 #include <stdexcept>
+#include <vector>
 namespace sconeml::tensor {
 namespace {
 constexpr size_t BlockThreadsX = 8, BlockThreadsY = 4, BlockChunk = 32;
+// Up to this many outputs per element, spread operands are not loaded twice.
+constexpr size_t FewOutputs = 16;
+// Bytes of an operand that the caches of a device may not hold.
+constexpr size_t LargeOperand = size_t(4) << 20;
 size_t ceilDivide(size_t a, size_t b) { return a / b + (a % b != 0); }
 void validateBlock(MatmulBlock block) {
   for (size_t extent : {block.rows, block.columns})
@@ -36,7 +41,72 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
   // 2^32, or belongs to an extent below the block size.
   return result;
 }
+namespace {
+// An operand as the kernel reads it: `extent` lines of the block, each with one
+// element per term. Four neighbours load as one vector.
+struct BlockSide {
+  std::string name; // x or y
+  size_t extent, lineStride, termStride;
+  const char *lineName, *termName;
+  size_t lineLength, termLength;
+  bool half;
+
+  // Code that declares the elements of terms k to k + terms - 1, and the
+  // expressions for them as F32 numbers by [term][line].
+  std::string load(size_t terms, bool flush,
+                   std::vector<std::vector<std::string>> &elements) const {
+    const std::string buffer = name == "x" ? "a" : "b", base = name + "Base";
+    std::string code;
+    elements.assign(terms, std::vector<std::string>(extent));
+    auto declare = [&](const std::string &variable, size_t width,
+                       const std::string &index) {
+      const auto suffix = width == 1 ? "" : std::to_string(width);
+      auto value = width == 1
+                       ? buffer + "[" + index + "]"
+                       : "*(device const packed_" +
+                             std::string(half ? "half" : "float") + suffix +
+                             " *)(" + buffer + " + " + index + ")";
+      value = "float" + suffix + "(" + value + ")";
+      code += "const float" + suffix + " " + variable + " = " +
+              (flush ? "flush(" + value + ")" : value) + ";\n";
+    };
+    auto position = [&](size_t line, size_t term) {
+      auto k = term ? "(k + " + std::to_string(term) + "u)" : "k";
+      return base + " + " +
+             detail::matmulOffset(std::to_string(line) + "u", lineStride,
+                                  lineName, lineLength) +
+             " + " + detail::matmulOffset(k, termStride, termName, termLength);
+    };
+    constexpr char lanes[] = "xyzw";
+    if (terms == 4 && termStride == 1) {
+      for (size_t line = 0; line < extent; ++line) {
+        const auto variable = name + std::to_string(line);
+        declare(variable, 4, position(line, 0));
+        for (size_t term = 0; term < 4; ++term)
+          elements[term][line] = variable + "." + lanes[term];
+      }
+      return code;
+    }
+    for (size_t term = 0; term < terms; ++term)
+      for (size_t line = 0; line < extent;) {
+        size_t width = 1;
+        if (lineStride == 1)
+          width = extent - line >= 4 ? 4 : extent - line >= 2 ? 2 : 1;
+        const auto variable =
+            name + std::to_string(line) + "_" + std::to_string(term);
+        declare(variable, width, position(line, term));
+        for (size_t lane = 0; lane < width; ++lane)
+          elements[term][line + lane] =
+              width == 1 ? variable : variable + "." + lanes[lane];
+        line += width;
+      }
+    return code;
+  }
+};
+} // namespace
 // Each thread owns up to a block of outputs and visits k in ascending order.
+// Blocks that would pass the end of the result move back inside, and store only
+// outputs that no other block owns.
 //
 // The numerical contract flushes every operand, product and accumulator that is
 // tiny. A chunk omits those steps when they provably change nothing. Let ex and
@@ -46,12 +116,16 @@ MatmulTileLaunch planMatmulBlocked(const MatmulPlan &p,
 // A, either |A| >= 2^-103, where A and P are multiples of 2^-126 and so is
 // their exact sum, which is therefore zero or normal; or |A| < 2^-103 and
 // |A + P| > 2^-103. The accumulator starts at +0 and nearest rounding never
-// produces -0 from it. Other chunks restart from the saved accumulator with
-// every normalization applied.
+// produces -0 from it. Other chunks apply every normalization.
 //
-// All nonzero f16 numbers have biased f32 exponents of at least 103, so a
-// matmul of two f16 operands needs no check. Their products are even exact, and
-// fusing them with the sum changes no bit.
+// All nonzero f16 numbers have biased f32 exponents of at least 103, so an f16
+// operand needs no test, and the other one passes from 49, that is, 2^-78. A
+// matmul of two f16 operands needs no test at all. Its products are even exact,
+// and fusing them with the sum changes no bit.
+//
+// The threads of a group share rows and columns, and with them the test: each
+// one takes a part of the terms, and the SIMD group combines the results. A
+// group that is not one SIMD group repeats the test in every thread instead.
 //
 // The exact path detects a product that is tiny before rounding without 64-bit
 // arithmetic. Only a rounded magnitude of exactly 2^-126 is ambiguous. There
@@ -65,23 +139,30 @@ MatmulMetalProgram detail::exportMatmulBlocked(const MatmulPlan &plan,
   p.entrypoint = "matmul_blocked";
   if (!plan.k || !plan.outputCount)
     return p;
-  auto constant = [](const char *name, size_t value) {
-    return std::string("constant uint ") + name + " = " +
-           std::to_string(value) + "u;\n";
+  const size_t R = std::min(plan.m, block.rows),
+               C = std::min(plan.n, block.columns);
+  const bool halfLeft = plan.leftType == TensorDType::F16,
+             halfRight = plan.rightType == TensorDType::F16,
+             exact = halfLeft && halfRight;
+  auto text = [](size_t v) { return std::to_string(v); };
+  auto constant = [&](const char *name, size_t value) {
+    return std::string("constant uint ") + name + " = " + text(value) + "u;\n";
   };
   p.source = R"(#include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
 )";
-  p.source +=
-      constant("Rows", plan.m) + constant("Columns", plan.n) +
-      constant("Inner", plan.k) + constant("R", std::min(plan.m, block.rows)) +
-      constant("C", std::min(plan.n, block.columns)) +
-      constant("Chunk", BlockChunk) + constant("Chunks", launch.innerTiles);
-  p.source += R"(inline float flush(float v) {
+  p.source += constant("Rows", plan.m) + constant("Columns", plan.n) +
+              constant("Inner", plan.k) + constant("R", R) + constant("C", C) +
+              constant("Chunk", BlockChunk) +
+              constant("Chunks", launch.innerTiles);
+  if (!exact)
+    p.source += R"(inline float flush(float v) {
   uint bits = as_type<uint>(v);
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? (bits & 0x80000000u) : bits);
 }
+inline float2 flush(float2 v) { return float2(flush(v.x), flush(v.y)); }
+inline float4 flush(float4 v) { return float4(flush(v.xy), flush(v.zw)); }
 inline float accumulate(float a, float product) {
   uint bits = as_type<uint>(a + product);
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
@@ -99,93 +180,157 @@ inline uint nonzero_key(float v) { return (as_type<uint>(v) << 1u) - 1u; }
   p.source +=
       matmulConversions(plan) + matmulParameters(plan, "matmul_blocked");
   p.source += R"(constant uint &count [[buffer(3)]],
-                           uint3 position [[thread_position_in_grid]]) {
-  const uint row = position.y * R, column = position.x * C;
-  if (row >= Rows || column >= Columns) return;
+                           uint3 position [[thread_position_in_grid]],
+                           uint3 local [[thread_position_in_threadgroup]],
+                           uint simd_groups [[simdgroups_per_threadgroup]]) {
+  const uint firstRow = position.y * R, firstColumn = position.x * C;
+  const bool inside = firstRow < Rows && firstColumn < Columns;
 )";
+  if (exact)
+    p.source += "  if (!inside) return;\n";
+  p.source += "  const uint row = min(firstRow, Rows - R), column = "
+              "min(firstColumn, Columns - C);\n";
   p.source += matmulBatchOffsets(plan, "position.z");
   const auto x = plan.left(), y = plan.right();
-  // Elements of term `k` in the rows and columns of the block.
-  const auto leftK = "[left[i] + " +
-                     matmulOffset("k", x.columnStride, "Inner", plan.k) + "]",
-             rightK = "[" + matmulOffset("k", y.rowStride, "Columns", plan.n) +
-                      " + right[j]]";
-  p.source +=
-      "  uint left[R], right[C];\n"
-      "  for (uint i = 0u; i < R; ++i) left[i] = leftBase + " +
-      matmulOffset("min(row + i, Rows - 1u)", x.rowStride, "Inner", plan.k) +
-      ";\n  for (uint j = 0u; j < C; ++j) right[j] = rightBase + " +
-      matmulOffset("min(column + j, Columns - 1u)", y.columnStride, "Columns",
-                   plan.n) +
-      ";\n";
-  const bool exact =
-      plan.leftType == TensorDType::F16 && plan.rightType == TensorDType::F16;
-  if (exact)
-    p.source += R"(  float acc[R][C];
-  for (uint i = 0u; i < R; ++i)
-    for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
-  for (uint k = 0u; k < Inner; ++k) {
-    float x[R], y[C];
-    for (uint i = 0u; i < R; ++i) x[i] = a)" +
-                leftK + R"(;
-    for (uint j = 0u; j < C; ++j) y[j] = b)" +
-                rightK + R"(;
-    for (uint i = 0u; i < R; ++i)
-      for (uint j = 0u; j < C; ++j) acc[i][j] = fma(x[i], y[j], acc[i][j]);
-  }
-)";
-  else
-    p.source += R"(  float acc[R][C];
-  for (uint i = 0u; i < R; ++i)
-    for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
-  for (uint chunk = 0u; chunk < Chunks; ++chunk) {
-    const uint begin = chunk * Chunk;
-    const uint end = begin + min(Chunk, Inner - begin);
-    float saved[R][C];
-    for (uint i = 0u; i < R; ++i)
-      for (uint j = 0u; j < C; ++j) saved[i][j] = acc[i][j];
-    uint minX = ~0u, minY = ~0u;
-    for (uint k = begin; k < end; ++k) {
-      float x[R], y[C];
-      for (uint i = 0u; i < R; ++i) {
-        x[i] = a)" +
-                leftK + R"(;
-        minX = min(minX, nonzero_key(x[i]));
-      }
-      for (uint j = 0u; j < C; ++j) {
-        y[j] = b)" +
-                rightK + R"(;
-        minY = min(minY, nonzero_key(y[j]));
-      }
-      for (uint i = 0u; i < R; ++i)
-        for (uint j = 0u; j < C; ++j) {
-          float product = x[i] * y[j];
-          acc[i][j] = acc[i][j] + product;
+  p.source += "  const uint xBase = leftBase + " +
+              matmulOffset("row", x.rowStride, "Inner", plan.k) +
+              ", yBase = rightBase + " +
+              matmulOffset("column", y.columnStride, "Columns", plan.n) + ";\n";
+  const BlockSide left{"x",     R,      x.rowStride, x.columnStride, "Inner",
+                       "Inner", plan.k, plan.k,      halfLeft},
+      right{"y",       C,      y.columnStride, y.rowStride, "Columns",
+            "Columns", plan.n, plan.n,         halfRight};
+  auto sum = [&](size_t i, size_t j) { return "s" + text(i) + "_" + text(j); };
+  p.source += "  float ";
+  for (size_t i = 0; i < R; ++i)
+    for (size_t j = 0; j < C; ++j)
+      p.source += (i + j ? ", " : "") + sum(i, j) + " = 0.0f";
+  p.source += ";\n";
+  using Elements = std::vector<std::vector<std::string>>;
+  Elements xs, ys;
+  // Adds the loaded terms in ascending order.
+  auto add = [&](bool normalize, bool flushed) {
+    auto operand = [&](const std::string &element, bool half) {
+      return normalize && !flushed && !half ? "flush(" + element + ")"
+                                            : element;
+    };
+    std::string code;
+    for (size_t term = 0; term < xs.size(); ++term)
+      for (size_t i = 0; i < R; ++i)
+        for (size_t j = 0; j < C; ++j) {
+          const auto s = sum(i, j), a = operand(xs[term][i], halfLeft),
+                     b = operand(ys[term][j], halfRight);
+          code += s + " = " +
+                  (exact       ? "fma(" + a + ", " + b + ", " + s + ")"
+                   : normalize ? "accumulate(" + s + ", exact_product(" + a +
+                                     ", " + b + "))"
+                               : s + " + " + a + " * " + b) +
+                  ";\n";
         }
-    }
-    minX >>= 24u;
-    minY >>= 24u;
-    if (minX != 0u && minY != 0u && minX + minY >= 152u) continue;
-    for (uint i = 0u; i < R; ++i)
-      for (uint j = 0u; j < C; ++j) acc[i][j] = saved[i][j];
-    for (uint k = begin; k < end; ++k) {
-      float x[R], y[C];
-      for (uint i = 0u; i < R; ++i) x[i] = flush(a)" +
-                leftK + R"();
-      for (uint j = 0u; j < C; ++j) y[j] = flush(b)" +
-                rightK + R"();
-      for (uint i = 0u; i < R; ++i)
-        for (uint j = 0u; j < C; ++j)
-          acc[i][j] = accumulate(acc[i][j], exact_product(x[i], y[j]));
-    }
+    return code;
+  };
+  const std::string normal =
+      halfLeft    ? "lowY >= 49u"
+      : halfRight ? "lowX >= 49u"
+                  : "lowX != 0u && lowY != 0u && lowX + lowY >= 152u";
+  auto lower = [](const char *low, const Elements &elements) {
+    std::string code;
+    for (const auto &term : elements)
+      for (const auto &element : term)
+        code += std::string(low) + " = min(" + low + ", nonzero_key(" +
+                element + "));\n";
+    return code;
+  };
+  // Code for four terms at a time, and for the last terms one by one.
+  auto terms = [&](auto body) {
+    std::string code;
+    if (plan.k >= 4)
+      code += "for (uint k = begin; k < whole; k += 4u) {\n" + body(4) + "}\n";
+    if (plan.k % 4)
+      code += "for (uint k = whole; k < end; ++k) {\n" + body(1) + "}\n";
+    return code;
+  };
+  auto accumulate = [&](bool normalize) {
+    return terms([&](size_t count) {
+      const auto loads = left.load(count, normalize && !halfLeft, xs) +
+                         right.load(count, normalize && !halfRight, ys);
+      return loads + add(normalize, true);
+    });
+  };
+  // Tests the terms of a chunk. Threads with other columns share the left
+  // operand, and threads with other rows the right one.
+  auto test = [&](const BlockSide &side, const char *thread, size_t threads) {
+    const auto low = side.name == "x" ? "lowX" : "lowY";
+    auto lowest = [&](size_t count) {
+      Elements elements;
+      const auto loads = side.load(count, false, elements);
+      return loads + lower(low, elements);
+    };
+    std::string code = std::string("uint ") + low + " = ~0u;\n";
+    if (plan.k >= 4)
+      code += std::string("for (uint part = shared ? ") + thread +
+              " : 0u; part < " + text(BlockChunk / 4) + "u; part += shared ? " +
+              text(threads) +
+              "u : 1u) {\nconst uint k = begin + 4u * part;\n"
+              "if (k >= whole) break;\n" +
+              lowest(4) + "}\n";
+    if (plan.k % 4)
+      code += "for (uint k = whole; k < end; ++k) {\n" + lowest(1) + "}\n";
+    return code + low + " = simd_min(" + low + ") >> 24u;\n";
+  };
+  // Loading an operand again for the test costs much if few outputs use it and
+  // its terms lie apart. Then every thread tests the terms that it holds.
+  auto costly = [](const BlockSide &side, size_t outputs) {
+    return !side.half && side.termStride != 1 && outputs <= FewOutputs;
+  };
+  const bool held = !exact && (costly(left, plan.n) || costly(right, plan.m));
+  if (!exact && !held)
+    p.source += "  const bool shared = simd_groups == 1u;\n";
+  else if (held)
+    p.source += "  if (!inside) return;\n";
+  p.source += "  for (uint chunk = 0u; chunk < Chunks; ++chunk) {\n"
+              "const uint begin = chunk * Chunk;\n"
+              "const uint end = begin + min(Chunk, Inner - begin);\n"
+              "const uint whole = begin + (end - begin) / 4u * 4u;\n";
+  if (exact)
+    p.source += accumulate(false);
+  else if (held)
+    p.source += terms([&](size_t count) {
+      auto code = left.load(count, false, xs) + right.load(count, false, ys);
+      if (!halfLeft)
+        code += "uint lowX = ~0u;\n" + lower("lowX", xs) + "lowX >>= 24u;\n";
+      if (!halfRight)
+        code += "uint lowY = ~0u;\n" + lower("lowY", ys) + "lowY >>= 24u;\n";
+      return code + "if (" + normal + ") {\n" + add(false, false) +
+             "} else {\n" + add(true, false) + "}\n";
+    });
+  else {
+    if (!halfLeft)
+      p.source += test(left, "local.x", BlockThreadsX);
+    if (!halfRight)
+      p.source += test(right, "local.y", BlockThreadsY);
+    p.source += "if (!inside) continue;\nif (" + normal + ") {\n" +
+                accumulate(false) + "} else {\n" + accumulate(true) + "}\n";
   }
+  p.source += "  }\n  if (!inside) return;\n";
+  for (size_t i = 0; i < R; ++i)
+    for (size_t j = 0; j < C; ++j)
+      p.source += "  store(output, count, outputBase, row + " + text(i) +
+                  "u, column + " + text(j) + "u, firstRow, firstColumn, " +
+                  matmulResult(plan, sum(i, j)) + ");\n";
+  p.source += "}\n";
+  // Declared before the kernel, whose text names the type of the output.
+  const std::string store =
+      std::string("inline void store(device ") +
+      (plan.outputType == TensorDType::F16 ? "half" : "float") +
+      R"( *output, uint count, uint base, uint r, uint c,
+                  uint firstRow, uint firstColumn, )" +
+      (plan.outputType == TensorDType::F16 ? "half" : "float") + R"( value) {
+  const uint index = base + r * Columns + c;
+  if (r >= firstRow && c >= firstColumn && index < count) output[index] = value;
+}
 )";
-  p.source += R"(  for (uint i = 0u; i < R; ++i)
-    for (uint j = 0u; j < C; ++j) {
-      const uint index = outputBase + (row + i) * Columns + column + j;
-      if (row + i < Rows && column + j < Columns && index < count)
-        output[index] = )" +
-              matmulResult(plan, "acc[i][j]") + ";\n    }\n}\n";
+  p.source.insert(p.source.find("kernel void "), store);
   return p;
 }
 MatmulVariant resolveMatmulKernel(MatmulKernel kernel, const MatmulPlan &plan) {
@@ -198,8 +343,17 @@ MatmulVariant resolveMatmulKernel(MatmulKernel kernel, const MatmulPlan &plan) {
     return {kernel};
   // Few 4x4 blocks leave most of the device idle.
   const size_t blocks = ceilDivide(plan.m, 4) * ceilDivide(plan.n, 4);
-  const bool small = blocks <= 1024 && blocks * plan.batch <= 1024;
-  return {MatmulKernel::Blocked, small ? MatmulBlock{2, 2} : MatmulBlock{}};
+  const auto atMost = [&](size_t count) {
+    return blocks <= count && blocks * plan.batch <= count;
+  };
+  if (atMost(1024))
+    return {MatmulKernel::Blocked, {2, 2}};
+  // Every row of blocks reads the right operand. If the caches cannot hold it,
+  // taller blocks read it from memory fewer times.
+  const size_t bytes = plan.k * plan.n * elementBytes(plan.rightType);
+  if (plan.m >= 32 && !atMost(8191) && bytes >= LargeOperand)
+    return {MatmulKernel::Blocked, {8, 4}};
+  return {MatmulKernel::Blocked, {4, 4}};
 }
 bool matmulKernelIsKnown(MatmulKernel kernel) {
   switch (kernel) {

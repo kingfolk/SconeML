@@ -8,9 +8,12 @@ constexpr size_t Lanes = 32, Fragment = 8;
 constexpr size_t EnoughGroups = 96;
 size_t ceilDivide(size_t a, size_t b) { return a / b + (a % b != 0); }
 void validateBlock(const MatmulPlan &p, MatmulBlock block) {
-  for (size_t extent : {block.rows, block.columns})
-    if (extent != 8 && extent != 16 && extent != 32)
-      throw std::invalid_argument("fast matmul blocks extend 8, 16 or 32");
+  auto known = [](size_t extent) {
+    return extent == 8 || extent == 16 || extent == 32;
+  };
+  if (!known(block.columns) || (!known(block.rows) && block.rows != 64))
+    throw std::invalid_argument(
+        "fast matmul blocks have 8, 16, 32 or 64 rows and up to 32 columns");
   if (p.outputCount && (block.rows > p.m || block.columns > p.n))
     throw std::invalid_argument("fast matmul block exceeds the result");
 }
@@ -44,10 +47,11 @@ MatmulTileLaunch planMatmulFast(const MatmulPlan &p, MetalLaunchOptions options,
 std::optional<MatmulBlock> detail::fastMatmulBlock(const MatmulPlan &p) {
   if (p.m < Fragment || p.n < Fragment)
     return std::nullopt;
-  // Larger blocks load less per output. Wide ones come before tall ones.
-  constexpr MatmulBlock blocks[] = {{32, 32}, {16, 32}, {32, 16},
-                                    {16, 16}, {8, 32},  {32, 8},
-                                    {8, 16},  {16, 8},  {8, 8}};
+  // Larger blocks load less per output. Tall ones read the right operand, often
+  // weights beyond the size of the caches, fewer times.
+  constexpr MatmulBlock blocks[] = {{64, 32}, {32, 32}, {16, 32}, {32, 16},
+                                    {16, 16}, {8, 32},  {32, 8},  {8, 16},
+                                    {16, 8},  {8, 8}};
   for (auto block : blocks)
     if (block.rows <= p.m && block.columns <= p.n) {
       const size_t groups =
