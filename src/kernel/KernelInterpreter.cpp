@@ -6,8 +6,117 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <stdexcept>
 namespace sconeml::kernel {
+namespace {
+using Integer = __int128; // the parser bounds conditions to 120 bits
+struct Requirements {
+  const Kernel &kernel;
+  const KernelLaunch &launch;
+  Integer leaf(const Expression &e) const {
+    uint32_t bits = e.literal;
+    if (e.op == Op::Parameter)
+      bits = launch.parameters[e.reference];
+    else if (e.op == Op::Length)
+      bits = uint32_t(launch.buffers[e.reference]->size() /
+                      kernel.arrays[e.reference].type.bytes());
+    else if (e.op == Op::GroupCount)
+      bits = launch.groups[e.literal];
+    return e.type == Type::I32 ? Integer(int32_t(bits)) : Integer(bits);
+  }
+  Integer value(const Expression &e) const {
+    if (e.operands.empty())
+      return leaf(e);
+    const auto a = value(e.operands[0]);
+    const auto b = e.operands.size() > 1 ? value(e.operands[1]) : 0;
+    switch (e.op) {
+    case Op::Add:
+      return a + b;
+    case Op::Subtract:
+      return a - b;
+    case Op::Multiply:
+      return a * b;
+    case Op::Divide:
+      return b ? a / b : 0;
+    case Op::Remainder:
+      return b ? a % b : 0;
+    case Op::Negate:
+      return -a;
+    case Op::Absolute:
+      return a < 0 ? -a : a;
+    case Op::Minimum:
+      return b < a ? b : a;
+    case Op::Maximum:
+      return a < b ? b : a;
+    case Op::Less:
+      return a < b;
+    case Op::LessEqual:
+      return a <= b;
+    case Op::Equal:
+      return a == b;
+    case Op::NotEqual:
+      return a != b;
+    case Op::And:
+      return a && b;
+    case Op::Or:
+      return a || b;
+    case Op::Not:
+      return !a;
+    default:
+      throw std::logic_error("unexpected operation in a requirement");
+    }
+  }
+  static bool isGlobalCount(const Kernel &kernel, const Expression &e) {
+    return e.op == Op::Multiply && e.operands[0].op == Op::GroupCount &&
+           e.operands[1].op == Op::Literal &&
+           e.operands[1].literal == kernel.group[e.operands[0].literal];
+  }
+  // OCaml syntax, and the values of the names in it.
+  std::string text(const Expression &e, std::string &values,
+                   bool nested = false) const {
+    const bool threads = isGlobalCount(kernel, e);
+    if (e.operands.empty() || threads) {
+      const auto number = std::to_string(int64_t(value(e)));
+      if (e.op == Op::Literal)
+        return e.type == Type::Bool ? (e.literal ? "true" : "false")
+                                    : number + (e.type == Type::I32 ? "l" : "");
+      const auto &axis = threads ? e.operands[0] : e;
+      const auto name =
+          e.op == Op::Parameter ? kernel.parameters[e.reference].name
+          : e.op == Op::Length
+              ? "Array.length " + kernel.arrays[e.reference].name
+              : std::string(threads ? "global_count." : "group_count.") +
+                    "xyz"[axis.literal];
+      if (const auto entry = name + " = " + number;
+          (", " + values + ",").find(", " + entry + ",") == std::string::npos)
+        values += (values.empty() ? "" : ", ") + entry;
+      return name;
+    }
+    static const std::map<Op, const char *> infix{
+        {Op::Add, " + "},         {Op::Subtract, " - "},
+        {Op::Multiply, " * "},    {Op::Divide, " / "},
+        {Op::Remainder, " mod "}, {Op::Less, " < "},
+        {Op::LessEqual, " <= "},  {Op::Equal, " = "},
+        {Op::NotEqual, " <> "},   {Op::And, " && "},
+        {Op::Or, " || "}};
+    std::string result;
+    if (const auto found = infix.find(e.op); found != infix.end())
+      result = text(e.operands[0], values, true) + found->second +
+               text(e.operands[1], values, true);
+    else {
+      result = e.op == Op::Not        ? "not"
+               : e.op == Op::Negate   ? "-"
+               : e.op == Op::Absolute ? "abs"
+               : e.op == Op::Minimum  ? "min"
+                                      : "max";
+      for (const auto &operand : e.operands)
+        result += " " + text(operand, values, true);
+    }
+    return nested ? "(" + result + ")" : result;
+  }
+};
+} // namespace
 void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
   auto require = [](bool ok, const std::string &message) {
     if (!ok)
@@ -41,6 +150,17 @@ void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
       require(extent <= std::numeric_limits<uint32_t>::max() / threads,
               "kernel launch exceeds 2^32 - 1 threads");
       threads *= extent;
+    }
+  if (!launch.groups[0] || !launch.groups[1] || !launch.groups[2])
+    return;
+  const Requirements requirements{kernel, launch};
+  for (const auto &r : kernel.requirements)
+    if (!requirements.value(r.condition)) {
+      std::string values;
+      const auto text = requirements.text(r.condition, values);
+      require(false, "kernel " + kernel.name + " " + r.location +
+                         ": the launch does not meet the requirement " + text +
+                         (values.empty() ? "" : ": " + values));
     }
 }
 namespace {
@@ -250,8 +370,10 @@ uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
 
 class Group {
 public:
-  Group(const Kernel &kernel, const KernelLaunch &launch)
-      : kernel(kernel), launch(launch), threads(kernel.groupThreads()),
+  Group(const Kernel &kernel, const KernelLaunch &launch,
+        InterpreterOptions options)
+      : kernel(kernel), launch(launch), options(options),
+        threads(kernel.groupThreads()),
         lanes(kernel.subgroup ? kernel.subgroup : 32),
         memory(kernel.arrays.size()) {
     for (const auto &variable : kernel.variables)
@@ -288,6 +410,7 @@ public:
 private:
   const Kernel &kernel;
   const KernelLaunch &launch;
+  const InterpreterOptions options;
   const uint32_t threads, lanes;
   std::vector<Lanes> variables;
   std::vector<Memory> memory;
@@ -297,15 +420,15 @@ private:
   size_t steps = 0;
   const std::string *location = nullptr;
 
+  template <class Error = std::runtime_error>
   [[noreturn]] void fail(uint32_t thread, const std::string &message) const {
     const auto local = position(thread);
     auto text = [](const std::array<uint32_t, 3> &p) {
       return "(" + std::to_string(p[0]) + "," + std::to_string(p[1]) + "," +
              std::to_string(p[2]) + ")";
     };
-    throw std::runtime_error("kernel " + kernel.name + " " + *location +
-                             ": thread " + text(local) + " of group " +
-                             text(group) + ": " + message);
+    throw Error("kernel " + kernel.name + " " + *location + ": thread " +
+                text(local) + " of group " + text(group) + ": " + message);
   }
   std::array<uint32_t, 3> position(uint32_t thread) const {
     return {thread % kernel.group[0],
@@ -317,9 +440,14 @@ private:
   enum class Kind { Read, Write, Atomic };
   bool access(size_t array, uint32_t index, uint32_t t, Kind kind) {
     auto &m = memory[array];
-    if (index >= m.count)
-      return false;
     const auto &info = kernel.arrays[array];
+    if (index >= m.count) {
+      if (options.reportBounds)
+        fail<KernelIndexError>(t, "index " + std::to_string(index) +
+                                      " is outside " + info.name + " of " +
+                                      std::to_string(m.count) + " elements");
+      return false;
+    }
     if (info.space != Space::Output && info.space != Space::Shared)
       return true;
     auto &cell = m.cells[index];
@@ -327,13 +455,15 @@ private:
     const auto conflicts = [&](const Access &other) {
       return other.unordered(groupIndex, now, t);
     };
-    if ((kind != Kind::Write && conflicts(cell.write)) ||
-        (kind != Kind::Read && conflicts(cell.read)) ||
-        (kind != Kind::Atomic && conflicts(cell.atomic)) ||
-        (kind == Kind::Write && conflicts(cell.write)))
-      fail(t, "data race on " + info.name + "[" + std::to_string(index) + "]");
+    if (options.reportRaces &&
+        ((kind != Kind::Write && conflicts(cell.write)) ||
+         (kind != Kind::Read && conflicts(cell.read)) ||
+         (kind != Kind::Atomic && conflicts(cell.atomic)) ||
+         (kind == Kind::Write && conflicts(cell.write))))
+      fail<KernelRace>(t, "data race on " + info.name + "[" +
+                              std::to_string(index) + "]");
     if (info.space == Space::Shared) {
-      if (kind != Kind::Write && !m.defined[index])
+      if (options.reportUndefined && kind != Kind::Write && !m.defined[index])
         fail(t, "read of undefined " + info.name + "[" + std::to_string(index) +
                     "]");
       m.defined[index] = 1;
@@ -556,7 +686,7 @@ private:
     return std::find(mask.begin(), mask.end(), 1) != mask.end();
   }
   void step(const Mask &mask) {
-    if (++steps > 10'000'000)
+    if (++steps > options.steps)
       fail(std::find(mask.begin(), mask.end(), 1) - mask.begin(),
            "loop limit exceeded");
   }
@@ -647,9 +777,10 @@ private:
   }
 };
 } // namespace
-void runKernelCPU(const Kernel &kernel, const KernelLaunch &launch) {
+void runKernelCPU(const Kernel &kernel, const KernelLaunch &launch,
+                  InterpreterOptions options) {
   validateKernelLaunch(kernel, launch);
-  Group group(kernel, launch);
+  Group group(kernel, launch, options);
   uint32_t index = 0;
   for (uint32_t z = 0; z < launch.groups[2]; ++z)
     for (uint32_t y = 0; y < launch.groups[1]; ++y)

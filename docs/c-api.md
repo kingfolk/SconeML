@@ -74,6 +74,9 @@ of one node by several others. See [gradients](gradients.md).
 M33 adds `sconeml_builder_scatter_add`, the reverse of `gather`. See [movement and
 results](movement-and-results.md).
 
+M34 adds `sconeml_kernel_verify`, which runs the program z3. See
+[kernel verification](kernel-verification.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

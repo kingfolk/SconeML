@@ -642,6 +642,28 @@ CAMLprim value scone_kernel_source(value v) {
   check(s, &e);
   CAMLreturn(caml_copy_string(source));
 }
+CAMLprim value scone_kernel_verify(value v, value timeout) {
+  CAMLparam2(v, timeout);
+  CAMLlocal3(out, races, bounds);
+  sconeml_kernel *kernel = owner(v, &kernel_ops);
+  const uint32_t limit = (uint32_t)Long_val(timeout);
+  uint32_t race, bound;
+  const char *race_detail, *bounds_detail;
+  sconeml_error e;
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_kernel_verify(kernel, limit, &race, &race_detail,
+                                           &bound, &bounds_detail, &e);
+  caml_leave_blocking_section();
+  check(s, &e);
+  races = caml_copy_string(race_detail);
+  bounds = caml_copy_string(bounds_detail);
+  out = caml_alloc_tuple(4);
+  Store_field(out, 0, Val_long(race));
+  Store_field(out, 1, races);
+  Store_field(out, 2, Val_long(bound));
+  Store_field(out, 3, bounds);
+  CAMLreturn(out);
+}
 static uint32_t word(value v) {
   if (Long_val(v) < 0 || (uint64_t)Long_val(v) > UINT32_MAX)
     caml_invalid_argument("kernel argument is outside the u32 range");

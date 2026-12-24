@@ -151,6 +151,44 @@ static void tuning(uint32_t backend) {
   assert(sconeml_tuning_save("/nonexistent/tuning", &e) && e.message[0]);
   sconeml_tuner_release(NULL);
 }
+static void verification(void) {
+  sconeml_error e;
+  sconeml_kernel *kernel;
+  uint32_t races = 9, bounds = 9;
+  const char *race_detail, *bounds_detail;
+  assert(!sconeml_kernel_create(
+      "(kernel k (group 8 1 1) (output y u32) (parameter stride u32)\n"
+      "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 "
+      "1))))\n(store y (mul (global_id 0) stride) (u32 1)))",
+      SCONEML_CPU, 1, &kernel, &e));
+  assert(!sconeml_kernel_verify(kernel, 20000, &races, &race_detail, &bounds,
+                                &bounds_detail, &e));
+  assert(races == SCONEML_REFUTED && strstr(race_detail, "data race on y["));
+  assert(bounds == SCONEML_REFUTED && strstr(bounds_detail, "is outside y of"));
+  assert(sconeml_kernel_verify(kernel, 0, &races, NULL, &bounds, &bounds_detail,
+                               &e) == SCONEML_INVALID_ARGUMENT);
+  assert(races == SCONEML_UNPROVEN && !bounds_detail);
+  /* A launch that does not meet the requirement. */
+  const uint32_t groups[3] = {1, 2, 1}, stride = 1;
+  sconeml_buffer *y;
+  assert(!sconeml_buffer_create(32, &y, &e));
+  assert(sconeml_kernel_launch(kernel, &y, 1, &stride, 1, groups, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(strstr(e.message, "does not meet the requirement"));
+  sconeml_buffer_release(y);
+  sconeml_kernel_release(kernel);
+  assert(!sconeml_kernel_create(
+      "(kernel k (group 8 1 1) (output y u32) (parameter stride u32)\n"
+      "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 "
+      "1))))\n(requires (and (lt (u32 0) stride) (le (mul (global_count 0) "
+      "stride) (length y))))\n(store y (mul (global_id 0) stride) (u32 1)))",
+      SCONEML_CPU, 1, &kernel, &e));
+  assert(!sconeml_kernel_verify(kernel, 0, &races, &race_detail, &bounds,
+                                &bounds_detail, &e));
+  assert(races == SCONEML_PROVEN && !*race_detail);
+  assert(bounds == SCONEML_PROVEN && !*bounds_detail);
+  sconeml_kernel_release(kernel);
+}
 int main(int argc, char **argv) {
   const int strict = argc == 2 && !strcmp(argv[1], "--require-metal");
   const int metal = sconeml_metal_available();
@@ -160,6 +198,7 @@ int main(int argc, char **argv) {
   run(SCONEML_CPU);
   elements(SCONEML_CPU);
   tuning(SCONEML_CPU);
+  verification();
   if (metal) {
     run(SCONEML_METAL);
     elements(SCONEML_METAL);
