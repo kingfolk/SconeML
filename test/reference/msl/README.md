@@ -16,10 +16,11 @@ all float/integer bindings, SSA numbering, input/output signed-FTZ sequences,
 constant bits and the bounds guard. `generate_m4.py` embeds it in a standalone
 source fixture; it must never be refreshed from actual compiler output.
 
-`sum-i32.msl` and `sum-f32.msl` are complete hand-authored M5 reduction shaders,
+`sum-i32.msl` and `sum-f32.msl` are complete hand-authored reduction shaders,
 including every binding, guard, scratch access, adjacent-pair step and uniform
-barrier. They are embedded in self-contained source fixtures by `generate_sum.py`
-and must not be refreshed from backend output.
+barrier. Since M42 they show the kernel form of a reduction (`SumKernel.cpp`) as
+the kernel exporter writes it. They are embedded in self-contained source
+fixtures by `generate_sum.py` and must not be refreshed from backend output.
 
 `matmul-korder.msl` is the complete hand-authored expectation for the baseline
 rank-2 `[2,3] * [3,2]` matmul shader. Independent numerical expectations come

@@ -13,14 +13,13 @@ namespace {
 using Integer = __int128; // the parser bounds conditions to 120 bits
 struct Requirements {
   const Kernel &kernel;
-  const KernelLaunch &launch;
+  const KernelLaunchSizes &launch;
   Integer leaf(const Expression &e) const {
     uint32_t bits = e.literal;
     if (e.op == Op::Parameter)
       bits = launch.parameters[e.reference];
     else if (e.op == Op::Length)
-      bits = uint32_t(launch.buffers[e.reference]->size() /
-                      kernel.arrays[e.reference].type.bytes());
+      bits = launch.lengths[e.reference];
     else if (e.op == Op::GroupCount)
       bits = launch.groups[e.literal];
     return e.type == Type::I32 ? Integer(int32_t(bits)) : Integer(bits);
@@ -117,18 +116,19 @@ struct Requirements {
   }
 };
 } // namespace
+static void require(bool ok, const std::string &message) {
+  if (!ok)
+    throw std::invalid_argument(message);
+}
+static void requireCount(const Kernel &kernel, size_t given, size_t expected,
+                         const char *what) {
+  require(given == expected, "kernel " + kernel.name + " expects " +
+                                 std::to_string(expected) + " " + what);
+}
 void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
-  auto require = [](bool ok, const std::string &message) {
-    if (!ok)
-      throw std::invalid_argument(message);
-  };
   const auto buffers = kernel.bufferCount();
-  require(launch.buffers.size() == buffers,
-          "kernel " + kernel.name + " expects " + std::to_string(buffers) +
-              " buffers");
-  require(launch.parameters.size() == kernel.parameters.size(),
-          "kernel " + kernel.name + " expects " +
-              std::to_string(kernel.parameters.size()) + " parameters");
+  requireCount(kernel, launch.buffers.size(), buffers, "buffers");
+  std::vector<uint32_t> lengths;
   for (size_t i = 0; i < buffers; ++i) {
     const auto *buffer = launch.buffers[i];
     require(buffer, "kernel buffer is missing");
@@ -136,12 +136,21 @@ void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
     require(buffer->size() % bytes == 0 &&
                 buffer->size() / bytes <= std::numeric_limits<uint32_t>::max(),
             "kernel buffer must hold whole elements, at most 2^32 - 1");
+    lengths.push_back(uint32_t(buffer->size() / bytes));
     if (kernel.arrays[i].space == Space::Output)
       for (size_t j = 0; j < buffers; ++j)
         require(i == j || launch.buffers[j] != buffer,
                 "output " + kernel.arrays[i].name +
                     " must not share a buffer with another binding");
   }
+  validateKernelLaunch(
+      kernel, KernelLaunchSizes{lengths, launch.parameters, launch.groups});
+}
+void validateKernelLaunch(const Kernel &kernel,
+                          const KernelLaunchSizes &launch) {
+  requireCount(kernel, launch.lengths.size(), kernel.bufferCount(), "buffers");
+  requireCount(kernel, launch.parameters.size(), kernel.parameters.size(),
+               "parameters");
   uint64_t threads = 1;
   for (size_t axis = 0; axis < 3; ++axis)
     if (launch.groups[axis]) {

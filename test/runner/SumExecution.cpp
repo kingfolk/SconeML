@@ -40,8 +40,8 @@ Output executeSum(const TestCase &test, const Run &run, Output &out,
       out.stage = "gpu-lowering";
       auto program = tensor::exportSumMetal(
           plan, f32, {run.threadsPerThreadgroup.value_or(0)});
-      out.text = program.source;
-      out.entrypoint = "sum_tree";
+      out.text = program.source();
+      out.entrypoint = tensor::SumEntrypoint;
       if (run.pipeline.ends_with("-msl")) {
         out.success = true;
         return out;

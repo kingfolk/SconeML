@@ -2,6 +2,7 @@
 #define SCONEML_KERNEL_PROGRAM_H
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -157,8 +158,19 @@ Kernel parseKernel(std::string_view text);
 struct KernelMetalSource {
   std::string source, entrypoint;
 };
+// Metal code that computes the first buffer of a kernel, an input, instead of
+// loading it: a function of its own buffers and of an index below the length
+// that the launch states. The source must precede that of the kernel, and its
+// buffers take the place of the input in the binding order.
+struct ComputedInput {
+  std::string function;
+  std::vector<std::string> bufferTypes;
+};
 // Checked kernels read zero outside an array and ignore stores there.
-// Unchecked ones have undefined behavior instead.
-KernelMetalSource exportKernelMetal(const Kernel &, bool checked = true);
+// Unchecked ones have undefined behavior instead. After the buffers follows one
+// block of words: the lengths of all buffers and the bits of the parameters.
+KernelMetalSource
+exportKernelMetal(const Kernel &, bool checked = true,
+                  const std::optional<ComputedInput> &computed = {});
 } // namespace sconeml::kernel
 #endif

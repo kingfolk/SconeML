@@ -1,5 +1,6 @@
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/SumGPU.h"
+#include "test/runner/SumTree.h"
 #include "test/runner/TestSpec.h"
 #include <array>
 #include <bit>
@@ -20,27 +21,6 @@ template <typename F> void rejects(const char *message, F action) {
   throw std::runtime_error("accepted invalid sum GPU contract");
 }
 #ifndef SCONEML_EXPECT_METAL_STUB
-float normalize(float v) {
-  return std::abs(v) < std::numeric_limits<float>::min() ? 0.0f : v;
-}
-// The documented tree: chunks of 256 padded leaves, adjacent pairs first.
-uint32_t treeSum(std::vector<uint32_t> v, bool f32) {
-  do {
-    v.resize((v.size() + 255) / 256 * 256);
-    if (f32)
-      for (auto &bits : v)
-        bits = std::bit_cast<uint32_t>(normalize(std::bit_cast<float>(bits)));
-    for (int level = 0; level < 8; ++level) {
-      for (size_t i = 0; i < v.size() / 2; ++i)
-        v[i] = f32 ? std::bit_cast<uint32_t>(
-                         normalize(std::bit_cast<float>(v[2 * i]) +
-                                   std::bit_cast<float>(v[2 * i + 1])))
-                   : v[2 * i] + v[2 * i + 1];
-      v.resize(v.size() / 2);
-    }
-  } while (v.size() > 1);
-  return v[0];
-}
 // Few and many rows of every kind of length take different kernels.
 void reductionKernels() {
   std::mt19937 random(33);
@@ -86,7 +66,8 @@ void reductionKernels() {
             "reduction of " + std::to_string(length) + " elements, " +
             std::to_string(rows) + " rows, layout " + std::to_string(layout) +
             ", kind " + std::to_string(int(kind)) + ", f32 " +
-            std::to_string(f32) + ", " + std::to_string(program.threads) +
+            std::to_string(f32) + ", " +
+            std::to_string(program.kernels[0].shape.threads) +
             " threads differs at " + std::to_string(i));
     ++programs;
   };
@@ -125,11 +106,15 @@ int main(int argc, char **argv) {
     rejects("canonical",
             [&] { validateSumMetal(bad, MetalElementType::I32, 6, 2); });
     bad = program;
-    bad.source += " ";
+    bad.kernels[0].source += " ";
     rejects("canonical",
             [&] { validateSumMetal(bad, MetalElementType::I32, 6, 2); });
     bad = program;
-    bad.dispatches[0].inputStride = 3;
+    bad.kernels[0].text += " ";
+    rejects("canonical",
+            [&] { validateSumMetal(bad, MetalElementType::I32, 6, 2); });
+    bad = program;
+    ++bad.dispatches[0].arguments[0];
     rejects("canonical",
             [&] { validateSumMetal(bad, MetalElementType::I32, 6, 2); });
     bad = program;

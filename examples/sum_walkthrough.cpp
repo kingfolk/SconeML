@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
       llvm::outs().flush();
     }
     if (msl)
-      std::cout << "\n// SUM MSL\n" << program.source;
+      std::cout << "\n// SUM MSL\n" << program.source();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

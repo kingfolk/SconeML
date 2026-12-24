@@ -368,6 +368,19 @@ See [building on Linux](tensor-program-cli.md#linux) and [sanitizers](testing.md
 
 See [releasing](releasing.md).
 
+## M42: Verified reductions
+
+1. [x] Write the built-in reductions as kernels, and derive their Metal source from these.
+2. [x] Prove for all of them, and for all sizes, that they have no data race and no index
+   outside a buffer. Check each launch against the conditions of the proofs.
+3. [x] Teach the verifier the ranges of loop counters and more about quotients, and give
+   shaders only the helpers that they use.
+4. [x] Keep all bits and the speed; f16 reductions of long rows take 0.8 of the time.
+
+See [built-in reductions](kernel-verification.md#built-in-reductions).
+
 ## Further milestones
+
+- The same for products of matrices and maps.
 
 - Further hardware backends against the M25 kernel form.

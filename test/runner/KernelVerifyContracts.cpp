@@ -154,6 +154,32 @@ void known(bool verbose) {
               "(requires (eq (group_count 2) (u32 1)))\n(store y (add (mul "
               "(global_id 0) (global_count 0)) (global_id 1)) (u32 1))"),
        Refuted, Refuted},
+      {"rows of columns, found by a division",
+       kernel("8 1 1",
+              line +
+                  "(parameter outer u32) (parameter inner u32) (parameter "
+                  "stride u32)\n(requires (eq (mul (u32 7) inner) stride))\n"
+                  "(requires (le (mul outer stride) (length x)))\n"
+                  "(let i (global_id 0)) (if (lt i (mul outer inner)) (then "
+                  "(let first (add (mul (div i inner) stride) (rem i inner)))"
+                  "\n(for k (u32 0) (u32 6) (let r (load x (add first (mul k "
+                  "inner)))))))"),
+       Proven, Proven},
+      {"one column more than that",
+       kernel("8 1 1",
+              line +
+                  "(parameter outer u32) (parameter inner u32) (parameter "
+                  "stride u32)\n(requires (eq (mul (u32 7) inner) stride))\n"
+                  "(requires (le (mul outer stride) (length x)))\n"
+                  "(let i (global_id 0)) (if (lt i (mul outer inner)) (then "
+                  "(let first (add (mul (div i inner) stride) (rem i inner)))"
+                  "\n(for k (u32 0) (u32 7) (let r (load x (add first (mul k "
+                  "inner)))))))"),
+       Proven, Refuted, "is outside x of"},
+      {"a loop between constants without iterations",
+       kernel("8 1 1", "(for i (u32 5) (u32 3) (let r (load x i))) (store y "
+                       "(u32 0) (u32 1))"),
+       Refuted, Refuted, "data race on y["},
       {"halves",
        kernel("8 1 1", line + "(store y (div (global_id 0) (u32 2)) (u32 1))"),
        Refuted, Refuted},

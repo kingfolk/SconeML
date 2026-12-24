@@ -15,37 +15,66 @@ runs:
 #include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
-using Element = uint;
-using Partial = uint;
-inline uint sum_normalize(uint v) { return v; }
-inline uint sum_element(uint v) { return v; }
-inline uint sum_add(uint a, uint b) { return a + b; }
-constant uint identity = 0u;
-kernel void sum_tree(device const Element *input [[buffer(0)]],
-                     device Element *output [[buffer(1)]],
-                     constant uint &length [[buffer(2)]],
-                     constant uint &parts [[buffer(3)]],
-                     constant uint &base_stride [[buffer(4)]],
-                     constant uint &input_stride [[buffer(5)]],
-                     constant uint &results [[buffer(6)]],
-                     uint group [[threadgroup_position_in_grid]],
-                     uint lane [[thread_index_in_threadgroup]]) {
-  threadgroup Partial scratch[2u];
-  const uint row = group / parts;
-  const uint k = (group % parts) * 256u + lane * 4u;
-#define leaf(at) ((at) < length ? sum_normalize(input[row * base_stride + (at) * input_stride]) : identity)
-  scratch[lane] = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), sum_add(leaf(k + 2u), leaf(k + 3u)));
+inline int k_int(uint x) { return as_type<int>(x); }
+inline uint k_uint(int x) { return as_type<uint>(x); }
+// The Metal compiler divides before it tests a condition and then assumes that
+// the divisor was valid. So the division never gets an invalid one, and masks
+// instead of conditions correct its result.
+inline uint k_div(uint a, uint b) {
+  const uint zero = uint(b == 0u);
+  return a / (b | zero) & (zero - 1u);
+}
+inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
+inline int k_divisor(int b) { // 1 in place of 0 and -1
+  const uint one = uint(b == 0 || b == -1);
+  return k_int(k_uint(b) & (one - 1u) | one);
+}
+inline int k_div(int a, int b) {
+  const uint zero = uint(b == 0), minus = uint(b == -1);
+  const uint result = k_uint(a / k_divisor(b));
+  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
+}
+inline int k_rem(int a, int b) { return a % k_divisor(b); }
+kernel void compute_kernel(
+    device const uint *a0 [[buffer(0)]],
+    device uint *a1 [[buffer(1)]],
+    constant uint *arguments [[buffer(2)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  threadgroup uint a2[2];
+  const uint v0 = k_div(group_id.x, arguments[4]);
+  const uint v1 = ((k_rem(group_id.x, arguments[4]) * 256u) + (local_index * 4u));
+  const uint v2 = (v0 * arguments[3]);
+  const uint v3 = ((v1 < arguments[3]) ? a0[(v2 + v1)] : 0u);
+  const uint v4 = (v1 + 1u);
+  const uint v5 = ((v4 < arguments[3]) ? a0[(v2 + v4)] : 0u);
+  const uint v6 = (v3 + v5);
+  const uint v7 = (v1 + 2u);
+  const uint v8 = ((v7 < arguments[3]) ? a0[(v2 + v7)] : 0u);
+  const uint v9 = (v1 + 3u);
+  const uint v10 = ((v9 < arguments[3]) ? a0[(v2 + v9)] : 0u);
+  const uint v11 = (v8 + v10);
+  const uint v12 = (v6 + v11);
+  a2[local_index] = v12;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint stride = 1u; stride < 2u; stride *= 2u) {
-    if (lane % (2u * stride) == 0u)
-      scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+  if ((k_rem(local_index, 2u) == 0u)) {
+    const uint v13 = a2[local_index];
+    const uint v14 = a2[(local_index + 1u)];
+    const uint v15 = (v13 + v14);
+    a2[local_index] = v15;
   }
-  if (lane == 0u) output[group] = sum_element(scratch[0]);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if ((local_index == 0u)) {
+    const uint v16 = a2[0u];
+    a1[group_id.x] = v16;
+  }
 }
 *)
 (* @assert:shader:entrypoint
-sum_tree
+compute_kernel
 *)
 sum(a, axis=1)
 
@@ -67,34 +96,40 @@ runs:
 #include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
-using Element = float;
-using Partial = float;
-inline float sum_normalize(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
-}
-inline float sum_element(float v) { return v; }
-inline float sum_add(float a, float b) { return sum_normalize(a + b); }
-constant float identity = 0.0f;
-kernel void sum_tree(device const Element *input [[buffer(0)]],
-                     device Element *output [[buffer(1)]],
-                     constant uint &length [[buffer(2)]],
-                     constant uint &parts [[buffer(3)]],
-                     constant uint &base_stride [[buffer(4)]],
-                     constant uint &input_stride [[buffer(5)]],
-                     constant uint &results [[buffer(6)]],
-                     uint row [[thread_position_in_grid]]) {
-  if (row >= results)
-    return;
-  device const Element *from = input + row * 3u;
-#define leaf(at) sum_normalize(from[(at) * 1u])
-  const uint k = 0u;
-  Partial x = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), leaf(k + 2u));
-  output[row] = sum_element(x);
+kernel void compute_kernel(
+    device const float *a0 [[buffer(0)]],
+    device float *a1 [[buffer(1)]],
+    constant uint *arguments [[buffer(2)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  const uint v0 = global_id.x;
+  if ((v0 < arguments[2])) {
+    const uint v1 = (v0 * 3u);
+    const uint v2 = v1;
+    const float v3 = a0[v2];
+    const uint v4 = (as_type<uint>(v3) & 2147483647u);
+    const float v5 = ((v4 < 8388608u) ? as_type<float>(0u) : v3);
+    const float v6 = a0[(v2 + 1u)];
+    const uint v7 = (as_type<uint>(v6) & 2147483647u);
+    const float v8 = ((v7 < 8388608u) ? as_type<float>(0u) : v6);
+    const float v9 = (v5 + v8);
+    const uint v10 = (as_type<uint>(v9) & 2147483647u);
+    const float v11 = ((v10 < 8388608u) ? as_type<float>(0u) : v9);
+    const float v12 = a0[(v2 + 2u)];
+    const uint v13 = (as_type<uint>(v12) & 2147483647u);
+    const float v14 = ((v13 < 8388608u) ? as_type<float>(0u) : v12);
+    const float v15 = (v11 + v14);
+    const uint v16 = (as_type<uint>(v15) & 2147483647u);
+    const float v17 = ((v16 < 8388608u) ? as_type<float>(0u) : v15);
+    a1[v0] = v17;
+  }
 }
 *)
 (* @assert:shader:entrypoint
-sum_tree
+compute_kernel
 *)
 sum(a, axis=1)
 

@@ -373,10 +373,10 @@ if(APPLE)
 else()
   set(SCONEML_SUM_METAL src/tensor/SumMetalStub.cpp)
 endif()
-add_library(SconeMLSumGPU STATIC src/tensor/SumGPU.cpp ${SCONEML_SUM_METAL}
+add_library(SconeMLSumGPU STATIC src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp ${SCONEML_SUM_METAL}
   src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${SCONEML_GPU_RUNTIME})
 target_compile_options(SconeMLSumGPU PRIVATE -fexceptions)
-target_link_libraries(SconeMLSumGPU PUBLIC SconeMLSumCPU SconeMLTensorGPU SconeMLMetalExporter)
+target_link_libraries(SconeMLSumGPU PUBLIC SconeMLSumCPU SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel)
 if(APPLE)
   target_link_libraries(SconeMLSumGPU PUBLIC "-framework Foundation" "-framework Metal")
 endif()
@@ -388,10 +388,10 @@ function(add_sum_gpu_contract target runtime)
     set(map_runtime ${SCONEML_GPU_RUNTIME})
   endif()
   add_llvm_executable(${target} test/runner/SumGPUContracts.cpp
-    src/tensor/SumGPU.cpp ${runtime}
+    src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp ${runtime}
     src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${map_runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
-  target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
+  target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel SconeMLLLVM)
 endfunction()
 add_sum_gpu_contract(sum_gpu_contracts ${SCONEML_SUM_METAL})
 if(APPLE)
@@ -602,11 +602,11 @@ add_test(NAME tensor_program_gpu_contracts COMMAND tensor_program_gpu_contracts)
 add_executable(tensor_program_stub_contracts test/runner/TensorProgramGPUContracts.cpp
   src/tensor/TensorProgramGPU.cpp
   src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulMetalStub.cpp
-  src/tensor/SumGPU.cpp src/tensor/SumMetalStub.cpp src/tensor/GPURunner.cpp
+  src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp src/tensor/SumMetalStub.cpp src/tensor/GPURunner.cpp
   src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
 target_compile_options(tensor_program_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
-target_link_libraries(tensor_program_stub_contracts PRIVATE SconeMLTensorProgram SconeMLTensorGPU SconeMLMetalExporter)
+target_link_libraries(tensor_program_stub_contracts PRIVATE SconeMLTensorProgram SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel)
 add_test(NAME tensor_program_stub_contracts COMMAND tensor_program_stub_contracts)
 target_sources(tester PRIVATE test/runner/TensorProgramExecution.cpp)
 target_link_libraries(tester PRIVATE SconeMLTensorProgramGPU)
@@ -764,6 +764,14 @@ target_link_libraries(kernel_verify_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_verify_known_contracts COMMAND kernel_verify_contracts known)
 add_test(NAME kernel_verify_requirement_contracts COMMAND kernel_verify_contracts requirements)
 add_test(NAME kernel_verify_random_contracts COMMAND kernel_verify_contracts fuzz 150)
+add_executable(sum_kernel_contracts test/runner/SumKernelContracts.cpp)
+target_compile_options(sum_kernel_contracts PRIVATE -fexceptions)
+target_link_libraries(sum_kernel_contracts PRIVATE SconeMLSumGPU)
+add_test(NAME sum_kernel_launch_contracts COMMAND sum_kernel_contracts launches)
+add_test(NAME sum_kernel_refutation_contracts COMMAND sum_kernel_contracts refutations)
+foreach(part 0 1 2 3)
+  add_test(NAME sum_kernel_proof_contracts_${part} COMMAND sum_kernel_contracts proofs ${part} 4)
+endforeach()
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
   src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelMetalStub.cpp

@@ -5,6 +5,12 @@
 - SconeML builds and runs on Linux, for x86-64 and arm64: programs on the CPU, the
   interpreter and verification of kernels, the C library and the OCaml binding. The GPU
   backend still needs macOS ([building](docs/tensor-program-cli.md#linux)).
+- The reductions of tensor programs are compute kernels, for which the tests
+  [prove](docs/kernel-verification.md#built-in-reductions) that they have no data race and
+  no index outside their buffers, whatever the sizes. Results keep their bits. Reductions of
+  long f16 rows take 0.8 of the time.
+- [Verification](docs/kernel-verification.md) proves more kernels that find a row with a
+  division, or that multiply a loop counter.
 - A tensor expression that is rejected no longer leaks memory, and the OCaml binding builds
   from a checkout with OCaml 5.4.
 

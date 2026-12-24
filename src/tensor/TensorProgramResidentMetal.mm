@@ -28,7 +28,7 @@ KernelSource kernelSource(const ProgramMetalStage &stage, size_t pass) {
   if (const auto *map = std::get_if<ShapedMetalProgram>(&stage))
     return {map->source, map->entrypoint};
   if (const auto *sum = std::get_if<SumMetalProgram>(&stage))
-    return {sum->sourceOf(pass), "sum_tree"};
+    return {sum->sourceOf(pass), SumEntrypoint};
   const auto &mat = std::get<MatmulMetalProgram>(stage);
   return {mat.source, mat.entrypoint};
 }
@@ -76,10 +76,10 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
   size_t limit = std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,
                                   device.maxThreadsPerThreadgroup.width);
   if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-    const auto grid = sumGrid(*sum, sum->dispatches[pass]);
-    if (limit < grid.threads)
+    const auto &d = sum->dispatches[pass];
+    if (limit < d.threads)
       throw std::runtime_error("resident sum threadgroup exceeds device limit");
-    return {MTLSizeMake(grid.groups, 1, 1), MTLSizeMake(grid.threads, 1, 1)};
+    return {MTLSizeMake(d.groups, 1, 1), MTLSizeMake(d.threads, 1, 1)};
   }
   if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage)) {
     if (mat->variant.kernel == MatmulKernel::Fast &&
@@ -415,12 +415,10 @@ private:
         [encoder setBuffer:buffers[output] offset:0 atIndex:slot++];
       }
       if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-        const auto &d = sum->dispatches[step.sumPass];
-        uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
-                             uint32_t(d.baseStride), uint32_t(d.inputStride),
-                             uint32_t(d.groupCount)};
-        for (size_t i = 0; i < 5; ++i)
-          [encoder setBytes:&params[i] length:4 atIndex:slot + i];
+        const auto &arguments = sum->dispatches[step.sumPass].arguments;
+        [encoder setBytes:arguments.data()
+                   length:arguments.size() * 4
+                  atIndex:slot];
       } else {
         uint32_t count = uint32_t(plan.buffers()[step.output].elements);
         [encoder setBytes:&count length:4 atIndex:slot];

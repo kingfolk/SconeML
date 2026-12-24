@@ -108,6 +108,26 @@ that the verifier and z3 are correct, and, without bounds checks, that `bounds` 
 proven too. It says nothing about reads of shared memory that no thread has
 written, about loops that do not end, and about numerical results.
 
+## Built-in reductions
+
+The sums, minima and maxima of tensor programs are kernels in the same form, without
+bounds checks. Users cannot call `verify` on them, but the tests do, for all of them:
+
+- A reduction takes one of 7071 kernels, whatever its shape: by element type, reduction,
+  position of the axis, number of threads and, for short rows, their length. A test
+  exports many shapes and checks that they use exactly these kernels.
+- What a kernel adds does not matter for races and bounds. The test reduces each kernel to
+  its outline: its launch conditions, accesses with their indices, and the conditions,
+  loops and barriers around them. 784 outlines remain, and `verify` proves each for all
+  sizes, in 0.2 seconds on average.
+- `requires` states what the proofs need, such as `rows * length <= Array.length input`.
+  Each launch is checked against it when the program is compiled.
+
+The proofs cover the reduction. If a [fused](elementwise-operations.md#fusion) map computes
+its input, they show that the reduction asks only for elements that exist, not that the
+map reads its own buffers correctly. The products of matrices and the maps are not kernels
+of this form yet.
+
 ## Use from C and C++
 
 `sconeml_kernel_verify` returns the two answers and their texts; see the
@@ -129,6 +149,9 @@ program in the variable `SCONEML_Z3`. Nothing is linked against it.
 - `fuzz COUNT [SEED [verbose]]`: random kernels, half of which are correct but for
   at most one barrier or index. The interpreter runs each of them on 60 random
   launches and must not find an error that was excluded.
+
+`sum_kernel_contracts` proves the built-in reductions in four parts, checks that wrong
+variants of them are refuted, and runs them in the interpreter against the documented tree.
 
 Nine deliberate errors in the verifier, such as a forgotten loop edge or a sum that
 never wraps, were each found by `known`, and five of them also by `fuzz 150`. These
