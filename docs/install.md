@@ -56,6 +56,9 @@ program, z3.
 
 ## Making a package
 
+GitHub makes the packages of [releases](releasing.md). The same scripts work on any Mac with
+Apple silicon:
+
 ```sh
 tools/package.sh build-package
 opam exec --set-switch --switch sconeml -- \
