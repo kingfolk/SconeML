@@ -1,0 +1,15 @@
+opam-version: "2.0"
+version: "@VERSION@"
+maintainer: "https://github.com/kingfolk/SconeML/issues"
+authors: "The SconeML authors"
+homepage: "https://github.com/kingfolk/SconeML"
+bug-reports: "https://github.com/kingfolk/SconeML/issues"
+license: ["MIT" "Apache-2.0 WITH LLVM-exception" "BSD-3-Clause"]
+synopsis: "The compiled SconeML library and command line tool for Apple silicon"
+description: "Holds the parts of LLVM and MLIR that it uses, so that neither has to be installed."
+available: os = "macos" & arch = "arm64" & os-version >= "15"
+install: [
+  ["mkdir" "-p" "%{lib}%/libsconeml" "%{bin}%"]
+  ["cp" "-R" "bin" "include" "lib" "share" "%{lib}%/libsconeml/"]
+  ["ln" "-sf" "%{lib}%/libsconeml/bin/sconeml" "%{bin}%/sconeml"]
+]

@@ -26,7 +26,8 @@
 #include "mlir/ExecutionEngine/OptUtils.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
+#include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 
 #include "src/tensor/CPUInitialization.h"
 #include "src/tensor/CPUKernelCache.h"
@@ -119,7 +120,8 @@ std::unique_ptr<mlir::MLIRContext> makeCPUContext() {
   detail::initializeTensorCPU();
 
   mlir::DialectRegistry registry;
-  mlir::registerAllToLLVMIRTranslations(registry);
+  mlir::registerBuiltinDialectTranslation(registry);
+  mlir::registerLLVMDialectTranslation(registry);
   auto context = std::make_unique<mlir::MLIRContext>(registry);
   context->getOrLoadDialect<sconeml::letalg::LetAlgDialect>();
   context->getOrLoadDialect<mlir::arith::ArithDialect>();

@@ -233,7 +233,10 @@ llvm::json::Object explain(const TensorProgram &p,
   return o;
 }
 } // namespace
-int main(int argc, char **argv) {
+// The tool lives in libsconeml, so that a package holds LLVM only once. This
+// entry is not part of the C ABI.
+extern "C" int sconeml_command_line(int argc, char **argv);
+int sconeml_command_line(int argc, char **argv) {
   std::string stage = "options";
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--capabilities") {

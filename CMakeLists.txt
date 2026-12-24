@@ -25,6 +25,30 @@ include(AddLLVM)
 include(AddMLIR)
 include(HandleLLVMOptions)
 
+# Packages contain the parts of LLVM and MLIR that they use, so that installing
+# them does not need LLVM. Development builds link the shared libraries, which is
+# faster and keeps the tests small.
+option(SCONEML_STATIC_LLVM "Link LLVM and MLIR statically into libsconeml" OFF)
+add_library(SconeMLLLVM INTERFACE)
+if(SCONEML_STATIC_LLVM AND NOT APPLE)
+  message(FATAL_ERROR "SCONEML_STATIC_LLVM supports only macOS")
+elseif(SCONEML_STATIC_LLVM)
+  file(GLOB SCONEML_LLVM_ARCHIVES
+    ${LLVM_LIBRARY_DIRS}/libMLIR*.a
+    ${LLVM_LIBRARY_DIRS}/libLLVM*.a)
+  if(NOT SCONEML_LLVM_ARCHIVES)
+    message(FATAL_ERROR "SCONEML_STATIC_LLVM needs the static archives of LLVM and MLIR")
+  endif()
+  find_library(SCONEML_ZSTD_ARCHIVE libzstd.a REQUIRED)
+  # One linker argument instead of hundreds keeps the configuration fast.
+  list(JOIN SCONEML_LLVM_ARCHIVES "\n" SCONEML_LLVM_LIST)
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/llvm-archives.txt "${SCONEML_LLVM_LIST}\n")
+  target_link_libraries(SconeMLLLVM INTERFACE
+    -Wl,-filelist,${CMAKE_CURRENT_BINARY_DIR}/llvm-archives.txt ${SCONEML_ZSTD_ARCHIVE} z)
+else()
+  target_link_libraries(SconeMLLLVM INTERFACE MLIR MLIRExecutionEngine)
+endif()
+
 # include dir
 include_directories(${LLVM_INCLUDE_DIRS})
 include_directories(${MLIR_INCLUDE_DIRS})
@@ -105,8 +129,7 @@ get_property(extension_libs GLOBAL PROPERTY MLIR_EXTENSION_LIBS)
 
 target_link_libraries(tester
   PRIVATE
-  MLIR
-  MLIRExecutionEngine
+  SconeMLLLVM
 )
 
 target_include_directories(tester 
@@ -129,15 +152,15 @@ add_library(SconeMLTensorGPU STATIC src/conversion/LowerTensorToGPU.cpp
   src/conversion/LowerShapedTensorToGPU.cpp)
 add_dependencies(SconeMLTensorGPU LetAlgDialectIncGen)
 target_link_libraries(SconeMLTensorGPU PUBLIC
-  MLIR)
+  SconeMLLLVM)
 
 add_library(SconeMLMetalExporter STATIC src/conversion/MetalExporter.cpp)
 target_link_libraries(SconeMLMetalExporter PUBLIC
-  MLIR)
+  SconeMLLLVM)
 
 add_library(SconeMLTestSpec STATIC test/runner/TestSpec.cpp)
 target_compile_options(SconeMLTestSpec PRIVATE -fexceptions)
-target_link_libraries(SconeMLTestSpec PUBLIC LLVM)
+target_link_libraries(SconeMLTestSpec PUBLIC SconeMLLLVM)
 
 if(APPLE)
   set(SCONEML_TEST_METAL test/runner/MetalAdapter.mm)
@@ -175,7 +198,7 @@ add_llvm_executable(tensor_interfaces
 target_compile_options(tensor_interfaces PRIVATE -fexceptions)
 add_dependencies(tensor_interfaces LetAlgDialectIncGen)
 target_link_libraries(tensor_interfaces PRIVATE
-  SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter MLIR)
+  SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 
 add_executable(metal_runtime_checks
   test/runner/MetalRuntimeChecks.cpp
@@ -200,7 +223,7 @@ add_llvm_executable(cpu_input_contracts
   src/dialect/LetAlgDialect.cpp)
 target_compile_options(cpu_input_contracts PRIVATE -fexceptions)
 add_dependencies(cpu_input_contracts LetAlgDialectIncGen)
-target_link_libraries(cpu_input_contracts PRIVATE SconeMLTestSpec MLIR MLIRExecutionEngine)
+target_link_libraries(cpu_input_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
 
 function(add_gpu_input_contract_target target runtime)
   add_llvm_executable(${target}
@@ -213,7 +236,7 @@ function(add_gpu_input_contract_target target runtime)
   target_compile_options(${target} PRIVATE -fexceptions)
   add_dependencies(${target} LetAlgDialectIncGen)
   target_link_libraries(${target} PRIVATE
-    SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter MLIR)
+    SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_gpu_input_contract_target(gpu_input_contracts ${SCONEML_GPU_RUNTIME})
 if(APPLE)
@@ -235,7 +258,7 @@ add_llvm_executable(shaped_cpu_contracts
   src/dialect/LetAlgDialect.cpp)
 target_compile_options(shaped_cpu_contracts PRIVATE -fexceptions)
 add_dependencies(shaped_cpu_contracts LetAlgDialectIncGen)
-target_link_libraries(shaped_cpu_contracts PRIVATE SconeMLTestSpec MLIR MLIRExecutionEngine)
+target_link_libraries(shaped_cpu_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
 
 function(add_shaped_gpu_contract_target target runtime)
   add_llvm_executable(${target}
@@ -248,7 +271,7 @@ function(add_shaped_gpu_contract_target target runtime)
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   add_dependencies(${target} LetAlgDialectIncGen)
-  target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter MLIR)
+  target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_shaped_gpu_contract_target(shaped_gpu_contracts ${SCONEML_GPU_RUNTIME})
 if(APPLE)
@@ -318,7 +341,7 @@ add_llvm_executable(f32_cpu_contracts
   src/dialect/LetAlgDialect.cpp)
 target_compile_options(f32_cpu_contracts PRIVATE -fexceptions)
 add_dependencies(f32_cpu_contracts LetAlgDialectIncGen)
-target_link_libraries(f32_cpu_contracts PRIVATE SconeMLTestSpec MLIR MLIRExecutionEngine)
+target_link_libraries(f32_cpu_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
 add_test(NAME f32_cpu_contracts COMMAND f32_cpu_contracts
   ${CMAKE_CURRENT_SOURCE_DIR}/test/f32_cpu/semantics.ml)
 
@@ -332,7 +355,7 @@ function(add_f32_gpu_contract_target target runtime)
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   add_dependencies(${target} LetAlgDialectIncGen)
-  target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter MLIR)
+  target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_f32_gpu_contract_target(f32_gpu_contracts ${SCONEML_GPU_RUNTIME})
 if(APPLE)
@@ -352,14 +375,14 @@ add_test(NAME f32_acceptance_reference_fixtures COMMAND ${Python3_EXECUTABLE}
 
 add_library(SconeMLSumCPU STATIC src/tensor/SumFrontend.cpp src/tensor/SumCPU.cpp src/tensor/CPURunner.cpp)
 target_compile_options(SconeMLSumCPU PRIVATE -fexceptions)
-target_link_libraries(SconeMLSumCPU PUBLIC MLIR MLIRExecutionEngine)
+target_link_libraries(SconeMLSumCPU PUBLIC SconeMLLLVM)
 target_sources(tester PRIVATE test/runner/SumExecution.cpp)
 target_link_libraries(tester PRIVATE SconeMLSumCPU)
 add_llvm_executable(sum_cpu_contracts test/runner/SumCPUContracts.cpp
   src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
 add_dependencies(sum_cpu_contracts LetAlgDialectIncGen)
 target_compile_options(sum_cpu_contracts PRIVATE -fexceptions)
-target_link_libraries(sum_cpu_contracts PRIVATE SconeMLSumCPU SconeMLTestSpec MLIR MLIRExecutionEngine)
+target_link_libraries(sum_cpu_contracts PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLLLVM)
 add_test(NAME sum_cpu_contracts COMMAND sum_cpu_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_cpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 add_test(NAME sum_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_sum.py --check)
@@ -388,7 +411,7 @@ function(add_sum_gpu_contract target runtime)
     src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${map_runtime})
   add_dependencies(${target} LetAlgDialectIncGen)
   target_compile_options(${target} PRIVATE -fexceptions)
-  target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter MLIR)
+  target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_sum_gpu_contract(sum_gpu_contracts ${SCONEML_SUM_METAL})
 if(APPLE)
@@ -405,7 +428,7 @@ add_llvm_executable(sum_walkthrough examples/sum_walkthrough.cpp
   src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
 add_dependencies(sum_walkthrough LetAlgDialectIncGen)
 target_compile_options(sum_walkthrough PRIVATE -fexceptions)
-target_link_libraries(sum_walkthrough PRIVATE SconeMLSumGPU SconeMLSumCPU MLIR)
+target_link_libraries(sum_walkthrough PRIVATE SconeMLSumGPU SconeMLSumCPU SconeMLLLVM)
 add_test(NAME sum_walkthrough COMMAND sum_walkthrough)
 
 # Observational benchmark, deliberately excluded from timing-based CTest gates.
@@ -413,14 +436,14 @@ add_llvm_executable(sum_benchmark examples/sum_benchmark.cpp
   src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
 add_dependencies(sum_benchmark LetAlgDialectIncGen)
 target_compile_options(sum_benchmark PRIVATE -fexceptions)
-target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU MLIR)
+target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU SconeMLLLVM)
 
 add_test(NAME map_sum_residency_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m6.py --check)
 
 add_library(SconeMLMatmulCPU STATIC src/tensor/MatmulFrontend.cpp src/tensor/MatmulCPU.cpp)
 target_compile_options(SconeMLMatmulCPU PRIVATE -fexceptions)
-target_link_libraries(SconeMLMatmulCPU PUBLIC MLIR MLIRExecutionEngine)
+target_link_libraries(SconeMLMatmulCPU PUBLIC SconeMLLLVM)
 target_sources(tester PRIVATE test/runner/MatmulExecution.cpp)
 target_link_libraries(tester PRIVATE SconeMLMatmulCPU)
 add_executable(matmul_cpu_contracts test/runner/MatmulCPUContracts.cpp)
@@ -710,9 +733,6 @@ add_test(NAME optimized_tensor_observations COMMAND ${Python3_EXECUTABLE}
 add_library(SconeMLTensorProgramAPI STATIC src/tensor/TensorProgramAPI.cpp)
 target_compile_options(SconeMLTensorProgramAPI PRIVATE -fexceptions)
 target_link_libraries(SconeMLTensorProgramAPI PUBLIC SconeMLTensorProgramResident)
-add_executable(sconeml src/tools/sconeml.cpp)
-target_compile_options(sconeml PRIVATE -fexceptions)
-target_link_libraries(sconeml PRIVATE SconeMLTensorProgramAPI)
 add_executable(tensor_program_api_contracts test/runner/TensorProgramAPIContracts.cpp)
 target_compile_options(tensor_program_api_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_api_contracts PRIVATE SconeMLTensorProgramAPI)
@@ -776,12 +796,22 @@ target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
 add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
 
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
-add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp)
+add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(SconeMLCAPI PRIVATE SconeMLTensorProgramAPI SconeMLKernel)
 set_target_properties(SconeMLCAPI PROPERTIES OUTPUT_NAME sconeml SOVERSION 1 VERSION 1.0.0)
-install(TARGETS SconeMLCAPI LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+if(SCONEML_STATIC_LLVM)
+  # Only the C ABI is visible: another LLVM in the same process stays separate.
+  target_link_options(SconeMLCAPI PRIVATE -Wl,-dead_strip -Wl,-dead_strip_dylibs
+    -Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/packages/exports.txt)
+  set_target_properties(SconeMLCAPI PROPERTIES
+    LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/packages/exports.txt)
+endif()
+add_executable(sconeml src/tools/main.cpp)
+target_link_libraries(sconeml PRIVATE SconeMLCAPI)
+set_target_properties(sconeml PROPERTIES INSTALL_RPATH "@loader_path/../lib")
+install(TARGETS SconeMLCAPI sconeml LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 install(FILES include/sconeml.h DESTINATION include)
 add_executable(c_api_contracts test/runner/CAPIContracts.c)
 set_target_properties(c_api_contracts PROPERTIES C_STANDARD 11)

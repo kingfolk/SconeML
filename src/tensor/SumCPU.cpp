@@ -11,7 +11,8 @@
 #include "mlir/ExecutionEngine/OptUtils.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Target/LLVMIR/Dialect/All.h"
+#include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
+#include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 #include "src/tensor/CPUInitialization.h"
 #include "src/tensor/CPUKernelCache.h"
 #include "src/tensor/CPURunner.h"
@@ -193,7 +194,8 @@ detail::CPUKernel compileSumCPU(const SumPlan &plan, bool f32,
                                 std::string *dump) {
   detail::initializeTensorCPU();
   mlir::DialectRegistry registry;
-  mlir::registerAllToLLVMIRTranslations(registry);
+  mlir::registerBuiltinDialectTranslation(registry);
+  mlir::registerLLVMDialectTranslation(registry);
   mlir::MLIRContext context(registry);
   auto module = mlir::OwningOpRef<mlir::ModuleOp>(
       mlir::ModuleOp::create(mlir::UnknownLoc::get(&context)));

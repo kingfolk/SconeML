@@ -9,7 +9,8 @@ builders fails even if their local numeric IDs happen to match.
 
 ## Build and run
 
-Build the C ABI library first in the configured compiler tree:
+The [package](install.md#ocaml) installs this binding with opam, without LLVM. To work on
+SconeML itself, build the C ABI library first in the configured compiler tree:
 
 ```sh
 cmake --build build --target SconeMLCAPI --parallel 3
@@ -30,9 +31,8 @@ compilation cases. The current validator also checks the PPX and installed publi
 package from a separate consumer project. CI runs it after C/C++ acceptance. CMake's ordinary build
 continues to work without an OCaml installation.
 
-For another Dune consumer, depend on `sconeml` and configure the include/library
-directories for the separately built C ABI. The Dune package is a source build;
-it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
+For another Dune consumer, install the [package](install.md#ocaml), or depend on `sconeml`
+and configure the include/library directories for the separately built C ABI.
 
 `finish_all` makes a program with [several
 results](movement-and-results.md#several-results), which `execute_all`,
