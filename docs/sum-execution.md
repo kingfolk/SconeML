@@ -109,6 +109,20 @@ or any bit of the result:
 
 The width 256 in the interfaces is that of the tree, not a number of threads.
 
+Since M42 the reductions are [compute kernels](kernels.md#text-form-and-c-abi).
+`src/tensor/SumKernel.cpp` writes their text, and the exporter of kernels makes the
+Metal source, so what runs is what the verifier sees. A `SumKernelShape` states all
+that a kernel depends on: element type, reduction, layout of the rows, threads, and
+for one thread per row the length. All other sizes are parameters. That leaves 7071
+kernels, and the tests [prove](kernel-verification.md#built-in-reductions) for each
+that it has no data race and no index outside its buffers, in every launch that meets
+its requirements. The exporter checks these requirements for each dispatch, and
+omits the checks of indices from the shader.
+
+For f16 the first and last dispatch have kernels of their own, since they read or
+write other elements than the ones between, which add in f32. If the first dispatch
+computes a map itself, a function of the map replaces the loads of the input.
+
 The runtime uses separate ordinary serial compute encoders in one command
 buffer and tracked buffers, preserving producer/consumer dependencies.
 M6-B uses private storage for intermediate results and shared storage for host

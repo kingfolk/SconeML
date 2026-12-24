@@ -636,8 +636,17 @@ private:
     const auto counter = [&]() -> Threads {
       if (!isFor)
         return {};
-      const auto i = t.symbol();
-      return {i, cut ? i : t.symbol()};
+      // The bounds are signed. Between two that are not negative, the range of
+      // the counter follows, for products with it. It must not be empty, since
+      // it holds without a condition, also if there is no iteration.
+      const auto symbol = [&](size_t k) {
+        const auto low = t[first[k]].low, high = t[last[k]].high;
+        return t[first[k]].high < 0x80000000 && high < 0x80000000 && low <= high
+                   ? t.symbol(low, high)
+                   : t.symbol();
+      };
+      const auto i = symbol(0);
+      return {i, cut ? i : symbol(1)};
     };
     // An iteration where the counter lies between the bounds.
     const auto within = [&](State &at, const Threads &i) {

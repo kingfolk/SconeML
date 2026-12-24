@@ -1,101 +1,151 @@
 #include "ElementaryF32Source.h"
 #include "src/kernel/KernelProgram.h"
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
 namespace sconeml::kernel {
 namespace {
 // Every operation is total: C++ undefined behavior never reaches the shader.
-constexpr char Support[] = R"(
-inline int k_int(uint x) { return as_type<int>(x); }
-inline uint k_uint(int x) { return as_type<uint>(x); }
-inline float k_flush(float x) {
+// Helpers follow those that they use. A shader has only what it needs, which
+// saves a good part of its compilation.
+struct Helper {
+  const char *name, *source;
+  bool ofVectors = false; // component by component
+};
+constexpr Helper Helpers[] = {
+    {"k_int", R"(inline int k_int(uint x) { return as_type<int>(x); }
+)"},
+    {"k_uint", R"(inline uint k_uint(int x) { return as_type<uint>(x); }
+)"},
+    {"k_flush", R"(inline float k_flush(float x) {
   const uint bits = as_type<uint>(x);
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u
                                                            : bits);
 }
-// The Metal compiler divides before it tests a condition and then assumes that
+)"},
+    {"k_div",
+     R"(// The Metal compiler divides before it tests a condition and then assumes that
 // the divisor was valid. So the division never gets an invalid one, and masks
 // instead of conditions correct its result.
 inline uint k_div(uint a, uint b) {
   const uint zero = uint(b == 0u);
   return a / (b | zero) & (zero - 1u);
 }
-inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
-inline int k_divisor(int b) { // 1 in place of 0 and -1
+)"},
+    {"k_rem",
+     R"(inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
+)"},
+    {"k_divisor", R"(inline int k_divisor(int b) { // 1 in place of 0 and -1
   const uint one = uint(b == 0 || b == -1);
   return k_int(k_uint(b) & (one - 1u) | one);
 }
-inline int k_div(int a, int b) {
+)"},
+    {"k_div", R"(inline int k_div(int a, int b) {
   const uint zero = uint(b == 0), minus = uint(b == -1);
   const uint result = k_uint(a / k_divisor(b));
   return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
 }
-inline int k_rem(int a, int b) { return a % k_divisor(b); }
-inline int k_abs(int a) { return a < 0 ? k_int(0u - k_uint(a)) : a; }
-// Values beyond the half range become infinite in the conversion too, but the
+)"},
+    {"k_rem", R"(inline int k_rem(int a, int b) { return a % k_divisor(b); }
+)"},
+    {"k_abs",
+     R"(inline int k_abs(int a) { return a < 0 ? k_int(0u - k_uint(a)) : a; }
+)"},
+    {"k_to_half",
+     R"(// Values beyond the half range become infinite in the conversion too, but the
 // Metal compiler drops a conversion to half and back where an integer parameter
 // was converted to float before. The comparison keeps it.
 inline half k_to_half(float x) {
   return fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x);
 }
-template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
-template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
-inline int k_to_int(float x) {
+)"},
+    {"k_min",
+     R"(template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
+)"},
+    {"k_max",
+     R"(template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
+)"},
+    {"k_to_int", R"(inline int k_to_int(float x) {
   return x != x ? 0
          : x >= 2147483648.0f ? 2147483647
          : x <= -2147483648.0f ? k_int(0x80000000u)
                                : int(x);
 }
-inline uint k_to_uint(float x) {
+)"},
+    {"k_to_uint", R"(inline uint k_to_uint(float x) {
   return !(x > 0.0f) ? 0u : x >= 4294967296.0f ? 0xffffffffu : uint(x);
 }
-)";
-// Vectors, component by component.
-constexpr char Vectors[] = R"(
-template <int N> inline vec<int, N> k_int(vec<uint, N> x) {
+)"},
+    {"k_int", R"(template <int N> inline vec<int, N> k_int(vec<uint, N> x) {
   return as_type<vec<int, N>>(x);
 }
-template <int N> inline vec<uint, N> k_uint(vec<int, N> x) {
+)",
+     true},
+    {"k_uint", R"(template <int N> inline vec<uint, N> k_uint(vec<int, N> x) {
   return as_type<vec<uint, N>>(x);
 }
-template <typename T, int N> inline vec<T, N> k_div(vec<T, N> a, vec<T, N> b) {
+)",
+     true},
+    {"k_div",
+     R"(template <typename T, int N> inline vec<T, N> k_div(vec<T, N> a, vec<T, N> b) {
   for (int i = 0; i < N; ++i)
     a[i] = k_div(a[i], b[i]);
   return a;
 }
-template <typename T, int N> inline vec<T, N> k_rem(vec<T, N> a, vec<T, N> b) {
+)",
+     true},
+    {"k_rem",
+     R"(template <typename T, int N> inline vec<T, N> k_rem(vec<T, N> a, vec<T, N> b) {
   for (int i = 0; i < N; ++i)
     a[i] = k_rem(a[i], b[i]);
   return a;
 }
-template <int N> inline vec<int, N> k_abs(vec<int, N> a) {
+)",
+     true},
+    {"k_abs", R"(template <int N> inline vec<int, N> k_abs(vec<int, N> a) {
   return select(a, k_int(0u - k_uint(a)), a < 0);
 }
-template <typename T, int N> inline vec<T, N> k_min(vec<T, N> a, vec<T, N> b) {
+)",
+     true},
+    {"k_min",
+     R"(template <typename T, int N> inline vec<T, N> k_min(vec<T, N> a, vec<T, N> b) {
   return select(a, b, b < a);
 }
-template <typename T, int N> inline vec<T, N> k_max(vec<T, N> a, vec<T, N> b) {
+)",
+     true},
+    {"k_max",
+     R"(template <typename T, int N> inline vec<T, N> k_max(vec<T, N> a, vec<T, N> b) {
   return select(a, b, a < b);
 }
-template <int N> inline vec<half, N> k_to_half(vec<float, N> x) {
+)",
+     true},
+    {"k_to_half",
+     R"(template <int N> inline vec<half, N> k_to_half(vec<float, N> x) {
   return select(vec<half, N>(x), vec<half, N>(copysign(vec<float, N>(INFINITY), x)),
                 fabs(x) >= 65520.0f);
 }
-template <int N> inline vec<int, N> k_to_int(vec<float, N> x) {
+)",
+     true},
+    {"k_to_int",
+     R"(template <int N> inline vec<int, N> k_to_int(vec<float, N> x) {
   vec<int, N> result;
   for (int i = 0; i < N; ++i)
     result[i] = k_to_int(x[i]);
   return result;
 }
-template <int N> inline vec<uint, N> k_to_uint(vec<float, N> x) {
+)",
+     true},
+    {"k_to_uint",
+     R"(template <int N> inline vec<uint, N> k_to_uint(vec<float, N> x) {
   vec<uint, N> result;
   for (int i = 0; i < N; ++i)
     result[i] = k_to_uint(x[i]);
   return result;
 }
-)";
+)",
+     true}};
 // Every f16 value but zero is a normal f32 value.
 constexpr char Elementary[] = R"(
 #define K_ELEMENTARY(name)                                                     \
@@ -133,35 +183,48 @@ std::string name(Type type) {
 }
 class Exporter {
 public:
-  Exporter(const Kernel &kernel, bool checked)
-      : kernel(kernel), checked(checked),
+  Exporter(const Kernel &kernel, bool checked,
+           const std::optional<ComputedInput> &computed)
+      : kernel(kernel), checked(checked), computed(computed),
         bounds(kernel.variables.size(), Unbounded) {}
   KernelMetalSource run() {
+    if (computed && (!kernel.bufferCount() ||
+                     kernel.arrays[0].space != Space::Input || checked))
+      throw std::invalid_argument(
+          "only an unchecked kernel can compute its first input");
     statements(kernel.body, 1);
     std::string out = "#include <metal_stdlib>\nusing namespace metal;\n"
                       "#pragma STDC FP_CONTRACT OFF\n";
-    out += Support;
-    out += Vectors;
+    std::string library;
     if (checked)
-      out += Checked;
+      library += Checked;
     if (elementary)
-      out += std::string("inline uint elementary_bits(float x) { return "
-                         "as_type<uint>(x); }\ninline float "
-                         "elementary_float(uint x) { return as_type<float>(x); "
-                         "}\n") +
-             tensor::ElementaryF32Source + Elementary;
+      library +=
+          std::string("inline uint elementary_bits(float x) { return "
+                      "as_type<uint>(x); }\ninline float "
+                      "elementary_float(uint x) { return as_type<float>(x); "
+                      "}\n") +
+          tensor::ElementaryF32Source + Elementary;
+    out += helpers(library) + library;
     // Buffers, then one block of buffer lengths followed by parameter bits.
     out += "kernel void compute_kernel(\n";
     const auto buffers = kernel.bufferCount();
-    for (size_t i = 0; i < buffers; ++i) {
+    size_t slot = 0;
+    const auto bind = [&](const std::string &declaration) {
+      out += "    " + declaration + " [[buffer(" + std::to_string(slot++) +
+             ")]],\n";
+    };
+    if (computed)
+      for (const auto &type : computed->bufferTypes)
+        bind("device const " + type + " *" + computedName(slot));
+    for (size_t i = computed ? 1 : 0; i < buffers; ++i) {
       const auto &array = kernel.arrays[i];
-      out += std::string("    device ") +
-             (array.space == Space::Input ? "const " : "") + name(array.type) +
-             " *" + arrayName(i) + " [[buffer(" + std::to_string(i) + ")]],\n";
+      bind(std::string("device ") +
+           (array.space == Space::Input ? "const " : "") + name(array.type) +
+           " *" + arrayName(i));
     }
-    out += "    constant uint *arguments [[buffer(" + std::to_string(buffers) +
-           ")]],\n"
-           "    uint3 global_id [[thread_position_in_grid]],\n"
+    bind("constant uint *arguments");
+    out += "    uint3 global_id [[thread_position_in_grid]],\n"
            "    uint3 local_id [[thread_position_in_threadgroup]],\n"
            "    uint3 group_id [[threadgroup_position_in_grid]],\n"
            "    uint3 group_count [[threadgroups_per_grid]],\n"
@@ -182,8 +245,22 @@ public:
   }
 
 private:
+  // The helpers that the statements and `library` call, also through others.
+  std::string helpers(const std::string &library) const {
+    std::string result;
+    for (auto h = std::rbegin(Helpers); h != std::rend(Helpers); ++h) {
+      const auto call = std::string(h->name) + "(";
+      if ((vectors || !h->ofVectors) &&
+          (code.find(call) != std::string::npos ||
+           library.find(call) != std::string::npos ||
+           result.find(call) != std::string::npos))
+        result = h->source + result;
+    }
+    return result;
+  }
   const Kernel &kernel;
-  bool checked, elementary = false;
+  bool checked, elementary = false, vectors = false;
+  const std::optional<ComputedInput> &computed;
   std::string code;
   std::set<Op> used;
   static constexpr uint64_t Unbounded = 0xffffffff;
@@ -256,6 +333,7 @@ private:
   }
 
   static std::string arrayName(size_t i) { return "a" + std::to_string(i); }
+  static std::string computedName(size_t i) { return "c" + std::to_string(i); }
   static std::string variableName(size_t i) { return "v" + std::to_string(i); }
   std::string declaration(size_t i) const {
     return name(kernel.arrays[i].type) + " " + arrayName(i) + "[" +
@@ -297,6 +375,7 @@ private:
     return std::string(base) + "." + "xyz"[axis];
   }
   std::string value(const Expression &e) {
+    vectors |= e.type.width > 1;
     if (e.op == Op::Lane || e.op == Op::LaneCount || e.op == Op::SubgroupId)
       used.insert(e.op);
     switch (e.op) {
@@ -314,6 +393,13 @@ private:
       return length(e.reference);
     case Op::Load: {
       const auto index = value(e.operands[0]);
+      if (computed && !e.reference) {
+        auto result =
+            "as_type<" + name(e.type) + ">(" + computed->function + "(";
+        for (size_t i = 0; i < computed->bufferTypes.size(); ++i)
+          result += computedName(i) + ", ";
+        return result + index + "))";
+      }
       return guarded(e.reference, e.operands[0])
                  ? "k_load(" + arrayName(e.reference) + ", " +
                        length(e.reference) + ", " + index + ")"
@@ -543,7 +629,9 @@ private:
   }
 };
 } // namespace
-KernelMetalSource exportKernelMetal(const Kernel &kernel, bool checked) {
-  return Exporter(kernel, checked).run();
+KernelMetalSource
+exportKernelMetal(const Kernel &kernel, bool checked,
+                  const std::optional<ComputedInput> &computed) {
+  return Exporter(kernel, checked, computed).run();
 }
 } // namespace sconeml::kernel

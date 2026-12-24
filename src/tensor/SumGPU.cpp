@@ -1,75 +1,21 @@
 #include "src/tensor/SumGPU.h"
+#include "src/kernel/KernelRuntime.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/MetalTiming.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <stdexcept>
 namespace sconeml::tensor {
 namespace {
-constexpr size_t LeavesPerChunk = 256, ThreadsPerGroup = 64;
+constexpr size_t LeavesPerChunk = 256;
 // Fewer outputs than this do not occupy the GPU with one thread each.
 constexpr size_t ManyOutputs = 2048;
-// Adjacent pairs of the leaves [at, at + size), a power of two. Missing leaves
-// are identities and need no operation.
-std::string leafTree(size_t at, size_t size, size_t present) {
-  if (size == 1)
-    return "leaf(k + " + std::to_string(at) + "u)";
-  if (at + size / 2 >= present)
-    return leafTree(at, size / 2, present);
-  return "sum_add(" + leafTree(at, size / 2, present) + ", " +
-         leafTree(at + size / 2, size / 2, present) + ")";
+uint32_t number(size_t n) {
+  if (n > std::numeric_limits<uint32_t>::max())
+    throw std::invalid_argument("sum extent exceeds the u32 range");
+  return uint32_t(n);
 }
-// All leaves of a row in one thread: blocks of eight, whose results combine
-// like the carries of a binary counter.
-std::string rowTree(size_t length, bool sum) {
-  const auto number = [](size_t n) { return std::to_string(n) + "u"; };
-  std::string s;
-  if (length <= 8) {
-    s = "  const uint k = 0u;\n  Partial x = " + leafTree(0, 8, length) + ";\n";
-    // One addition, as for longer rows, gives NaNs their usual form.
-    return s + (length == 1 && sum ? "  x = sum_add(x, Partial(0));\n" : "");
-  }
-  const auto blocks = length / 8, rest = length % 8;
-  s = "  Partial x, pending[" + std::to_string(std::bit_width(blocks)) +
-      "];\n  for (uint block = 0u; block < " + number(blocks) + R"(; ++block) {
-    const uint k = block * 8u;
-    x = )" +
-      leafTree(0, 8, 8) +
-      R"(;
-    uint level = 0u;
-    for (; block >> level & 1u; ++level)
-      x = sum_add(pending[level], x);
-    pending[level] = x;
-  }
-)";
-  bool started = rest;
-  if (rest)
-    s += "  const uint k = " + number(blocks * 8) +
-         ";\n  x = " + leafTree(0, 8, rest) + ";\n";
-  for (size_t level = 0; blocks >> level; ++level)
-    if (blocks >> level & 1) {
-      const auto result = "pending[" + std::to_string(level) + "]";
-      s += "  x = " + (started ? "sum_add(" + result + ", x)" : result) + ";\n";
-      started = true;
-    }
-  return s;
-}
-SumMetalProgram exportReduction(const SumPlan &, MetalElementType,
-                                MetalLaunchOptions,
-                                const MetalElementFunction *map);
-} // namespace
-SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
-                               MetalLaunchOptions options) {
-  return exportReduction(plan, type, options, nullptr);
-}
-SumMetalProgram exportMapSumMetal(const SumPlan &plan, MetalElementType type,
-                                  const MetalElementFunction &map) {
-  auto p = exportReduction(plan, type, {}, &map);
-  p.mapInputs = map.inputTypes.size();
-  p.laterSource = exportSumMetal(plan, type).source;
-  return p;
-}
-namespace {
 SumMetalProgram exportReduction(const SumPlan &plan, MetalElementType type,
                                 MetalLaunchOptions options,
                                 const MetalElementFunction *map) {
@@ -83,197 +29,82 @@ SumMetalProgram exportReduction(const SumPlan &plan, MetalElementType type,
   p.dtype = type;
   p.elementBytes = elementBytes(type);
   const bool half = type == MetalElementType::F16,
-             f32 = half || type == MetalElementType::F32;
-  const bool sum = plan.reduction == Reduction::Sum;
+             sum = plan.reduction == Reduction::Sum;
   if (half)
     p.profile = sum ? "f16-sum-tree256" : "f16-extremum";
-  else if (f32)
+  else if (type == MetalElementType::F32)
     p.profile = sum ? "f32-sum-tree256-ftz" : "f32-extremum-ftz";
   if (!plan.outputCount || !plan.length)
     return p;
-  // Rows of a leading axis are adjacent and rows of a trailing one contiguous.
-  // Only an axis between others needs a division, which is measurable.
-  const bool leading = plan.outputCount == plan.inputStride,
-             between = !leading && plan.inputStride != 1;
-  size_t length = plan.length, base = leading ? 1 : plan.baseStride,
-         stride = plan.inputStride;
-  do {
-    auto parts = length / LeavesPerChunk + (length % LeavesPerChunk != 0);
-    p.dispatches.push_back(
-        {length, parts, plan.outputCount * parts, base, stride});
-    length = parts;
-    base = parts;
-    stride = 1;
-  } while (length > 1);
+  const auto rows = plan.outputCount;
   // Threads that share a chunk wait for each other, so many short rows take one
   // thread each. Otherwise a thread reduces the leaves it loads together.
+  const bool alone = rows >= ManyOutputs && plan.length <= LeavesPerChunk;
   const auto leaves = std::min(std::bit_ceil(plan.length), LeavesPerChunk);
-  const auto own =
-      plan.outputCount >= ManyOutputs && plan.length <= LeavesPerChunk
-          ? leaves
-          : std::min<size_t>(leaves, plan.inputStride == 1 ? 4 : 8);
-  p.threads = leaves / own;
-  p.source =
-      metalPrelude(half || (map && map->conversions), map && map->elementary);
-  if (map)
-    p.source += map->define("map_element");
-  if (!sum) {
-    const bool maximum = plan.reduction == Reduction::Maximum;
-    const std::string identity = maximum ? "int(0x80000000u)" : "0x7fffffff";
-    // Integers that order as the elements do. NaNs become the extreme integer.
-    p.source += "using Element = uint;\nusing Partial = int;\n";
-    p.source += f32 ? R"(inline int sum_normalize(uint bits) {
-  const uint magnitude = bits & 0x7fffffffu;
-  if (magnitude > 0x7f800000u)
-    return )" + std::string(maximum ? "0x7fffffff" : "int(0x80000000u)") +
-                          R"(;
-  if (magnitude < 0x00800000u)
-    bits &= 0x80000000u;
-  return int(bits >> 31u ? bits ^ 0x7fffffffu : bits);
-}
-inline uint sum_element(int key) {
-  if (key == )" + (maximum ? "0x7fffffff" : "int(0x80000000u)") +
-                          R"()
-    return 0x7fc00000u;
-  return key < 0 ? uint(key) ^ 0x7fffffffu : uint(key);
-}
-)"
-                    : "inline int sum_normalize(uint v) { return int(v); }\n"
-                      "inline uint sum_element(int v) { return uint(v); }\n";
-    p.source += "inline int sum_add(int a, int b) { return " +
-                std::string(maximum ? "max" : "min") +
-                "(a, b); }\nconstant int identity = " + identity + ";\n";
-  } else if (f32)
-    p.source += R"(using Element = float;
-using Partial = float;
-inline float sum_normalize(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
-}
-inline float sum_element(float v) { return v; }
-inline float sum_add(float a, float b) { return sum_normalize(a + b); }
-constant float identity = 0.0f;
-)";
-  else
-    p.source += R"(using Element = uint;
-using Partial = uint;
-inline uint sum_normalize(uint v) { return v; }
-inline uint sum_element(uint v) { return v; }
-inline uint sum_add(uint a, uint b) { return a + b; }
-constant uint identity = 0u;
-)";
-  // F16 elements come in and go out as such; partial results do not.
-  const std::string bits = sum ? "" : "as_type<uint>",
-                    asFloat = sum ? "" : "as_type<float>";
-  // `results` of the dispatch: one for each chunk of 256 leaves of a row.
-  const std::string element = half ? "half" : "Element";
-  const std::string indent(21, ' ');
-  std::string parameters, buffers;
-  size_t slot = 0;
-  auto parameter = [&](const std::string &declaration) {
-    parameters += (slot ? indent : "") + declaration + " [[buffer(" +
-                  std::to_string(slot) + ")]],\n";
-    ++slot;
-  };
-  if (map)
-    for (const auto &from : map->inputTypes) {
-      const auto name = "input" + std::to_string(slot);
-      buffers += name + ", ";
-      parameter("device const " + from + " *" + name);
+  size_t length = plan.length, input = plan.inputCount;
+  std::vector<kernel::Kernel> parsed;
+  do {
+    const bool first = p.dispatches.empty();
+    const auto parts = (length - 1) / LeavesPerChunk + 1;
+    // Partial results differ from elements for f16 only.
+    SumKernelShape shape{type, plan.reduction, !half || first,
+                         !half || parts == 1};
+    // Rows of a trailing axis are contiguous, as are partial results, and those
+    // of a leading one adjacent. Only an axis between others needs a division.
+    if (first && plan.inputStride != 1)
+      shape.layout =
+          rows == plan.inputStride ? SumLayout::Columns : SumLayout::Between;
+    shape.leaves =
+        std::min<size_t>(leaves, shape.layout == SumLayout::Rows ? 4 : 8);
+    shape.threads = alone ? 1 : leaves / shape.leaves;
+    SumDispatch d{0, length, parts, rows * parts, rows * parts, shape.threads};
+    d.arguments = {number(input), number(d.groupCount), number(rows)};
+    if (shape.threads == 1) {
+      shape.leaves = 0, shape.length = length;
+      d.threads = SumRowsPerGroup;
+      d.groups = (rows - 1) / SumRowsPerGroup + 1;
+    } else
+      d.arguments.insert(d.arguments.end(), {number(length), number(parts)});
+    if (shape.layout == SumLayout::Between)
+      d.arguments.insert(d.arguments.end(),
+                         {number(plan.inputStride), number(plan.baseStride),
+                          number(rows / plan.inputStride)});
+    d.kernel = map && !first; // only the first dispatch computes the map
+    while (d.kernel < p.kernels.size() && p.kernels[d.kernel].shape != shape)
+      ++d.kernel;
+    if (d.kernel == p.kernels.size()) {
+      auto text = sumKernelText(shape);
+      parsed.push_back(kernel::parseKernel(text));
+      std::string source;
+      std::optional<kernel::ComputedInput> computed;
+      if (first && map) {
+        source = metalPrelude(map->conversions, map->elementary) +
+                 map->define("map_element");
+        computed = {"map_element", map->inputTypes};
+      }
+      source += exportKernelMetal(parsed.back(), false, computed).source;
+      p.kernels.push_back({shape, std::move(text), std::move(source)});
     }
-  else
-    parameter("device const " + element + " *input");
-  parameter("device " + element + " *output");
-  for (auto name :
-       {"length", "parts", "base_stride", "input_stride", "results"})
-    parameter(std::string("constant uint &") + name);
-  p.source += "kernel void sum_tree(" + parameters;
-  // The element at an index, as sum_normalize takes it.
-  auto load = [&](const std::string &index, const char *array = "input") {
-    auto value = map ? "map_element(" + buffers + index + ")"
-                     : array + ("[" + index) + "]";
-    if (half)
-      value = "float(" + value + ")";
-    return half || map ? (f32 ? bits + "(" + value + ")" : value) : value;
-  };
-  const auto number = [](size_t n) { return std::to_string(n) + "u"; };
-  const auto inner = number(plan.inputStride);
-  if (p.threads == 1) {
-    // Constant lengths let the compiler load whole blocks without tests.
-    p.source += R"(                     uint row [[thread_position_in_grid]]) {
-  if (row >= results)
-    return;
-  )";
-    // The elements of the row, or the index of its first one.
-    p.source += map ? "const uint from = "
-                    : "device const " + element + " *from = input + ";
-    p.source += leading ? "row"
-                : between
-                    ? "(row / " + inner + ") * base_stride + row % " + inner
-                    : "row * " + number(plan.baseStride);
-    p.source +=
-        ";\n#define leaf(at) sum_normalize(" +
-        load((map ? "from + (at) * " : "(at) * ") + inner, "from") + ")\n" +
-        rowTree(plan.length, sum) + "  output[row] = " +
-        (half ? "to_half(" + asFloat + "(sum_element(x)))" : "sum_element(x)") +
-        ";\n}\n";
-    return p;
-  }
-  const auto threads = number(p.threads);
-  p.source +=
-      R"(                     uint group [[threadgroup_position_in_grid]],
-                     uint lane [[thread_index_in_threadgroup]]) {
-  threadgroup Partial scratch[)" +
-      threads + R"(];
-  const uint row = group / parts;
-  const uint k = (group % parts) * 256u + lane * )" +
-      number(own) + ";\n";
-  std::string origin = "row * base_stride";
-  if (between) {
-    p.source += "  const uint base = input_stride == 1u ? row * base_stride\n"
-                "      : (row / " +
-                inner + ") * base_stride + row % " + inner + ";\n";
-    origin = "base";
-  }
-  // A map is computed by the first dispatch only, which has its own source.
-  const auto at = origin + " + (at) * input_stride";
-  p.source +=
-      "#define leaf(at) ((at) < length ? sum_normalize(" +
-      (half && !map ? "first ? " + load(at) +
-                          " : ((device const Element *)input)[" + at + "]"
-                    : load(at)) +
-      ") : identity)\n";
-  if (half && !map) // later dispatches read fewer partial results
-    p.source += "  const bool first = length == " + number(plan.length) + ";\n";
-  p.source += "  scratch[lane] = " + leafTree(0, own, own) + ";\n";
-  p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint stride = 1u; stride < )" +
-              threads + R"(; stride *= 2u) {
-    if (lane % (2u * stride) == 0u)
-      scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  )";
-  p.source += half ? R"(if (lane == 0u) {
-    const Element result = sum_element(scratch[0]);
-    if (parts == 1u)
-      output[group] = to_half()" +
-                         asFloat + R"((result));
-    else
-      ((device Element *)output)[group] = result;
-  }
-}
-)"
-                   : "if (lane == 0u) output[group] = sum_element(scratch[0]);"
-                     "\n}\n";
+    // Tests prove that a launch that meets the requirements of its kernel has
+    // no index outside the buffers and no data race.
+    const std::span arguments(d.arguments);
+    kernel::validateKernelLaunch(
+        parsed[d.kernel],
+        {arguments.first(2), arguments.subspan(2), {number(d.groups), 1, 1}});
+    p.dispatches.push_back(std::move(d));
+    input = rows * parts;
+    length = parts;
+  } while (length > 1);
   return p;
 }
 } // namespace
-SumGrid sumGrid(const SumMetalProgram &p, const SumDispatch &d) {
-  if (p.threads > 1)
-    return {d.groupCount, p.threads};
-  return {(d.groupCount + ThreadsPerGroup - 1) / ThreadsPerGroup,
-          ThreadsPerGroup};
+SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
+                               MetalLaunchOptions options) {
+  return exportReduction(plan, type, options, nullptr);
+}
+SumMetalProgram exportMapSumMetal(const SumPlan &plan, MetalElementType type,
+                                  const MetalElementFunction &map) {
+  return exportReduction(plan, type, {}, &map);
 }
 void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
                       size_t in, size_t out, size_t maxBytes) {
@@ -283,9 +114,8 @@ void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
        p.dtype != MetalElementType::F16))
     throw std::invalid_argument("sum buffer dtype does not match metadata");
   auto canonical = exportSumMetal(p.plan, p.dtype);
-  if (p.width != canonical.width || p.threads != canonical.threads ||
-      p.elementBytes != canonical.elementBytes ||
-      p.profile != canonical.profile || p.source != canonical.source ||
+  if (p.width != canonical.width || p.elementBytes != canonical.elementBytes ||
+      p.profile != canonical.profile || p.kernels != canonical.kernels ||
       p.dispatches != canonical.dispatches)
     throw std::invalid_argument(
         "sum Metal metadata/source/dispatch dependencies are not canonical");
@@ -364,7 +194,7 @@ SumResult<T> run(const std::string &source, std::span<const A> args,
   validateSumMetal(program, type, plan.inputCount, plan.outputCount);
   SumResult<T> result{std::vector<T>(plan.outputCount), plan.outputShape};
   if (dump)
-    *dump = program.source;
+    *dump = program.source();
   if (statistics)
     statistics->frontendMs = detail::metalElapsed(start);
   std::vector<T> mapped;

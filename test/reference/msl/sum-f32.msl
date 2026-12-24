@@ -1,28 +1,34 @@
 #include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
-using Element = float;
-using Partial = float;
-inline float sum_normalize(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
-}
-inline float sum_element(float v) { return v; }
-inline float sum_add(float a, float b) { return sum_normalize(a + b); }
-constant float identity = 0.0f;
-kernel void sum_tree(device const Element *input [[buffer(0)]],
-                     device Element *output [[buffer(1)]],
-                     constant uint &length [[buffer(2)]],
-                     constant uint &parts [[buffer(3)]],
-                     constant uint &base_stride [[buffer(4)]],
-                     constant uint &input_stride [[buffer(5)]],
-                     constant uint &results [[buffer(6)]],
-                     uint row [[thread_position_in_grid]]) {
-  if (row >= results)
-    return;
-  device const Element *from = input + row * 3u;
-#define leaf(at) sum_normalize(from[(at) * 1u])
-  const uint k = 0u;
-  Partial x = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), leaf(k + 2u));
-  output[row] = sum_element(x);
+kernel void compute_kernel(
+    device const float *a0 [[buffer(0)]],
+    device float *a1 [[buffer(1)]],
+    constant uint *arguments [[buffer(2)]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {
+  const uint v0 = global_id.x;
+  if ((v0 < arguments[2])) {
+    const uint v1 = (v0 * 3u);
+    const uint v2 = v1;
+    const float v3 = a0[v2];
+    const uint v4 = (as_type<uint>(v3) & 2147483647u);
+    const float v5 = ((v4 < 8388608u) ? as_type<float>(0u) : v3);
+    const float v6 = a0[(v2 + 1u)];
+    const uint v7 = (as_type<uint>(v6) & 2147483647u);
+    const float v8 = ((v7 < 8388608u) ? as_type<float>(0u) : v6);
+    const float v9 = (v5 + v8);
+    const uint v10 = (as_type<uint>(v9) & 2147483647u);
+    const float v11 = ((v10 < 8388608u) ? as_type<float>(0u) : v9);
+    const float v12 = a0[(v2 + 2u)];
+    const uint v13 = (as_type<uint>(v12) & 2147483647u);
+    const float v14 = ((v13 < 8388608u) ? as_type<float>(0u) : v12);
+    const float v15 = (v11 + v14);
+    const uint v16 = (as_type<uint>(v15) & 2147483647u);
+    const float v17 = ((v16 < 8388608u) ? as_type<float>(0u) : v15);
+    a1[v0] = v17;
+  }
 }

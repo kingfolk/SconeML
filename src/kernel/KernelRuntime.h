@@ -13,8 +13,15 @@ struct KernelLaunch {
   std::span<const uint32_t> parameters;
   std::array<uint32_t, 3> groups{1, 1, 1};
 };
+// All that the requirements of a kernel speak of: the numbers of elements of
+// its buffers, its parameters and its groups.
+struct KernelLaunchSizes {
+  std::span<const uint32_t> lengths, parameters;
+  std::array<uint32_t, 3> groups{1, 1, 1};
+};
 // Also checks the requirements of the kernel, unless there are no groups.
 void validateKernelLaunch(const Kernel &, const KernelLaunch &);
+void validateKernelLaunch(const Kernel &, const KernelLaunchSizes &);
 
 // What the interpreter reports, besides std::runtime_error.
 struct KernelRace : std::runtime_error {

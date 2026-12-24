@@ -557,7 +557,7 @@ string(REPLACE "(* @assert:cpu:result\n[0]\n*)\n(* @assert:cpu:shape\n[]\n*)"
 file(WRITE "${SCRATCH}/sum-width-before-device.ml" "${changed}")
 expect_success(sum-width-before-device "1 passed, 0 skipped, 0 failed" --no-metal --require-metal --file "${SCRATCH}/sum-width-before-device.ml")
 read_source_case("${DATA_ROOT}/acceptance_m5/shaders.ml" "full-i32-shader" sum_shader)
-string(REPLACE "stride *= 2u" "stride += 2u" changed "${sum_shader}")
+string(REPLACE "(v1 + 3u)" "(v1 + 2u)" changed "${sum_shader}")
 file(WRITE "${SCRATCH}/wrong-sum-shader.ml" "${changed}")
 expect_failure(wrong-sum-shader "actual:" --no-metal --file "${SCRATCH}/wrong-sum-shader.ml")
 message(STATUS "Sum value/shape/profile/zero/golden/empty/launch/device-policy contracts passed")

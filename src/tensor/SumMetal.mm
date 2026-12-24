@@ -53,14 +53,18 @@ void execute(const SumMetalProgram &p, MetalElementType type,
       throw std::runtime_error("no Metal GPU is available for sum");
     validateSumMetal(p, type, p.plan.inputCount, output.size() / p.elementBytes,
                      device.maxBufferLength);
-    auto pipeline = compile(device, p.source, "sum_tree");
-    if (const auto threads = sumGrid(p, p.dispatches.front()).threads;
-        pipeline.maxTotalThreadsPerThreadgroup < threads ||
-        device.maxThreadsPerThreadgroup.width < threads ||
-        pipeline.staticThreadgroupMemoryLength >
-            device.maxThreadgroupMemoryLength)
-      throw std::runtime_error(
-          "sum device does not support the required threadgroup");
+    auto pipelines = [NSMutableArray<id<MTLComputePipelineState>> new];
+    for (const auto &kernel : p.kernels)
+      [pipelines addObject:compile(device, kernel.source, SumEntrypoint)];
+    for (const auto &d : p.dispatches) {
+      auto pipeline = pipelines[d.kernel];
+      if (pipeline.maxTotalThreadsPerThreadgroup < d.threads ||
+          device.maxThreadsPerThreadgroup.width < d.threads ||
+          pipeline.staticThreadgroupMemoryLength >
+              device.maxThreadgroupMemoryLength)
+        throw std::runtime_error(
+            "sum device does not support the required threadgroup");
+    }
     id<MTLComputePipelineState> mapPipeline = nil;
     ShapedMetalLaunch mapLaunch;
     if (map) {
@@ -149,19 +153,14 @@ void execute(const SumMetalProgram &p, MetalElementType type,
       auto encoder = [command computeCommandEncoder];
       if (!encoder)
         throw std::runtime_error("sum encoder creation failed");
-      [encoder setComputePipelineState:pipeline];
+      [encoder setComputePipelineState:pipelines[d.kernel]];
       [encoder setBuffer:current offset:0 atIndex:0];
       [encoder setBuffer:next offset:0 atIndex:1];
-      uint32_t params[] = {static_cast<uint32_t>(d.length),
-                           static_cast<uint32_t>(d.parts),
-                           static_cast<uint32_t>(d.baseStride),
-                           static_cast<uint32_t>(d.inputStride),
-                           static_cast<uint32_t>(d.groupCount)};
-      for (unsigned i = 0; i < 5; ++i)
-        [encoder setBytes:&params[i] length:sizeof(uint32_t) atIndex:i + 2];
-      const auto grid = sumGrid(p, d);
-      [encoder dispatchThreadgroups:MTLSizeMake(grid.groups, 1, 1)
-              threadsPerThreadgroup:MTLSizeMake(grid.threads, 1, 1)];
+      [encoder setBytes:d.arguments.data()
+                 length:d.arguments.size() * 4
+                atIndex:2];
+      [encoder dispatchThreadgroups:MTLSizeMake(d.groups, 1, 1)
+              threadsPerThreadgroup:MTLSizeMake(d.threads, 1, 1)];
       [encoder endEncoding];
       current = next;
     }

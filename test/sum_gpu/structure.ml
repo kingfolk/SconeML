@@ -10,13 +10,14 @@ runs:
         shape: [2,5]
 *)
 (* @assert:ir:text-check
-CHECK: threadgroup Partial scratch[2u]
-CHECK: (at) < length ?
-CHECK: scratch[lane] = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), sum_add(leaf(k + 2u), leaf(k + 3u)))
+CHECK: threadgroup uint a2[2]
+CHECK: < arguments[3]) ? a0[
+CHECK: a2[local_index] =
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: stride *= 2u
-CHECK: scratch[lane] = sum_add(scratch[lane], scratch[lane + stride])
+CHECK: k_rem(local_index, 2u) == 0u
+CHECK: = a2[(local_index + 1u)]
+CHECK: a2[local_index] =
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: output[group] = sum_element(scratch[0])
+CHECK: a1[group_id.x] =
 *)
 sum(a, axis=1)

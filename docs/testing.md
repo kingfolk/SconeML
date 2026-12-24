@@ -526,6 +526,9 @@ coverage/evidence map, numerical contract and final results.
 `sum-i32-ir` / `sum-f32-ir` expose explicit Linalg identities/reduction iterators.
 Sum execution requires both values and shape assertions, and uniquely accepts
 rank-0 shape `[]`. F32 runs require `profile: f32-sum-tree256-ftz`.
+`sum_kernel_contracts` (since M42) runs the reductions in the interpreter of kernels, also
+without Metal, and [proves](kernel-verification.md#built-in-reductions) with z3 that they have
+no data race and no index outside their buffers.
 `sum_cpu_contracts` verifies ABI/ownership/plan contracts; `sum_reference_fixtures`
 checks the independent wrapping/rational tree oracle without writing files.
 See [sum usage](sum-execution.md) and [M5-A evidence](m5-a-acceptance.md).

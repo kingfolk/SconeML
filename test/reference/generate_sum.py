@@ -213,7 +213,7 @@ def sum_goldens():
         expected=(Path(__file__).parent/'msl'/f'sum-{dtype}.msl').read_text()
         profile='    profile: f32-sum-tree256-ftz\n' if dtype=='f32' else ''
         text+=f'(* @case full-{dtype}-shader *)\n(* @test\nversion: 1\ninput: source\nruns:\n  - name: shader\n    pipeline: sum-{dtype}-msl\n'+profile+f'    arguments:\n      - name: a\n        dtype: {dtype}\n        values: {list(range(1,2*columns+1))}\n        shape: [2,{columns}]\n*)\n'
-        text+='(* @assert:shader:text-equal\n'+expected+'*)\n(* @assert:shader:entrypoint\nsum_tree\n*)\nsum(a, axis=1)\n\n'
+        text+='(* @assert:shader:text-equal\n'+expected+'*)\n(* @assert:shader:entrypoint\ncompute_kernel\n*)\nsum(a, axis=1)\n\n'
     return text
 
 def acceptance_errors():
@@ -278,14 +278,15 @@ sum(a, axis=1)
     msl=structure.replace('sum-i32-ir','sum-i32-msl').replace('[1,2,3,4,5,6]','[1,2,3,4,5,6,7,8,9,10]').replace('[2,3]','[2,5]')
     start=msl.index('(* @assert:ir:ir-check');end=msl.index('*)',start)+2
     msl=msl[:start]+'''(* @assert:ir:text-check
-CHECK: threadgroup Partial scratch[2u]
-CHECK: (at) < length ?
-CHECK: scratch[lane] = sum_add(sum_add(leaf(k + 0u), leaf(k + 1u)), sum_add(leaf(k + 2u), leaf(k + 3u)))
+CHECK: threadgroup uint a2[2]
+CHECK: < arguments[3]) ? a0[
+CHECK: a2[local_index] =
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: stride *= 2u
-CHECK: scratch[lane] = sum_add(scratch[lane], scratch[lane + stride])
+CHECK: k_rem(local_index, 2u) == 0u
+CHECK: = a2[(local_index + 1u)]
+CHECK: a2[local_index] =
 CHECK: threadgroup_barrier(mem_flags::mem_threadgroup)
-CHECK: output[group] = sum_element(scratch[0])
+CHECK: a1[group_id.x] =
 *)'''+msl[end:]
     return {'sum_cpu/semantics.ml':body,'sum_cpu/invalid.ml':invalid(),'sum_cpu/structure.ml':structure,
             'sum_gpu/semantics.ml':gpu,'sum_gpu/invalid.ml':gpu_invalid,'sum_gpu/structure.ml':msl,'map_sum/semantics.ml':composition_cases(),'acceptance_m5/numerics.ml':acceptance(),'acceptance_m5/shaders.ml':sum_goldens(),'acceptance_m5/invalid.ml':acceptance_errors()}

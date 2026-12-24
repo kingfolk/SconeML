@@ -503,8 +503,8 @@ std::string Script::product(Term a, Term b) {
   auto &result = known[{a, b}];
   if (result.empty()) {
     result = unknown("0", "");
-    products.push_back({result, a, b});
     const auto x = name(a), y = name(b);
+    products.push_back({result, x, y});
     for (const auto &[one, other, id] :
          {std::tuple{x, y, a}, std::tuple{y, x, b}}) {
       check(apply("=>", {apply("=", {one, "0"}), apply("=", {result, "0"})}));
@@ -532,12 +532,11 @@ void Script::compareProducts() {
               std::tuple{products[j].b, products[j].a, products[j].name}}) {
           if (c != d || ++facts > 5000)
             continue;
-          const auto a = name(x), b = name(y), f = name(c);
-          check(apply("=>", {apply("<", {a, b}),
-                             apply("<=", {apply("+", {p, f}), q})}));
-          check(apply("=>", {apply("<", {b, a}),
-                             apply("<=", {apply("+", {q, f}), p})}));
-          check(apply("=>", {apply("=", {a, b}), apply("=", {p, q})}));
+          check(apply("=>", {apply("<", {x, y}),
+                             apply("<=", {apply("+", {p, c}), q})}));
+          check(apply("=>", {apply("<", {y, x}),
+                             apply("<=", {apply("+", {q, c}), p})}));
+          check(apply("=>", {apply("=", {x, y}), apply("=", {p, q})}));
         }
 }
 // The quotient of two numbers that are not negative; "r" + it is the remainder.
@@ -560,6 +559,7 @@ std::string Script::quotient(Term a, Term b) {
       apply("=>", {apply("=", {quotient, "0"}), apply("=", {multiple, "0"})}));
   check(
       apply("=>", {apply(">=", {quotient, "1"}), apply(">=", {multiple, y})}));
+  products.push_back({multiple, quotient, y});
   return q = quotient;
 }
 std::string Script::linear(Term t) {

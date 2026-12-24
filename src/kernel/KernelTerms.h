@@ -123,8 +123,7 @@ public:
 
 private:
   struct Product {
-    std::string name;
-    Term a, b;
+    std::string name, a, b; // of the factors
   };
   const Terms &terms;
   Encoding encoding;
