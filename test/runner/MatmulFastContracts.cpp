@@ -80,7 +80,10 @@ int main(int argc, char **argv) {
     const auto exact = [](const MatmulPlan &p) {
       return resolveMatmulKernel(MatmulKernel::Auto, p);
     };
-    require(select(plan(1024, 3, 1024)) == fast(32, 32) &&
+    require(select(plan(1024, 3, 1024)) == fast(64, 32) &&
+                select(plan(64, 768, 3072)) == fast(64, 32) &&
+                select(plan(63, 768, 3072)) == fast(32, 32) &&
+                select(plan(384, 3, 512)) == fast(64, 32) &&
                 select(plan(256, 3, 256)) == fast(16, 32) &&
                 select(plan(128, 3, 128)) == fast(8, 16) &&
                 select(plan(64, 3, 64)) == fast(8, 8) &&
@@ -97,9 +100,11 @@ int main(int argc, char **argv) {
                 planMatmulFast(plan(8, 0, 8), {}, {}, {8, 8}) ==
                     MatmulTileLaunch{},
             "fast geometry");
-    rejects("8, 16 or 32",
+    rejects("32 columns",
             [&] { exportMatmulMetal(plan(64, 3, 64), fast(8, 24)); });
-    rejects("8, 16 or 32", [&] {
+    rejects("32 columns",
+            [&] { exportMatmulMetal(plan(64, 3, 64), fast(64, 64)); });
+    rejects("32 columns", [&] {
       exportMatmulMetal(plan(64, 3, 64), MatmulVariant{MatmulKernel::Fast});
     });
     rejects("exceeds the result",
@@ -154,7 +159,7 @@ int main(int argc, char **argv) {
         std::vector<float> expected;
         if (integers)
           expected = host({m, k}, a, {k, n}, b);
-        for (size_t rows : {8, 16, 32})
+        for (size_t rows : {8, 16, 32, 64})
           for (size_t columns : {8, 16, 32}) {
             if (rows > p.m || columns > p.n)
               continue;

@@ -12,10 +12,15 @@ const std::vector<MatmulCandidate> &matmulCandidates() {
     return MatmulVariant{MatmulKernel::Blocked, {rows, columns}};
   };
   static const std::vector<MatmulCandidate> candidates{
-      {"4x4", blocked(4, 4)}, {"2x2", blocked(2, 2)},
-      {"4x2", blocked(4, 2)}, {"2x4", blocked(2, 4)},
-      {"4x8", blocked(4, 8)}, {"8x2", blocked(8, 2)},
-      {"1x1", blocked(1, 1)}, {"tiled16", {MatmulKernel::Tiled16}}};
+      {"4x4", blocked(4, 4)},
+      {"2x2", blocked(2, 2)},
+      {"4x2", blocked(4, 2)},
+      {"2x4", blocked(2, 4)},
+      {"4x8", blocked(4, 8)},
+      {"8x2", blocked(8, 2)},
+      {"8x4", blocked(8, 4)},
+      {"1x1", blocked(1, 1)},
+      {"tiled16", {MatmulKernel::Tiled16}}};
   return candidates;
 }
 namespace {
@@ -86,6 +91,11 @@ public:
 } // namespace
 MatmulVariant measuredMatmulVariant(const MatmulPlan &plan,
                                     MetalCompilationEvents &events) {
+  // Taller blocks spare reads of weights that exceed the caches, which the
+  // limited extents below would not show.
+  const auto automatic = resolveMatmulKernel(MatmulKernel::Auto, plan);
+  if (automatic.block.rows == 8)
+    return automatic;
   auto anchor = [](size_t extent) {
     return int64_t(std::min<size_t>(extent, 1024));
   };
@@ -98,7 +108,7 @@ MatmulVariant measuredMatmulVariant(const MatmulPlan &plan,
   for (const auto &candidate : matmulCandidates())
     names.push_back(candidate.name);
   // The number changes whenever the generated kernels do.
-  std::string key = "matmul-1";
+  std::string key = "matmul-2";
   for (auto extent : {batch, m, k, n})
     key += " " + std::to_string(extent);
   // Operands of two types are measured as f32.

@@ -1,4 +1,5 @@
-(* What f16 operands do to the time of a matmul, on device tensors. The variants
+(* What f16 operands do to the time of a matmul, on device tensors. The weights of
+   256x1024x4096 and beyond exceed the caches of an M1 as f32. The variants
    take turns in random order, one batch of launches at a time, so that other
    programs on the machine disturb all of them alike. *)
 open Scone
@@ -45,4 +46,5 @@ let () =
         Printf.printf "%d,%d,%d,%s,%s,%d,%d,%.4f,%.3f\n%!" m k n kernel_name name launches samples
           (median times) (median (Array.map2 ( /. ) times base));
         Session.close session) variants) ["auto",Auto;"fast",Fast])
-    [64,64,64; 256,256,256; 512,512,512; 1024,1024,1024; 64,768,3072; 1,768,3072; 1,768,50257]
+    [64,64,64; 256,256,256; 512,512,512; 1024,1024,1024; 64,768,3072; 256,1024,4096;
+     512,2048,4096; 1,768,3072; 1,768,50257]

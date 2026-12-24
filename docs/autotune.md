@@ -61,13 +61,14 @@ by a quarter. Measuring ends when one candidate is left, after 8 rounds, or afte
 measures each matmul shape of the program once per process, on synthetic
 operands. All candidates compute identical bits, so the choice affects only
 speed: the [blocked kernel](blocked-matmul.md) with blocks of 4x4, 2x2, 4x2, 2x4,
-4x8, 8x2 or 1x1 outputs per thread, and `Tiled16`. Extents above 1024 are
+4x8, 8x2, 8x4 or 1x1 outputs per thread, and `Tiled16`. Extents above 1024 are
 measured as 1024. Without a matmul, nothing is measured. [`Fast`](fast-matmul.md)
 is no candidate, because it rounds differently.
 
 `Auto` stays the default and measures nothing. It selects 2x2 blocks when at most
 1024 blocks of 4x4 would cover the result, because so few threads leave most of
-the device idle, and 4x4 blocks otherwise.
+the device idle, and 4x4 blocks otherwise. Large weights get [8x4
+blocks](blocked-matmul.md#loading-and-testing-m38), also with `Measured`.
 
 Median time per matmul on Apple M1, from `matmul_bench.ml`: 64 or fewer launches
 on device tensors, which [share commands](device-tensors.md#commands), and one

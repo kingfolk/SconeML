@@ -44,9 +44,11 @@ them in registers. Each step loads 8 columns of the left and 8 rows of the right
 operand directly from device memory. Copying operands to threadgroup memory
 first, as many implementations do, was slower in every probe on M1.
 
-Blocks have 8, 16 or 32 rows and columns. The larger ones load less per output,
-but need enough outputs to occupy the device: the kernel takes the largest block
-that leaves at least 96 SIMD groups, counting all batches.
+Blocks have 8, 16 or 32 columns and up to 64 rows. The larger ones load less per
+output, but need enough outputs to occupy the device: the kernel takes the largest
+block that leaves at least 96 SIMD groups, counting all batches. Each row of blocks
+reads the whole right operand, so blocks of 64 rows (M38) halve the traffic for
+weights that exceed the caches.
 
 A block that would pass the end of the result moves back inside, so it can still
 load directly, and stores only the outputs that no other block owns. If K is not

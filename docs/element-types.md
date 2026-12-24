@@ -70,31 +70,36 @@ The CPU and all Metal backends give the same bits, except for matmuls with the k
 - `matmul` reads an f16 operand directly where the program casts it to f32. No f32
   copy of the weights exists, and `matmul x (to_f32 w)` has the bits of the f32
   matmul.
-- The exact kernels need no checks for tiny numbers if both operands are f16, and
-  can fuse each product with its sum without changing a bit.
+- The exact kernels need no checks of f16 operands for tiny numbers. If both operands
+  are f16, they can also fuse each product with its sum without changing a bit.
 
 ## Measurements
 
-Time per matmul on an Apple M1, relative to f32 operands: medians of 15 paired
-samples of `bindings/ocaml/bench/half_bench.ml`, whose variants take turns in random
-order on a machine busy with other work ([data](benchmarks/m34-m1.csv); observations,
-not thresholds).
+GPU time per matmul on an Apple M1, relative to f32 operands with the same kernel: medians
+of paired samples in random order, on a machine busy with other work
+([data](benchmarks/m38-m1.csv); observations, not thresholds).
+`bindings/ocaml/bench/half_bench.ml` measures such shapes with the time to launch them.
 
 | Rows x inner x columns | `Auto`: f32 x f16 | `Auto`: f16 x f16 | `Fast`: f32 x f16 | `Fast`: f16 x f16 |
 | --- | ---: | ---: | ---: | ---: |
-| 64x64x64 | 0.99 | 0.87 | 1.10 | 0.93 |
-| 256x256x256 | 1.01 | 0.63 | 0.98 | 1.06 |
-| 512x512x512 | 1.01 | 0.55 | 1.01 | 1.13 |
-| 1024x1024x1024 | 0.99 | 0.45 | 1.02 | 0.99 |
-| 64x768x3072 | 0.96 | 0.49 | 1.03 | 1.04 |
-| 1x768x3072 | 0.54 | 0.32 | 0.55 | 0.34 |
-| 1x768x50257 | 0.62 | 0.58 | 0.63 | 0.55 |
+| 256x256x256 | 0.67 | 0.41 | 0.92 | 0.90 |
+| 512x512x512 | 0.75 | 0.41 | 0.98 | 0.98 |
+| 1024x1024x1024 | 0.76 | 0.40 | 0.98 | 0.97 |
+| 64x768x3072 | 0.74 | 0.40 | 0.93 | 0.93 |
+| 256x1024x4096 | 0.74 | 0.37 | 0.73 | 0.69 |
+| 512x2048x4096 | 0.63 | 0.38 | 0.60 | 0.58 |
+| 1x768x3072 | 0.32 | 0.29 | as `Auto` | as `Auto` |
+| 1x768x50257 | 0.50 | 0.50 | as `Auto` | as `Auto` |
 
-f16 weights always take half the memory. They save time where reading them is the
-work, as in a product with one row, which generates text token by token. Products of
-large matrices are bound by arithmetic: f16 weights alone do not make them faster,
-and with `Fast` nothing does. The exact kernels take half the time if both operands
-are f16, but then the result is f16 too.
+f16 weights always take half the memory. The exact kernels multiply f32 numbers by f16
+weights in about three quarters of the time for f32 weights, because f16 weights need [no
+test for tiny numbers](blocked-matmul.md#omitting-normalization-without-changing-results)
+and load faster. Before M38 there was no gain. If both operands are f16, the time falls to
+0.4, but then the result is f16 too.
+
+`Fast` gains where the weights exceed the caches as f32, here with 16 and 32 MiB. Smaller
+products are bound by arithmetic: 1024x1024x1024 reaches about 2.2 of the 2.6 TFLOPS of
+the GPU, and f16 numbers multiply no faster than f32 ones.
 
 ## Verification
 

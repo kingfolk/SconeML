@@ -327,6 +327,18 @@ See [fusion](elementwise-operations.md#fusion).
 1. [x] Describe the first tagged version in the [changelog](../CHANGELOG.md), and
    publish it on GitHub.
 
+## M38: Faster products with f16 weights
+
+1. [x] Load vectors in the exact matmul, and let the threads of a group share the test for
+   tiny numbers, which f16 operands do not need. All bits stay the same.
+2. [x] Read weights that exceed the caches fewer times, with taller blocks in the exact and
+   the fast kernel.
+3. [x] Measure f32 x f16 products: 0.57 to 0.65 of the time before M38 for matrices with
+   `Auto`, and 0.75 of the time for f32 weights.
+
+See [blocked matmul](blocked-matmul.md#loading-and-testing-m38) and [element
+types](element-types.md#measurements).
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.
