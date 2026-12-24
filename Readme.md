@@ -5,7 +5,9 @@ syntax, with CPU JIT and Metal execution. The tensor subset supports
 i32/f32/f16 arithmetic, comparison and selection, broadcasting, sum, matmul and
 lexical expression composition. GPU residency and proven optimizations are explicit choices.
 
-Version: `0.4.0`; see the [changelog](CHANGELOG.md).
+Development version: `0.5.0-dev`. The latest release is
+[0.4.0](https://github.com/kingfolk/SconeML/releases/tag/v0.4.0); see the
+[changelog](CHANGELOG.md).
 
 ## Install
 
