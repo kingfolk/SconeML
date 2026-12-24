@@ -16,7 +16,7 @@ left-associative `+`/`-`, higher-precedence `*` and `/`, unary minus,
 `matmul(expression, expression)`, `sum(expression[, axis=nonnegative-integer])`,
 `transpose(expression[, axes=[...]])` and `reshape(expression, shape=[...])`.
 M31 added `min(a)`, `max(a)`, `slice`, `concat`, `gather`, `range`, `broadcast` and
-several results separated by commas; see [movement and
+several results separated by commas, and M33 added `scatter_add`; see [movement and
 results](movement-and-results.md).
 [Elementwise operations](elementwise-operations.md) defines the operators added
 in M22, [shapes and views](shapes-and-views.md) those added in M23,

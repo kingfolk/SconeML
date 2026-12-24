@@ -6,6 +6,12 @@
 #include <memory>
 namespace sconeml::tensor {
 inline constexpr char MatmulF32Profile[] = "f32-matmul-korder-ftz";
+// Element (row, column) of a matrix is `row * rowStride + column *
+// columnStride` after the start that the terms give for its batch.
+struct MatmulOperand {
+  size_t rowStride = 0, columnStride = 0;
+  std::vector<IndexTerm> batch = {};
+};
 // Row-major [batch..., m, k] x [batch..., k, n]. Leading axes broadcast; batch
 // b multiplies left matrix leftBatch(b) by right matrix rightBatch(b). Counts
 // cover whole buffers.
@@ -13,12 +19,17 @@ struct MatmulPlan {
   size_t m = 0, k = 0, n = 0, leftCount = 0, rightCount = 0, outputCount = 0;
   size_t batch = 1;
   std::vector<int64_t> leftAxes = {}, rightAxes = {};
+  // Elements between neighbours along [batch..., rows, columns] of an operand
+  // whose buffer holds its axes in another order; empty if row-major.
+  std::vector<int64_t> leftStrides = {}, rightStrides = {};
   bool operator==(const MatmulPlan &) const = default;
   std::vector<int64_t> batchAxes() const;
   std::vector<int64_t> outputShape() const;
   // Batch-index terms; meaningful for a nonempty output.
   std::vector<IndexTerm> leftBatch() const;
   std::vector<IndexTerm> rightBatch() const;
+  MatmulOperand left() const;
+  MatmulOperand right() const;
 };
 struct PreparedMatmul {
   MatmulPlan plan;

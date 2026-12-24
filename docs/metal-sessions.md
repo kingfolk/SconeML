@@ -123,8 +123,10 @@ call as before. A native failure discards the set; a rejected binding does not.
 
 Inputs and constants are still uploaded on every call and zero producers are
 still initialized. Command buffers and host results are per call, so results
-never alias session storage. Consecutive compute steps share one serial compute
-encoder, in which each dispatch observes the writes of preceding dispatches.
+never alias session storage. Consecutive compute steps share one compute
+encoder. Since M33 the plan states which steps must wait (`waits`): a barrier
+comes before a step that uses a buffer written since the last barrier, or that
+writes one used since then. Other steps may run at the same time.
 
 Empty/identity outputs preserve the existing numerical rules and exact input
 bits. A host-only plan creates no Metal resources and works with the stub.

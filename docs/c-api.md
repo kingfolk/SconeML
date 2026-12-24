@@ -71,6 +71,9 @@ query `sconeml_builder_shape`, and programs with several results:
 M32 adds `sconeml_builder_gradients`, which writes the node IDs of the derivatives
 of one node by several others. See [gradients](gradients.md).
 
+M33 adds `sconeml_builder_scatter_add`, the reverse of `gather`. See [movement and
+results](movement-and-results.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

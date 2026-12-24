@@ -19,6 +19,9 @@ MatmulTileLaunch planMatmulFast(const MatmulPlan &p, MetalLaunchOptions options,
                                 MatmulTileLimits limits, MatmulBlock block) {
   validateMatmulPlan(p);
   validateBlock(p, block);
+  if (!detail::matmulReadsStrides(p))
+    throw std::invalid_argument(
+        "fast matmul requires contiguous rows or columns");
   if (options.threadsPerThreadgroup != 0 &&
       options.threadsPerThreadgroup != Lanes)
     throw std::invalid_argument("fast matmul requires 32 threads");
@@ -96,10 +99,26 @@ using namespace metal;
   const uint row = min(firstRow, Rows - R), column = min(firstColumn, Columns - C);
 )";
   p.source += matmulBatchOffsets(plan, "group.z");
-  p.source += R"(  device const float *left = a + leftBase + row * Inner;
-  device const float *right = b + rightBase + column;
-  device float *result = output + outputBase;
-)";
+  const auto x = plan.left(), y = plan.right();
+  auto inner = [&](const std::string &index, size_t stride) {
+    return matmulOffset(index, stride, "Inner", plan.k);
+  };
+  auto across = [&](const std::string &index, size_t stride) {
+    return matmulOffset(index, stride, "Columns", plan.n);
+  };
+  p.source += "  device const float *left = a + leftBase + " +
+              inner("row", x.rowStride) +
+              ";\n  device const float *right = b + rightBase + " +
+              across("column", y.columnStride) +
+              ";\n  device float *result = output + outputBase;\n";
+  // The step between the rows of a fragment. A fragment with contiguous columns
+  // loads as its transpose.
+  auto step = [](const MatmulOperand &from, const char *name, size_t extent) {
+    return from.columnStride == 1
+               ? matmulStride(from.rowStride, name, extent) + ");\n"
+               : matmulStride(from.columnStride, name, extent) +
+                     ", ulong2(0, 0), true);\n";
+  };
   if (partial || shifted)
     p.source += "  threadgroup float scratch[64];\n";
   const std::string barrier =
@@ -126,11 +145,13 @@ using namespace metal;
                 declare;
     for (size_t i = 0; i < rows; ++i)
       p.source += "    simdgroup_load(x" + text(i) + ", left + " +
-                  text(i * Fragment) + "u * Inner + k, Inner);\n";
+                  inner(text(i * Fragment) + "u", x.rowStride) + " + " +
+                  inner("k", x.columnStride) + ", " + step(x, "Inner", plan.k);
     for (size_t j = 0; j < columns; ++j)
-      p.source += "    simdgroup_load(y" + text(j) +
-                  ", right + k * Columns + " + text(j * Fragment) +
-                  "u, Columns);\n";
+      p.source += "    simdgroup_load(y" + text(j) + ", right + " +
+                  across("k", y.rowStride) + " + " +
+                  across(text(j * Fragment) + "u", y.columnStride) + ", " +
+                  step(y, "Columns", plan.n);
     p.source += accumulate + "  }\n";
   }
   if (partial) {
@@ -145,11 +166,15 @@ using namespace metal;
     };
     for (size_t i = 0; i < rows; ++i)
       load("x" + text(i), "z % 8u",
-           "left[(" + text(i * Fragment) + "u + z / 8u) * Inner + k + z % 8u]");
+           "left[" +
+               inner("(" + text(i * Fragment) + "u + z / 8u)", x.rowStride) +
+               " + " + inner("(k + z % 8u)", x.columnStride) + "]");
     for (size_t j = 0; j < columns; ++j)
-      load("y" + text(j), "z / 8u",
-           "right[(k + z / 8u) * Columns + " + text(j * Fragment) +
-               "u + z % 8u]");
+      load(
+          "y" + text(j), "z / 8u",
+          "right[" + across("(k + z / 8u)", y.rowStride) + " + " +
+              across("(" + text(j * Fragment) + "u + z % 8u)", y.columnStride) +
+              "]");
     p.source += accumulate + "  }\n";
   }
   if (shifted)

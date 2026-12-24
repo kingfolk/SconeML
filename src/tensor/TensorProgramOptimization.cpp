@@ -9,6 +9,11 @@
 #include <stdexcept>
 namespace sconeml::tensor {
 namespace {
+constexpr size_t MaxFusedValues = 32;
+bool isElementary(ScalarOp op) {
+  return op == ScalarOp::Exponential || op == ScalarOp::Logarithm ||
+         op == ScalarOp::HyperbolicTangent;
+}
 // Nodes that only change how elements are read.
 bool isView(TensorOp op) {
   return op == TensorOp::Transpose || op == TensorOp::Broadcast;
@@ -35,8 +40,9 @@ std::vector<T> permute(const std::vector<T> &values,
     result.push_back(values[axis]);
   return result;
 }
-// Empty if one computed member would be read in two axis orders, or if there
-// are more input views than one kernel can bind.
+// Empty if one computed member would be read in two axis orders, if the root
+// reads a member only through a value outside the region, such as a reshape, or
+// if there are more input views than one kernel can bind.
 std::optional<Region> describe(const TensorProgram &p, size_t root,
                                const std::set<size_t> &members) {
   Region region;
@@ -90,7 +96,8 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
       detail::programMapShape(p.values()[root].shape).size());
   std::iota(identity.begin(), identity.end(), 0);
   visit(root, identity);
-  if (!valid || region.inputs.size() > MaxMapInputs)
+  if (!valid || orders.size() != members.size() ||
+      region.inputs.size() > MaxMapInputs)
     return std::nullopt;
   using Name = std::pair<std::string, int>;
   std::vector<Name> inputNames;
@@ -215,9 +222,13 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
            (elementwiseOperation(p.values()[step.value].op) ||
             isView(p.values()[step.value].op));
   };
+  auto isViewRegion = [&](size_t value) {
+    return std::all_of(regions[value].begin(), regions[value].end(),
+                       [&](auto id) { return isView(p.values()[id].op); });
+  };
   auto readers = [&](size_t buffer) {
-    std::vector<const ResidentTensorStep *> result;
-    for (const auto &step : plan.work)
+    std::vector<ResidentTensorStep *> result;
+    for (auto &step : plan.work)
       if (std::find(step.inputs.begin(), step.inputs.end(), buffer) !=
           step.inputs.end())
         result.push_back(&step);
@@ -236,12 +247,53 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
     }
     return shape;
   };
-  // Absorb a producer read only by this map. The producer moves later, to its
-  // sole consumer, so every value it reads is still computed before use. A
-  // view computes nothing, so each of several maps can read its operand
-  // directly; its own dispatch disappears with the last reader.
+  // What a map costs, in elements moved between memory and the GPU, which
+  // dominate. Functions take about a quarter of the time of a move.
+  auto cost = [&](const Region &region, size_t value) {
+    const double elements = plan.storage[value].elements;
+    double moved = elements;
+    for (const auto &input : region.inputs)
+      moved += double(tensorProgramElements(p.values()[input.value].shape));
+    size_t functions = 0;
+    for (const auto &node : region.program.nodes)
+      functions += isElementary(node.op);
+    return moved +
+           elements * (functions * 0.25 + region.program.nodes.size() * 0.01);
+  };
+  // The map `consumer` together with `producer`, whose result it reads.
+  auto merged = [&](size_t producer, size_t consumer)
+      -> std::optional<std::pair<std::set<size_t>, Region>> {
+    const auto &to = p.values()[consumer].shape;
+    if (p.values()[producer].shape.size() != to.size())
+      return std::nullopt;
+    auto members = regions[consumer];
+    members.insert(regions[producer].begin(), regions[producer].end());
+    if (members.size() > MaxFusedValues)
+      return std::nullopt;
+    auto region = describe(p, consumer, members);
+    // Another view of a computed producer would force computing it twice.
+    if (!region || inferred(*region) != detail::programMapShape(to))
+      return std::nullopt;
+    if (!isViewRegion(producer))
+      for (const auto &leaf : region->inputs)
+        if (detail::tensorValueStorage(p, leaf.value) == producer)
+          return std::nullopt;
+    return std::pair{std::move(members), std::move(*region)};
+  };
+  auto replace = [&](ResidentTensorStep &step, std::set<size_t> members,
+                     const Region &region) {
+    regions[step.value] = std::move(members);
+    step.inputs.clear();
+    for (const auto &leaf : region.inputs)
+      step.inputs.push_back(detail::tensorValueStorage(p, leaf.value));
+  };
+  // Absorb a producer read only by maps into all of them. It moves later, so
+  // every value it reads is still computed before use. A view computes nothing,
+  // so each of several maps can read its operand directly; its own dispatch
+  // disappears with the last reader. With `repeat`, several maps compute a
+  // value again if that moves fewer elements than storing it.
   // Returns the number of steps removed before the consumer, if any changed.
-  auto absorb = [&](size_t consumer) -> std::optional<size_t> {
+  auto absorb = [&](size_t consumer, bool repeat) -> std::optional<size_t> {
     auto &root = plan.work[consumer];
     if (!isMap(root))
       return std::nullopt;
@@ -255,49 +307,98 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
       if (producer == plan.work.begin() + consumer ||
           plan.isComputedResult(input.value) ||
           input.view.shape !=
-              detail::programMapShape(p.values()[root.value].shape) ||
-          p.values()[input.value].shape.size() !=
-              p.values()[root.value].shape.size())
+              detail::programMapShape(p.values()[root.value].shape))
         continue;
-      const auto &source = regions[input.value];
-      const bool view = std::all_of(source.begin(), source.end(), [&](auto id) {
-        return isView(p.values()[id].op);
-      });
       const auto uses = readers(input.value);
-      if (view ? !std::all_of(uses.begin(), uses.end(),
-                              [&](const auto *step) { return isMap(*step); })
-               : uses.size() != 1)
+      if (!std::all_of(uses.begin(), uses.end(),
+                       [&](const auto *step) { return isMap(*step); }))
         continue;
-      auto members = regions[root.value];
-      members.insert(source.begin(), source.end());
-      if (members.size() > 16)
+      if (isViewRegion(input.value)) {
+        auto both = merged(input.value, root.value);
+        if (!both)
+          continue;
+        replace(root, std::move(both->first), both->second);
+        if (!readers(input.value).empty())
+          return 0;
+        plan.work.erase(producer);
+        return 1;
+      }
+      if (uses.size() > 1 && !repeat)
         continue;
-      auto region = describe(p, root.value, members);
-      // Another view of a computed producer would force computing it twice.
-      if (!region ||
-          inferred(*region) !=
-              detail::programMapShape(p.values()[root.value].shape) ||
-          (!view && std::any_of(region->inputs.begin(), region->inputs.end(),
-                                [&](const auto &leaf) {
-                                  return detail::tensorValueStorage(
-                                             p, leaf.value) == input.value;
-                                })))
+      double before =
+          cost(*describe(p, input.value, regions[input.value]), input.value);
+      double after = 0;
+      std::vector<std::pair<std::set<size_t>, Region>> all;
+      for (const auto *step : uses) {
+        auto both = merged(input.value, step->value);
+        if (!both)
+          break;
+        before +=
+            cost(*describe(p, step->value, regions[step->value]), step->value);
+        after += cost(both->second, step->value);
+        all.push_back(std::move(*both));
+      }
+      if (all.size() != uses.size() || (uses.size() > 1 && after >= before))
         continue;
-      regions[root.value] = std::move(members);
-      root.inputs.clear();
-      for (const auto &leaf : region->inputs)
-        root.inputs.push_back(detail::tensorValueStorage(p, leaf.value));
-      if (!readers(input.value).empty())
-        return 0;
+      for (size_t i = 0; i < uses.size(); ++i)
+        replace(*uses[i], std::move(all[i].first), all[i].second);
       plan.work.erase(producer);
       return 1;
     }
     return std::nullopt;
   };
+  // Whether a matmul had better read a transposed operand in place. Strided
+  // loads slow it down, by more the more often it reads each element, while
+  // copying costs the same. Break-even points were measured on an M1.
+  auto prefersViews = [](const MatmulMetalProgram &matmul, size_t side) {
+    const auto &m = matmul.plan;
+    const double reads = double(m.outputCount) * double(m.k) /
+                         double(side ? m.rightCount : m.leftCount);
+    return reads <= (matmul.variant.kernel == MatmulKernel::Fast ? 1024 : 64);
+  };
+  // Let a matmul read transposed operands from where they are transposed from.
+  auto readInPlace = [&](ResidentTensorStep &step) {
+    auto *matmul =
+        std::get_if<MatmulMetalProgram>(&plan.exported.stages[step.value]);
+    if (!matmul || step.kind != ResidentTensorStep::Kind::Compute)
+      return;
+    bool changed = false;
+    auto viewed = matmul->plan;
+    for (size_t side = 0; side < 2; ++side) {
+      const auto operand = p.values()[step.value].operands[side];
+      std::set<size_t> transposes;
+      for (auto id = operand; p.values()[id].op == TensorOp::Transpose;
+           id = p.values()[id].operands[0])
+        transposes.insert(id);
+      if (transposes.empty() || !prefersViews(*matmul, side))
+        continue;
+      const auto source = describe(p, operand, transposes)->inputs.front();
+      auto candidate = viewed;
+      (side ? candidate.rightStrides : candidate.leftStrides) =
+          source.view.strides;
+      if (!detail::matmulReadsStrides(candidate))
+        continue;
+      viewed = std::move(candidate);
+      step.inputs[side] = detail::tensorValueStorage(p, source.value);
+      changed = true;
+    }
+    if (changed)
+      *matmul = exportMatmulMetal(viewed, matmul->variant);
+  };
   if (options.fuseMaps) {
-    for (size_t i = 0; i < plan.work.size(); ++i)
-      while (auto removed = absorb(i))
-        i -= *removed;
+    for (auto &step : plan.work)
+      readInPlace(step);
+    for (size_t i = plan.work.size(); i-- > 0;)
+      if (const auto value = plan.work[i].value;
+          p.values()[value].op == TensorOp::Transpose &&
+          !plan.isComputedResult(value) && readers(value).empty())
+        plan.work.erase(plan.work.begin() + i);
+    // What needs no repetition comes first, so that nothing is repeated that
+    // could have been computed once inside a region.
+    for (const bool repeat : {false, true})
+      for (size_t i = 0; i < plan.work.size(); ++i)
+        while (auto removed = absorb(i, repeat))
+          i -= *removed;
     // Export only final regions.
     for (const auto &step : plan.work) {
       if (regions[step.value].size() == 1)
@@ -362,6 +463,7 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
           "optimized resident physical byte budget exceeded");
     plan.bytes += a.elements * 4;
   }
+  plan.findWaits();
   return plan;
 }
 } // namespace sconeml::tensor

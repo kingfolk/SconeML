@@ -294,6 +294,17 @@ CAMLprim value scone_gather(value v, value a, value indices, value axis) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
+CAMLprim value scone_scatter_add(value v, value a, value indices, value axis,
+                                 value size) {
+  CAMLparam5(v, a, indices, axis, size);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s = sconeml_builder_scatter_add(
+      owner(v, &builder_ops), (size_t)Long_val(a), (size_t)Long_val(indices),
+      Long_val(axis), Long_val(size), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
 CAMLprim value scone_gradients(value v, value scalar, value wrt) {
   CAMLparam3(v, scalar, wrt);
   CAMLlocal1(out);

@@ -1,12 +1,65 @@
 #include "src/tensor/SumGPU.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/MetalTiming.h"
+#include <algorithm>
+#include <bit>
 #include <stdexcept>
 namespace sconeml::tensor {
+namespace {
+constexpr size_t LeavesPerChunk = 256, ThreadsPerGroup = 64;
+// Fewer outputs than this do not occupy the GPU with one thread each.
+constexpr size_t ManyOutputs = 2048;
+// Adjacent pairs of the leaves [at, at + size), a power of two. Missing leaves
+// are identities and need no operation.
+std::string leafTree(size_t at, size_t size, size_t present) {
+  if (size == 1)
+    return "leaf(k + " + std::to_string(at) + "u)";
+  if (at + size / 2 >= present)
+    return leafTree(at, size / 2, present);
+  return "sum_add(" + leafTree(at, size / 2, present) + ", " +
+         leafTree(at + size / 2, size / 2, present) + ")";
+}
+// All leaves of a row in one thread: blocks of eight, whose results combine
+// like the carries of a binary counter.
+std::string rowTree(size_t length, bool sum) {
+  const auto number = [](size_t n) { return std::to_string(n) + "u"; };
+  std::string s;
+  if (length <= 8) {
+    s = "  const uint k = 0u;\n  Partial x = " + leafTree(0, 8, length) + ";\n";
+    // One addition, as for longer rows, gives NaNs their usual form.
+    return s + (length == 1 && sum ? "  x = sum_add(x, Partial(0));\n" : "");
+  }
+  const auto blocks = length / 8, rest = length % 8;
+  s = "  Partial x, pending[" + std::to_string(std::bit_width(blocks)) +
+      "];\n  for (uint block = 0u; block < " + number(blocks) + R"(; ++block) {
+    const uint k = block * 8u;
+    x = )" +
+      leafTree(0, 8, 8) +
+      R"(;
+    uint level = 0u;
+    for (; block >> level & 1u; ++level)
+      x = sum_add(pending[level], x);
+    pending[level] = x;
+  }
+)";
+  bool started = rest;
+  if (rest)
+    s += "  const uint k = " + number(blocks * 8) +
+         ";\n  x = " + leafTree(0, 8, rest) + ";\n";
+  for (size_t level = 0; blocks >> level; ++level)
+    if (blocks >> level & 1) {
+      const auto result = "pending[" + std::to_string(level) + "]";
+      s += "  x = " + (started ? "sum_add(" + result + ", x)" : result) + ";\n";
+      started = true;
+    }
+  return s;
+}
+} // namespace
 SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
                                MetalLaunchOptions options) {
   validateSumPlan(plan);
-  if (options.threadsPerThreadgroup && options.threadsPerThreadgroup != 256)
+  if (options.threadsPerThreadgroup &&
+      options.threadsPerThreadgroup != LeavesPerChunk)
     throw std::invalid_argument(
         "sum numerical contract requires threadgroup width 256");
   SumMetalProgram p;
@@ -24,20 +77,29 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
   size_t length = plan.length, base = leading ? 1 : plan.baseStride,
          stride = plan.inputStride;
   do {
-    auto parts = length / 256 + (length % 256 != 0);
+    auto parts = length / LeavesPerChunk + (length % LeavesPerChunk != 0);
     p.dispatches.push_back(
         {length, parts, plan.outputCount * parts, base, stride});
     length = parts;
     base = parts;
     stride = 1;
   } while (length > 1);
+  // Threads that share a chunk wait for each other, so many short rows take one
+  // thread each. Otherwise a thread reduces the leaves it loads together.
+  const auto leaves = std::min(std::bit_ceil(plan.length), LeavesPerChunk);
+  const auto own =
+      plan.outputCount >= ManyOutputs && plan.length <= LeavesPerChunk
+          ? leaves
+          : std::min<size_t>(leaves, plan.inputStride == 1 ? 4 : 8);
+  p.threads = leaves / own;
   p.source = "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC "
              "FP_CONTRACT OFF\n";
   if (!sum) {
     const bool maximum = plan.reduction == Reduction::Maximum;
+    const std::string identity = maximum ? "int(0x80000000u)" : "0x7fffffff";
     // Integers that order as the elements do. NaNs become the extreme integer.
-    p.source += "using Element = uint;\n";
-    p.source += f32 ? R"(inline int sum_key(uint bits) {
+    p.source += "using Element = uint;\nusing Partial = int;\n";
+    p.source += f32 ? R"(inline int sum_normalize(uint bits) {
   const uint magnitude = bits & 0x7fffffffu;
   if (magnitude > 0x7f800000u)
     return )" + std::string(maximum ? "0x7fffffff" : "int(0x80000000u)") +
@@ -53,62 +115,92 @@ inline uint sum_element(int key) {
   return key < 0 ? uint(key) ^ 0x7fffffffu : uint(key);
 }
 )"
-                    : "inline int sum_key(uint v) { return int(v); }\n"
+                    : "inline int sum_normalize(uint v) { return int(v); }\n"
                       "inline uint sum_element(int v) { return uint(v); }\n";
     p.source += "inline int sum_add(int a, int b) { return " +
-                std::string(maximum ? "max" : "min") + "(a, b); }\n";
+                std::string(maximum ? "max" : "min") +
+                "(a, b); }\nconstant int identity = " + identity + ";\n";
   } else if (f32)
     p.source += R"(using Element = float;
+using Partial = float;
 inline float sum_normalize(float v) {
   uint bits = as_type<uint>(v);
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
 }
+inline float sum_element(float v) { return v; }
 inline float sum_add(float a, float b) { return sum_normalize(a + b); }
+constant float identity = 0.0f;
 )";
   else
-    p.source +=
-        "using Element = uint;\ninline uint sum_normalize(uint v) { return v; "
-        "}\ninline uint sum_add(uint a, uint b) { return a + b; }\n";
+    p.source += R"(using Element = uint;
+using Partial = uint;
+inline uint sum_normalize(uint v) { return v; }
+inline uint sum_element(uint v) { return v; }
+inline uint sum_add(uint a, uint b) { return a + b; }
+constant uint identity = 0u;
+)";
+  // `results` of the dispatch: one for each chunk of 256 leaves of a row.
   p.source += R"(kernel void sum_tree(device const Element *input [[buffer(0)]],
                      device Element *output [[buffer(1)]],
                      constant uint &length [[buffer(2)]],
                      constant uint &parts [[buffer(3)]],
                      constant uint &base_stride [[buffer(4)]],
                      constant uint &input_stride [[buffer(5)]],
-                     uint group [[threadgroup_position_in_grid]],
+                     constant uint &results [[buffer(6)]],
+)";
+  const auto number = [](size_t n) { return std::to_string(n) + "u"; };
+  const auto inner = number(plan.inputStride);
+  if (p.threads == 1) {
+    // Constant lengths let the compiler load whole blocks without tests.
+    p.source += R"(                     uint row [[thread_position_in_grid]]) {
+  if (row >= results)
+    return;
+  device const Element *from = input + )";
+    p.source += leading ? "row"
+                : between
+                    ? "(row / " + inner + ") * base_stride + row % " + inner
+                    : "row * " + number(plan.baseStride);
+    p.source += ";\n#define leaf(at) sum_normalize(from[(at) * " + inner +
+                "])\n" + rowTree(plan.length, sum) +
+                "  output[row] = sum_element(x);\n}\n";
+    return p;
+  }
+  const auto threads = number(p.threads);
+  p.source +=
+      R"(                     uint group [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]]) {
-)";
-  p.source += sum ? "  threadgroup Element scratch[256];\n"
-                  : "  threadgroup int scratch[256];\n";
-  p.source += R"(  const uint row = group / parts;
-  const uint chunk = group % parts;
-  const uint k = chunk * 256u + lane;
-)";
+  threadgroup Partial scratch[)" +
+      threads + R"(];
+  const uint row = group / parts;
+  const uint k = (group % parts) * 256u + lane * )" +
+      number(own) + ";\n";
   std::string origin = "row * base_stride";
   if (between) {
-    const auto inner = std::to_string(plan.inputStride) + "u";
     p.source += "  const uint base = input_stride == 1u ? row * base_stride\n"
                 "      : (row / " +
                 inner + ") * base_stride + row % " + inner + ";\n";
     origin = "base";
   }
-  const std::string element = "input[" + origin + " + k * input_stride]";
-  p.source += "  scratch[lane] = k < length ? ";
-  p.source += sum ? "sum_normalize(" + element + ") : Element(0);\n"
-              : plan.reduction == Reduction::Maximum
-                  ? "sum_key(" + element + ") : int(0x80000000u);\n"
-                  : "sum_key(" + element + ") : 0x7fffffff;\n";
+  p.source += "#define leaf(at) ((at) < length ? sum_normalize(input[" +
+              origin + " + (at) * input_stride]) : identity)\n";
+  p.source += "  scratch[lane] = " + leafTree(0, own, own) + ";\n";
   p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint stride = 1u; stride < 256u; stride *= 2u) {
+  for (uint stride = 1u; stride < )" +
+              threads + R"(; stride *= 2u) {
     if (lane % (2u * stride) == 0u)
       scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
+  if (lane == 0u) output[group] = sum_element(scratch[0]);
+}
 )";
-  p.source += sum ? "  if (lane == 0u) output[group] = scratch[0];\n}\n"
-                  : "  if (lane == 0u) output[group] = "
-                    "sum_element(scratch[0]);\n}\n";
   return p;
+}
+SumGrid sumGrid(const SumMetalProgram &p, const SumDispatch &d) {
+  if (p.threads > 1)
+    return {d.groupCount, p.threads};
+  return {(d.groupCount + ThreadsPerGroup - 1) / ThreadsPerGroup,
+          ThreadsPerGroup};
 }
 void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
                       size_t in, size_t out, size_t maxBytes) {
@@ -117,7 +209,8 @@ void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
       (p.dtype != MetalElementType::I32 && p.dtype != MetalElementType::F32))
     throw std::invalid_argument("sum buffer dtype does not match metadata");
   auto canonical = exportSumMetal(p.plan, p.dtype == MetalElementType::F32);
-  if (p.width != canonical.width || p.elementBytes != canonical.elementBytes ||
+  if (p.width != canonical.width || p.threads != canonical.threads ||
+      p.elementBytes != canonical.elementBytes ||
       p.profile != canonical.profile || p.source != canonical.source ||
       p.dispatches != canonical.dispatches)
     throw std::invalid_argument(

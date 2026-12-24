@@ -158,6 +158,20 @@ size_t TensorProgramBuilder::gather(size_t operand, size_t indices,
                                     int64_t axis) {
   return append({TensorOp::Gather, type, {}, {operand, indices}, axis});
 }
+size_t TensorProgramBuilder::scatterAdd(size_t operand, size_t indices,
+                                        int64_t axis, int64_t size) {
+  auto result = shape(operand);
+  const auto rank = shape(indices).size();
+  if (axis < 0 || result.size() < rank || uint64_t(axis) > result.size() - rank)
+    throw std::invalid_argument("axis is outside the operand rank");
+  result.erase(result.begin() + axis, result.begin() + axis + rank);
+  result.insert(result.begin() + axis, size);
+  return append({TensorOp::ScatterAdd,
+                 type,
+                 std::move(result),
+                 {operand, indices},
+                 axis});
+}
 size_t TensorProgramBuilder::range(int64_t count) {
   return append({TensorOp::Range, type, {count}, {}, {}});
 }

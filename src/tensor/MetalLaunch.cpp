@@ -56,8 +56,8 @@ ShapedMetalLaunch planShapedMetalLaunch(const MetalKernelLayout &layout,
        layout.elementType != MetalElementType::F32))
     throw std::runtime_error(
         "Metal unsupported element dtype/float profile metadata");
-  if (layout.inputElementCounts.empty() ||
-      layout.inputElementCounts.size() > MaxMapInputs ||
+  // A kernel without inputs writes constants.
+  if (layout.inputElementCounts.size() > MaxMapInputs ||
       inputLengths.size() != layout.inputElementCounts.size())
     throw std::runtime_error(
         "Metal shaped input arity does not match metadata");

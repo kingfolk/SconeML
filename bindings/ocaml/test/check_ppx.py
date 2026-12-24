@@ -42,6 +42,7 @@ cases = {
     'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'should not be a list literal'),
     'missing_axis': ('fun x -> gather x x', 'two operands and ~axis'),
     'missing_indices': ('fun x -> gather ~axis:0 x', 'two operands and ~axis'),
+    'missing_size': ('fun x -> scatter_add ~axis:0 x x', 'two operands and ~axis and ~size'),
     'gradient_arity': ('fun x -> grad x', 'a loss and a tensor or a tuple of tensors'),
     'gradient_label': ('fun x -> grad ~by:x x', 'a loss and a tensor or a tuple of tensors'),
     'gradient_expression': ('fun x -> grad (sum x) (x*2)', 'expects the names of tensors'),

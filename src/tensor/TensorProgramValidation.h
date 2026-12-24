@@ -23,7 +23,7 @@ bool keepsStorageOrder(std::span<const TensorValue>, const TensorValue &);
 bool isLeaf(TensorOp);
 // Writes the elements of a Constant or Range node.
 void writeLeaf(const TensorValue &, std::span<std::byte>);
-// Slice, Concatenate, Gather, Range and Broadcast, see Movement.h.
+// Slice, Concatenate, Gather, Broadcast and ScatterAdd, see Movement.h.
 bool isMovement(TensorOp);
 // The value whose storage a verified value shares: reshapes, and other nodes
 // that keep every element in order, own no storage.

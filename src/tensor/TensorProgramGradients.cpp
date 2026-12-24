@@ -22,6 +22,7 @@ std::span<const size_t> smooth(const TensorValue &n) {
   case TensorOp::Select:
     return operands.subspan(1);
   case TensorOp::Gather:
+  case TensorOp::ScatterAdd:
     return operands.first(1);
   default:
     return operands;
@@ -113,25 +114,6 @@ struct TensorProgramBuilder::Differentiation {
       }
       return binary(TensorOp::Matmul, turned(x), g);
     });
-  }
-  // Adds each selected element where it came from, as a product with the
-  // matrix that is 1 where an index selects an element of the axis.
-  size_t scattered(const TensorValue &n, size_t g) {
-    const auto to = b.shape(n.operands[0]);
-    const auto axis = to.begin() + *n.axis;
-    const auto outer = product(to.begin(), axis),
-               inner = product(axis + 1, to.end()),
-               count = product(b.shape(n.operands[1]).begin(),
-                               b.shape(n.operands[1]).end());
-    const auto positions = b.range(*axis);
-    const auto selected = b.gather(
-        positions, shaped(n.operands[1], Shape{count}), 0); // clamped integers
-    const auto matrix = binary(TensorOp::Equal,
-                               b.reshape(positions, Shape{*axis, 1}), selected);
-    return shaped(binary(TensorOp::Matmul, matrix,
-                         outer == 1 ? shaped(g, Shape{count, inner})
-                                    : shaped(g, Shape{outer, count, inner})),
-                  to);
   }
   size_t padded(const TensorValue &n, size_t g) {
     const auto to = b.shape(n.operands[0]);
@@ -240,7 +222,12 @@ struct TensorProgramBuilder::Differentiation {
       return;
     }
     case TensorOp::Gather:
-      return add(operand(0), [&] { return scattered(n, g); });
+      return add(operand(0), [&] {
+        return b.scatterAdd(g, operand(1), *n.axis,
+                            b.shape(operand(0))[*n.axis]);
+      });
+    case TensorOp::ScatterAdd:
+      return add(operand(0), [&] { return b.gather(g, operand(1), *n.axis); });
     case TensorOp::Broadcast:
       return add(operand(0), [&] { return g; });
     }

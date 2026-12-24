@@ -13,6 +13,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
 #include "src/tensor/CPUInitialization.h"
+#include "src/tensor/CPUKernelCache.h"
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/Sum.h"
@@ -188,39 +189,8 @@ void buildSumCPU(mlir::ModuleOp m, const SumPlan &p, bool f32) {
     throw std::runtime_error("sum CPU IR verification failed");
 }
 namespace {
-template <typename T, typename Arg>
-SumResult<T> run(const std::string &source, std::span<const Arg> args,
-                 std::string *dump) {
-  if (dump)
-    dump->clear();
-  constexpr bool f32 = std::is_same_v<T, float>;
-  if (f32 && std::fegetround() != FE_TONEAREST)
-    throw std::invalid_argument(
-        "sum requires round-to-nearest host environment");
-  std::vector<ShapedTensorArgumentSpec> specs;
-  for (const auto &a : args) {
-    if (!a.values.empty() && !a.values.data())
-      throw std::invalid_argument(
-          "sum nonempty input requires nonnull storage");
-    specs.push_back({a.name, a.values.size(), a.shape});
-  }
-  auto plan = prepareSum(source, specs, f32);
-  SumResult<T> result{std::vector<T>(plan.outputCount), plan.outputShape};
-  if (!plan.outputCount || !plan.length)
-    return result;
-  std::vector<T> mapped;
-  std::span<const T> values = args.front().values;
-  auto expression = parseSumExpression(source);
-  if (args.size() != 1 || expression.map != args.front().name) {
-    if constexpr (f32)
-      mapped = runShapedTensorF32CPU(expression.map, args).values;
-    else
-      mapped = runShapedTensorCPU(expression.map, args).values;
-    values = mapped;
-  }
-  if (values.size() != plan.inputCount)
-    throw std::runtime_error(
-        "materialized sum input does not match inferred shape");
+detail::CPUKernel compileSumCPU(const SumPlan &plan, bool f32,
+                                std::string *dump) {
   detail::initializeTensorCPU();
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
@@ -260,6 +230,53 @@ SumResult<T> run(const std::string &source, std::span<const Arg> args,
   auto function = (*engine)->lookup("_mlir_ciface_sum_tree");
   if (!function)
     throw std::runtime_error(llvm::toString(function.takeError()));
+  return {std::move(*engine), *function, {}};
+}
+template <typename T, typename Arg>
+SumResult<T> run(const std::string &source, std::span<const Arg> args,
+                 std::string *dump) {
+  if (dump)
+    dump->clear();
+  constexpr bool f32 = std::is_same_v<T, float>;
+  if (f32 && std::fegetround() != FE_TONEAREST)
+    throw std::invalid_argument(
+        "sum requires round-to-nearest host environment");
+  std::vector<ShapedTensorArgumentSpec> specs;
+  for (const auto &a : args) {
+    if (!a.values.empty() && !a.values.data())
+      throw std::invalid_argument(
+          "sum nonempty input requires nonnull storage");
+    specs.push_back({a.name, a.values.size(), a.shape});
+  }
+  auto plan = prepareSum(source, specs, f32);
+  SumResult<T> result{std::vector<T>(plan.outputCount), plan.outputShape};
+  if (!plan.outputCount || !plan.length)
+    return result;
+  std::vector<T> mapped;
+  std::span<const T> values = args.front().values;
+  auto expression = parseSumExpression(source);
+  if (args.size() != 1 || expression.map != args.front().name) {
+    if constexpr (f32)
+      mapped = runShapedTensorF32CPU(expression.map, args).values;
+    else
+      mapped = runShapedTensorCPU(expression.map, args).values;
+    values = mapped;
+  }
+  if (values.size() != plan.inputCount)
+    throw std::runtime_error(
+        "materialized sum input does not match inferred shape");
+  std::shared_ptr<const detail::CPUKernel> kernel;
+  if (dump)
+    kernel = std::make_shared<const detail::CPUKernel>(
+        compileSumCPU(plan, f32, dump));
+  else {
+    std::string key = f32 ? "f32 sum " : "i32 sum ";
+    detail::appendKey(key, std::vector{plan.inputCount, plan.outputCount,
+                                       plan.length, plan.baseStride,
+                                       plan.inputStride});
+    kernel = detail::cachedCPU<detail::CPUKernel>(
+        key, [&] { return compileSumCPU(plan, f32, nullptr); });
+  }
   auto *data = const_cast<T *>(values.data());
   StridedMemRefType<T, 1> in{
       data, data, 0, {static_cast<int64_t>(plan.inputCount)}, {1}},
@@ -269,7 +286,8 @@ SumResult<T> run(const std::string &source, std::span<const Arg> args,
           {static_cast<int64_t>(plan.outputCount)},
           {1}};
   reinterpret_cast<void (*)(StridedMemRefType<T, 1> *,
-                            StridedMemRefType<T, 1> *)>(*function)(&in, &out);
+                            StridedMemRefType<T, 1> *)>(kernel->function)(&in,
+                                                                          &out);
   return result;
 }
 } // namespace

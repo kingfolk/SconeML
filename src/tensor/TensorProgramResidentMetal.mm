@@ -76,10 +76,10 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
   size_t limit = std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,
                                   device.maxThreadsPerThreadgroup.width);
   if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-    if (limit < 256)
-      throw std::runtime_error("resident sum requires 256-lane threadgroup");
-    return {MTLSizeMake(sum->dispatches[pass].groupCount, 1, 1),
-            MTLSizeMake(256, 1, 1)};
+    const auto grid = sumGrid(*sum, sum->dispatches[pass]);
+    if (limit < grid.threads)
+      throw std::runtime_error("resident sum threadgroup exceeds device limit");
+    return {MTLSizeMake(grid.groups, 1, 1), MTLSizeMake(grid.threads, 1, 1)};
   }
   if (const auto *mat = std::get_if<MatmulMetalProgram>(&stage)) {
     if (mat->variant.kernel == MatmulKernel::Fast &&
@@ -368,8 +368,9 @@ private:
   void encode(id<MTLCommandBuffer> command, const Buffers &buffers,
               TensorProgramResidentStatistics &measured) const {
     const auto &plan = *plan_;
-    // Consecutive compute steps share one serial encoder: each dispatch
-    // observes every write of the preceding ones.
+    // Consecutive compute steps share one encoder. Dispatches overlap between
+    // the steps that wait, which observe every write of the preceding ones.
+    // Metal orders encoders by the buffers they use.
     ComputeEncoder compute;
     for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
       const auto &step = plan.steps()[stepIndex];
@@ -392,7 +393,10 @@ private:
       const auto &stage = plan.shaders().stages[step.value];
       auto pipeline = pipelines_[@(step.value)];
       if (!compute.encoder)
-        compute.encoder = [command computeCommandEncoder];
+        compute.encoder = [command
+            computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+      else if (plan.waits()[stepIndex])
+        [compute.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
       auto encoder = compute.encoder;
       if (!encoder)
         throw std::runtime_error("resident compute encoder creation failed");
@@ -407,8 +411,9 @@ private:
       if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
         const auto &d = sum->dispatches[step.sumPass];
         uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
-                             uint32_t(d.baseStride), uint32_t(d.inputStride)};
-        for (size_t i = 0; i < 4; ++i)
+                             uint32_t(d.baseStride), uint32_t(d.inputStride),
+                             uint32_t(d.groupCount)};
+        for (size_t i = 0; i < 5; ++i)
           [encoder setBytes:&params[i] length:4 atIndex:i + 2];
       } else {
         uint32_t count = uint32_t(plan.buffers()[step.output].elements);

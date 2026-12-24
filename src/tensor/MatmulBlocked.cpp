@@ -100,10 +100,21 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
   if (row >= Rows || column >= Columns) return;
 )";
   p.source += matmulBatchOffsets(plan, "position.z");
-  p.source += R"(  uint left[R], right[C];
-  for (uint i = 0u; i < R; ++i) left[i] = leftBase + min(row + i, Rows - 1u) * Inner;
-  for (uint j = 0u; j < C; ++j) right[j] = rightBase + min(column + j, Columns - 1u);
-  float acc[R][C];
+  const auto x = plan.left(), y = plan.right();
+  // Elements of term `k` in the rows and columns of the block.
+  const auto leftK = "[left[i] + " +
+                     matmulOffset("k", x.columnStride, "Inner", plan.k) + "]",
+             rightK = "[" + matmulOffset("k", y.rowStride, "Columns", plan.n) +
+                      " + right[j]]";
+  p.source +=
+      "  uint left[R], right[C];\n"
+      "  for (uint i = 0u; i < R; ++i) left[i] = leftBase + " +
+      matmulOffset("min(row + i, Rows - 1u)", x.rowStride, "Inner", plan.k) +
+      ";\n  for (uint j = 0u; j < C; ++j) right[j] = rightBase + " +
+      matmulOffset("min(column + j, Columns - 1u)", y.columnStride, "Columns",
+                   plan.n) +
+      ";\n";
+  p.source += R"(  float acc[R][C];
   for (uint i = 0u; i < R; ++i)
     for (uint j = 0u; j < C; ++j) acc[i][j] = 0.0f;
   for (uint chunk = 0u; chunk < Chunks; ++chunk) {
@@ -116,11 +127,13 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
     for (uint k = begin; k < end; ++k) {
       float x[R], y[C];
       for (uint i = 0u; i < R; ++i) {
-        x[i] = a[left[i] + k];
+        x[i] = a)" +
+              leftK + R"(;
         minX = min(minX, nonzero_key(x[i]));
       }
       for (uint j = 0u; j < C; ++j) {
-        y[j] = b[k * Columns + right[j]];
+        y[j] = b)" +
+              rightK + R"(;
         minY = min(minY, nonzero_key(y[j]));
       }
       for (uint i = 0u; i < R; ++i)
@@ -136,8 +149,10 @@ kernel void matmul_blocked(device const float *a [[buffer(0)]],
       for (uint j = 0u; j < C; ++j) acc[i][j] = saved[i][j];
     for (uint k = begin; k < end; ++k) {
       float x[R], y[C];
-      for (uint i = 0u; i < R; ++i) x[i] = flush(a[left[i] + k]);
-      for (uint j = 0u; j < C; ++j) y[j] = flush(b[k * Columns + right[j]]);
+      for (uint i = 0u; i < R; ++i) x[i] = flush(a)" +
+              leftK + R"();
+      for (uint j = 0u; j < C; ++j) y[j] = flush(b)" +
+              rightK + R"();
       for (uint i = 0u; i < R; ++i)
         for (uint j = 0u; j < C; ++j)
           acc[i][j] = accumulate(acc[i][j], exact_product(x[i], y[j]));

@@ -118,6 +118,7 @@ std::vector<int64_t> inferTensorValueShape(
   case TensorOp::Less:
   case TensorOp::Equal:
   case TensorOp::Gather:
+  case TensorOp::ScatterAdd:
     arity = 2;
     break;
   case TensorOp::Select:
@@ -140,7 +141,8 @@ std::vector<int64_t> inferTensorValueShape(
   const bool positioned = n.op == TensorOp::Slice ||
                           n.op == TensorOp::Concatenate ||
                           n.op == TensorOp::Gather;
-  if ((!positioned && !reductionOperation(n.op) && n.axis) ||
+  if ((!positioned && !reductionOperation(n.op) &&
+       n.op != TensorOp::ScatterAdd && n.axis) ||
       (n.op != TensorOp::Constant && n.op != TensorOp::Transpose &&
        n.op != TensorOp::Slice && n.literal != 0) ||
       (n.op != TensorOp::Input && n.input != 0))
@@ -200,6 +202,21 @@ std::vector<int64_t> inferTensorValueShape(
       shape.insert(shape.begin() + axis, indices.begin(), indices.end());
     }
     return shape;
+  }
+  if (n.op == TensorOp::ScatterAdd) {
+    const auto &indices = previous[n.operands[1]].shape;
+    if (!n.axis || *n.axis < 0 || uint64_t(*n.axis) >= n.shape.size())
+      throw std::invalid_argument("axis is outside the result rank");
+    const auto axis = n.shape.begin() + *n.axis;
+    if (*axis < 0 || (!*axis && tensorProgramElements(indices)))
+      throw std::invalid_argument("scatter into an empty axis");
+    std::vector<int64_t> scattered(n.shape.begin(), axis);
+    scattered.insert(scattered.end(), indices.begin(), indices.end());
+    scattered.insert(scattered.end(), axis + 1, n.shape.end());
+    if (a != scattered)
+      throw std::invalid_argument(
+          "scattered shape must hold the shape of the indices at the axis");
+    return n.shape;
   }
   if (n.op == TensorOp::Broadcast) {
     if (broadcast(a, n.shape) != n.shape)
@@ -295,7 +312,8 @@ void writeLeaf(const TensorValue &n, std::span<std::byte> output) {
 }
 bool isMovement(TensorOp op) {
   return op == TensorOp::Slice || op == TensorOp::Concatenate ||
-         op == TensorOp::Gather || op == TensorOp::Broadcast;
+         op == TensorOp::Gather || op == TensorOp::Broadcast ||
+         op == TensorOp::ScatterAdd;
 }
 } // namespace detail
 std::vector<int64_t> transposeAxes(const TensorValue &n) {
