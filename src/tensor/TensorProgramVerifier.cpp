@@ -3,8 +3,11 @@
 #include "src/tensor/TensorIndexing.h"
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <set>
 #include <stdexcept>
+#include <utility>
 namespace sconeml::tensor {
 size_t tensorProgramElements(std::span<const int64_t> shape) {
   if (shape.size() > MaxTensorRank)
@@ -66,7 +69,7 @@ void verifyTensorProgramSignature(
     std::span<const ShapedTensorArgumentSpec> args, TensorDType dtype) {
   if (dtype != TensorDType::F32 && dtype != TensorDType::I32)
     throw std::invalid_argument("unknown tensor program dtype");
-  if (args.size() > 64)
+  if (args.size() > MaxProgramInputs)
     throw std::invalid_argument("tensor program input limit exceeded");
   std::set<std::string> names;
   for (const auto &a : args) {
@@ -89,9 +92,14 @@ std::vector<int64_t> inferTensorValueShape(
   switch (n.op) {
   case TensorOp::Input:
   case TensorOp::Constant:
+  case TensorOp::Range:
     arity = 0;
     break;
   case TensorOp::Sum:
+  case TensorOp::ReduceMinimum:
+  case TensorOp::ReduceMaximum:
+  case TensorOp::Slice:
+  case TensorOp::Broadcast:
   case TensorOp::Transpose:
   case TensorOp::Reshape:
   case TensorOp::SquareRoot:
@@ -109,10 +117,16 @@ std::vector<int64_t> inferTensorValueShape(
   case TensorOp::Maximum:
   case TensorOp::Less:
   case TensorOp::Equal:
+  case TensorOp::Gather:
     arity = 2;
     break;
   case TensorOp::Select:
     arity = 3;
+    break;
+  case TensorOp::Concatenate:
+    if (n.operands.empty() || n.operands.size() > MaxMapInputs)
+      throw std::invalid_argument("concatenation requires 1 to 8 operands");
+    arity = n.operands.size();
     break;
   default:
     throw std::invalid_argument("unknown tensor program operation");
@@ -123,9 +137,12 @@ std::vector<int64_t> inferTensorValueShape(
     if (id >= previous.size())
       throw std::invalid_argument(
           "tensor program operand must precede its user");
-  if ((n.op != TensorOp::Sum && n.axis) ||
+  const bool positioned = n.op == TensorOp::Slice ||
+                          n.op == TensorOp::Concatenate ||
+                          n.op == TensorOp::Gather;
+  if ((!positioned && !reductionOperation(n.op) && n.axis) ||
       (n.op != TensorOp::Constant && n.op != TensorOp::Transpose &&
-       n.literal != 0) ||
+       n.op != TensorOp::Slice && n.literal != 0) ||
       (n.op != TensorOp::Input && n.input != 0))
     throw std::invalid_argument("tensor program noncanonical node fields");
   if (n.op == TensorOp::Input) {
@@ -144,9 +161,51 @@ std::vector<int64_t> inferTensorValueShape(
     }
     return {};
   }
+  if (n.op == TensorOp::Range) {
+    // Larger counts would repeat numbers that are not exact.
+    const auto limit = int64_t(1) << (dtype == TensorDType::F32 ? 24 : 31);
+    if (n.shape.size() != 1 || n.shape[0] < 0 || n.shape[0] > limit)
+      throw std::invalid_argument("range count is outside its dtype's limit");
+    return n.shape;
+  }
   const auto &a = previous[n.operands[0]].shape;
-  if (n.op == TensorOp::Sum)
-    return makeSumPlan(a, n.axis).outputShape;
+  if (auto reduction = reductionOperation(n.op))
+    return makeSumPlan(a, n.axis, *reduction).outputShape;
+  if (positioned) {
+    if (!n.axis || *n.axis < 0 || uint64_t(*n.axis) >= a.size())
+      throw std::invalid_argument("axis is outside the operand rank");
+    const auto axis = size_t(*n.axis);
+    auto shape = a;
+    if (n.op == TensorOp::Slice) {
+      if (n.shape.size() != a.size() || n.shape[axis] < 0 ||
+          n.shape[axis] > a[axis] ||
+          int64_t(n.literal) > a[axis] - n.shape[axis])
+        throw std::invalid_argument("slice is outside the operand axis");
+      shape[axis] = n.shape[axis];
+    } else if (n.op == TensorOp::Concatenate) {
+      shape[axis] = 0;
+      for (auto id : n.operands) {
+        auto other = previous[id].shape;
+        if (other.size() == a.size())
+          shape[axis] += std::exchange(other[axis], a[axis]);
+        if (other != a)
+          throw std::invalid_argument(
+              "concatenated shapes may differ only in the axis");
+      }
+    } else {
+      const auto &indices = previous[n.operands[1]].shape;
+      if (!a[axis] && tensorProgramElements(indices))
+        throw std::invalid_argument("gather from an empty axis");
+      shape.erase(shape.begin() + axis);
+      shape.insert(shape.begin() + axis, indices.begin(), indices.end());
+    }
+    return shape;
+  }
+  if (n.op == TensorOp::Broadcast) {
+    if (broadcast(a, n.shape) != n.shape)
+      throw std::invalid_argument("operand does not broadcast to the shape");
+    return n.shape;
+  }
   if (n.op == TensorOp::Transpose) {
     std::vector<int64_t> shape;
     uint32_t seen = 0;
@@ -198,14 +257,45 @@ std::vector<int64_t> transposeStrides(std::span<const TensorValue> nodes,
     strides.push_back(operand[axis]);
   return strides;
 }
-size_t tensorValueStorage(const TensorProgram &p, size_t id) {
-  while (true) {
-    const auto &n = p.values()[id];
-    if (n.op != TensorOp::Reshape &&
-        (n.op != TensorOp::Transpose || transposeMovesData(p.values(), n)))
-      return id;
-    id = n.operands[0];
+bool keepsStorageOrder(std::span<const TensorValue> nodes,
+                       const TensorValue &n) {
+  switch (n.op) {
+  case TensorOp::Reshape:
+    return true;
+  case TensorOp::Transpose:
+    return !transposeMovesData(nodes, n);
+  case TensorOp::Slice:
+  case TensorOp::Broadcast:
+    return tensorProgramElements(n.shape) ==
+           tensorProgramElements(nodes[n.operands[0]].shape);
+  default:
+    return false;
   }
+}
+size_t tensorValueStorage(const TensorProgram &p, size_t id) {
+  while (keepsStorageOrder(p.values(), p.values()[id]))
+    id = p.values()[id].operands[0];
+  return id;
+}
+bool isLeaf(TensorOp op) {
+  return op == TensorOp::Input || op == TensorOp::Constant ||
+         op == TensorOp::Range;
+}
+void writeLeaf(const TensorValue &n, std::span<std::byte> output) {
+  if (output.size() != tensorProgramElements(n.shape) * 4 ||
+      (n.op != TensorOp::Constant && n.op != TensorOp::Range))
+    throw std::logic_error("only constants and ranges have known elements");
+  for (size_t i = 0; i < output.size() / 4; ++i) {
+    const uint32_t bits = n.op == TensorOp::Constant ? n.literal
+                          : n.dtype == TensorDType::F32
+                              ? std::bit_cast<uint32_t>(float(i))
+                              : uint32_t(i);
+    std::memcpy(&output[4 * i], &bits, 4);
+  }
+}
+bool isMovement(TensorOp op) {
+  return op == TensorOp::Slice || op == TensorOp::Concatenate ||
+         op == TensorOp::Gather || op == TensorOp::Broadcast;
 }
 } // namespace detail
 std::vector<int64_t> transposeAxes(const TensorValue &n) {
@@ -213,6 +303,18 @@ std::vector<int64_t> transposeAxes(const TensorValue &n) {
   for (size_t i = 0; i < n.shape.size(); ++i)
     axes.push_back(n.literal >> (4 * i) & 15u);
   return axes;
+}
+std::optional<Reduction> reductionOperation(TensorOp op) {
+  switch (op) {
+  case TensorOp::Sum:
+    return Reduction::Sum;
+  case TensorOp::ReduceMinimum:
+    return Reduction::Minimum;
+  case TensorOp::ReduceMaximum:
+    return Reduction::Maximum;
+  default:
+    return std::nullopt;
+  }
 }
 std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
   switch (op) {
@@ -247,13 +349,16 @@ std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
   }
 }
 void verifyTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
-                         std::span<const TensorValue> nodes, size_t result,
-                         TensorDType dtype) {
+                         std::span<const TensorValue> nodes,
+                         std::span<const size_t> results, TensorDType dtype) {
   detail::verifyTensorProgramSignature(args, dtype);
-  if (nodes.empty() || nodes.size() > 4096)
-    throw std::invalid_argument("tensor program requires 1..4096 nodes");
-  if (result >= nodes.size())
-    throw std::invalid_argument("tensor program result outside graph");
+  if (nodes.empty() || nodes.size() > MaxProgramNodes)
+    throw std::invalid_argument("tensor program requires 1..16384 nodes");
+  if (results.empty() || results.size() > MaxProgramResults)
+    throw std::invalid_argument("tensor program requires 1..1024 results");
+  for (auto result : results)
+    if (result >= nodes.size())
+      throw std::invalid_argument("tensor program result outside graph");
   std::vector<bool> inputs(args.size(), false);
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
@@ -277,7 +382,12 @@ void verifyTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
   if (std::find(inputs.begin(), inputs.end(), false) != inputs.end())
     throw std::invalid_argument("tensor program missing declared input node");
 }
+void verifyTensorProgram(std::span<const ShapedTensorArgumentSpec> args,
+                         std::span<const TensorValue> nodes, size_t result,
+                         TensorDType dtype) {
+  verifyTensorProgram(args, nodes, std::span(&result, 1), dtype);
+}
 void verifyTensorProgram(const TensorProgram &p) {
-  verifyTensorProgram(p.arguments(), p.values(), p.result(), p.dtype());
+  verifyTensorProgram(p.arguments(), p.values(), p.results(), p.dtype());
 }
 } // namespace sconeml::tensor

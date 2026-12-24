@@ -35,13 +35,17 @@ are also supported: `[%scone -2147483648 - 1]` compiles with an empty signature.
 The subset contains input/local variables, signed decimal i32-range integer
 literals, OCaml float literals, `+`, `-`, `*`, `/`, unary `-`, `min a b`, `max a
 b`, `sqrt`, `exp`, `log`, `tanh`, the comparisons `<`, `<=`, `>`, `>=`, `=` and
-`<>`, `matmul a b`, `sum a`, `sum ~axis:N a` (either label order), `transpose
-a`, `transpose ~axes:[|...|] a`, `reshape ~shape:[|...|] a`, `if c then a else
-b`, and nonrecursive lexical `let`, including `let ... and ...`. Parentheses
+`<>`, `matmul a b`, the reductions `sum a`, `min a` and `max a` with optional
+`~axis` and `~keep`, `transpose a`, `transpose ~axes:[|...|] a`, `reshape
+~shape:[|...|] a`, `broadcast ~shape:[|...|] a`, `slice ~axis ~start ~stop a`,
+`concat ~axis [a; b]`, `gather ~axis a indices`, `range n`, `if c then a else b`,
+and nonrecursive lexical `let`, including `let ... and ...`. Labels may stand
+before or after the operand. A tuple at the end of the expression makes a program
+with [several results](movement-and-results.md#several-results). Parentheses
 retain their normal grouping. See [elementwise
 operations](elementwise-operations.md), [elementary
-functions](elementary-functions.md) and [shapes and views](shapes-and-views.md)
-for their exact semantics. Comparisons give 1 or 0 tensors, and `if` selects
+functions](elementary-functions.md), [shapes and views](shapes-and-views.md) and
+[movement and extrema](movement-and-results.md) for their exact semantics. Comparisons give 1 or 0 tensors, and `if` selects
 elements after evaluating both branches; its `else` is required.
 
 A `let` can also define a local function of unlabelled variables:
@@ -55,11 +59,41 @@ A `let` can also define a local function of unlabelled variables:
 It is an ordinary OCaml function over expressions, so each call builds its own
 nodes. Calls must supply every argument, and a local function is not a value.
 
-Recursion, lists, arrays other than literal axes and shapes, pattern destructuring, anonymous functions, qualified
-calls and arbitrary host functions are rejected. A free value must be
-made an explicit input; no implicit host capture occurs. Input identifiers use
-ASCII letters/digits/underscores and remain subject to core naming restrictions.
-Sum axes must be nonnegative unsuffixed integer literals.
+Recursion, patterns other than names and tuples of names, and anonymous functions
+are rejected. A free value must be an input or a host value, as described below;
+no implicit host capture occurs. Input identifiers use ASCII
+letters/digits/underscores and remain subject to core naming restrictions.
+
+## Functions and host values
+
+`let%tensor` defines a function over expressions, at the top level or in OCaml
+code. Tensor expressions call it by name, also from another module.
+
+```ocaml
+let%tensor normalize ~epsilon gain x =
+  let%comptime width = dim x (-1) in
+  let centered = x - sum ~axis:(-1) ~keep:true x / [%comptime width] in
+  let variance = sum ~axis:(-1) ~keep:true (centered * centered) / [%comptime width] in
+  centered / sqrt (variance + [%comptime (epsilon : float)]) * gain
+let kernel = [%scone fun x gain -> normalize ~epsilon:1e-5 gain x]
+```
+
+- Unlabelled parameters and arguments are tensors, or tuples of them; at least
+  one is required. A function may return a tuple, which `let a, b = f x in`
+  separates.
+- Labelled parameters and arguments are host values: ordinary OCaml code that
+  runs while the graph is built. So are the arguments of `~axis`, `~axes`,
+  `~shape`, `~start`, `~stop` and `~keep`, and the count of `range`.
+- `[%comptime e]` inserts a host `int` as a number of either dtype. Write
+  `[%comptime (e : float)]` for a `float`, which makes the program f32.
+- `let%comptime n = e in` names a host value, and `if%comptime c then a else b`
+  builds only one branch.
+- Host code reads the shape of a tensor with `dim x axis` and `dims x`.
+- `w.query` is a tensor of a host record, such as the weights of a layer.
+
+The function is an ordinary OCaml function on `Scone.expr`, so OCaml code can also
+call it on expressions of a builder, for instance once for each layer of a list.
+A failure names the source line of the operation that failed.
 
 The region uses tensor operators regardless of ordinary OCaml arithmetic
 operator bindings. Generated calls are checked by OCaml: matmul requires f32,
@@ -110,7 +144,7 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
 The validator runs the ordinary binding suite, compiler type checks, PPX
-construction/execution checks and 32 independent source-located negative
+construction/execution checks and 50 independent source-located negative
 compilation cases. Tests observe actual construction calls to verify sharing,
 left-to-right order and retained unused work, and exercise lexical shadowing,
 fresh names, generic dtype instantiation, constants/FTZ, signature reordering

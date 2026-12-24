@@ -111,6 +111,88 @@ static void device_chain(const sconeml_session *session) {
   sconeml_buffer_release(a);
   sconeml_kernel_release(kernel);
 }
+/* {a + 1, a, sum(a + 1)}, read back and written to device memory */
+static void several_results(uint32_t backend) {
+  int64_t shape[] = {3};
+  uint32_t data[] = {4, 5, 6}, out[3];
+  const uint32_t next[] = {5, 6, 7};
+  sconeml_argument spec = {"a", shape, 1, 3};
+  sconeml_tensor input = {spec, data};
+  sconeml_builder *b;
+  sconeml_program *p;
+  sconeml_session *session;
+  sconeml_result *r[3], *single;
+  sconeml_result_view view;
+  sconeml_session_run_statistics run;
+  size_t id[4], count;
+  ok(sconeml_builder_create(SCONEML_I32, &spec, 1, &b, &error));
+  ok(sconeml_builder_input(b, 0, &id[1], &error));
+  ok(sconeml_builder_constant(b, 1, &id[3], &error));
+  ok(sconeml_builder_binary(b, SCONEML_ADD, id[1], id[3], &id[0], &error));
+  ok(sconeml_builder_sum(b, id[0], 0, 0, &id[2], &error));
+  ok(sconeml_builder_finish_many(b, id, 3, &p, &error));
+  sconeml_builder_release(b);
+  sconeml_run_options options;
+  sconeml_run_options_default(&options);
+  options.backend = backend;
+  ok(sconeml_session_create(p, &options, &session, NULL, &error));
+  sconeml_program_release(p);
+  ok(sconeml_session_result_count(session, &count, &error));
+  assert(count == 3);
+  ok(sconeml_session_result_signature_at(session, 1, &view, &error));
+  assert(view.rank == 1 && view.count == 3 && !view.bits);
+  bad(sconeml_session_result_signature_at(session, 3, &view, &error));
+  bad(sconeml_session_result_signature(session, &view, &error));
+  bad(sconeml_session_result_count(NULL, &count, &error));
+  bad(sconeml_session_execute(session, &input, 1, &single, NULL, &error));
+  bad(sconeml_session_execute_into(session, &input, 1, out, 3, NULL, &error));
+  bad(sconeml_session_execute_many(session, &input, 1, r, 2, &run, &error));
+  assert(!single && !r[0] && !r[1] && !run.dispatches);
+  for (int i = 0; i < 2; ++i) {
+    ok(sconeml_session_execute_many(session, &input, 1, r, 3, &run, &error));
+    assert(run.dispatches == 2 && run.readback_bytes == 16);
+    ok(sconeml_result_get_view(r[0], &view, &error));
+    assert(!memcmp(view.bits, next, sizeof(next)));
+    ok(sconeml_result_get_view(r[1], &view, &error));
+    assert(!memcmp(view.bits, data, sizeof(data)));
+    ok(sconeml_result_get_view(r[2], &view, &error));
+    assert(!view.rank && view.bits[0] == 18);
+    for (int j = 0; j < 3; ++j)
+      sconeml_result_release(r[j]);
+  }
+  sconeml_buffer *a, *outputs[3], *repeated[3];
+  ok(sconeml_buffer_create(3, &a, &error));
+  ok(sconeml_buffer_write(a, 0, data, 3, &error));
+  for (int i = 0; i < 3; ++i)
+    ok(sconeml_buffer_create(i == 2 ? 1 : 3, &outputs[i], &error));
+  const sconeml_device_tensor device = {spec, a};
+  ok(sconeml_session_launch_many(session, &device, 1, outputs, 3, &run,
+                                 &error));
+  assert(run.dispatches == 2 && !run.readback_bytes);
+  ok(sconeml_buffer_read(outputs[0], 0, out, 3, &error));
+  assert(!memcmp(out, next, sizeof(out)));
+  ok(sconeml_buffer_read(outputs[1], 0, out, 3, &error));
+  assert(!memcmp(out, data, sizeof(out)));
+  ok(sconeml_buffer_read(outputs[2], 0, out, 1, &error));
+  assert(out[0] == 18);
+  memcpy(repeated, outputs, sizeof(repeated));
+  repeated[1] = repeated[0];
+  bad(sconeml_session_launch_many(session, &device, 1, repeated, 3, NULL,
+                                  &error));
+  repeated[1] = a;
+  bad(sconeml_session_launch_many(session, &device, 1, repeated, 3, NULL,
+                                  &error));
+  repeated[1] = NULL;
+  bad(sconeml_session_launch_many(session, &device, 1, repeated, 3, NULL,
+                                  &error));
+  bad(sconeml_session_launch_many(session, &device, 1, outputs, 2, NULL,
+                                  &error));
+  bad(sconeml_session_launch(session, &device, 1, outputs[0], NULL, &error));
+  sconeml_buffer_release(a);
+  for (int i = 0; i < 3; ++i)
+    sconeml_buffer_release(outputs[i]);
+  sconeml_session_release(session);
+}
 int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
@@ -207,6 +289,7 @@ int main(int argc, char **argv) {
     sconeml_session *chained = NULL;
     ok(sconeml_session_create(p, &options, &chained, NULL, &error));
     device_chain(chained);
+    several_results(backend);
     sconeml_session_release(chained);
     input.spec.count = SIZE_MAX;
     memset(&run, 99, sizeof(run));

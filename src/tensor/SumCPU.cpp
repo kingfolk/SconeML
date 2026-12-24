@@ -273,6 +273,39 @@ SumResult<T> run(const std::string &source, std::span<const Arg> args,
   return result;
 }
 } // namespace
+void reduceExtremumCPU(const SumPlan &p, bool f32,
+                       std::span<const uint32_t> input,
+                       std::span<uint32_t> output) {
+  validateSumPlan(p);
+  if (p.reduction == Reduction::Sum || input.size() != p.inputCount ||
+      output.size() != p.outputCount)
+    throw std::invalid_argument("extremum storage does not match its plan");
+  const bool maximum = p.reduction == Reduction::Maximum;
+  // As in the Metal kernel: integers that order as the elements do.
+  const int32_t nan = maximum ? INT32_MAX : INT32_MIN;
+  auto key = [&](uint32_t bits) {
+    if (!f32)
+      return int32_t(bits);
+    const auto magnitude = bits & 0x7fffffffu;
+    if (magnitude > 0x7f800000u)
+      return nan;
+    if (magnitude < 0x00800000u)
+      bits &= 0x80000000u;
+    return int32_t(bits >> 31 ? bits ^ 0x7fffffffu : bits);
+  };
+  for (size_t row = 0; row < output.size(); ++row) {
+    const auto base = row / p.inputStride * p.baseStride + row % p.inputStride;
+    auto best = key(input[base]);
+    for (size_t k = 1; k < p.length; ++k) {
+      const auto next = key(input[base + k * p.inputStride]);
+      best = maximum ? std::max(best, next) : std::min(best, next);
+    }
+    output[row] = !f32          ? uint32_t(best)
+                  : best == nan ? 0x7fc00000u
+                  : best < 0    ? uint32_t(best) ^ 0x7fffffffu
+                                : uint32_t(best);
+  }
+}
 SumI32Result runSumI32CPU(const std::string &s,
                           std::span<const ShapedTensorArgument> a,
                           std::string *ir) {

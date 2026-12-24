@@ -14,7 +14,10 @@ and `matmul` multiplies batches of matrices.
 - A reshape keeps the row-major order of elements. One extent may be `-1` and is
   inferred, unless the other extents are zero.
 - Both move bits without arithmetic: NaN payloads and subnormals survive.
-- In the PPX, axes and shapes are arrays of integer literals.
+- In OCaml and the PPX, negative axes count from the last one, and axes and shapes
+  are arrays of any OCaml integers.
+- `slice`, `concat`, `gather` and `broadcast` are in [movement and
+  results](movement-and-results.md).
 - `transpose` and `reshape` are operations only before `(` in source text and
   remain valid input names.
 

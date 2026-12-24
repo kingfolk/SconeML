@@ -68,6 +68,75 @@ let () =
       require (values_f32 (execute ~backend p (f32_inputs [|0.;0.;0.;0.;0.;0.|])) = [|10.;10.|]) "Metal changed inputs"
     end else rejects (fun () -> execute ~backend p args)) [Metal;Resident;Optimized];
   close_program p;
+  (* Movement, reductions and several results, on every backend. *)
+  let backends = if available then [CPU;Metal;Resident;Optimized] else [CPU] in
+  let i32s = List.map Int32.of_int in
+  let check message build expected =
+    let b = create I32 [|"x",[|2;3|]|] in
+    let results = build b (input b 0) in
+    require (Array.map dims results = Array.map fst expected) (message ^ " shapes");
+    let p = finish_all results in
+    close_builder b;
+    let x = tensor_i32 ~shape:[|2;3|] [|5l;-1l;7l;0l;9l;-3l|] in
+    let expected = Array.map (fun (s,values) -> s,Array.of_list (i32s values)) expected in
+    let got results = Array.map (fun t -> shape t,bits t) results = expected in
+    List.iter (fun backend ->
+      require (got (execute_all ~backend p [|"x",x|])) message;
+      if backend = Resident || backend = Optimized then begin
+        let session = Session.create ~backend p in
+        require (Session.result_shapes session = Array.map fst expected) (message ^ " session shapes");
+        require (got (Session.run_all session [|"x",x|])) (message ^ " session");
+        let device = Session.launch_all session [|"x",Device.of_tensor x|] in
+        require (got (Array.map Device.to_tensor device)) (message ^ " device");
+        let again = Session.launch_all ~into:device session [|"x",Device.of_tensor x|] in
+        require (again == device && got (Array.map Device.to_tensor again)) (message ^ " reused device");
+        if Array.length results > 1 then begin
+          rejects (fun () -> Session.run session [|"x",x|]);
+          rejects (fun () -> Session.launch session [|"x",Device.of_tensor x|]);
+          rejects (fun () -> Session.result_shape session);
+          rejects (fun () -> Session.launch_all ~into:[||] session [|"x",Device.of_tensor x|]);
+          rejects (fun () -> Session.launch_all ~into:(Array.make (Array.length results) device.(0)) session [|"x",Device.of_tensor x|])
+        end;
+        Session.close session
+      end;
+      if Array.length results > 1 then rejects (fun () -> execute ~backend p [|"x",x|])) backends;
+    close_program p in
+  check "reductions" (fun _ x ->
+    [|reduce_min x;reduce_max ~axis:(-1) x;reduce_max ~axis:0 ~keep:true x;sum ~keep:true x;sum ~axis:1 ~keep:true x|])
+    [|[||],[-3];[|2|],[7;9];[|1;3|],[5;9;7];[|1;1|],[17];[|2;1|],[11;6]|];
+  check "slices" (fun _ x ->
+    [|slice ~axis:1 ~start:1 x;slice ~axis:(-1) ~stop:(-1) x;slice ~axis:0 ~start:(-1) x;slice ~axis:1 ~start:1 ~stop:1 x|])
+    [|[|2;2|],[-1;7;9;-3];[|2;2|],[5;-1;0;9];[|1;3|],[0;9;-3];[|2;0|],[]|];
+  check "joining and selection" (fun b x ->
+    [|concat ~axis:(-1) [x;slice ~axis:1 ~start:0 ~stop:1 x];gather ~axis:1 x (sub (range b 2) (i32 b 1l));
+      gather ~axis:0 x (i32 b 1l);broadcast ~shape:[|2;2;1|] (slice ~axis:1 ~start:0 ~stop:1 x);range b 3|])
+    [|[|2;4|],[5;-1;7;5;0;9;-3;0];[|2;2|],[5;5;0;0];[|3|],[0;9;-3];[|2;2;1|],[5;0;5;0];[|3|],[0;1;2]|];
+  check "many operands and repeated results" (fun _ x ->
+    let row i = slice ~axis:0 ~start:(i mod 2) ~stop:(i mod 2+1) x in
+    [|sum ~axis:0 (concat ~axis:0 (List.init 70 row));x;x|])
+    [|[|3|],[175;280;140];[|2;3|],[5;-1;7;0;9;-3];[|2;3|],[5;-1;7;0;9;-3]|];
+  let b = create I32 [|"x",[|2;3|]|] and other = create I32 [||] in
+  let x = input b 0 and foreign = i32 other 1l in
+  require (dim x 1 = 3 && dim x (-2) = 2) "extents";
+  List.iter rejects [
+    (fun () -> ignore (dim x 2)); (fun () -> ignore (dim x (-3)));
+    (fun () -> ignore (sum ~axis:(-3) x)); (fun () -> ignore (reduce_min ~axis:2 x));
+    (fun () -> ignore (reduce_max (slice ~axis:0 ~stop:0 x)));
+    (fun () -> ignore (slice ~axis:0 ~stop:3 x)); (fun () -> ignore (slice ~axis:0 ~start:(-3) x));
+    (fun () -> ignore (concat ~axis:0 [])); (fun () -> ignore (concat ~axis:0 [x;foreign]));
+    (fun () -> ignore (concat ~axis:0 [x;i32 b 1l])); (fun () -> ignore (gather ~axis:0 x foreign));
+    (fun () -> ignore (gather ~axis:2 x x)); (fun () -> ignore (range b (-1)));
+    (fun () -> ignore (broadcast ~shape:[|3;3|] x)); (fun () -> ignore (finish_all [||]));
+    (fun () -> ignore (finish_all [|x;foreign|]))];
+  close_builder b; close_builder other;
+  (* As many inputs and results as a program takes. *)
+  let names = Array.init 1024 (Printf.sprintf "x%d") in
+  let p = Kernel.compile I32 (Array.map (fun n -> n,[|1|]) names)
+    (Kernel.make_all names (fun b -> Array.init 1024 (fun i -> add (input b i) (i32 b 1l)))) in
+  let results = execute_all p (Array.mapi (fun i n -> n,tensor_i32 ~shape:[|1|] [|Int32.of_int i|]) names) in
+  Array.iteri (fun i r -> require (bits r = [|Int32.of_int (i+1)|]) "1024 results") results;
+  close_program p;
+  rejects (fun () -> create I32 (Array.init 1025 (fun i -> string_of_int i,[|1|])));
   let b = create I32 [|"x",[|2;1;3|]|] in
   let x = input b 0 in
   let y = add (transpose x) (reshape ~shape:[|1;-1;1|] (transpose ~axes:[|1;0;2|] (sum ~axis:2 x |> reshape ~shape:[|1;2;1|]))

@@ -34,6 +34,8 @@ memory, asynchronously and without host copies.
 [Measured selection](docs/autotune.md) runs competing kernels on the device and
 keeps the fastest. [Fast matmul](docs/fast-matmul.md) uses the matrix
 instructions of Apple GPUs where results may round differently from the CPU.
+A [small Transformer](docs/movement-and-results.md#the-transformer-example) in
+OCaml generates text on the device.
 
 ## Earlier language experiments
 
@@ -361,6 +363,7 @@ Unoptimized resident APIs remain the default reference. See
 | Elementwise | `+ - * /`, unary minus, `min`, `max`, comparisons, `if` — see [elementwise operations](docs/elementwise-operations.md) |
 | Elementary functions | `sqrt`, `exp`, `log`, `tanh` with [bounded error and fixed bits](docs/elementary-functions.md) |
 | Shape changes | `transpose`, `reshape`, mostly without a copy — see [shapes and views](docs/shapes-and-views.md) |
+| Movement and extrema | `slice`, `concat`, `gather`, `range`, `broadcast`, `min`, `max`, and several results — see [movement and results](docs/movement-and-results.md) |
 | Linear algebra | `matmul` with batches, `sum` over one or all axes |
 | Interfaces | C++, [C](docs/c-api.md), [OCaml](docs/ocaml-binding.md) and its [`[%scone ...]` syntax](docs/ocaml-ppx.md) |
 | Execution | CPU JIT and Metal, including [reusable sessions](docs/metal-sessions.md) |

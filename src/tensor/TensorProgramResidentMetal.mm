@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 namespace sconeml::tensor::detail {
 namespace {
@@ -19,22 +20,23 @@ std::runtime_error failure(const char *stage, NSError *error) {
   return std::runtime_error(std::string(stage) + ": " +
                             (message ? message : "unknown Metal error"));
 }
+struct KernelSource {
+  std::string source, entry;
+  auto operator<=>(const KernelSource &) const = default;
+};
+KernelSource kernelSource(const ProgramMetalStage &stage) {
+  if (const auto *map = std::get_if<ShapedMetalProgram>(&stage))
+    return {map->source, map->entrypoint};
+  if (const auto *sum = std::get_if<SumMetalProgram>(&stage))
+    return {sum->source, "sum_tree"};
+  const auto &mat = std::get<MatmulMetalProgram>(stage);
+  return {mat.source, mat.entrypoint};
+}
 id<MTLComputePipelineState> compile(id<MTLDevice> device,
-                                    const ProgramMetalStage &stage,
+                                    const KernelSource &kernel,
                                     NSMutableArray *libraries,
                                     NSMutableArray *functions) {
-  std::string source, entry;
-  if (const auto *map = std::get_if<ShapedMetalProgram>(&stage)) {
-    source = map->source;
-    entry = map->entrypoint;
-  } else if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-    source = sum->source;
-    entry = "sum_tree";
-  } else {
-    const auto &mat = std::get<MatmulMetalProgram>(stage);
-    source = mat.source;
-    entry = mat.entrypoint;
-  }
+  const auto &[source, entry] = kernel;
   MTLCompileOptions *options = [MTLCompileOptions new];
   if (@available(macOS 15.0, *)) {
     options.mathMode = MTLMathModeSafe;
@@ -183,6 +185,8 @@ public:
       libraries_ = [NSMutableArray new];
       functions_ = [NSMutableArray new];
       geometry_.resize(plan_->steps().size());
+      // Equal layers of a model have equal kernels.
+      std::map<KernelSource, __strong id<MTLComputePipelineState>> compiled;
       for (size_t i = 0; i < plan_->steps().size(); ++i) {
         const auto &step = plan_->steps()[i];
         if (step.kind != ResidentTensorStep::Kind::Compute)
@@ -190,8 +194,11 @@ public:
         auto key = @(step.value);
         auto pipeline = pipelines_[key];
         if (!pipeline) {
-          pipeline = compile(device, plan_->shaders().stages[step.value],
-                             libraries_, functions_);
+          const auto kernel = kernelSource(plan_->shaders().stages[step.value]);
+          auto &shared = compiled[kernel];
+          if (!shared)
+            shared = compile(device, kernel, libraries_, functions_);
+          pipeline = shared;
           pipelines_[key] = pipeline;
         }
         geometry_[i] = geometry(plan_->shaders().stages[step.value],
@@ -216,7 +223,7 @@ public:
   }
   // Retained buffers leave their owner for a run and return only on success.
   void execute(std::span<const MetalByteInput> inputs,
-               std::span<std::byte> output,
+               std::span<const std::span<std::byte>> outputs,
                TensorProgramResidentStatistics *stats) const override {
     if (stats)
       *stats = {};
@@ -224,29 +231,31 @@ public:
     const auto before = compilationEvents;
     auto phase = MetalClock::now();
     const auto &plan = *plan_;
-    validateResidentTensorBytes(plan, inputs, output);
+    validateResidentTensorBytes(plan, inputs, outputs);
     @autoreleasepool {
       measured.metal.prepareMs = metalElapsed(phase);
       phase = MetalClock::now();
       const auto &graph = plan.program();
       auto physical = takeBuffers();
       Buffers buffers(plan.buffers().size());
+      std::vector<size_t> fresh; // retained constants and ranges stay valid
       for (size_t i = 0; i < buffers.size(); ++i)
         if (plan.buffers()[i].needed) {
-          allocate(physical, i, measured.metal);
+          if (allocate(physical, i, measured.metal) &&
+              i < graph.values().size() && isKnown(graph.values()[i].op))
+            fresh.push_back(i);
           buffers[i] = physical[plan.allocationForBuffers()[i]];
         }
       measured.metal.allocationMs = metalElapsed(phase);
       phase = MetalClock::now();
+      for (auto i : fresh)
+        uploadLeaf(buffers[i], graph.values()[i], measured);
       for (size_t i = 0; i < graph.values().size(); ++i)
-        if (plan.buffers()[i].needed) {
-          const auto &n = graph.values()[i];
-          if (n.op == TensorOp::Input) {
-            auto in = inputs[n.input];
-            std::memcpy(buffers[i].contents, in.data(), in.size());
-            measured.metal.uploadedBytes += in.size();
-          } else if (n.op == TensorOp::Constant)
-            uploadConstant(buffers[i], n, measured);
+        if (const auto &n = graph.values()[i];
+            n.op == TensorOp::Input && plan.buffers()[i].needed) {
+          auto in = inputs[n.input];
+          std::memcpy(buffers[i].contents, in.data(), in.size());
+          measured.metal.uploadedBytes += in.size();
         }
       measured.metal.uploadMs = metalElapsed(phase);
       phase = MetalClock::now();
@@ -266,19 +275,22 @@ public:
       measured.metal.waitMs = metalElapsed(phase);
       measured.metal.gpuMs = (command.GPUEndTime - command.GPUStartTime) * 1000;
       phase = MetalClock::now();
-      const auto &result = graph.values()[plan.resultBuffer()];
-      if (!output.empty()) {
+      for (size_t i = 0; i < outputs.size(); ++i) {
+        const auto id = plan.resultBuffers()[i];
+        const auto &result = graph.values()[id];
+        const auto output = outputs[i];
+        if (output.empty())
+          continue;
         if (result.op == TensorOp::Input)
           std::memcpy(output.data(), inputs[result.input].data(),
                       output.size());
-        else if (result.op == TensorOp::Constant)
-          std::memcpy(output.data(), &result.literal, 4);
+        else if (isLeaf(result.op))
+          writeLeaf(result, output);
         else {
-          auto buffer = buffers[plan.resultBuffer()];
-          if (!buffer.contents)
+          if (!buffers[id].contents)
             throw std::runtime_error("resident final shared buffer missing");
-          std::memcpy(output.data(), buffer.contents, output.size());
-          measured.metal.readbackBytes = output.size();
+          std::memcpy(output.data(), buffers[id].contents, output.size());
+          measured.metal.readbackBytes += output.size();
         }
       }
       measured.metal.readbackMs = metalElapsed(phase);
@@ -290,7 +302,7 @@ public:
   }
   // Binds the caller's buffers directly and returns after submission.
   void launch(std::span<runtime::DeviceBuffer *const> inputs,
-              runtime::DeviceBuffer &output,
+              std::span<runtime::DeviceBuffer *const> outputs,
               TensorProgramResidentStatistics *stats) const override {
     if (stats)
       *stats = {};
@@ -298,14 +310,11 @@ public:
     const auto before = compilationEvents;
     auto phase = MetalClock::now();
     const auto &plan = *plan_;
-    validateResidentTensorBuffers(plan, inputs, output);
+    validateResidentTensorBuffers(plan, inputs, outputs);
     @autoreleasepool {
       measured.metal.prepareMs = metalElapsed(phase);
       phase = MetalClock::now();
       const auto &graph = plan.program();
-      const auto &result = graph.values()[plan.resultBuffer()];
-      const bool leaf =
-          result.op == TensorOp::Input || result.op == TensorOp::Constant;
       auto physical = takeBuffers();
       std::vector<runtime::BufferUse> uses;
       Buffers buffers(plan.buffers().size());
@@ -317,14 +326,16 @@ public:
         if (value && value->op == TensorOp::Input) {
           uses.push_back({inputs[value->input], runtime::Access::Read});
           buffers[i] = runtime::prepareMetal(uses.back());
-        } else if (i == plan.resultBuffer() && !leaf) {
-          uses.push_back({&output, runtime::Access::Write});
+        } else if (plan.isComputedResult(i)) {
+          const auto &ids = plan.resultBuffers();
+          const auto first = std::find(ids.begin(), ids.end(), i) - ids.begin();
+          uses.push_back({outputs[first], runtime::Access::Write});
           buffers[i] = runtime::prepareMetal(uses.back());
         } else {
           const bool fresh = allocate(physical, i, measured.metal);
           buffers[i] = physical[plan.allocationForBuffers()[i]];
-          if (fresh && value && value->op == TensorOp::Constant)
-            uploadConstant(buffers[i], *value, measured);
+          if (fresh && value && isKnown(value->op))
+            uploadLeaf(buffers[i], *value, measured);
         }
       }
       measured.metal.allocationMs = metalElapsed(phase);
@@ -333,8 +344,7 @@ public:
           cost_, 1, uses, [&](id<MTLCommandBuffer> command) {
             encode(command, buffers, measured);
           });
-      if (leaf)
-        storeLeafResult(plan, inputs, output);
+      storeUncomputedResults(plan, inputs, outputs);
       measured.metal.encodeMs = metalElapsed(phase);
       keepBuffers(std::move(physical), measured.metal);
     }
@@ -345,11 +355,15 @@ public:
 
 private:
   using Buffers = std::vector<__strong id<MTLBuffer>>;
-  static void uploadConstant(id<MTLBuffer> buffer, const TensorValue &constant,
-                             TensorProgramResidentStatistics &measured) {
-    std::memcpy(buffer.contents, &constant.literal, 4);
-    measured.metal.uploadedBytes += 4;
-    measured.constantUploadBytes += 4;
+  static bool isKnown(TensorOp op) {
+    return isLeaf(op) && op != TensorOp::Input;
+  }
+  static void uploadLeaf(id<MTLBuffer> buffer, const TensorValue &leaf,
+                         TensorProgramResidentStatistics &measured) {
+    const auto bytes = tensorProgramElements(leaf.shape) * 4;
+    writeLeaf(leaf, {static_cast<std::byte *>(buffer.contents), bytes});
+    measured.metal.uploadedBytes += bytes;
+    measured.constantUploadBytes += bytes;
   }
   void encode(id<MTLCommandBuffer> command, const Buffers &buffers,
               TensorProgramResidentStatistics &measured) const {
@@ -422,15 +436,15 @@ std::unique_ptr<ResidentMetalExecutor> compileResidentTensorMetal(
 }
 void executeResidentTensorMetal(const TensorProgramResidentPlan &plan,
                                 std::span<const MetalByteInput> inputs,
-                                std::span<std::byte> output,
+                                std::span<const std::span<std::byte>> outputs,
                                 TensorProgramResidentStatistics *stats) {
   if (stats)
     *stats = {};
-  validateResidentTensorBytes(plan, inputs, output);
+  validateResidentTensorBytes(plan, inputs, outputs);
   auto compiled = compileResidentTensorMetal(
       std::make_shared<const TensorProgramResidentPlan>(plan));
   TensorProgramResidentStatistics measured;
-  compiled->execute(inputs, output, &measured);
+  compiled->execute(inputs, outputs, &measured);
   const auto &creation = compiled->compilationStatistics();
   measured.metal.prepareMs += creation.prepareMs;
   measured.compilation.libraryCompilations +=

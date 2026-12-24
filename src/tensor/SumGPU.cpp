@@ -12,8 +12,9 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
   SumMetalProgram p;
   p.plan = plan;
   p.dtype = f32 ? MetalElementType::F32 : MetalElementType::I32;
+  const bool sum = plan.reduction == Reduction::Sum;
   if (f32)
-    p.profile = "f32-sum-tree256-ftz";
+    p.profile = sum ? "f32-sum-tree256-ftz" : "f32-extremum-ftz";
   if (!plan.outputCount || !plan.length)
     return p;
   // Rows of a leading axis are adjacent and rows of a trailing one contiguous.
@@ -32,7 +33,31 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
   } while (length > 1);
   p.source = "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC "
              "FP_CONTRACT OFF\n";
-  if (f32)
+  if (!sum) {
+    const bool maximum = plan.reduction == Reduction::Maximum;
+    // Integers that order as the elements do. NaNs become the extreme integer.
+    p.source += "using Element = uint;\n";
+    p.source += f32 ? R"(inline int sum_key(uint bits) {
+  const uint magnitude = bits & 0x7fffffffu;
+  if (magnitude > 0x7f800000u)
+    return )" + std::string(maximum ? "0x7fffffff" : "int(0x80000000u)") +
+                          R"(;
+  if (magnitude < 0x00800000u)
+    bits &= 0x80000000u;
+  return int(bits >> 31u ? bits ^ 0x7fffffffu : bits);
+}
+inline uint sum_element(int key) {
+  if (key == )" + (maximum ? "0x7fffffff" : "int(0x80000000u)") +
+                          R"()
+    return 0x7fc00000u;
+  return key < 0 ? uint(key) ^ 0x7fffffffu : uint(key);
+}
+)"
+                    : "inline int sum_key(uint v) { return int(v); }\n"
+                      "inline uint sum_element(int v) { return uint(v); }\n";
+    p.source += "inline int sum_add(int a, int b) { return " +
+                std::string(maximum ? "max" : "min") + "(a, b); }\n";
+  } else if (f32)
     p.source += R"(using Element = float;
 inline float sum_normalize(float v) {
   uint bits = as_type<uint>(v);
@@ -52,8 +77,10 @@ inline float sum_add(float a, float b) { return sum_normalize(a + b); }
                      constant uint &input_stride [[buffer(5)]],
                      uint group [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]]) {
-  threadgroup Element scratch[256];
-  const uint row = group / parts;
+)";
+  p.source += sum ? "  threadgroup Element scratch[256];\n"
+                  : "  threadgroup int scratch[256];\n";
+  p.source += R"(  const uint row = group / parts;
   const uint chunk = group % parts;
   const uint k = chunk * 256u + lane;
 )";
@@ -65,17 +92,22 @@ inline float sum_add(float a, float b) { return sum_normalize(a + b); }
                 inner + ") * base_stride + row % " + inner + ";\n";
     origin = "base";
   }
-  p.source += "  scratch[lane] = k < length ? sum_normalize(input[" + origin +
-              " + k * input_stride]) : Element(0);\n";
+  const std::string element = "input[" + origin + " + k * input_stride]";
+  p.source += "  scratch[lane] = k < length ? ";
+  p.source += sum ? "sum_normalize(" + element + ") : Element(0);\n"
+              : plan.reduction == Reduction::Maximum
+                  ? "sum_key(" + element + ") : int(0x80000000u);\n"
+                  : "sum_key(" + element + ") : 0x7fffffff;\n";
   p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint stride = 1u; stride < 256u; stride *= 2u) {
     if (lane % (2u * stride) == 0u)
       scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  if (lane == 0u) output[group] = scratch[0];
-}
 )";
+  p.source += sum ? "  if (lane == 0u) output[group] = scratch[0];\n}\n"
+                  : "  if (lane == 0u) output[group] = "
+                    "sum_element(scratch[0]);\n}\n";
   return p;
 }
 void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,

@@ -70,8 +70,8 @@ Input decode(const std::string &text) {
   if (!dtype || (*dtype != "f32" && *dtype != "i32"))
     bad("dtype must be f32 or i32");
   auto *args = root->getArray("arguments");
-  if (!args || args->size() > 64)
-    bad("arguments must be an array of at most 64 objects");
+  if (!args || args->size() > MaxProgramInputs)
+    bad("arguments must be an array of at most 1024 objects");
   Input result;
   result.f32 = *dtype == "f32";
   for (const auto &entry : *args) {
@@ -152,7 +152,15 @@ llvm::json::Object explain(const TensorProgram &p,
                            TensorProgramRunOptions options) {
   llvm::json::Object o{
       {"graph", p.dump()},
-      {"resultShape", shapeJSON(p.values()[p.result()].shape)}};
+  };
+  if (p.results().size() == 1)
+    o["resultShape"] = shapeJSON(p.values()[p.result()].shape);
+  else {
+    llvm::json::Array shapes;
+    for (auto id : p.results())
+      shapes.push_back(shapeJSON(p.values()[id].shape));
+    o["resultShapes"] = std::move(shapes);
+  }
   if (options.backend == TensorProgramBackend::CPU)
     return o;
   if (options.backend == TensorProgramBackend::MetalMaterialized) {
@@ -335,29 +343,37 @@ int main(int argc, char **argv) {
     }
     stage = "execution";
     TensorProgramRunStatistics statistics;
-    llvm::json::Array values;
-    std::vector<int64_t> shape;
+    llvm::json::Array results;
+    auto add = [&](const auto &all, auto element) {
+      for (const auto &r : all) {
+        llvm::json::Array values;
+        for (auto x : r.values)
+          values.push_back(element(x));
+        results.push_back(llvm::json::Object{{"shape", shapeJSON(r.shape)},
+                                             {"values", std::move(values)}});
+      }
+    };
     if (input.f32) {
       std::vector<ShapedTensorF32Argument> args;
       for (size_t i = 0; i < input.specs.size(); ++i)
         args.push_back(
             {input.specs[i].name, input.floats[i], input.specs[i].shape});
-      auto r = runTensorProgramF32(source, args, options, &statistics);
-      shape = std::move(r.shape);
-      for (float x : r.values)
-        values.push_back(bits(std::bit_cast<uint32_t>(x)));
+      add(executeTensorProgramResultsF32(p, args, options, &statistics),
+          [](float x) { return bits(std::bit_cast<uint32_t>(x)); });
     } else {
       std::vector<ShapedTensorArgument> args;
       for (size_t i = 0; i < input.specs.size(); ++i)
         args.push_back(
             {input.specs[i].name, input.ints[i], input.specs[i].shape});
-      auto r = runTensorProgramI32(source, args, options, &statistics);
-      shape = std::move(r.shape);
-      for (auto x : r.values)
-        values.push_back(int64_t(x));
+      add(executeTensorProgramResultsI32(p, args, options, &statistics),
+          [](int32_t x) { return int64_t(x); });
     }
-    output["shape"] = shapeJSON(shape);
-    output["values"] = std::move(values);
+    // One result is given directly, several in a list.
+    if (results.size() == 1)
+      for (auto &field : *results[0].getAsObject())
+        output[field.first] = std::move(field.second);
+    else
+      output["results"] = std::move(results);
     output["statistics"] = statsJSON(statistics);
     llvm::outs() << llvm::formatv("{0:2}", llvm::json::Value(std::move(output)))
                  << '\n';

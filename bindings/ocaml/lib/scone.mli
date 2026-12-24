@@ -62,16 +62,55 @@ val select : 'a expr -> 'a expr -> 'a expr -> 'a expr
 (** Multiplication by -1. *)
 val neg : 'a expr -> 'a expr
 
-val sum : ?axis:int -> 'a expr -> 'a expr
+(** {1 Shapes and reductions}
+    Axes from [-1] down count from the last one. Everything here but [sum] keeps
+    the bits of elements. *)
+
+val dims : 'a expr -> int array
+
+(** Extent of one axis. *)
+val dim : 'a expr -> int -> int
+
+(** Reduce one axis, or all of them. [keep] leaves extent 1 in place of a
+    reduced axis. Extrema order elements as [minimum] and [maximum] do; they
+    need at least one element, and any NaN gives NaN. *)
+val sum : ?axis:int -> ?keep:bool -> 'a expr -> 'a expr
+
+val reduce_min : ?axis:int -> ?keep:bool -> 'a expr -> 'a expr
+val reduce_max : ?axis:int -> ?keep:bool -> 'a expr -> 'a expr
 
 (** Result axis [i] is operand axis [axes.(i)]; all axes are reversed by
-    default. Bits are unchanged. *)
+    default. *)
 val transpose : ?axes:int array -> 'a expr -> 'a expr
 
 (** Same row-major elements in another shape. One extent may be [-1] and is
     inferred. *)
 val reshape : shape:int array -> 'a expr -> 'a expr
+
+(** Repeats elements along new leading axes and axes of extent 1. *)
+val broadcast : shape:int array -> 'a expr -> 'a expr
+
+(** Elements [start <= i < stop] of one axis, by default all of them. Negative
+    positions count from the end. *)
+val slice : axis:int -> ?start:int -> ?stop:int -> 'a expr -> 'a expr
+
+(** Joins tensors that differ at most in the extent of the axis. *)
+val concat : axis:int -> 'a expr list -> 'a expr
+
+(** [gather ~axis a indices] selects elements of one axis of [a]. The shape of
+    [indices] replaces that axis. Indices truncate toward zero and are clamped
+    to the axis; NaN selects element 0. *)
+val gather : axis:int -> 'a expr -> 'a expr -> 'a expr
+
+(** The numbers from 0 to [count - 1]; at most 2{^24} of them for f32. *)
+val range : 'a builder -> int -> 'a expr
+
 val finish : 'a expr -> 'a program
+
+(** A program with several results, which may repeat. Read them with
+    [execute_all], [Session.run_all] or [Session.launch_all]; the functions for
+    one result reject such a program. *)
+val finish_all : 'a expr array -> 'a program
 val verify : 'a program -> unit
 val close_program : 'a program -> unit
 val tensor_bits : 'a dtype -> shape:int array -> int32 array -> 'a tensor
@@ -82,14 +121,23 @@ val bits : 'a tensor -> int32 array
 val values_f32 : f32 tensor -> float array
 val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
+val execute_all : ?backend:backend -> ?kernel:kernel -> 'a program ->
+  (string * 'a tensor) array -> 'a tensor array
 
 (** Restricted kernels constructed by [sconeml.ppx]. Input names determine the
     canonical signature order. Shape verification occurs during [compile]. *)
 module Kernel : sig
-  type 'a t = Definition of string list * ('a builder -> 'a expr)
+  type 'a t =
+    | Definition of string list * ('a builder -> 'a expr)
+    | Results of string list * ('a builder -> 'a expr array)
   val make : string array -> ('a builder -> 'a expr) -> 'a t
+  val make_all : string array -> ('a builder -> 'a expr array) -> 'a t
   val compile : 'a dtype -> (string * int array) array -> 'a t -> 'a program
+
+  (** PPX support: constants of either dtype, and the builder of a value. *)
   val integer : 'a builder -> int32 -> 'a expr
+  val host : 'a builder -> int -> 'a expr
+  val builder : 'a expr -> 'a builder
 
   (** PPX support: attach a construction expression's source position. *)
   val at : string -> int -> int -> (unit -> 'a) -> 'a
@@ -416,11 +464,21 @@ module Session : sig
   val run_with_statistics : 'a t -> (string * 'a tensor) array -> 'a tensor * run_statistics
   val run : 'a t -> (string * 'a tensor) array -> 'a tensor
 
+  (** All results of a program, which may be one. *)
+  val run_all : 'a t -> (string * 'a tensor) array -> 'a tensor array
+  val run_all_with_statistics : 'a t -> (string * 'a tensor) array ->
+    'a tensor array * run_statistics
+
   val result_shape : 'a t -> int array
+  val result_shapes : 'a t -> int array array
 
   (** Computes from and into device memory. Returns without waiting or copying:
       later launches and [Device.to_tensor] see the result.
       [into] reuses the memory of a tensor that is not an input; its previous
       contents are lost. *)
   val launch : ?into:'a Device.t -> 'a t -> (string * 'a Device.t) array -> 'a Device.t
+
+  (** [into] gives distinct memory for each result. *)
+  val launch_all : ?into:'a Device.t array -> 'a t -> (string * 'a Device.t) array ->
+    'a Device.t array
 end

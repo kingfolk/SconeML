@@ -130,7 +130,9 @@ int main(int argc, char **argv) {
           return compileTensorProgramMetal(local, {backend, kernel});
         }();
         const auto initial = session.compilationStatistics();
-        uint64_t pipelines =
+        // The two additions of a resident program have equal kernels.
+        const uint64_t pipelines = 3;
+        const uint64_t dispatches =
             backend == TensorProgramBackend::MetalResident ? 4 : 3;
         require(initial.events ==
                     MetalCompilationEvents{pipelines, pipelines,
@@ -150,7 +152,7 @@ int main(int argc, char **argv) {
           require(stats.compilation == MetalCompilationEvents{},
                   "repeat execution must not compile or create queues");
           require(
-              stats.metal.dispatches == pipelines &&
+              stats.metal.dispatches == dispatches &&
                   stats.metal.commandBuffers == 1 &&
                   stats.metal.uploadedBytes == 88 &&
                   stats.metal.readbackBytes == 8 &&
@@ -286,7 +288,7 @@ int main(int argc, char **argv) {
     auto plan = planTensorProgramResident(program);
     for (int i = 0; i < 2; ++i) {
       executeTensorProgramF32ResidentGPU(plan, args, &stats);
-      require(stats.compilation == MetalCompilationEvents{4, 4, 0},
+      require(stats.compilation == MetalCompilationEvents{3, 3, 0},
               "one-shot control must observe real compilation");
     }
     std::vector<float> longValues(514, 1);

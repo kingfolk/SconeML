@@ -20,14 +20,20 @@ external constant_raw : builder_owner -> int32 -> int = "scone_constant"
 external binary_raw : builder_owner -> int -> int -> int -> int = "scone_binary"
 external unary_raw : builder_owner -> int -> int -> int = "scone_unary"
 external select_raw : builder_owner -> int -> int -> int -> int = "scone_select"
-external sum_raw : builder_owner -> int -> int option -> int = "scone_sum"
+external reduce_raw : builder_owner -> int -> int -> int option -> int = "scone_reduce"
 external transpose_raw : builder_owner -> int -> int array option -> int = "scone_transpose"
 external reshape_raw : builder_owner -> int -> int array -> int = "scone_reshape"
-external finish_raw : builder_owner -> int -> program_owner = "scone_finish"
+external broadcast_raw : builder_owner -> int -> int array -> int = "scone_broadcast"
+external slice_raw : builder_owner -> int -> int -> int -> int -> int = "scone_slice"
+external concat_raw : builder_owner -> int array -> int -> int = "scone_concat"
+external gather_raw : builder_owner -> int -> int -> int -> int = "scone_gather"
+external range_raw : builder_owner -> int -> int = "scone_range"
+external shape_raw : builder_owner -> int -> int array = "scone_shape"
+external finish_raw : builder_owner -> int array -> program_owner = "scone_finish"
 external verify_raw : program_owner -> unit = "scone_verify"
 external close_program_raw : program_owner -> unit = "scone_close_program"
 external execute_raw : program_owner -> (string * int array * storage) array ->
-  int -> int -> result_owner = "scone_execute"
+  int -> int -> result_owner array = "scone_execute"
 external read_result : result_owner -> int * int array * storage = "scone_read_result"
 external close_result : result_owner -> unit = "scone_close_result"
 let () = if abi_version () <> 1 then failwith "SconeML C ABI 1 required"
@@ -52,9 +58,10 @@ let f32 b x =
   let frac = Int32.logand bits 0x007fffffl in
   let bits = if exp = 0l && frac <> 0l then Int32.logand bits 0x80000000l else bits in
   constant_bits b bits
-let binary op a b =
-  if a.owner != b.owner then invalid_arg "SconeML operands belong to different builders";
-  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = binary_raw a.owner.raw op a.id b.id })
+let same a b =
+  if a.owner != b.owner then invalid_arg "SconeML operands belong to different builders"
+let node (owner : 'a builder) make = with_lock owner.mutex (fun () -> { owner; id = make owner.raw })
+let binary op a b = same a b; node a.owner (fun raw -> binary_raw raw op a.id b.id)
 let add a b = binary 2 a b
 let sub a b = binary 3 a b
 let mul a b = binary 4 a b
@@ -64,17 +71,14 @@ let minimum a b = binary 8 a b
 let maximum a b = binary 9 a b
 let less a b = binary 10 a b
 let equal a b = binary 11 a b
-let unary op a =
-  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = unary_raw a.owner.raw op a.id })
+let unary op a = node a.owner (fun raw -> unary_raw raw op a.id)
 let square_root a = unary 15 a
 let exponential a = unary 16 a
 let logarithm a = unary 17 a
 let hyperbolic_tangent a = unary 18 a
 let select condition a b =
-  if condition.owner != a.owner || a.owner != b.owner then
-    invalid_arg "SconeML operands belong to different builders";
-  with_lock a.owner.mutex (fun () ->
-    { owner = a.owner; id = select_raw a.owner.raw condition.id a.id b.id })
+  same condition a; same a b;
+  node a.owner (fun raw -> select_raw raw condition.id a.id b.id)
 let constant_like : type a. a expr -> int32 -> a expr = fun a value ->
   match a.owner.dtype with
   | I32 -> i32 a.owner value
@@ -82,12 +86,63 @@ let constant_like : type a. a expr -> int32 -> a expr = fun a value ->
 let neg a = let minus_one = constant_like a (-1l) in mul a minus_one
 let less_equal a b = let l = less a b in let e = equal a b in maximum l e
 let not_equal a b = let e = equal a b in let one = constant_like a 1l in sub one e
-let sum ?axis a = with_lock a.owner.mutex (fun () -> { owner = a.owner; id = sum_raw a.owner.raw a.id axis })
+let dims a = with_lock a.owner.mutex (fun () -> shape_raw a.owner.raw a.id)
+(* Axes from -rank to -1 count from the end. The library checks the others. *)
+let position a axis = if axis < 0 then axis + Array.length (dims a) else axis
+let dim a axis =
+  let dims = dims a in
+  let axis = if axis < 0 then axis + Array.length dims else axis in
+  if axis < 0 || axis >= Array.length dims then invalid_arg "axis is outside the rank";
+  dims.(axis)
+let reshape ~shape a = node a.owner (fun raw -> reshape_raw raw a.id shape)
+let reduce op ?axis ?(keep=false) a =
+  let axis = Option.map (position a) axis in
+  let result = node a.owner (fun raw -> reduce_raw raw op a.id axis) in
+  if not keep then result
+  else reshape result ~shape:(Array.mapi (fun i extent ->
+    if axis = None || axis = Some i then 1 else extent) (dims a))
+let sum ?axis ?keep a = reduce 6 ?axis ?keep a
+let reduce_min ?axis ?keep a = reduce 19 ?axis ?keep a
+let reduce_max ?axis ?keep a = reduce 20 ?axis ?keep a
 let transpose ?axes a =
-  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = transpose_raw a.owner.raw a.id axes })
-let reshape ~shape a =
-  with_lock a.owner.mutex (fun () -> { owner = a.owner; id = reshape_raw a.owner.raw a.id shape })
-let finish a = with_lock a.owner.mutex (fun () -> { program = finish_raw a.owner.raw a.id; dtype = a.owner.dtype; mutex = Mutex.create () })
+  let axes = Option.map (Array.map (position a)) axes in
+  node a.owner (fun raw -> transpose_raw raw a.id axes)
+let broadcast ~shape a = node a.owner (fun raw -> broadcast_raw raw a.id shape)
+let slice ~axis ?(start=0) ?stop a =
+  let extent = dim a axis in
+  let index i = if i < 0 then i + extent else i in
+  let stop = match stop with None -> extent | Some stop -> index stop in
+  let axis = position a axis in
+  node a.owner (fun raw -> slice_raw raw a.id axis (index start) stop)
+let rec concat ~axis = function
+  | [] -> invalid_arg "concat needs an operand"
+  | first :: _ as operands ->
+    List.iter (same first) operands;
+    let axis = position first axis in
+    let join operands =
+      let ids = Array.of_list (List.map (fun a -> a.id) operands) in
+      node first.owner (fun raw -> concat_raw raw ids axis) in
+    (* One node takes 8 operands. *)
+    let rec groups = function
+      | [] -> []
+      | rest -> List.filteri (fun i _ -> i < 8) rest
+                :: groups (List.filteri (fun i _ -> i >= 8) rest) in
+    match groups operands with
+    | [operands] -> join operands
+    | groups -> concat ~axis (List.map join groups)
+let gather ~axis a indices =
+  same a indices;
+  let axis = position a axis in
+  node a.owner (fun raw -> gather_raw raw a.id indices.id axis)
+let range owner count = node owner (fun raw -> range_raw raw count)
+let finish_all results =
+  if results = [||] then invalid_arg "a program needs a result";
+  let owner = results.(0).owner in
+  Array.iter (same results.(0)) results;
+  with_lock owner.mutex (fun () ->
+    { program = finish_raw owner.raw (Array.map (fun a -> a.id) results);
+      dtype = owner.dtype; mutex = Mutex.create () })
+let finish a = finish_all [|a|]
 let verify p = with_lock p.mutex (fun () -> verify_raw p.program)
 let close_program p = with_lock p.mutex (fun () -> close_program_raw p.program)
 let elements shape =
@@ -107,31 +162,47 @@ let tensor_f32 ~shape values = tensor_bits F32 ~shape (Array.map Int32.bits_of_f
 let shape t = Array.copy t.dimensions
 let bits t = Array.init (Array1.dim t.data) (Array1.get t.data)
 let values_f32 (t : f32 tensor) = Array.map Int32.float_of_bits (bits t)
-let execute ?(backend=CPU) ?(kernel=Auto) p inputs =
+(* Reads and releases the results of one execution. *)
+let take dtype results =
+  Fun.protect ~finally:(fun () -> Array.iter close_result results) (fun () ->
+    Array.map (fun result ->
+      let code,dimensions,data = read_result result in
+      if code <> dtype_code dtype then failwith "SconeML result dtype mismatch";
+      { dimensions; data }) results)
+let single = function
+  | [|result|] -> result
+  | _ -> invalid_arg "the program has several results"
+let execute_all ?(backend=CPU) ?(kernel=Auto) p inputs =
   let args = Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
   let backend = match backend with CPU -> 0 | Metal -> 1 | Resident -> 2 | Optimized -> 3 in
   let kernel = kernel_code kernel in
-  let result = with_lock p.mutex (fun () -> execute_raw p.program args backend kernel) in
-  Fun.protect ~finally:(fun () -> close_result result) (fun () ->
-    let dtype,dimensions,data = read_result result in
-    if dtype <> dtype_code p.dtype then failwith "SconeML result dtype mismatch";
-    { dimensions; data })
+  take p.dtype (with_lock p.mutex (fun () -> execute_raw p.program args backend kernel))
+let execute ?backend ?kernel p inputs = single (execute_all ?backend ?kernel p inputs)
 
 module Kernel = struct
-  type 'a t = Definition of string list * ('a builder -> 'a expr)
-  exception Located of exn
+  type 'a t =
+    | Definition of string list * ('a builder -> 'a expr)
+    | Results of string list * ('a builder -> 'a expr array)
   let make names construct = Definition (Array.to_list names, construct)
+  let make_all names construct = Results (Array.to_list names, construct)
   let at file line column f =
     let prefix message = Printf.sprintf "%s:%d:%d: %s" file line column message in
     try f () with
-    | Error (code,message) -> raise (Located (Error (code,prefix message)))
-    | Invalid_argument message -> raise (Located (Invalid_argument (prefix message)))
+    | Error (code,message) -> raise (Error (code,prefix message))
+    | Invalid_argument message -> raise (Invalid_argument (prefix message))
   let integer : type a. a builder -> int32 -> a expr = fun builder value ->
     match builder.dtype with
     | I32 -> i32 builder value
     | F32 -> f32 builder (Int32.to_float value)
-  let compile dtype signature (Definition (names, construct)) =
-    if List.length names > 64 then invalid_arg "kernel input limit exceeded";
+  let host builder value =
+    if Int32.to_int (Int32.of_int value) <> value then invalid_arg "integer outside the i32 range";
+    integer builder (Int32.of_int value)
+  let builder a = a.owner
+  let compile dtype signature definition =
+    let names, construct = match definition with
+      | Definition (names, construct) -> names, fun builder -> [|construct builder|]
+      | Results (names, construct) -> names, construct in
+    if List.length names > 1024 then invalid_arg "kernel input limit exceeded";
     let seen = Hashtbl.create (List.length names) in
     List.iter (fun name ->
       if Hashtbl.mem seen name then invalid_arg "duplicate kernel input name";
@@ -143,11 +214,11 @@ module Kernel = struct
       | [binding] -> binding
       | _ -> invalid_arg ("kernel requires exactly one input named " ^ name)) (Array.of_list names) in
     let builder = create dtype signature in
-    try Fun.protect ~finally:(fun () -> close_builder builder) (fun () ->
-      let result = construct builder in
-      if result.owner != builder then invalid_arg "kernel returned an expression from another builder";
-      finish result)
-    with Located error -> raise error
+    Fun.protect ~finally:(fun () -> close_builder builder) (fun () ->
+      let results = construct builder in
+      if Array.exists (fun result -> result.owner != builder) results then
+        invalid_arg "kernel returned an expression from another builder";
+      finish_all results)
 end
 
 module Compute = struct
@@ -668,21 +739,32 @@ module Session = struct
     if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
     { dimensions; data },stats
   let run session inputs = fst (run_with_statistics session inputs)
-  external result_shape_raw : session_owner -> int array = "scone_session_result_shape"
+  external execute_many_raw : session_owner -> (string * int array * storage) array ->
+    result_owner array * run_statistics = "scone_session_execute_many"
+  let run_all_with_statistics session inputs =
+    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
+    let results,stats=with_lock session.lock (fun () -> execute_many_raw session.handle args) in
+    take session.dtype results,stats
+  let run_all session inputs = fst (run_all_with_statistics session inputs)
+  external result_shapes_raw : session_owner -> int array array = "scone_session_result_shapes"
   external launch_raw : session_owner -> (string * int array * Compute.Buffer.owner) array ->
-    Compute.Buffer.owner -> unit = "scone_session_launch"
-  let result_shape session = with_lock session.lock (fun () -> result_shape_raw session.handle)
-  let launch ?into session inputs =
-    let shape = result_shape session in
-    let result = match into with
-      | None -> Device.make shape
-      | Some (result : 'a Device.t) ->
-        if result.shape <> shape then invalid_arg "the result has another shape";
-        result in
+    Compute.Buffer.owner array -> unit = "scone_session_launch"
+  let result_shapes session = with_lock session.lock (fun () -> result_shapes_raw session.handle)
+  let result_shape session = single (result_shapes session)
+  let launch_all ?into session inputs =
+    let shapes = result_shapes session in
+    let results = match into with
+      | None -> Array.map Device.make shapes
+      | Some results ->
+        if Array.map (fun (t : 'a Device.t) -> t.shape) results <> shapes then
+          invalid_arg "the results have other shapes";
+        results in
     let memory (t : 'a Device.t) = t.buffer.memory in
     with_lock session.lock (fun () ->
-      Compute.Buffer.with_all (memory result :: List.map (fun (_,t) -> memory t) (Array.to_list inputs)) (fun () ->
+      Compute.Buffer.with_all (List.map memory (Array.to_list results @ List.map snd (Array.to_list inputs))) (fun () ->
         launch_raw session.handle (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs)
-          (memory result).handle));
-    result
+          (Array.map (fun t -> (memory t).handle) results)));
+    results
+  let launch ?into session inputs =
+    single (launch_all ?into:(Option.map (fun t -> [|t|]) into) session inputs)
 end

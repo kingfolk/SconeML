@@ -33,6 +33,14 @@ ShapedTensorF32Result executeTensorProgramF32(
 ShapedTensorResult executeTensorProgramI32(
     const TensorProgram &, std::span<const ShapedTensorArgument>,
     TensorProgramRunOptions = {}, TensorProgramRunStatistics * = nullptr);
+// All results in the program's order. The functions above and below return one
+// result and reject programs with several.
+std::vector<ShapedTensorF32Result> executeTensorProgramResultsF32(
+    const TensorProgram &, std::span<const ShapedTensorF32Argument>,
+    TensorProgramRunOptions = {}, TensorProgramRunStatistics * = nullptr);
+std::vector<ShapedTensorResult> executeTensorProgramResultsI32(
+    const TensorProgram &, std::span<const ShapedTensorArgument>,
+    TensorProgramRunOptions = {}, TensorProgramRunStatistics * = nullptr);
 // Explicit backend dispatch, with no automatic target/kernel fallback. Old
 // operator/program APIs remain supported. Statistics clear on failed calls.
 ShapedTensorF32Result runTensorProgramF32(

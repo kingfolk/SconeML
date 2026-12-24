@@ -14,6 +14,12 @@ struct TensorProgramMetalStatistics {
 // An invalid kernel enum fails even if this program contains no matmul.
 bool validateTensorProgramGPU(const TensorProgram &,
                               MatmulKernel = MatmulKernel::Baseline);
+// Results follow the program's order. Functions that return one result reject
+// programs with several.
+template <class Result, class Arg>
+std::vector<Result> executeTensorProgramGPU(const TensorProgram &,
+                                            std::span<const Arg>, MatmulKernel,
+                                            TensorProgramMetalStatistics *);
 ShapedTensorF32Result
 executeTensorProgramF32GPU(const TensorProgram &,
                            std::span<const ShapedTensorF32Argument>,

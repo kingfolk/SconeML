@@ -12,10 +12,15 @@ p.add_argument('--ocamlc', default='ocamlc')
 a = p.parse_args()
 cases = {
     'capture': ('fun x -> x + host', 'free value host'),
-    'host_call': ('fun x -> sin x', 'unsupported call'),
+    'host_call': ('fun x -> sin x', 'expected of type float'),
+    'unknown_call': ('fun x -> softmax x', 'Unbound value softmax'),
     'conditional': ('fun x -> if true then x else x', 'unsupported expression'),
     'recursive': ('fun x -> let rec y = x in y', 'unsupported expression'),
-    'tuple_binding': ('fun x -> let (a,b) = x in a', 'one variable pattern'),
+    'tuple_binding': ('fun x -> let (a,b) = x in a', 'Scone.expr'),
+    'record_binding': ('fun x -> let {contents} = x in contents', 'expected a variable pattern'),
+    'tuple_value': ('fun x -> (x,x) + x', 'Scone.expr'),
+    'nested_results': ('fun x -> (x,(x,x))', 'Scone.expr'),
+    'repeated_tuple_name': ('fun x -> let (a,a) = x,x in a', 'duplicate let binding name'),
     'duplicate_input': ('fun x x -> x', 'duplicate kernel input'),
     'labelled_input': ('fun ~x -> x', 'unlabelled variable parameters'),
     'wildcard_input': ('fun _ -> 1', 'unlabelled variable parameters'),
@@ -28,18 +33,31 @@ cases = {
     'anonymous_function': ('fun x -> (fun y -> y) x', 'unsupported expression'),
     'duplicate_binding': ('fun x -> let y = x and y = x in y', 'duplicate let binding name'),
     'integer_division': ('fun x -> x / 2l', 'Scone.i32'),
-    'dynamic_axis': ('fun x -> sum ~axis:x x', 'nonnegative integer literal'),
-    'negative_axis': ('fun x -> sum ~axis:(-1) x', 'nonnegative integer literal'),
+    'tensor_axis': ('fun x -> sum ~axis:x x', 'expected of type int'),
+    'reduction_label': ('fun x -> sum ~axes:1 x', 'sum expects one operand and optionally ~axis, ~keep'),
+    'repeated_label': ('fun x -> sum ~axis:1 ~axis:0 x', 'sum expects one operand'),
     'integer_exp': ('exp 1l', 'Scone.i32'),
-    'elementary_arity': ('fun x -> exp x x', 'unsupported call'),
-    'dynamic_shape': ('fun x -> reshape ~shape:[|host|] x', 'shape must be an array of integer literals'),
-    'missing_shape': ('fun x -> reshape x', 'a literal ~shape'),
-    'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'axes must be an array of integer literals'),
+    'elementary_arity': ('fun x -> exp x x', 'wrong operands of exp'),
+    'missing_shape': ('fun x -> reshape x', 'one operand and ~shape'),
+    'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'should not be a list literal'),
+    'missing_axis': ('fun x -> gather x x', 'two operands and ~axis'),
+    'missing_indices': ('fun x -> gather ~axis:0 x', 'two operands and ~axis'),
+    'concat_value': ('fun x -> concat ~axis:0 x', 'expects a list of tensors'),
+    'tensor_range': ('fun x -> range x', 'expected of type int'),
+    'host_name': ('fun x -> [%comptime let n = 2 in x + n]', 'n is a host value'),
+    'host_branch': ('fun x -> [%comptime if x then x else x]', 'expected of type bool'),
+    'comptime_type': ('fun x -> x + [%comptime 1.5]', 'expected of type int'),
+    'comptime_float': ('fun x -> x + [%comptime (host : float)]', 'expected of type float'),
+    'function_unit': ('let%tensor f () = 1', 'needs an unlabelled tensor parameter'),
+    'function_unlabelled': ('let%tensor f ~x = 1', 'needs an unlabelled tensor parameter'),
+    'function_value_tensor': ('let%tensor f = 1', 'defines a function'),
+    'function_twice': ('let%tensor f (x,x) = x', 'duplicate parameter name'),
+    'function_host': ('let%tensor f ~n x = x + n', 'n is a host value'),
     'transpose_arity': ('fun x -> transpose x x', 'one operand'),
     'wide_integer': ('fun x -> x + 2147483648', 'outside signed i32 range'),
     'integer_suffix': ('fun x -> x + 1L', 'only unsuffixed decimal integers'),
     'hex_integer': ('fun x -> x + 0xff', 'signed decimal i32'),
-    'qualified_call': ('fun x -> Float.sin x', 'unsupported expression'),
+    'qualified_call': ('fun x -> Float.sin x', 'expected of type float'),
     'tensor_call': ('fun x -> x x', 'cannot be called as functions'),
     'integer_matmul': ('matmul 1l 1l', 'Scone.i32'),
     'mixed_float': ('fun x -> x + 1l + 1.0', 'Scone.i32'),
@@ -47,9 +65,11 @@ cases = {
 with tempfile.TemporaryDirectory(prefix='sconeml-ppx-') as directory:
     for name, (kernel, expected) in cases.items():
         path = pathlib.Path(directory) / (name + '.ml')
-        path.write_text('let host = 1\nlet kernel = [%scone ' + kernel + ']\n')
+        body = kernel if kernel.startswith('let%') else 'let kernel = [%scone ' + kernel + ']'
+        path.write_text('let host = 1\n' + body + '\n')
         result = subprocess.run([a.ocamlc, '-I', a.cmi_dir, '-ppx',
             shlex.quote(a.driver) + ' -as-ppx', '-c', str(path)], text=True, capture_output=True)
-        if result.returncode == 0 or expected not in result.stderr or path.name not in result.stderr or 'line 2' not in result.stderr:
+        diagnostic = ' '.join(result.stderr.split())
+        if result.returncode == 0 or expected not in diagnostic or path.name not in result.stderr or 'line 2' not in result.stderr:
             raise SystemExit(f'{name}: expected source-located rejection containing {expected!r}\n{result.stderr}')
 print(f'PPX/type source-located rejection passed ({len(cases)} cases)')

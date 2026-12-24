@@ -26,12 +26,21 @@ public:
   executeI32(std::span<const ShapedTensorArgument>,
              TensorProgramResidentStatistics * = nullptr) const;
 
+  // executeF32 and executeI32 reject programs with several results.
+
   // Copy-free host boundary: signature-ordered raw input bits and caller-owned
   // output storage of exactly the result's byte size. Sizes are validated
   // before native work. Output must not overlap an input. On failure its
   // contents are unspecified.
-  void executeBytes(std::span<const std::span<const std::byte>>,
+  void executeBytes(std::span<const std::span<const std::byte>> inputs,
                     std::span<std::byte> output,
+                    TensorProgramResidentStatistics *stats = nullptr) const {
+    program().result(); // rejects several results
+    executeBytes(inputs, std::span(&output, 1), stats);
+  }
+  // One output for each of the program's results. Outputs must not overlap.
+  void executeBytes(std::span<const std::span<const std::byte>>,
+                    std::span<const std::span<std::byte>> outputs,
                     TensorProgramResidentStatistics * = nullptr) const;
 
   // Computes from and into device memory without host copies. Inputs follow the
@@ -40,6 +49,14 @@ public:
   // result. Statistics have no device times.
   void launch(std::span<runtime::DeviceBuffer *const> inputs,
               runtime::DeviceBuffer &output,
+              TensorProgramResidentStatistics *stats = nullptr) const {
+    program().result(); // rejects several results
+    runtime::DeviceBuffer *outputs[] = {&output};
+    launch(inputs, outputs, stats);
+  }
+  // One output for each of the program's results, all distinct.
+  void launch(std::span<runtime::DeviceBuffer *const> inputs,
+              std::span<runtime::DeviceBuffer *const> outputs,
               TensorProgramResidentStatistics * = nullptr) const;
 
 private:

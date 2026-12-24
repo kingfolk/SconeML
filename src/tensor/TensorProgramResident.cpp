@@ -1,7 +1,60 @@
 #include "src/tensor/TensorProgramResident.h"
+#include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 namespace sconeml::tensor {
+TensorProgramResidentPlan::TensorProgramResidentPlan(const TensorProgram &p)
+    : graph(p) {
+  for (auto id : p.results())
+    outputs.push_back(detail::tensorValueStorage(p, id));
+}
+bool TensorProgramResidentPlan::isComputedResult(size_t buffer) const {
+  return std::find(outputs.begin(), outputs.end(), buffer) != outputs.end() &&
+         !detail::isLeaf(graph.values()[buffer].op);
+}
+bool TensorProgramResidentPlan::isHostVisible(size_t buffer) const {
+  return isComputedResult(buffer) ||
+         (buffer < graph.values().size() &&
+          detail::isLeaf(graph.values()[buffer].op));
+}
+void TensorProgramResidentPlan::trackLifetimes() {
+  for (auto &buffer : storage)
+    buffer.needed = false;
+  auto mark = [&](size_t id) { storage[id].needed = storage[id].elements; };
+  for (const auto &step : work)
+    if (step.kind == ResidentTensorStep::Kind::Compute) {
+      mark(step.output);
+      for (auto id : step.inputs)
+        mark(id);
+    }
+  std::vector<size_t> results;
+  std::copy_if(outputs.begin(), outputs.end(), std::back_inserter(results),
+               [&](auto id) { return isComputedResult(id); });
+  for (auto id : results)
+    mark(id);
+  std::erase_if(work, [&](const auto &step) {
+    return step.kind == ResidentTensorStep::Kind::Zero &&
+           !storage[step.output].needed;
+  });
+  for (auto &buffer : storage) {
+    buffer.firstUse = work.size();
+    buffer.lastUse = 0;
+  }
+  for (size_t t = 0; t < work.size(); ++t) {
+    auto touch = [&](size_t id) {
+      auto &b = storage[id];
+      b.firstUse = std::min(b.firstUse, t);
+      b.lastUse = std::max(b.lastUse, t);
+    };
+    touch(work[t].output);
+    for (auto id : work[t].inputs)
+      touch(id);
+  }
+  for (auto id : results)
+    if (storage[id].needed)
+      storage[id].lastUse = work.size(); // final readback
+}
 TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
                                                     MatmulKernel kernel,
                                                     size_t maxBuffer,
@@ -10,23 +63,12 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   plan.exported = detail::prepareTensorProgramStages(p, kernel);
   for (const auto &n : p.values())
     plan.storage.push_back({tensorProgramElements(n.shape)});
-  auto mark = [&](size_t id) {
-    if (plan.storage[id].elements)
-      plan.storage[id].needed = true;
-  };
-  auto add = [&](ResidentTensorStep step) {
-    for (auto id : step.inputs)
-      mark(id);
-    mark(step.output);
-    plan.work.push_back(std::move(step));
-  };
   for (size_t i = 0; i < p.values().size(); ++i) {
-    const auto &n = p.values()[i];
     if (std::holds_alternative<std::monostate>(plan.exported.stages[i]) ||
         !plan.storage[i].elements)
       continue;
     std::vector<size_t> operands;
-    for (auto id : n.operands)
+    for (auto id : detail::stageOperands(p, i))
       operands.push_back(detail::tensorValueStorage(p, id));
     if (const auto *sum =
             std::get_if<SumMetalProgram>(&plan.exported.stages[i])) {
@@ -41,7 +83,8 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
           output = plan.storage.size();
           plan.storage.push_back({sum->dispatches[pass].groupCount});
         }
-        add({ResidentTensorStep::Kind::Compute, i, output, {input}, pass});
+        plan.work.push_back(
+            {ResidentTensorStep::Kind::Compute, i, output, {input}, pass});
         input = output;
       }
     } else if (const auto *mat =
@@ -49,39 +92,15 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
                mat && !mat->plan.k)
       plan.work.push_back({ResidentTensorStep::Kind::Zero, i, i, {}});
     else
-      add({ResidentTensorStep::Kind::Compute, i, i, operands});
+      plan.work.push_back(
+          {ResidentTensorStep::Kind::Compute, i, i, std::move(operands)});
   }
-  const auto result = plan.resultBuffer();
-  const auto &output = p.values()[result];
-  if (output.op != TensorOp::Input && output.op != TensorOp::Constant)
-    mark(result);
   // A completely host-only identity graph allocates no Metal resources.
   if (!plan.needsMetal()) {
     plan.work.clear();
-    for (auto &b : plan.storage)
-      b.needed = false;
     return plan;
   }
-  std::erase_if(plan.work, [&](const auto &s) {
-    return s.kind == ResidentTensorStep::Kind::Zero &&
-           !plan.storage[s.output].needed;
-  });
-  for (auto &buffer : plan.storage)
-    buffer.firstUse = plan.work.size();
-  for (size_t t = 0; t < plan.work.size(); ++t) {
-    const auto &step = plan.work[t];
-    auto touch = [&](size_t id) {
-      auto &b = plan.storage[id];
-      b.firstUse = std::min(b.firstUse, t);
-      b.lastUse = std::max(b.lastUse, t);
-    };
-    touch(step.output);
-    for (auto id : step.inputs)
-      touch(id);
-  }
-  if (output.op != TensorOp::Input && output.op != TensorOp::Constant &&
-      plan.storage[result].needed)
-    plan.storage[result].lastUse = plan.work.size(); // final readback
+  plan.trackLifetimes();
   plan.placement.assign(plan.storage.size(), SIZE_MAX);
   for (size_t i = 0; i < plan.storage.size(); ++i) {
     const auto &buffer = plan.storage[i];
@@ -91,11 +110,8 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
         throw std::invalid_argument(
             "resident tensor buffer/total byte budget exceeded");
       plan.bytes += buffer.elements * 4;
-      bool leaf =
-          i < p.values().size() && (p.values()[i].op == TensorOp::Input ||
-                                    p.values()[i].op == TensorOp::Constant);
       plan.placement[i] = plan.physical.size();
-      plan.physical.push_back({buffer.elements, leaf || i == result});
+      plan.physical.push_back({buffer.elements, plan.isHostVisible(i)});
     }
   }
   return plan;

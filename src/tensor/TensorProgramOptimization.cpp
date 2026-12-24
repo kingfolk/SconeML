@@ -9,11 +9,9 @@
 #include <stdexcept>
 namespace sconeml::tensor {
 namespace {
-bool hostVisible(const TensorProgramResidentPlan &plan, size_t id) {
-  const auto &values = plan.program().values();
-  return id == plan.resultBuffer() ||
-         (id < values.size() && (values[id].op == TensorOp::Input ||
-                                 values[id].op == TensorOp::Constant));
+// Nodes that only change how elements are read.
+bool isView(TensorOp op) {
+  return op == TensorOp::Transpose || op == TensorOp::Broadcast;
 }
 // A buffer read by a region. `value` names the logical node; its storage may
 // belong to an operand.
@@ -22,7 +20,8 @@ struct RegionInput {
   ShapedTensorArgumentSpec view;
 };
 // A fused region as one element program. Shared nodes stay shared, so fusion
-// never repeats or reorders arithmetic. Transposes become input strides.
+// never repeats or reorders arithmetic. Transposes become input strides, and
+// broadcasts disappear: map inputs broadcast to the region's shape.
 struct Region {
   ScalarProgram program;
   std::vector<RegionInput> inputs;
@@ -115,7 +114,7 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
       const auto input = bound.at({id, i});
       return input == SIZE_MAX ? names.at(n.operands[i]) : inputNames[input];
     };
-    if (n.op == TensorOp::Transpose) {
+    if (isView(n.op)) {
       computed[id] = operand(0);
       names[id] = name(0);
       continue;
@@ -188,7 +187,7 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
     }
     names[id] = value;
   }
-  // A region of transposes alone yields its input.
+  // A region of views alone yields its input.
   if (computed.at(root) + 1 != region.program.nodes.size())
     throw std::logic_error("fused region result is not its last operation");
   region.text += names.at(root).first;
@@ -213,8 +212,8 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
     regions[i].insert(i);
   auto isMap = [&](const ResidentTensorStep &step) {
     return step.kind == ResidentTensorStep::Kind::Compute &&
-           std::holds_alternative<ShapedMetalProgram>(
-               plan.exported.stages[step.value]);
+           (elementwiseOperation(p.values()[step.value].op) ||
+            isView(p.values()[step.value].op));
   };
   auto readers = [&](size_t buffer) {
     std::vector<const ResidentTensorStep *> result;
@@ -224,9 +223,22 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
         result.push_back(&step);
     return result;
   };
+  // The shape that a map infers from the inputs of a region.
+  auto inferred = [](const Region &region) {
+    std::vector<int64_t> shape;
+    for (const auto &input : region.inputs) {
+      const auto &from = input.view.shape;
+      if (shape.size() < from.size())
+        shape.insert(shape.begin(), from.size() - shape.size(), 1);
+      for (size_t i = 0; i < from.size(); ++i)
+        if (auto &extent = shape[shape.size() - from.size() + i]; extent == 1)
+          extent = from[i];
+    }
+    return shape;
+  };
   // Absorb a producer read only by this map. The producer moves later, to its
   // sole consumer, so every value it reads is still computed before use. A
-  // transpose computes nothing, so each of several maps can read its operand
+  // view computes nothing, so each of several maps can read its operand
   // directly; its own dispatch disappears with the last reader.
   // Returns the number of steps removed before the consumer, if any changed.
   auto absorb = [&](size_t consumer) -> std::optional<size_t> {
@@ -241,7 +253,7 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
                          return step.value == input.value && isMap(step);
                        });
       if (producer == plan.work.begin() + consumer ||
-          input.value == plan.resultBuffer() ||
+          plan.isComputedResult(input.value) ||
           input.view.shape !=
               detail::programMapShape(p.values()[root.value].shape) ||
           p.values()[input.value].shape.size() !=
@@ -249,7 +261,7 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
         continue;
       const auto &source = regions[input.value];
       const bool view = std::all_of(source.begin(), source.end(), [&](auto id) {
-        return p.values()[id].op == TensorOp::Transpose;
+        return isView(p.values()[id].op);
       });
       const auto uses = readers(input.value);
       if (view ? !std::all_of(uses.begin(), uses.end(),
@@ -263,6 +275,8 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
       auto region = describe(p, root.value, members);
       // Another view of a computed producer would force computing it twice.
       if (!region ||
+          inferred(*region) !=
+              detail::programMapShape(p.values()[root.value].shape) ||
           (!view && std::any_of(region->inputs.begin(), region->inputs.end(),
                                 [&](const auto &leaf) {
                                   return detail::tensorValueStorage(
@@ -310,44 +324,7 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
            {regions[step.value].begin(), regions[step.value].end()},
            e.text});
     }
-  for (auto &b : plan.storage) {
-    b.needed = false;
-    b.firstUse = plan.work.size();
-    b.lastUse = 0;
-  }
-  auto mark = [&](size_t id) {
-    if (plan.storage[id].elements)
-      plan.storage[id].needed = true;
-  };
-  for (const auto &step : plan.work)
-    if (step.kind == ResidentTensorStep::Kind::Compute) {
-      mark(step.output);
-      for (auto id : step.inputs)
-        mark(id);
-    }
-  const auto result = plan.resultBuffer();
-  const auto &out = p.values()[result];
-  if (out.op != TensorOp::Input && out.op != TensorOp::Constant)
-    mark(result);
-  std::erase_if(plan.work, [&](const auto &s) {
-    return s.kind == ResidentTensorStep::Kind::Zero &&
-           !plan.storage[s.output].needed;
-  });
-  for (auto &b : plan.storage)
-    b.firstUse = plan.work.size();
-  for (size_t t = 0; t < plan.work.size(); ++t) {
-    auto touch = [&](size_t id) {
-      auto &b = plan.storage[id];
-      b.firstUse = std::min(b.firstUse, t);
-      b.lastUse = std::max(b.lastUse, t);
-    };
-    touch(plan.work[t].output);
-    for (auto id : plan.work[t].inputs)
-      touch(id);
-  }
-  if (out.op != TensorOp::Input && out.op != TensorOp::Constant &&
-      plan.storage[result].needed)
-    plan.storage[result].lastUse = plan.work.size();
+  plan.trackLifetimes();
   plan.physical.clear();
   plan.placement.assign(plan.storage.size(), SIZE_MAX);
   plan.bytes = 0;
@@ -361,7 +338,7 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
   std::vector<size_t> last;
   for (auto id : order) {
     const auto &b = plan.storage[id];
-    bool visible = hostVisible(plan, id);
+    const bool visible = plan.isHostVisible(id);
     size_t selected = plan.physical.size();
     if (options.reuseTemporaries && !visible)
       for (size_t slot = 0; slot < plan.physical.size(); ++slot) {

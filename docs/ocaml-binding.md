@@ -34,6 +34,10 @@ For another Dune consumer, depend on `sconeml` and configure the include/library
 directories for the separately built C ABI. The Dune package is a source build;
 it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
 
+`finish_all` makes a program with [several
+results](movement-and-results.md#several-results), which `execute_all`,
+`Session.run_all` and `Session.launch_all` return as arrays.
+
 Module `Compute` holds [compute kernels](kernels.md) and device buffers. Module
 `Device` holds [device tensors](device-tensors.md), which sessions and kernels
 share without host copies. Module `Tune` [selects the fastest

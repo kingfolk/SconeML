@@ -15,6 +15,9 @@ left-associative `+`/`-`, higher-precedence `*` and `/`, unary minus,
 `min`/`max`, `sqrt`/`exp`/`log`/`tanh`, one comparison per level, `if`/`then`/`else`,
 `matmul(expression, expression)`, `sum(expression[, axis=nonnegative-integer])`,
 `transpose(expression[, axes=[...]])` and `reshape(expression, shape=[...])`.
+M31 added `min(a)`, `max(a)`, `slice`, `concat`, `gather`, `range`, `broadcast` and
+several results separated by commas; see [movement and
+results](movement-and-results.md).
 [Elementwise operations](elementwise-operations.md) defines the operators added
 in M22, [shapes and views](shapes-and-views.md) those added in M23,
 and [elementary functions](elementary-functions.md) those added in M24. Signed finite
@@ -30,7 +33,7 @@ Matmul is f32, needs at least rank 2, broadcasts leading axes and keeps its asce
 Every operand/result shape, including unused bindings and empty dimensions,
 is validated. Extents and counts fit u32 indexing and host byte/capacity ranges;
 sum additionally checks padded scratch. The source/input/node/nesting limits
-are 1 MiB / 64 / 4096 / 128. Errors include a byte offset for grammar/name issues.
+are 1 MiB / 1024 / 16384 / 128. Errors include a byte offset for grammar/name issues.
 
 Materialization at every arithmetic, sum and matmul boundary is the composition
 contract: no implicit contraction, reassociation or fusion across operators.

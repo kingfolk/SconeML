@@ -37,7 +37,8 @@ let () =
     List.iter (fun backend -> List.iter (fun kernel ->
       let owner = Session.create ~backend ~kernel p in
       let initial = Session.compilation_statistics owner in
-      let count = if backend=Resident then 4L else 3L in
+      (* Resident runs four stages, two of them with the same kernel. *)
+      let stages = if backend=Resident then 4L else 3L and count = 3L in
       require (initial.library_compilations=count && initial.pipeline_creations=count && initial.command_queue_creations= !queues) "compiled stage counts";
       queues := 0L;
       let saved = ref None in
@@ -46,7 +47,7 @@ let () =
         require (values_f32 result=Array.make 2 (float_of_int (78*i+20))) "independent changed input result";
         require (zero_events stats) "warm OCaml execution must not compile";
         require ((stats.buffer_allocations>0L)=(i=0) && stats.retained_buffer_bytes>0L &&
-          stats.uploaded_bytes=88L && stats.readback_bytes=8L && stats.dispatches=count && stats.command_buffers=1L) "retained buffer and command accounting";
+          stats.uploaded_bytes=88L && stats.readback_bytes=8L && stats.dispatches=stages && stats.command_buffers=1L) "retained buffer and command accounting";
         if i=0 then saved:=Some result
       done;
       rejects (fun () -> Session.run owner [||]);
@@ -55,7 +56,7 @@ let () =
       Session.close owner;
       require (values_f32 (Option.get !saved)=[|20.;20.|]) "owning outputs after close") [Baseline;Tiled16;Blocked;Auto]) [Resident;Optimized];
     let unfused = Session.create ~backend:Optimized ~fuse_maps:false ~reuse_temporaries:false p in
-    require ((Session.compilation_statistics unfused).pipeline_creations=4L) "optimization policy fixed at creation";
+    require ((Session.compilation_statistics unfused).pipeline_creations=3L) "optimization policy fixed at creation";
     Session.close unfused;
     let independent = Session.create p in
     close_program p;

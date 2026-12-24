@@ -50,6 +50,8 @@ auto program = buildTensorProgram(signature, nodes, result, TensorDType::F32);
 verifyTensorProgram(program);
 ```
 
+Overloads take a span of several results.
+
 The standalone verifier accepts spans of untrusted graph metadata; the factory
 verifies before copying. Both throw `std::invalid_argument` on invalid metadata.
 Node diagnostics include the node index. No partial program is returned.
@@ -58,7 +60,8 @@ The contract is:
 
 - Homogeneous, known I32/F32 dtype; rank 0 to 8 dense row-major shapes with the
   existing checked u32 indexing, byte and capacity ranges.
-- At most 64 inputs and 4096 nodes, with at least one node and a valid result ID.
+- At most 1024 inputs and 16384 nodes, with at least one node, and 1 to 1024 valid
+  result IDs.
   Every input name/shape/storage count is checked, even when unused. Names retain
   the existing identifier/keyword restrictions.
 - Every node uses a known operation and the exact operand arity. Operand IDs
@@ -73,10 +76,12 @@ The contract is:
   2 to 8 with matching contracting dimensions, broadcastable leading axes and
   bounded output. A reshape keeps the element count.
 - Constant nodes are scalar and follow the bit contract above. `axis` is absent
-  except on Sum, `literal` is zero except on Constant and Transpose (its
+  except on reductions and [movement](movement-and-results.md#representation).
+  `literal` is zero except on Constant, Slice (its first index) and Transpose (its
   [packed permutation](shapes-and-views.md#representation)), and `input` is zero
-  except on Input. Input/Constant have no operands; Sum, Transpose and
-  Reshape have one, Select three, the others two.
+  except on Input. Input, Constant and Range have no operands; reductions, Slice,
+  Broadcast, Transpose and Reshape have one, Select three, Concatenate 1 to 8, the
+  others two.
 - All nodes are checked, including work after the selected result or work not
   reachable from it. A result need not be the final node. The existing strict
   evaluation behavior is preserved.

@@ -1,4 +1,5 @@
 #include "src/tensor/GPURunner.h"
+#include "src/tensor/Movement.h"
 #include "src/tensor/SumGPU.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include "src/tensor/TensorProgramMetalStages.h"
@@ -11,16 +12,16 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
                                               MatmulKernel kernel) {
   if (!matmulKernelIsKnown(kernel))
     throw std::invalid_argument("unknown tensor program matmul kernel");
-  if (p.values().empty() || p.result() >= p.values().size())
+  if (p.values().empty())
     throw std::invalid_argument("moved-from tensor program");
   kernel = supportedMatmulKernel(kernel);
   ProgramMetalStages result;
   bool f32 = p.dtype() == TensorDType::F32;
   for (const auto &n : p.values()) {
     ProgramMetalStage stage;
-    if (n.op == TensorOp::Sum) {
+    if (const auto reduction = reductionOperation(n.op)) {
       const auto &a = p.values()[n.operands[0]];
-      auto s = exportSumMetal(makeSumPlan(a.shape, n.axis), f32);
+      auto s = exportSumMetal(makeSumPlan(a.shape, n.axis, *reduction), f32);
       validateSumMetal(s, f32 ? MetalElementType::F32 : MetalElementType::I32,
                        tensorProgramElements(a.shape),
                        tensorProgramElements(n.shape));
@@ -35,6 +36,11 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
                           s.plan.outputCount);
       result.device |= s.plan.k && s.plan.outputCount;
       stage = std::move(s);
+    } else if (isMovement(n.op)) {
+      if (!keepsStorageOrder(p.values(), n)) {
+        stage = exportMovementMetal(p.values(), n);
+        result.device |= tensorProgramElements(n.shape) != 0;
+      }
     } else if (n.op == TensorOp::Transpose) {
       // Integer elements move every bit pattern unchanged. Transposes that
       // keep the element order share their operand's storage instead.
@@ -64,11 +70,16 @@ ProgramMetalStages prepareTensorProgramStages(const TensorProgram &p,
   }
   return result;
 }
+std::vector<size_t> stageOperands(const TensorProgram &p, size_t id) {
+  const auto &n = p.values()[id];
+  return isMovement(n.op) ? movementOperands(p.values(), n) : n.operands;
+}
 } // namespace detail
-namespace {
 template <class Result, class Arg>
-Result execute(const TensorProgram &p, std::span<const Arg> args,
-               MatmulKernel kernel, TensorProgramMetalStatistics *statistics) {
+std::vector<Result>
+executeTensorProgramGPU(const TensorProgram &p, std::span<const Arg> args,
+                        MatmulKernel kernel,
+                        TensorProgramMetalStatistics *statistics) {
   if (statistics)
     *statistics = {};
   constexpr bool f32 = std::is_same_v<Result, ShapedTensorF32Result>;
@@ -86,11 +97,10 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
     const auto &n = p.values()[i];
     Result r;
     r.shape = n.shape;
-    if (n.op == TensorOp::Input) {
-      const auto &a = args[bindings[n.input]];
-      r.values.assign(a.values.begin(), a.values.end());
-    } else if (n.op == TensorOp::Constant)
-      r.values = {detail::programLiteral<T>(n.literal)};
+    if (detail::isLeaf(n.op))
+      r.values = detail::leafValues<T>(n, args, bindings);
+    else if (detail::isMovement(n.op) && !tensorProgramElements(n.shape))
+      r.values.clear();
     else if (std::holds_alternative<std::monostate>(prepared.stages[i]))
       r.values = values[n.operands[0]].values;
     else {
@@ -104,7 +114,7 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
             out, &stats);
       } else {
         std::vector<detail::MetalByteInput> in;
-        for (auto id : n.operands)
+        for (auto id : detail::stageOperands(p, i))
           in.push_back(std::as_bytes(std::span<const T>(values[id].values)));
         if (auto *s = std::get_if<MatmulMetalProgram>(&prepared.stages[i]))
           detail::runMatmulMetalBytes(*s, MetalElementType::F32, in, out, {},
@@ -123,22 +133,34 @@ Result execute(const TensorProgram &p, std::span<const Arg> args,
   }
   if (statistics)
     *statistics = std::move(measured);
-  return std::move(values[p.result()]);
+  return detail::takeResults(p, std::move(values));
 }
-} // namespace
+template std::vector<ShapedTensorF32Result>
+executeTensorProgramGPU(const TensorProgram &,
+                        std::span<const ShapedTensorF32Argument>, MatmulKernel,
+                        TensorProgramMetalStatistics *);
+template std::vector<ShapedTensorResult>
+executeTensorProgramGPU(const TensorProgram &,
+                        std::span<const ShapedTensorArgument>, MatmulKernel,
+                        TensorProgramMetalStatistics *);
 bool validateTensorProgramGPU(const TensorProgram &p, MatmulKernel kernel) {
   return detail::prepareTensorProgramStages(p, kernel).device;
 }
 ShapedTensorF32Result executeTensorProgramF32GPU(
     const TensorProgram &p, std::span<const ShapedTensorF32Argument> a,
     MatmulKernel kernel, TensorProgramMetalStatistics *s) {
-  return execute<ShapedTensorF32Result>(p, a, kernel, s);
+  return detail::single(p, [&] {
+    return executeTensorProgramGPU<ShapedTensorF32Result>(p, a, kernel, s);
+  });
 }
 ShapedTensorResult
 executeTensorProgramI32GPU(const TensorProgram &p,
                            std::span<const ShapedTensorArgument> a,
                            TensorProgramMetalStatistics *s) {
-  return execute<ShapedTensorResult>(p, a, MatmulKernel::Baseline, s);
+  return detail::single(p, [&] {
+    return executeTensorProgramGPU<ShapedTensorResult>(
+        p, a, MatmulKernel::Baseline, s);
+  });
 }
 ShapedTensorF32Result
 runTensorProgramF32GPU(const std::string &source,

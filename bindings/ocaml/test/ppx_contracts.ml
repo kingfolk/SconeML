@@ -22,6 +22,19 @@ let composed = [%scone fun x w b -> let y = matmul x w + b in sum ~axis:1 y]
 let ordered = [%scone fun x -> (x*x)+(x-x)]
 let shadowed = [%scone fun x -> (let x = x+1 in x*x)+x]
 let hygiene = [%scone fun __scone_001 -> let __scone_002 = __scone_001+1 in __scone_002*__scone_002]
+(* Functions over expressions, with host parameters, records and tuples. *)
+type 'a pair = { left : 'a; right : 'a }
+let%tensor normalized ~axis x =
+  let weights = exp (x - max ~axis ~keep:true x) in
+  weights / sum ~axis ~keep:true weights
+let%tensor extremes ?(axis=0) x = min ~axis x, max ~axis x
+let%tensor mix ~w (x,y) z = (x*w.left+y*w.right,z)
+let%tensor repeated ~times x =
+  let%comptime n = dim x 0 in
+  let y = broadcast ~shape:(Array.append [|times|] (dims x)) x in
+  if%comptime times > 1 then reshape ~shape:[|times*n|] y + [%comptime n]
+  else reshape ~shape:[|n|] y * [%comptime (0.5 *. float times : float)]
+module Layers = struct let%tensor twice x = x+x end
 let args x = [|
   "b",tensor_f32 ~shape:[|4|] [|1.;2.;3.;4.|];
   "w",tensor_f32 ~shape:[|3;4|] [|1.;2.;3.;4.;5.;6.;7.;8.;9.;10.;11.;12.|];
@@ -163,5 +176,40 @@ let () =
   List.iter (fun backend ->
     require (bits (probabilities backend) = bits reference) "identical elementary bits") backends;
   close_program p;
+  let run kernel inputs =
+    let p = Kernel.compile F32 (Array.map (fun (n,t) -> n,shape t) inputs) kernel in
+    let reference = execute_all p inputs in
+    List.iter (fun backend ->
+      require (Array.map bits (execute_all ~backend p inputs) = Array.map bits reference) "results differ between backends")
+      backends;
+    close_program p;
+    Array.map (fun t -> shape t,values_f32 t) reference in
+  let x = tensor_f32 ~shape:[|2;3|] [|4.;-1.;2.;0.;8.;-5.|] in
+  let columns = 2 in
+  require (run [%scone fun x ->
+      let a,b = extremes ~axis:1 x in
+      let c,_ = extremes x and d = slice ~axis:(-1) ~start:1 x in
+      let half = concat ~axis:1 [d; slice ~axis:1 ~start:0 ~stop:(columns-1) x] in
+      a,b,c,half,gather ~axis:1 x (range columns + 1),min x + max x,transpose ~axes:[|-1;0|] d] [|"x",x|]
+    = [|[|2|],[|-1.;-5.|];[|2|],[|4.;8.|];[|3|],[|0.;-1.;-5.|];[|2;3|],[|-1.;2.;4.;8.;-5.;0.|];
+        [|2;2|],[|-1.;2.;8.;-5.|];[||],[|3.|];[|2;2|],[|-1.;8.;2.;-5.|]|]) "tuples, movement and reductions";
+  let flat = tensor_f32 ~shape:[|2|] [|3.;4.|] in
+  require (run [%scone fun x ->
+      let y = x+1 in
+      let a,b = mix ~w:{left=x;right=y} (x,2) (Layers.twice x) in
+      a,b,repeated ~times:2 x,repeated ~times:1 x] [|"x",flat|]
+    = [|[|2|],[|17.;26.|];[|2|],[|6.;8.|];[|4|],[|5.;6.;5.;6.|];[|2|],[|1.5;2.|]|]) "records, host values and calls";
+  (match run [%scone fun x -> normalized ~axis:(-1) x] [|"x",tensor_f32 ~shape:[|1;4|] [|7.;7.;7.;7.|]|] with
+   | [|[|1;4|],values|] -> require (values = Array.make 4 0.25) "softmax function"
+   | _ -> failwith "softmax shape");
+  (* A failure in a function names the line of its operation. *)
+  let line = __LINE__ + 1 in
+  let%tensor wrong ~axis x = sum ~axis x in
+  List.iter (fun axis ->
+    match Kernel.compile F32 [|"x",[|2|]|] [%scone fun x -> wrong ~axis x] with
+    | _ -> failwith "invalid axis accepted"
+    | exception (Error (_,message) | Invalid_argument message) ->
+      require (contains message (Printf.sprintf "ppx_contracts.ml:%d:" line)) "function error position") [1;-2];
+  rejects (fun () -> Kernel.compile F32 [|"x",[|2|]|] [%scone fun x -> x + [%comptime 0x80000000]]);
   print_endline (if available then "PPX sharing/order/hygiene, diagnostics and CPU/all Metal backends passed"
     else "PPX sharing/order/hygiene, diagnostics and CPU passed; SKIP real Metal")

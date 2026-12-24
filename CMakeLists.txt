@@ -576,7 +576,7 @@ add_test(NAME tiled_matmul_observations COMMAND ${Python3_EXECUTABLE}
 
 add_library(SconeMLTensorProgram STATIC src/tensor/TensorProgram.cpp
   src/tensor/TensorProgramBuilder.cpp
-  src/tensor/TensorProgramVerifier.cpp
+  src/tensor/TensorProgramVerifier.cpp src/tensor/Movement.cpp
   src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
 add_dependencies(SconeMLTensorProgram LetAlgDialectIncGen)
 target_compile_options(SconeMLTensorProgram PRIVATE -fexceptions)

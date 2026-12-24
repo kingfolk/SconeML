@@ -9,30 +9,35 @@ public:
   virtual ~ResidentMetalExecutor() = default;
   virtual const TensorProgramMetalCompilationStatistics &
   compilationStatistics() const = 0;
-  virtual void execute(std::span<const MetalByteInput>, std::span<std::byte>,
+  virtual void execute(std::span<const MetalByteInput>,
+                       std::span<const std::span<std::byte>> outputs,
                        TensorProgramResidentStatistics *) const = 0;
   virtual void launch(std::span<runtime::DeviceBuffer *const>,
-                      runtime::DeviceBuffer &output,
+                      std::span<runtime::DeviceBuffer *const> outputs,
                       TensorProgramResidentStatistics *) const = 0;
 };
 std::unique_ptr<ResidentMetalExecutor>
 compileResidentTensorMetal(std::shared_ptr<const TensorProgramResidentPlan>,
                            size_t maxRetainedBufferBytes = 0);
 bool residentMetalAvailable();
+// Outputs follow the program's results.
 void validateResidentTensorBytes(const TensorProgramResidentPlan &,
                                  std::span<const MetalByteInput>,
-                                 std::span<std::byte>);
-void validateResidentTensorBuffers(const TensorProgramResidentPlan &,
-                                   std::span<runtime::DeviceBuffer *const>,
-                                   const runtime::DeviceBuffer &output);
-// The result of a program that needs no computation for it: an input, a
-// constant, or the zeros of an empty reduction or product.
-void storeLeafResult(const TensorProgramResidentPlan &,
-                     std::span<runtime::DeviceBuffer *const>,
-                     runtime::DeviceBuffer &output);
+                                 std::span<const std::span<std::byte>>);
+void validateResidentTensorBuffers(
+    const TensorProgramResidentPlan &, std::span<runtime::DeviceBuffer *const>,
+    std::span<runtime::DeviceBuffer *const> outputs);
+// The first output that holds the same buffer as this one, which may be itself.
+size_t firstOutput(const TensorProgramResidentPlan &, size_t output);
+// Stores the results that no kernel writes: inputs, constants, ranges, repeated
+// results, and without a device plan the zeros of empty reductions and
+// products.
+void storeUncomputedResults(const TensorProgramResidentPlan &,
+                            std::span<runtime::DeviceBuffer *const>,
+                            std::span<runtime::DeviceBuffer *const> outputs);
 void executeResidentTensorMetal(const TensorProgramResidentPlan &,
                                 std::span<const MetalByteInput>,
-                                std::span<std::byte>,
+                                std::span<const std::span<std::byte>>,
                                 TensorProgramResidentStatistics *);
 } // namespace sconeml::tensor::detail
 #endif
