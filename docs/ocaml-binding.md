@@ -36,7 +36,8 @@ it does not bundle LLVM/MLIR, drivers or a relocatable native runtime.
 
 `finish_all` makes a program with [several
 results](movement-and-results.md#several-results), which `execute_all`,
-`Session.run_all` and `Session.launch_all` return as arrays.
+`Session.run_all` and `Session.launch_all` return as arrays. `gradients loss
+values` adds the [derivatives](gradients.md) of a number to the graph.
 
 Module `Compute` holds [compute kernels](kernels.md) and device buffers. Module
 `Device` holds [device tensors](device-tensors.md), which sessions and kernels

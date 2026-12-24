@@ -34,6 +34,9 @@ subnormals, infinities and NaNs are rejected. A frontend must round decimal
 literals to binary32 RNE and apply signed FTZ before supplying bits. Arbitrary
 f32 input tensor bits remain supported under the existing execution contract.
 
+`gradients(scalar, nodes)` adds the [derivatives](gradients.md) of a value of one
+element by other nodes and returns their IDs.
+
 Failed additions leave the builder unchanged. `build(result)` validates and
 copies the entire graph into a new owning snapshot; it does not consume or reset
 the builder. Later additions and destruction of the builder/signature cannot

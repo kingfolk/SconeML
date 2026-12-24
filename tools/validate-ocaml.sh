@@ -64,6 +64,12 @@ else
   dune exec --root "$task_root/bindings/ocaml" test/transformer_contracts.exe
 fi
 
+if [[ -n "$task_mode" ]]; then
+  dune exec --root "$task_root/bindings/ocaml" test/training_contracts.exe -- "$task_mode"
+else
+  dune exec --root "$task_root/bindings/ocaml" test/training_contracts.exe
+fi
+
 # A separate Dune project resolves installed public names, not private libraries.
 task_install="$task_build/ocaml-install"
 dune build --root "$task_root/bindings/ocaml" @install

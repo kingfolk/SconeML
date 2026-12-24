@@ -1,4 +1,4 @@
-(* Inference of a small decoder-only Transformer: learned positions, attention
+(* A small decoder-only Transformer: learned positions, attention
    and feed-forward layers after normalization, and a cache of earlier keys and
    values. Greedy generation stays on the device until the text is complete. *)
 open Scone
@@ -41,7 +41,8 @@ let list model =
   ignore (map (fun x -> all := x :: !all) model);
   List.rev !all
 
-(* {1 The network} *)
+(* {1 The network}
+   Tokens, and so all rows computed from them, may have a leading batch axis. *)
 
 let%tensor normalize gain x =
   let%comptime width = dim x (-1) in
@@ -56,18 +57,24 @@ let%tensor softmax x =
 let%tensor gelu x =
   0.5 * x * (1 + tanh (0.7978845608 * (x + 0.044715 * x * x * x)))
 
+(* Exchanges two axes, which count from the last one. *)
+let%tensor exchange ~axes:(i,j) x =
+  let%comptime order = Array.init (Array.length (dims x)) (fun k -> k - Array.length (dims x)) in
+  transpose ~axes:(Array.map (fun k -> if k = i then j else if k = j then i else k) order) x
+
 (* From [count; width] to [heads; count; width / heads], and back. *)
 let%tensor split ~heads x =
-  transpose ~axes:[|1;0;2|] (reshape ~shape:[|dim x 0;heads;-1|] x)
+  let%comptime rows = Array.sub (dims x) 0 (Array.length (dims x) - 1) in
+  exchange ~axes:(-3,-2) (reshape ~shape:(Array.append rows [|heads;-1|]) x)
 let%tensor join x =
-  let x = transpose ~axes:[|1;0;2|] x in
-  reshape ~shape:[|dim x 0;-1|] x
+  let x = exchange ~axes:(-3,-2) x in
+  reshape ~shape:(Array.append (Array.sub (dims x) 0 (Array.length (dims x) - 2)) [|-1|]) x
 
 (* Row i of x, at positions.(i), attends to the cached positions up to its own. *)
 let%tensor attention ~w positions (keys,values) x =
-  let query = split ~heads:(dim keys 0) (matmul x w.query) in
-  let scores = matmul query (transpose ~axes:[|0;2;1|] keys) / sqrt [%comptime dim keys 2] in
-  let visible = range (dim keys 1) <= reshape ~shape:[|-1;1|] positions in
+  let query = split ~heads:(dim keys (-3)) (matmul x w.query) in
+  let scores = matmul query (exchange ~axes:(-2,-1) keys) / sqrt [%comptime dim keys (-1)] in
+  let visible = range (dim keys (-2)) <= reshape ~shape:[|-1;1|] positions in
   matmul (join (matmul (softmax (if visible then scores else -1e9)) values)) w.output
 
 (* [remember] adds the keys and values of x to the cache of this layer. *)
@@ -90,13 +97,17 @@ let%tensor logits ~w x =
 let%tensor argmax x =
   min (if x = max x then range (dim x 0) else [%comptime dim x 0])
 
-let network config w ~remember tokens positions =
+(* The last rows, and the cache of each layer. *)
+let layers config w ~remember tokens positions =
   let x = ref (embed ~w tokens positions) in
   let caches = List.mapi (fun i w ->
     let y,(keys,values) = layer ~heads:config.heads ~w ~remember:(remember i) positions !x in
     x := y;
     [keys;values]) w.layers in
-  logits ~w !x,List.concat caches
+  !x,List.concat caches
+let network config w ~remember tokens positions =
+  let x,caches = layers config w ~remember tokens positions in
+  logits ~w x,caches
 
 (* {1 Programs}
    The state holds the position of the newest token, all tokens, the scores that

@@ -41,7 +41,8 @@ b`, `sqrt`, `exp`, `log`, `tanh`, the comparisons `<`, `<=`, `>`, `>=`, `=` and
 `concat ~axis [a; b]`, `gather ~axis a indices`, `range n`, `if c then a else b`,
 and nonrecursive lexical `let`, including `let ... and ...`. Labels may stand
 before or after the operand. A tuple at the end of the expression makes a program
-with [several results](movement-and-results.md#several-results). Parentheses
+with [several results](movement-and-results.md#several-results). `grad loss (w, b)`
+gives [gradients](gradients.md). Parentheses
 retain their normal grouping. See [elementwise
 operations](elementwise-operations.md), [elementary
 functions](elementary-functions.md), [shapes and views](shapes-and-views.md) and
@@ -144,7 +145,7 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
 The validator runs the ordinary binding suite, compiler type checks, PPX
-construction/execution checks and 50 independent source-located negative
+construction/execution checks and 57 independent source-located negative
 compilation cases. Tests observe actual construction calls to verify sharing,
 left-to-right order and retained unused work, and exercise lexical shadowing,
 fresh names, generic dtype instantiation, constants/FTZ, signature reordering

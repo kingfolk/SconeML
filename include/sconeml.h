@@ -211,6 +211,13 @@ sconeml_status sconeml_builder_broadcast(sconeml_builder *, size_t operand,
                                          const int64_t *shape, size_t rank,
                                          size_t *out,
                                          sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Derivatives of a value of one element with respect to
+ * count nodes, as new nodes of their shapes; F32 only. The arrays must not
+ * overlap. A failure adds no nodes. */
+sconeml_status sconeml_builder_gradients(sconeml_builder *, size_t scalar,
+                                         const size_t *wrt, size_t count,
+                                         size_t *out,
+                                         sconeml_error *) SCONEML_NOEXCEPT;
 /* Writes the rank and the extents of a node, at most SCONEML_MAX_RANK. */
 sconeml_status sconeml_builder_shape(const sconeml_builder *, size_t node,
                                      int64_t *shape, size_t *rank,

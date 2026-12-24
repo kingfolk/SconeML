@@ -148,12 +148,18 @@ public:
   size_t range(int64_t count);
   // Repeats elements along new leading axes and axes of extent 1.
   size_t broadcast(size_t operand, std::span<const int64_t> shape);
+  // Derivatives of a value of one element with respect to other nodes, as new
+  // nodes of their shapes; F32 only. A comparison and an index have derivative
+  // zero. Of equal operands, Minimum and Maximum choose the first; equal
+  // extrema of a reduction share the gradient.
+  std::vector<size_t> gradients(size_t scalar, std::span<const size_t> wrt);
   // The inferred shape of an existing node.
   const std::vector<int64_t> &shape(size_t node) const;
   TensorProgram build(size_t result) const;
   TensorProgram build(std::span<const size_t> results) const;
 
 private:
+  struct Differentiation;
   size_t append(TensorValue);
   size_t constant(int32_t);
   const TensorValue &node(size_t) const;

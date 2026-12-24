@@ -22,6 +22,45 @@ static void check(const sconeml_result *r, const int64_t *shape, size_t rank,
     assert(v.shape[i] == shape[i]);
   assert(!count || !memcmp(v.bits, bits, count * sizeof(*bits)));
 }
+/* The gradient of sum(w * w) + sum(b), with nodes as ordinary results */
+static void gradients(void) {
+  int64_t shape[] = {3};
+  float values[] = {1, -2, 0.5f}, twice[] = {2, -4, 1}, ones[] = {1, 1, 1};
+  uint32_t data[3], bits[3];
+  memcpy(data, values, sizeof(data));
+  sconeml_argument specs[] = {{"w", shape, 1, 3}, {"b", shape, 1, 3}};
+  sconeml_tensor inputs[] = {{specs[0], data}, {specs[1], data}};
+  sconeml_builder *b;
+  sconeml_program *p;
+  sconeml_result *r[2];
+  size_t w, x, square, one, two, loss, out[2];
+  ok(sconeml_builder_create(SCONEML_F32, specs, 2, &b, &e));
+  ok(sconeml_builder_input(b, 0, &w, &e));
+  ok(sconeml_builder_input(b, 1, &x, &e));
+  ok(sconeml_builder_binary(b, SCONEML_MULTIPLY, w, w, &square, &e));
+  ok(sconeml_builder_sum(b, square, 0, 0, &one, &e));
+  ok(sconeml_builder_sum(b, x, 0, 0, &two, &e));
+  ok(sconeml_builder_binary(b, SCONEML_ADD, one, two, &loss, &e));
+  const size_t wrt[] = {w, x}, unknown[] = {w, SIZE_MAX};
+  bad(sconeml_builder_gradients(b, square, wrt, 2, out, &e));
+  bad(sconeml_builder_gradients(b, loss, unknown, 2, out, &e));
+  bad(sconeml_builder_gradients(b, loss, NULL, 2, out, &e));
+  bad(sconeml_builder_gradients(b, loss, wrt, 2, NULL, &e));
+  bad(sconeml_builder_gradients(NULL, loss, wrt, 2, out, &e));
+  assert(out[0] == SIZE_MAX && out[1] == SIZE_MAX);
+  ok(sconeml_builder_gradients(b, loss, NULL, 0, NULL, &e));
+  ok(sconeml_builder_gradients(b, loss, wrt, 2, out, &e));
+  ok(sconeml_builder_finish_many(b, out, 2, &p, &e));
+  sconeml_builder_release(b);
+  ok(sconeml_program_execute_many(p, inputs, 2, NULL, r, 2, &e));
+  memcpy(bits, twice, sizeof(bits));
+  check(r[0], shape, 1, bits, 3);
+  memcpy(bits, ones, sizeof(bits));
+  check(r[1], shape, 1, bits, 3);
+  sconeml_result_release(r[0]);
+  sconeml_result_release(r[1]);
+  sconeml_program_release(p);
+}
 /* Movement, extrema and several results, built, imported and executed */
 static void several_results(void) {
   int64_t shape[] = {2, 3}, wide[] = {2, 2, 1}, seen[SCONEML_MAX_RANK];
@@ -130,6 +169,7 @@ int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
   assert(sconeml_abi_version() == 1);
+  gradients();
   several_results();
   sconeml_builder *b = NULL;
   sconeml_program *p = NULL;
