@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (in development)
+
+Nothing yet.
+
 ## 0.4.0 (2026-12-24)
 
 - A [package](docs/install.md) for Macs with Apple silicon holds the C library, the command
