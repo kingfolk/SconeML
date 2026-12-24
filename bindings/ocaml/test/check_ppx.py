@@ -39,7 +39,7 @@ cases = {
     'integer_exp': ('exp 1l', 'Scone.i32'),
     'elementary_arity': ('fun x -> exp x x', 'wrong operands of exp'),
     'missing_shape': ('fun x -> reshape x', 'one operand and ~shape'),
-    'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'should not be a list literal'),
+    'list_axes': ('fun x -> transpose ~axes:[1;0] x', 'int array'),
     'missing_axis': ('fun x -> gather x x', 'two operands and ~axis'),
     'missing_indices': ('fun x -> gather ~axis:0 x', 'two operands and ~axis'),
     'missing_size': ('fun x -> scatter_add ~axis:0 x x', 'two operands and ~axis and ~size'),
