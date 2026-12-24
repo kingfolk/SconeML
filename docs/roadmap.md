@@ -281,6 +281,17 @@ See [gradients](gradients.md).
 
 See [the cost of a training step](gradients.md#cost).
 
+## M34: Verification of kernels
+
+1. [x] Prove for all inputs, sizes and schedules that a kernel has no data races
+   and no outer indices, or give a launch on which the interpreter reports one.
+2. [x] Let kernels state what a launch must meet with `requires`, which proofs use
+   and launches check.
+3. [x] Check the verifier with random kernels against the interpreter, and with
+   deliberate errors in itself.
+
+See [kernel verification](kernel-verification.md).
+
 ## M34: Several element types
 
 1. [x] Add f16 and conversions to tensor programs, and let inputs, constants and

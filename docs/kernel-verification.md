@@ -1,0 +1,135 @@
+# Kernel verification
+
+A test runs a compute kernel on one input and one schedule. `Scone.Compute.verify`
+answers two questions for all of them at once:
+
+- **races**: can two threads touch the same element of a shared array or a buffer
+  without a barrier between them, where one of them writes? The result would
+  depend on the schedule. Two atomic operations do not race.
+- **bounds**: can an index lie outside its array? If not, `~checked:false`, which
+  removes the bounds checks, behaves the same.
+
+```ocaml
+let%kernel scale (x : f32 input) (y : f32 output) (a : f32) =
+  requires (group_count.y = 1 && group_count.z = 1);
+  requires (global_count.x <= Array.length x && global_count.x <= Array.length y);
+  let i = global_id.x in
+  y.(i) <- a * x.(i)
+
+let kernel = Scone.Compute.compile ~group:(64,1,1) scale
+let { Scone.Compute.races; bounds } = Scone.Compute.verify kernel
+```
+
+Each answer is one of three:
+
+| Answer | Meaning |
+| --- | --- |
+| `Proven` | No launch that meets the requirements has the error. |
+| `Refuted text` | The interpreter ran a launch that has it. The text names the line, the thread, the element and the sizes. |
+| `Unproven text` | Neither was found. The text names the accesses in question. |
+
+Here both are `Proven`. Without the second requirement `bounds` is refuted by a
+launch with short buffers. Without the first one `races` is refuted, because two
+rows of groups write the same elements:
+
+```text
+kernel scale scale.ml:4:3: thread (0,0,0) of group (0,1,0): data race on y[0]; groups (1,2,1), Array.length x = 4096, Array.length y = 96
+```
+
+The tiled matmul of the tests has a race that is hard to find by testing. If the
+launch is at most `columns` wide, `row * columns + column` still wraps for huge
+sizes, and two rows meet in one element: `verify` reports it with `columns =
+2576980377`. The requirement `global_count.y * columns <= Array.length c`
+excludes that, and then both answers are `Proven`.
+
+## Requirements
+
+`requires condition` states what every launch must meet. It is part of the
+kernel: proofs may use it, and each launch on either backend is checked against it
+before it starts:
+
+```text
+kernel scale scale.ml:3:3: the launch does not meet the requirement (global_count.x <= Array.length x) && (global_count.x <= Array.length y): global_count.x = 128, Array.length x = 100, Array.length y = 128
+```
+
+A condition consists of integer parameters, `Array.length`, `group_count`,
+`global_count` (the threads per axis), literals, comparisons, `&& || not` and
+`+ - * / mod min max abs`. **Its arithmetic is exact**: products do not wrap and
+differences may be negative, unlike in the rest of the kernel. A launch without
+groups does nothing and needs no requirement.
+
+## How it works
+
+Only two threads take part in a race, so the verifier follows two arbitrary ones
+through the kernel. The compiler already ensures that all threads of a group pass
+the same barriers. Three cases cover all pairs of accesses that nothing orders:
+
+| Case | Arrays | Threads | Ordered by |
+| --- | --- | --- | --- |
+| Shared | shared arrays | of one group | any barrier |
+| Device | buffers | of one group | `storage_barrier` |
+| Foreign | buffers | of different groups | nothing |
+
+A loop is summarized by one arbitrary iteration, before which everything that the
+loop assigns is unknown. If barriers cut the loop, both threads are in the same
+iteration, or the end of one iteration meets the beginning of a later one.
+Otherwise the threads are in unrelated iterations. A variable that starts as a
+constant and that the loop computes from itself and constants, like the stride of
+a tree reduction, keeps the set of values that it can take.
+
+Each pair of accesses becomes a formula that says: both threads get there, and
+their indices are equal and inside the array. The program [z3](https://github.com/Z3Prover/z3)
+decides it in two steps:
+
+1. With exact integers, in which 32-bit wrapping is explicit and products of two
+   unknowns are replaced by facts about them. Most proofs end here, in
+   milliseconds and for all sizes.
+2. With 32-bit words. This finds the remaining proofs and proposes launches that
+   fail, small ones first.
+
+A proposed launch counts only if the interpreter of the `CPU` backend reports the
+error on it, so `Refuted` is never a false alarm.
+
+## Limits
+
+- What a kernel reads from memory that it writes is unknown to the verifier, as
+  are the results of atomic and subgroup operations and of floating-point
+  arithmetic. An index that depends on them is usually `Unproven`. A condition
+  such as `if i < Array.length y` makes its bounds provable.
+- Invariants over loops other than the one above are not found. Copy the fact into
+  a condition, or index by loop counters.
+- A query stops after `~timeout` seconds, 5 by default, and what is left after five
+  times as long stays `Unproven`. A slower machine may therefore prove less, but
+  never something wrong.
+
+A proof assumes that the device and the Metal compiler run the kernel as its text
+says, that equal floating-point operations on equal operands give equal results,
+that the verifier and z3 are correct, and, without bounds checks, that `bounds` is
+proven too. It says nothing about reads of shared memory that no thread has
+written, about loops that do not end, and about numerical results.
+
+## Use from C and C++
+
+`sconeml_kernel_verify` returns the two answers and their texts; see the
+[C ABI](c-api.md). In C++, `verifyKernel` is declared in
+`src/kernel/KernelVerifier.h`. In the [text form](kernels.md#text-form-and-c-abi) a
+requirement is `(requires E)` among the parameters.
+
+z3 is needed only by these calls: install it with `brew install z3`, or name the
+program in the variable `SCONEML_Z3`. Nothing is linked against it.
+
+## Tests
+
+`kernel_verify_contracts` has three parts, which CTest runs side by side:
+
+- `known`: kernels whose answers are known, among them tree reductions, tiled
+  matmul, missing and wrong barriers, races across iterations, subgroups, atomics
+  and indices that wrap.
+- `requirements`: exact arithmetic, diagnostics and launches that break them.
+- `fuzz COUNT [SEED [verbose]]`: random kernels, half of which are correct but for
+  at most one barrier or index. The interpreter runs each of them on 60 random
+  launches and must not find an error that was excluded.
+
+Nine deliberate errors in the verifier, such as a forgotten loop edge or a sum that
+never wraps, were each found by `known`, and five of them also by `fuzz 150`. These
+tests, like those of the C ABI and OCaml, need z3.

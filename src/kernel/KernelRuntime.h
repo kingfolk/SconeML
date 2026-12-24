@@ -4,6 +4,7 @@
 #include "src/runtime/DeviceBuffer.h"
 #include <memory>
 #include <span>
+#include <stdexcept>
 namespace sconeml::kernel {
 // Buffers follow the kernel's binding order and hold whole elements. A
 // buffer bound as an output must not be bound twice. Zero groups do nothing.
@@ -12,13 +13,28 @@ struct KernelLaunch {
   std::span<const uint32_t> parameters;
   std::array<uint32_t, 3> groups{1, 1, 1};
 };
+// Also checks the requirements of the kernel, unless there are no groups.
 void validateKernelLaunch(const Kernel &, const KernelLaunch &);
 
+// What the interpreter reports, besides std::runtime_error.
+struct KernelRace : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+struct KernelIndexError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+struct InterpreterOptions {
+  bool reportRaces = true;     // throws KernelRace
+  bool reportUndefined = true; // reads of shared memory before any write
+  bool reportBounds = false;   // throws KernelIndexError for outer indices
+  size_t steps = 10'000'000;   // of all loops together
+};
 // Reference execution on the host, one group after another with its threads in
 // lockstep. It rejects programs whose result depends on the schedule: data
 // races, reads of undefined shared memory and runaway loops, reported with the
 // thread that found them. Subgroups have `subgroup` lanes, or 32.
-void runKernelCPU(const Kernel &, const KernelLaunch &);
+void runKernelCPU(const Kernel &, const KernelLaunch &,
+                  InterpreterOptions = {});
 
 // Compiled for the default Metal device. A launch returns once it is submitted;
 // the host waits when it accesses a buffer of the launch.

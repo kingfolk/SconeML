@@ -1,0 +1,1186 @@
+// Proves that kernels have no data races and no outer indices, for all
+// launches.
+//
+// Races concern two threads, so it suffices to follow two arbitrary ones
+// symbolically. The parser guarantees that all threads of a group pass the same
+// barriers, which divide an execution into intervals. Three cases cover every
+// pair of accesses that no barrier orders:
+//
+//   Shared   shared arrays, two threads of one group, between any barriers
+//   Device   buffers, two threads of one group, between storage barriers
+//   Foreign  buffers, two threads of different groups, at any time
+//
+// Loops are summarized by one arbitrary iteration, in which everything that the
+// loop assigns is unknown. If the barriers of the case cut the loop, both
+// threads are in the same iteration, or on two sides of a barrier-free way from
+// one iteration to a later one. Otherwise their iterations are independent.
+//
+// Memory that kernels write holds unknown values. So a proof covers all
+// contents, but an error that the solver finds may not exist. It counts only if
+// the interpreter reports it on the launch that the solver proposes.
+#include "src/kernel/KernelVerifier.h"
+#include "src/kernel/KernelRuntime.h"
+#include "src/kernel/KernelTerms.h"
+#include "src/kernel/Solver.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <thread>
+namespace sconeml::kernel {
+namespace {
+using namespace smt;
+using Kind = Statement::Kind;
+using Value = std::vector<Term>;     // per component; numbers as their bits
+using Threads = std::array<Term, 2>; // one term for each of the two threads
+enum class Case : uint8_t { Shared, Device, Foreign };
+constexpr size_t MaxObligations = 20000;
+
+struct Access {
+  enum Kind : uint8_t { Read, Write, Atomic } kind;
+  size_t id, array;
+  std::string location;
+  Threads path, index; // whether and where the thread accesses the array
+};
+// A formula that no launch may satisfy.
+struct Obligation {
+  Term formula;
+  bool race;
+  size_t group; // obligations that are tried together first
+  std::string text;
+  Term replayable = 0; // what helps the interpreter to follow a launch
+};
+// What a launch chooses, equal in all cases.
+struct Launch {
+  std::array<Term, 3> groups;
+  std::vector<Term> lengths, parameters;
+  Term laneCount;
+};
+
+// Whether some expression has a property.
+template <class F> bool any(const Expression &e, const F &f) {
+  return f(e) || std::any_of(e.operands.begin(), e.operands.end(),
+                             [&](const auto &x) { return any(x, f); });
+}
+template <class F> bool any(const std::vector<Statement> &list, const F &f) {
+  return std::any_of(list.begin(), list.end(), [&](const auto &s) {
+    return std::any_of(s.values.begin(), s.values.end(),
+                       [&](const auto &e) { return any(e, f); }) ||
+           any(s.body, f) || any(s.otherwise, f);
+  });
+}
+
+class Execution {
+public:
+  Execution(const Kernel &kernel, Terms &terms, const Launch &launch, Case kind,
+            std::vector<Obligation> &obligations)
+      : kernel(kernel), t(terms), launch(launch), kind(kind),
+        usesSubgroups(any(kernel.body,
+                          [](const Expression &e) {
+                            return e.op == Op::Lane || e.op == Op::LaneCount ||
+                                   e.op == Op::SubgroupId;
+                          })),
+        obligations(obligations) {}
+  struct Facts {
+    Term threads;    // what holds for two threads of the case
+    Term distinct;   // whether they are two
+    Term replayable; // whether subgroups are as in the interpreter, which also
+                     // needs loops to be short
+  };
+  Facts run() {
+    const bool sameGroup = kind != Case::Foreign;
+    Term facts = t.boolean(true), distinct = t.boolean(false);
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const auto count = launch.groups[axis];
+      auto &g = group[axis];
+      g[0] = t.symbol();
+      g[1] = sameGroup ? g[0] : t.symbol();
+      for (size_t k = 0; k < 2; ++k) {
+        facts = t.both(facts, t.less(g[k], count));
+        local[axis][k] = t.symbol(0, kernel.group[axis] - 1);
+      }
+      const auto &id = sameGroup ? local[axis] : g;
+      distinct = t.either(distinct, t.negate(t.equal(id[0], id[1])));
+    }
+    // Devices choose how threads form subgroups, which are full only if their
+    // declared size divides that of the group.
+    const auto threads = kernel.groupThreads(), size = kernel.subgroup;
+    const bool full = size && threads % size == 0;
+    replayable = t.boolean(true);
+    for (size_t k = 0; k < 2 && usesSubgroups; ++k) {
+      lane[k] = t.symbol(0, (size ? size : 128) - 1);
+      subgroup[k] = t.symbol(0, full ? threads / size - 1 : threads - 1);
+      facts = t.both(facts, t.less(lane[k], launch.laneCount));
+      const auto lanes = t.word(size ? size : 32), index = localIndex(k);
+      replayable =
+          t.both(replayable,
+                 t.both(t.equal(launch.laneCount, lanes),
+                        t.both(t.equal(lane[k], t.remainder(index, lanes)),
+                               t.equal(subgroup[k], t.divide(index, lanes)))));
+    }
+    if (sameGroup && usesSubgroups)
+      facts =
+          t.both(facts, t.negate(t.both(t.equal(lane[0], lane[1]),
+                                        t.equal(subgroup[0], subgroup[1]))));
+    State state;
+    state.path = {t.boolean(true), t.boolean(true)};
+    state.variables.resize(kernel.variables.size());
+    execute(kernel.body, state, sameGroup);
+    return {facts, distinct, replayable};
+  }
+
+private:
+  struct State {
+    Threads path;
+    std::vector<std::array<Value, 2>> variables;
+    std::vector<Access> pending; // since the last barrier
+  };
+  const Kernel &kernel;
+  Terms &t;
+  const Launch &launch;
+  const Case kind;
+  const bool usesSubgroups;
+  std::vector<Obligation> &obligations;
+  std::array<Threads, 3> group, local;
+  Threads lane, subgroup;
+  Term replayable = 0;
+  size_t accesses = 0;
+  // Pairs of accesses from here on are known from an earlier iteration.
+  size_t repeated = SIZE_MAX;
+  const std::string *location = nullptr;
+  // The accesses that the current expression makes, for one thread.
+  struct Touched {
+    Access::Kind kind;
+    size_t array;
+    Term path, index;
+  };
+  std::vector<Touched> touched;
+
+  Value unknown(Type type) {
+    Value result;
+    for (size_t c = 0; c < type.width; ++c)
+      result.push_back(type == Type::Bool ? t.condition()
+                                          : t.symbol(0, largest(type.element)));
+    return result;
+  }
+  static uint64_t largest(Element element) {
+    return element == Element::F16 ? 0xffff : Terms::WordMax;
+  }
+  Term localIndex(size_t k) {
+    const auto plane =
+        t.add(t.multiply(local[2][k], t.word(kernel.group[1])), local[1][k]);
+    return t.add(t.multiply(plane, t.word(kernel.group[0])), local[0][k]);
+  }
+  Term length(size_t array) {
+    const auto count = kernel.arrays[array].count;
+    return count ? t.word(count) : launch.lengths[array];
+  }
+
+  // Expressions of thread k, evaluated where `path` holds.
+  Term single(const Expression &e, size_t k, Term path) {
+    return evaluate(e, k, path)[0];
+  }
+  Value evaluate(const Expression &e, size_t k, Term path) {
+    const auto axis = [&](const std::array<Threads, 3> &id) {
+      return id[e.literal][k];
+    };
+    switch (e.op) {
+    case Op::Literal:
+      return {e.type == Type::Bool ? t.boolean(e.literal) : t.word(e.literal)};
+    case Op::Variable:
+      return variables->at(e.reference)[k];
+    case Op::Parameter:
+      return {launch.parameters[e.reference]};
+    case Op::Length:
+      return {length(e.reference)};
+    case Op::GlobalId:
+      return {t.add(t.multiply(axis(group), t.word(kernel.group[e.literal])),
+                    axis(local))};
+    case Op::LocalId:
+      return {axis(local)};
+    case Op::GroupId:
+      return {axis(group)};
+    case Op::GroupCount:
+      return {launch.groups[e.literal]};
+    case Op::LocalIndex:
+      return {localIndex(k)};
+    case Op::Lane:
+      return {lane[k]};
+    case Op::LaneCount:
+      return {launch.laneCount};
+    case Op::SubgroupId:
+      return {subgroup[k]};
+    case Op::Load:
+      return load(e, k, path);
+    case Op::Select: {
+      const auto c = single(e.operands[0], k, path);
+      auto a = evaluate(e.operands[1], k, t.both(path, c));
+      const auto b = evaluate(e.operands[2], k, t.both(path, t.negate(c)));
+      for (size_t i = 0; i < a.size(); ++i)
+        a[i] = t.choose(c, a[i], b[i]);
+      return a;
+    }
+    case Op::And:
+    case Op::Or:
+      if (e.type == Type::Bool) { // the second operand only if needed
+        const auto a = single(e.operands[0], k, path);
+        const bool isAnd = e.op == Op::And;
+        const auto b =
+            single(e.operands[1], k, t.both(path, isAnd ? a : t.negate(a)));
+        return {isAnd ? t.both(a, b) : t.either(a, b)};
+      }
+      break;
+    case Op::Vector: {
+      Value result;
+      for (const auto &operand : e.operands)
+        result.push_back(single(operand, k, path));
+      result.resize(e.type.width, result[0]);
+      return result;
+    }
+    case Op::Component:
+      return {evaluate(e.operands[0], k, path)[e.literal]};
+    case Op::Bits:
+      return reinterpret(e.operands[0].type, e.type,
+                         evaluate(e.operands[0], k, path));
+    default:
+      break;
+    }
+    std::vector<Value> x;
+    for (const auto &operand : e.operands)
+      x.push_back(evaluate(operand, k, path));
+    if (e.op >= Op::AtomicAdd) {
+      if (e.op <= Op::AtomicMaximum)
+        touched.push_back({Access::Atomic, e.reference, path, x[0][0]});
+      return unknown(e.type); // depends on other threads
+    }
+    Value result;
+    for (size_t c = 0; c < x[0].size(); ++c) {
+      Value operands;
+      for (const auto &value : x) // a vector shifts by one count
+        operands.push_back(value[value.size() == 1 ? 0 : c]);
+      result.push_back(apply(e, operands));
+    }
+    return result;
+  }
+  Value load(const Expression &e, size_t k, Term path) {
+    const auto index = single(e.operands[0], k, path);
+    touched.push_back({Access::Read, e.reference, path, index});
+    if (kernel.arrays[e.reference].space != Space::Input)
+      return unknown(e.type);
+    // Inputs have the same arbitrary contents for all threads.
+    const auto inside = t.less(index, length(e.reference));
+    Value result;
+    for (size_t c = 0; c < e.type.width; ++c)
+      result.push_back(
+          t.choose(inside,
+                   t.function("in" + std::to_string(e.reference) + "_" +
+                                  std::to_string(c),
+                              {index}, Sort::Word, largest(e.type.element)),
+                   t.word(0)));
+    return result;
+  }
+  Value reinterpret(Type from, Type to, const Value &x) {
+    if (from.componentBytes() == to.componentBytes())
+      return x;
+    Value result;
+    const auto half = t.word(1 << 16);
+    if (from.componentBytes() == 4)
+      for (auto word : x) {
+        result.push_back(t.remainder(word, half));
+        result.push_back(t.divide(word, half));
+      }
+    else
+      for (size_t i = 0; i < x.size(); i += 2)
+        result.push_back(t.add(t.multiply(x[i + 1], half), x[i]));
+    return result;
+  }
+  // One component. Floating-point results are unknown, but equal operands give
+  // equal results.
+  Term apply(const Expression &e, const Value &x) {
+    const auto from = e.operands[0].type.element, to = e.type.element;
+    const auto opaque = [&] {
+      static constexpr const char *names[] = {"b", "i", "u", "f", "h"};
+      return t.function("f" + std::to_string(int(e.op)) + names[size_t(from)] +
+                            names[size_t(to)],
+                        x, to == Element::Bool ? Sort::Bool : Sort::Word,
+                        largest(to));
+    };
+    if (e.op == Op::Convert) {
+      if (from == Element::Bool && to != Element::F32 && to != Element::F16)
+        return t.choose(x[0], t.word(1), t.word(0));
+      const bool words = from != Element::F32 && from != Element::F16 &&
+                         to != Element::F32 && to != Element::F16;
+      return from == to || words ? x[0] : opaque();
+    }
+    if (from == Element::F32 || from == Element::F16)
+      return opaque();
+    if (from == Element::Bool)
+      switch (e.op) {
+      case Op::Not:
+        return t.negate(x[0]);
+      case Op::Equal:
+        return t.equal(x[0], x[1]);
+      case Op::Xor:
+      case Op::NotEqual:
+        return t.negate(t.equal(x[0], x[1]));
+      default:
+        throw std::logic_error("unexpected operation on bool");
+      }
+    const bool isSigned = from == Element::I32;
+    const auto less = [&](Term a, Term b) {
+      return isSigned ? t.lessSigned(a, b) : t.less(a, b);
+    };
+    const auto zero = t.word(0);
+    switch (e.op) {
+    case Op::Add:
+      return t.add(x[0], x[1]);
+    case Op::Subtract:
+      return t.subtract(x[0], x[1]);
+    case Op::Multiply:
+      return t.multiply(x[0], x[1]);
+    case Op::Divide:
+      return isSigned ? t.divideSigned(x[0], x[1]) : t.divide(x[0], x[1]);
+    case Op::Remainder:
+      return isSigned ? t.remainderSigned(x[0], x[1]) : t.remainder(x[0], x[1]);
+    case Op::Negate:
+      return t.subtract(zero, x[0]);
+    case Op::Absolute:
+      return t.choose(less(x[0], zero), t.subtract(zero, x[0]), x[0]);
+    case Op::Minimum:
+      return t.choose(less(x[1], x[0]), x[1], x[0]);
+    case Op::Maximum:
+      return t.choose(less(x[0], x[1]), x[1], x[0]);
+    case Op::And:
+      return t.bitAnd(x[0], x[1]);
+    case Op::Or:
+      return t.bitOr(x[0], x[1]);
+    case Op::Xor:
+      return t.bitXor(x[0], x[1]);
+    case Op::Not:
+      return t.bitXor(x[0], t.word(0xffffffff));
+    case Op::ShiftLeft:
+      return t.shiftLeft(x[0], x[1]);
+    case Op::ShiftRight:
+      return isSigned ? t.shiftRightSigned(x[0], x[1])
+                      : t.shiftRight(x[0], x[1]);
+    case Op::Less:
+      return less(x[0], x[1]);
+    case Op::LessEqual:
+      return t.negate(less(x[1], x[0]));
+    case Op::Equal:
+      return t.equal(x[0], x[1]);
+    case Op::NotEqual:
+      return t.negate(t.equal(x[0], x[1]));
+    default:
+      throw std::logic_error("unexpected integer operation");
+    }
+  }
+
+  // Both threads evaluate an expression and record its accesses.
+  const std::vector<std::array<Value, 2>> *variables = nullptr;
+  std::array<Value, 2> both(const Expression &e, State &state) {
+    std::array<Value, 2> result;
+    std::array<std::vector<Touched>, 2> made;
+    variables = &state.variables;
+    for (size_t k = 0; k < 2; ++k) {
+      touched.clear();
+      result[k] = evaluate(e, k, state.path[k]);
+      made[k] = touched;
+    }
+    for (size_t i = 0; i < made[0].size(); ++i) {
+      const auto &a = made[0][i], &b = made[1][i];
+      record(
+          {a.kind, 0, a.array, *location, {a.path, b.path}, {a.index, b.index}},
+          state);
+    }
+    return result;
+  }
+  Threads scalar(const Expression &e, State &state) {
+    const auto value = both(e, state);
+    return {value[0][0], value[1][0]};
+  }
+  void record(Access b, State &state) {
+    const auto space = kernel.arrays[b.array].space;
+    b.id = accesses++;
+    const auto inside = t.less(b.index[0], length(b.array));
+    if (kind == Case::Foreign)
+      add({t.both(b.path[0], t.negate(inside)), false, b.id,
+           describe(b, false)});
+    if (space != (kind == Case::Shared ? Space::Shared : Space::Output))
+      return;
+    state.pending.push_back(b);
+    for (const auto &a : state.pending) {
+      if ((a.id >= repeated && b.id >= repeated) || a.array != b.array ||
+          (a.kind == b.kind && a.kind != Access::Write))
+        continue;
+      // By symmetry the first thread makes the earlier access. Only one of the
+      // two indices needs to be compared with the length.
+      const auto inner = t.less(a.index[0], length(a.array));
+      add({t.both(t.both(a.path[0], b.path[1]),
+                  t.both(t.equal(a.index[0], b.index[1]), inner)),
+           true, a.kind == Access::Read ? b.id : a.id,
+           a.id == b.id ? describe(b, true) + " by two threads"
+                        : describe(a, true) + " and " + describe(b, true)});
+    }
+  }
+  void add(Obligation o) {
+    const auto &n = t[o.formula];
+    if (n.op == TermOp::Constant && !n.value)
+      return;
+    if (!stated.insert(o.formula).second)
+      return;
+    if (obligations.size() == MaxObligations)
+      throw std::length_error("");
+    // Groups of different cases differ.
+    o.group = o.group * 4 + size_t(kind);
+    obligations.push_back(std::move(o));
+  }
+  std::set<Term> stated;
+  std::string describe(const Access &a, bool race) const {
+    static constexpr const char *names[] = {"read", "write", "atomic"};
+    return std::string(names[a.kind]) + " of " + kernel.arrays[a.array].name +
+           " at " + a.location +
+           (race && kind == Case::Foreign ? " in different groups" : "");
+  }
+
+  // Statements.
+  void assume(State &state, const Threads &condition) {
+    for (size_t k = 0; k < 2; ++k)
+      state.path[k] = t.both(state.path[k], condition[k]);
+  }
+  Threads inverse(const Threads &c) { return {t.negate(c[0]), t.negate(c[1])}; }
+  bool isBarrier(const Statement &s) const {
+    return kind != Case::Foreign &&
+           (s.kind == Kind::StorageBarrier ||
+            (s.kind == Kind::GroupBarrier && kind == Case::Shared));
+  }
+  bool hasBarrier(const std::vector<Statement> &list) const {
+    return std::any_of(list.begin(), list.end(), [&](const auto &s) {
+      return isBarrier(s) || hasBarrier(s.body) || hasBarrier(s.otherwise);
+    });
+  }
+  // Whether every way through the statements passes a barrier.
+  bool cuts(const std::vector<Statement> &list) const {
+    return std::any_of(list.begin(), list.end(), [&](const auto &s) {
+      return isBarrier(s) ||
+             (s.kind == Kind::If && cuts(s.body) && cuts(s.otherwise)) ||
+             (s.kind == Kind::While && cuts(s.otherwise));
+    });
+  }
+  static void assigned(const std::vector<Statement> &list,
+                       std::set<size_t> &result) {
+    for (const auto &s : list) {
+      if (s.kind == Kind::Set)
+        result.insert(s.reference);
+      assigned(s.body, result);
+      assigned(s.otherwise, result);
+    }
+  }
+  // Forgets variables. In step, threads agree on what the parser found uniform.
+  void forget(State &state, const std::set<size_t> &changed, bool inStep) {
+    for (auto v : changed) {
+      const auto &variable = kernel.variables[v];
+      auto &value = state.variables[v];
+      value[0] = unknown(variable.type);
+      value[1] = inStep && variable.uniform ? value[0] : unknown(variable.type);
+    }
+  }
+  // All values that a variable takes at the start of an iteration, if it starts
+  // as a constant and the loop computes it from itself and constants, as the
+  // stride of a tree reduction. Empty if they are unknown or too many.
+  std::vector<Term> valuesInLoop(const Statement &loop, size_t v, size_t k,
+                                 const State &before) {
+    const auto &start = before.variables[v][k];
+    if (start.size() != 1 || t[start[0]].op != TermOp::Constant)
+      return {};
+    std::vector<const Expression *> updates;
+    std::function<bool(const std::vector<Statement> &)> collect =
+        [&](const auto &list) {
+          return std::all_of(list.begin(), list.end(), [&](const auto &s) {
+            if (s.kind == Kind::Set && s.reference == v)
+              updates.push_back(&s.values[0]);
+            return (updates.empty() || isClosed(*updates.back(), v)) &&
+                   collect(s.body) && collect(s.otherwise);
+          });
+        };
+    if (!collect(loop.body) || !collect(loop.otherwise))
+      return {};
+    std::vector<Term> result{start[0]};
+    std::vector<std::array<Value, 2>> values(kernel.variables.size());
+    variables = &values;
+    for (size_t i = 0; i < result.size(); ++i)
+      for (const auto *update : updates) {
+        values[v][k] = {result[i]};
+        const auto next = single(*update, k, t.boolean(true));
+        if (t[next].op != TermOp::Constant || result.size() > 64)
+          return {};
+        if (std::find(result.begin(), result.end(), next) == result.end())
+          result.push_back(next);
+      }
+    return result;
+  }
+  static bool isClosed(const Expression &e, size_t v) {
+    if (e.operands.empty())
+      return e.op == Op::Literal || (e.op == Op::Variable && e.reference == v);
+    return e.op != Op::Load && e.op < Op::AtomicAdd &&
+           std::all_of(
+               e.operands.begin(), e.operands.end(),
+               [&](const auto &x) { return isClosed(x, v); });
+  }
+  // Keeps what is pending on either of two ways.
+  static void join(std::vector<Access> &into, const std::vector<Access> &from) {
+    for (const auto &access : from)
+      if (std::none_of(into.begin(), into.end(),
+                       [&](const auto &a) { return a.id == access.id; }))
+        into.push_back(access);
+  }
+  // inStep: both threads belong to one group and pass each statement in the
+  // same iteration of all loops around it, or there is a barrier between them.
+  void execute(const std::vector<Statement> &list, State &state, bool inStep) {
+    for (const auto &s : list) {
+      location = &s.location;
+      switch (s.kind) {
+      case Kind::Let:
+      case Kind::Set:
+        state.variables[s.reference] = both(s.values[0], state);
+        break;
+      case Kind::Array:
+        break;
+      case Kind::Store: {
+        const auto index = scalar(s.values[0], state);
+        both(s.values[1], state);
+        record({Access::Write, 0, s.reference, s.location, state.path, index},
+               state);
+        break;
+      }
+      case Kind::If:
+        branch(s, state, inStep);
+        break;
+      case Kind::For:
+      case Kind::While:
+        loop(s, state, inStep);
+        break;
+      case Kind::GroupBarrier:
+      case Kind::StorageBarrier:
+        if (isBarrier(s))
+          state.pending.clear();
+        break;
+      }
+    }
+  }
+  void branch(const Statement &s, State &state, bool inStep) {
+    const auto condition = scalar(s.values[0], state);
+    const auto before = state.path;
+    auto other = state;
+    assume(state, condition);
+    assume(other, inverse(condition));
+    const auto yes = state.path, no = other.path;
+    execute(s.body, state, inStep);
+    execute(s.otherwise, other, inStep);
+    for (size_t k = 0; k < 2; ++k) {
+      state.path[k] = state.path[k] == yes[k] && other.path[k] == no[k]
+                          ? before[k]
+                          : t.either(state.path[k], other.path[k]);
+      for (size_t v = 0; v < state.variables.size(); ++v) {
+        auto &a = state.variables[v][k];
+        const auto &b = other.variables[v][k];
+        for (size_t c = 0; c < std::min(a.size(), b.size()); ++c)
+          a[c] = t.choose(condition[k], a[c], b[c]);
+      }
+    }
+    join(state.pending, other.pending);
+  }
+  void loop(const Statement &s, State &state, bool inStep) {
+    const bool isFor = s.kind == Kind::For;
+    const bool cut = inStep && (hasBarrier(s.body) || hasBarrier(s.otherwise));
+    std::set<size_t> changed;
+    assigned(s.body, changed);
+    assigned(s.otherwise, changed);
+    const auto first = isFor ? scalar(s.values[0], state) : Threads{};
+    const auto last = isFor ? scalar(s.values[1], state) : Threads{};
+    for (size_t k = 0; k < 2 && isFor; ++k) {
+      const auto count = t.subtract(last[k], first[k]);
+      replayable =
+          t.both(replayable, t.either(t.negate(state.path[k]),
+                                      t.either(t.lessSigned(last[k], first[k]),
+                                               t.less(count, t.word(40)))));
+    }
+    // Starts an iteration, in which the condition of a while loop holds or not.
+    const auto start = [&](State &at, bool more) {
+      if (isFor)
+        return;
+      execute(s.otherwise, at, cut);
+      location = &s.location;
+      const auto condition = scalar(s.values[0], at);
+      assume(at, more ? condition : inverse(condition));
+    };
+    // Facts about the variables at the start of any iteration.
+    std::vector<std::tuple<size_t, size_t, std::vector<Term>>> known;
+    for (auto v : changed)
+      for (size_t k = 0; k < 2; ++k)
+        if (auto values = valuesInLoop(s, v, k, state); !values.empty())
+          known.emplace_back(v, k, std::move(values));
+    const auto forgetAll = [&](State &at, bool together) {
+      forget(at, changed, together);
+      for (const auto &[v, k, values] : known) {
+        auto any = t.boolean(false);
+        for (auto value : values)
+          any = t.either(any, t.equal(at.variables[v][k][0], value));
+        at.path[k] = t.both(at.path[k], any);
+      }
+    };
+    const auto counter = [&]() -> Threads {
+      if (!isFor)
+        return {};
+      const auto i = t.symbol();
+      return {i, cut ? i : t.symbol()};
+    };
+    // An iteration where the counter lies between the bounds.
+    const auto within = [&](State &at, const Threads &i) {
+      if (!isFor)
+        return;
+      for (size_t k = 0; k < 2; ++k)
+        at.variables[s.reference][k] = {i[k]};
+      assume(at, {t.negate(t.lessSigned(i[0], first[0])),
+                  t.negate(t.lessSigned(i[1], first[1]))});
+      assume(at, {t.negate(t.lessSigned(last[0], i[0])),
+                  t.negate(t.lessSigned(last[1], i[1]))});
+    };
+    auto iteration = state;
+    forgetAll(iteration, cut);
+    const auto i = counter();
+    within(iteration, i);
+    start(iteration, true);
+    execute(s.body, iteration, cut);
+    if (cut && !iteration.pending.empty()) {
+      // What follows the last barrier meets the beginning of the next
+      // iteration, or of any later one if iterations may lack a barrier.
+      auto next = iteration;
+      if (cuts(s.body) || cuts(s.otherwise)) {
+        if (isFor) {
+          assume(next, {t.negate(t.equal(i[0], last[0])),
+                        t.negate(t.equal(i[1], last[1]))});
+          for (size_t k = 0; k < 2; ++k)
+            next.variables[s.reference][k] = {t.add(i[k], t.word(1))};
+        }
+      } else {
+        next.path = state.path;
+        forgetAll(next, true);
+        const auto j = counter();
+        within(next, j);
+        if (isFor)
+          assume(next, {t.lessSigned(i[0], j[0]), t.lessSigned(i[1], j[1])});
+      }
+      const auto outer = repeated;
+      repeated = std::min(repeated, accesses);
+      start(next, true);
+      execute(s.body, next, cut);
+      repeated = outer;
+    }
+    // The threads leave in step again, whatever the iterations were.
+    join(state.pending, iteration.pending);
+    forgetAll(state, inStep);
+    if (!isFor) {
+      execute(s.otherwise, state, inStep);
+      location = &s.location;
+      assume(state, inverse(scalar(s.values[0], state)));
+    }
+  }
+};
+
+// The condition of a launch, in exact arithmetic.
+class Condition {
+public:
+  Condition(Terms &t, const Launch &launch) : t(t), launch(launch) {}
+  Term term(const Expression &e) {
+    const bool isSigned = e.type == Type::I32;
+    switch (e.op) {
+    case Op::Literal:
+      return e.type == Type::Bool ? t.boolean(e.literal)
+                                  : t.toInteger(t.word(e.literal), isSigned);
+    case Op::Parameter:
+      return t.toInteger(launch.parameters[e.reference], isSigned);
+    case Op::Length:
+      return t.toInteger(launch.lengths[e.reference]);
+    case Op::GroupCount:
+      return t.toInteger(launch.groups[e.literal]);
+    default:
+      break;
+    }
+    const auto a = term(e.operands[0]);
+    const auto b = e.operands.size() > 1 ? term(e.operands[1]) : a;
+    const auto less = [&](Term x, Term y) {
+      return t.integerOperation(TermOp::IntegerLess, x, y);
+    };
+    const auto zero = [&] { return t.integer(0); };
+    switch (e.op) {
+    case Op::Add:
+      return t.integerOperation(TermOp::IntegerAdd, a, b);
+    case Op::Subtract:
+      return t.integerOperation(TermOp::IntegerSubtract, a, b);
+    case Op::Multiply:
+      return t.integerOperation(TermOp::IntegerMultiply, a, b);
+    case Op::Divide:
+      return t.integerOperation(TermOp::IntegerDivide, a, b);
+    case Op::Remainder:
+      return t.integerOperation(TermOp::IntegerRemainder, a, b);
+    case Op::Negate:
+      return t.integerOperation(TermOp::IntegerSubtract, zero(), a);
+    case Op::Absolute:
+      return t.choose(less(a, zero()),
+                      t.integerOperation(TermOp::IntegerSubtract, zero(), a),
+                      a);
+    case Op::Minimum:
+      return t.choose(less(b, a), b, a);
+    case Op::Maximum:
+      return t.choose(less(a, b), b, a);
+    case Op::Less:
+      return less(a, b);
+    case Op::LessEqual:
+      return t.negate(less(b, a));
+    case Op::Equal:
+      return t.equal(a, b);
+    case Op::NotEqual:
+      return t.negate(t.equal(a, b));
+    case Op::And:
+      return t.both(a, b);
+    case Op::Or:
+      return t.either(a, b);
+    case Op::Not:
+      return t.negate(a);
+    default:
+      throw std::logic_error("unexpected operation in a requirement");
+    }
+  }
+
+private:
+  Terms &t;
+  const Launch &launch;
+};
+
+class Verifier {
+public:
+  Verifier(const Kernel &kernel, uint32_t timeoutMs)
+      : kernel(kernel), timeoutMs(timeoutMs) {}
+  KernelVerification run() {
+    KernelVerification result;
+    declareLaunch();
+    if (!kernel.requirements.empty() &&
+        isImpossible(t.both(sizes, requirements)))
+      throw std::invalid_argument("kernel " + kernel.name + " " +
+                                  kernel.requirements[0].location +
+                                  ": no launch meets the requirements");
+    try {
+      for (auto kind : {Case::Shared, Case::Device, Case::Foreign}) {
+        if (kind != Case::Foreign && kernel.groupThreads() == 1)
+          continue;
+        const auto begin = obligations.size();
+        Execution execution(kernel, t, launch, kind, obligations);
+        const auto [threads, distinct, replayable] = execution.run();
+        const auto facts = t.both(requirements, threads);
+        for (size_t i = begin; i < obligations.size(); ++i) {
+          auto &o = obligations[i];
+          o.formula =
+              t.both(o.formula, o.race ? t.both(facts, distinct) : facts);
+          o.replayable = replayable;
+        }
+      }
+    } catch (const std::length_error &) {
+      result.raceDetail = result.boundsDetail =
+          "the kernel has too many pairs of accesses";
+      return result;
+    }
+    const auto open = proveLinear();
+    std::array<std::vector<size_t>, 2> questions;
+    for (auto o : open)
+      questions[obligations[o].race].push_back(o);
+    decide(questions[1], result.races, result.raceDetail);
+    decide(questions[0], result.bounds, result.boundsDetail);
+    return result;
+  }
+
+private:
+  const Kernel &kernel;
+  const uint32_t timeoutMs;
+  Terms t;
+  Launch launch;
+  Term sizes = 0, requirements = 0; // what holds for launches
+  std::vector<Obligation> obligations;
+
+  void declareLaunch() {
+    sizes = requirements = t.boolean(true);
+    // Launches have less than 2^32 threads. Pairs of axes help linear proofs.
+    std::array<Term, 3> extents;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      launch.groups[axis] = t.symbol(1, Terms::WordMax / kernel.group[axis]);
+      extents[axis] = t.toInteger(
+          t.multiply(launch.groups[axis], t.word(kernel.group[axis])));
+    }
+    const auto product = [&](Term a, Term b) {
+      return t.integerOperation(TermOp::IntegerMultiply, a, b);
+    };
+    const auto fits = [&](Term x) {
+      sizes = t.both(sizes, t.integerOperation(TermOp::IntegerLess, x,
+                                               t.integer(int64_t(1) << 32)));
+    };
+    const auto plane = product(extents[0], extents[1]);
+    fits(plane);
+    fits(product(extents[0], extents[2]));
+    fits(product(extents[1], extents[2]));
+    fits(product(plane, extents[2]));
+    for (size_t i = 0; i < kernel.bufferCount(); ++i)
+      launch.lengths.push_back(t.symbol());
+    for (const auto &p : kernel.parameters)
+      launch.parameters.push_back(
+          t.symbol(0, p.type == Type::F16 ? 0xffff : Terms::WordMax));
+    launch.laneCount =
+        kernel.subgroup ? t.word(kernel.subgroup) : t.symbol(1, 128);
+    for (const auto &r : kernel.requirements)
+      requirements =
+          t.both(requirements, Condition(t, launch).term(r.condition));
+  }
+
+  // Runs f(0) to f(n - 1) on a few threads.
+  template <class F> static void parallel(size_t n, F f) {
+    std::atomic<size_t> next = 0;
+    std::exception_ptr error;
+    std::mutex guard;
+    const auto work = [&] {
+      try {
+        for (size_t i; (i = next++) < n;)
+          f(i);
+      } catch (...) {
+        next = n;
+        std::lock_guard lock(guard);
+        error = std::current_exception();
+      }
+    };
+    std::vector<std::thread> threads;
+    const auto count = std::min<size_t>(
+        {n, 4, std::max(1u, std::thread::hardware_concurrency() / 2)});
+    for (size_t i = 1; i < count; ++i)
+      threads.emplace_back(work);
+    if (n)
+      work();
+    for (auto &thread : threads)
+      thread.join();
+    if (error)
+      std::rethrow_exception(error);
+  }
+  static std::vector<std::string> answers(const std::string &output) {
+    std::vector<std::string> result;
+    for (size_t at = 0; at < output.size();) {
+      const auto end = std::min(output.find('\n', at), output.size());
+      const auto line = output.substr(at, end - at);
+      if (line == "sat" || line == "unsat" || line == "unknown" ||
+          line == "timeout")
+        result.push_back(line);
+      else if (line.starts_with("(error"))
+        throw std::runtime_error("kernel verification: the solver reports " +
+                                 line);
+      at = end + 1;
+    }
+    return result;
+  }
+  bool isImpossible(Term fact) {
+    const Script script(t, Encoding::Linear, std::array{fact});
+    const auto results = answers(solve(
+        script.text() + "(assert " + script.name(fact) + ")\n(check-sat)\n",
+        timeoutMs));
+    return !results.empty() && results[0] == "unsat";
+  }
+  // Returns the obligations that remain.
+  std::vector<size_t> proveLinear() {
+    // One query for all accesses that meet the same write, which are many in
+    // unrolled loops. Then one for each that fails.
+    std::map<std::pair<bool, size_t>, std::vector<size_t>> groups;
+    for (size_t i = 0; i < obligations.size(); ++i)
+      groups[{obligations[i].race, obligations[i].group}].push_back(i);
+    std::vector<std::vector<size_t>> queries;
+    for (auto &[_, members] : groups)
+      queries.push_back(std::move(members));
+    auto failed = queryLinear(queries);
+    queries.clear();
+    std::vector<size_t> open;
+    for (const auto &members : failed)
+      if (members.size() == 1)
+        open.push_back(members[0]);
+      else
+        for (auto o : members)
+          queries.push_back({o});
+    for (const auto &members : queryLinear(queries))
+      open.push_back(members[0]);
+    std::sort(open.begin(), open.end());
+    return open;
+  }
+  std::vector<std::vector<size_t>>
+  queryLinear(const std::vector<std::vector<size_t>> &queries) {
+    constexpr size_t Chunk = 16;
+    std::vector<uint8_t> proven(queries.size());
+    parallel((queries.size() + Chunk - 1) / Chunk, [&](size_t chunk) {
+      const auto begin = chunk * Chunk,
+                 end = std::min(begin + Chunk, queries.size());
+      std::vector<Term> roots;
+      for (auto q = begin; q < end; ++q)
+        for (auto o : queries[q])
+          roots.push_back(obligations[o].formula);
+      roots.push_back(sizes);
+      const Script script(t, Encoding::Linear, roots);
+      auto text = script.text() + "(assert " + script.name(sizes) + ")\n";
+      for (auto q = begin; q < end; ++q) {
+        text += "(push)\n(assert (or false";
+        for (auto o : queries[q])
+          text += " " + script.name(obligations[o].formula);
+        text += "))\n(check-sat)\n(pop)\n";
+      }
+      const auto results = answers(solve(text, timeoutMs, end - begin));
+      for (size_t i = 0; i < results.size() && begin + i < end; ++i)
+        proven[begin + i] = results[i] == "unsat";
+    });
+    std::vector<std::vector<size_t>> result;
+    for (size_t q = 0; q < queries.size(); ++q)
+      if (!proven[q])
+        result.push_back(queries[q]);
+    return result;
+  }
+
+  void decide(const std::vector<size_t> &open, Verdict &verdict,
+              std::string &detail) {
+    // All terms are made here, in one order, so that results are repeatable.
+    const auto limits = limitedLaunches();
+    struct Question {
+      Term all;                  // without limits
+      std::vector<Term> limited; // which imply the sizes
+    };
+    std::vector<Question> questionsOf;
+    for (auto i : open) {
+      const auto &o = obligations[i];
+      auto &q =
+          questionsOf.emplace_back(Question{t.both(o.formula, sizes), {}});
+      for (auto limit : limits)
+        q.limited.push_back(t.both(t.both(o.formula, o.replayable), limit));
+    }
+    std::vector<uint8_t> proven(open.size());
+    std::vector<std::string> refutations(open.size());
+    std::atomic<size_t> refuted = open.size(); // the first in the program
+    deadline = std::chrono::steady_clock::now() +
+               std::chrono::milliseconds(uint64_t(timeoutMs) * 5);
+    parallel(open.size(), [&](size_t i) {
+      if (i > refuted)
+        return;
+      proven[i] = decideExactly(questionsOf[i].all, questionsOf[i].limited,
+                                obligations[open[i]].race, refutations[i]);
+      if (!refutations[i].empty())
+        for (auto known = refuted.load();
+             i < known && !refuted.compare_exchange_weak(known, i);) {
+        }
+    });
+    if (refuted < open.size()) {
+      verdict = Verdict::Refuted;
+      detail = refutations[refuted];
+      return;
+    }
+    size_t questions = 0;
+    for (size_t i = 0; i < open.size(); ++i)
+      if (!proven[i] && questions++ < 3)
+        detail += (detail.empty() ? "cannot exclude: " : "; ") +
+                  obligations[open[i]].text;
+    if (questions > 3)
+      detail += "; and " + std::to_string(questions - 3) + " more";
+    verdict = questions ? Verdict::Unproven : Verdict::Proven;
+  }
+  // Launches that the interpreter can run and that are easy to read come first:
+  // small ones, in which the kernel uses every axis with several groups. Then
+  // one parameter at a time may be large, as overflow requires.
+  std::vector<Term> limitedLaunches() {
+    const auto atMost = [&](Term x, uint32_t limit) {
+      return t.negate(t.less(t.word(limit), x));
+    };
+    auto used = t.boolean(true), two = used, lengths = used, large = used;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const auto count = launch.groups[axis];
+      const bool usesAxis = any(kernel.body, [&](const Expression &e) {
+        return e.literal == axis &&
+               (e.op == Op::GlobalId || e.op == Op::GroupId ||
+                e.op == Op::GroupCount);
+      });
+      used = t.both(used, atMost(count, usesAxis ? 4 : 1));
+      two = t.both(two, atMost(count, 2));
+      large = t.both(large, atMost(count, 16));
+    }
+    for (auto x : launch.lengths) {
+      lengths = t.both(lengths, atMost(x, 4096));
+      large = t.both(large, atMost(x, 1 << 20));
+    }
+    std::vector<size_t> integers;
+    for (size_t i = 0; i < kernel.parameters.size(); ++i)
+      if (kernel.parameters[i].type.isInteger())
+        integers.push_back(i);
+    const auto parameters = [&](size_t except) {
+      auto result = lengths;
+      for (auto i : integers)
+        if (i != except)
+          result = t.both(result, atMost(launch.parameters[i], 64));
+      return result;
+    };
+    std::vector<Term> result{t.both(used, parameters(SIZE_MAX)),
+                             t.both(two, parameters(SIZE_MAX))};
+    for (size_t i = 0; i < std::min<size_t>(integers.size(), 4); ++i)
+      result.push_back(t.both(used, parameters(integers[i])));
+    result.push_back(large);
+    return result;
+  }
+  // Returns whether no launch satisfies the formula.
+  bool decideExactly(Term all, const std::vector<Term> &limited, bool race,
+                     std::string &refutation) {
+    const auto quick = std::max(timeoutMs / 5, 1u);
+    for (size_t i = 0; i < limited.size(); ++i) {
+      if (std::chrono::steady_clock::now() > deadline)
+        return false;
+      if (const auto answer = query(limited[i], quick); answer.sat) {
+        refutation = replay(answer, race);
+        if (!refutation.empty())
+          return false;
+      } else if (i == 0 && query(all, quick).unsat)
+        return true;
+    }
+    return query(all, timeoutMs).unsat;
+  }
+
+  struct Answer {
+    bool sat = false, unsat = false;
+    std::array<uint32_t, 3> groups{};
+    std::vector<uint32_t> lengths, parameters;
+    // Of the inputs: array, component, index and bits.
+    std::vector<std::array<uint32_t, 4>> contents;
+  };
+  std::mutex replayGuard;
+  std::chrono::steady_clock::time_point deadline;
+  Answer query(Term formula, uint32_t limitMs) {
+    std::string text;
+    std::vector<Term> wanted; // launch symbols, then pairs of index and value
+    std::vector<std::array<uint32_t, 2>> places;
+    Answer result;
+    if (t[formula].op == TermOp::Constant) {
+      result.unsat = !t[formula].value;
+      if (result.unsat)
+        return result;
+    }
+    std::vector<Term> roots{formula};
+    for (const auto *list : {&launch.lengths, &launch.parameters})
+      roots.insert(roots.end(), list->begin(), list->end());
+    roots.insert(roots.end(), launch.groups.begin(), launch.groups.end());
+    const Script script(t, Encoding::Bits, roots);
+    wanted.assign(roots.begin() + 1, roots.end());
+    for (Term i = 0; i < t.size(); ++i)
+      if (script.defines(i) && t[i].op == TermOp::Function &&
+          t[i].name.starts_with("in")) {
+        const auto &name = t[i].name;
+        const auto separator = name.find('_');
+        places.push_back({uint32_t(std::stoul(name.substr(2, separator - 2))),
+                          uint32_t(std::stoul(name.substr(separator + 1)))});
+        wanted.push_back(t[i].operands[0]);
+        wanted.push_back(i);
+      }
+    text =
+        script.text() + "(assert " + script.name(formula) + ")\n(check-sat)\n";
+    // Each value on a line of its own; constants have no name.
+    for (auto w : wanted)
+      text +=
+          "(eval (bvadd #x00000000 " + script.name(w) + ") :completion true)\n";
+    const auto output = solve(text, limitMs);
+    const auto end = output.find('\n');
+    const auto verdict = output.substr(0, end);
+    result.sat = verdict == "sat", result.unsat = verdict == "unsat";
+    if (!result.sat) {
+      if (!result.unsat && verdict != "unknown" && verdict != "timeout")
+        throw std::runtime_error("kernel verification: the solver reports " +
+                                 verdict);
+      return result;
+    }
+    std::vector<uint32_t> values;
+    for (auto at = output.find("#x"); at != std::string::npos;
+         at = output.find("#x", at + 2))
+      values.push_back(
+          uint32_t(std::stoul(output.substr(at + 2, 8), nullptr, 16)));
+    if (values.size() != wanted.size())
+      throw std::runtime_error("kernel verification: incomplete solver model");
+    size_t next = 0;
+    for (size_t i = 0; i < launch.lengths.size(); ++i)
+      result.lengths.push_back(values[next++]);
+    for (size_t i = 0; i < launch.parameters.size(); ++i)
+      result.parameters.push_back(values[next++]);
+    for (auto &g : result.groups)
+      g = values[next++];
+    for (const auto &[array, component] : places) {
+      result.contents.push_back(
+          {array, component, values[next], values[next + 1]});
+      next += 2;
+    }
+    return result;
+  }
+  // Runs the proposed launch. Returns what the interpreter reports, or nothing.
+  std::string replay(const Answer &x, bool race) {
+    std::lock_guard lock(replayGuard);
+    std::vector<std::unique_ptr<runtime::DeviceBuffer>> owned;
+    std::vector<runtime::DeviceBuffer *> buffers;
+    for (size_t i = 0; i < x.lengths.size(); ++i) {
+      const auto bytes = kernel.arrays[i].type.bytes();
+      owned.push_back(std::make_unique<runtime::DeviceBuffer>(
+          size_t(x.lengths[i]) * bytes));
+      buffers.push_back(owned.back().get());
+    }
+    for (const auto &[array, component, index, bits] : x.contents)
+      if (index < x.lengths[array]) {
+        const auto type = kernel.arrays[array].type;
+        owned[array]->write(
+            size_t(index) * type.bytes() + component * type.componentBytes(),
+            std::as_bytes(std::span(&bits, 1)).first(type.componentBytes()));
+      }
+    std::string message;
+    try {
+      runKernelCPU(kernel, {buffers, x.parameters, x.groups},
+                   {.reportRaces = race,
+                    .reportUndefined = false,
+                    .reportBounds = !race,
+                    .steps = 50000});
+    } catch (const KernelRace &error) {
+      if (race)
+        message = error.what();
+    } catch (const KernelIndexError &error) {
+      message = error.what();
+    } catch (const std::invalid_argument &error) {
+      // The solver and the launch check disagree about the requirements.
+      throw std::logic_error(std::string("kernel verification: ") +
+                             error.what());
+    } catch (const std::runtime_error &) {
+      // Another error came first, or the loops are too long.
+    }
+    if (message.empty())
+      return {};
+    std::string text = message + "; groups (" + std::to_string(x.groups[0]) +
+                       "," + std::to_string(x.groups[1]) + "," +
+                       std::to_string(x.groups[2]) + ")";
+    for (size_t i = 0; i < kernel.parameters.size(); ++i) {
+      const auto &p = kernel.parameters[i];
+      if (p.type.isInteger())
+        text += ", " + p.name + " = " +
+                (p.type == Type::I32
+                     ? std::to_string(int32_t(x.parameters[i])) + "l"
+                     : std::to_string(x.parameters[i]));
+    }
+    for (size_t i = 0; i < x.lengths.size(); ++i)
+      text += ", Array.length " + kernel.arrays[i].name + " = " +
+              std::to_string(x.lengths[i]);
+    return text;
+  }
+};
+} // namespace
+KernelVerification verifyKernel(const Kernel &kernel, uint32_t timeoutMs) {
+  return Verifier(kernel, timeoutMs).run();
+}
+} // namespace sconeml::kernel

@@ -581,6 +581,7 @@ module Compute = struct
   let local_id axis = on_axis "local_id" axis
   let group_id axis = on_axis "group_id" axis
   let group_count axis = on_axis "group_count" axis
+  let global_count axis = on_axis "global_count" axis
   let local_index = index "local_index"
   let lane = index "lane"
   let lane_count = index "lane_count"
@@ -654,6 +655,13 @@ module Compute = struct
     emit c (apply "while" [nested "test" (before ^ test.text); "\n" ^ body])
   let barrier () = emit (context ()) "(barrier)"
   let storage_barrier () = emit (context ()) "(storage_barrier)"
+  let requires (condition : bool exp) =
+    let c = context () in
+    (* Only names that the body binds contain a dot. *)
+    if String.contains condition.text '.' then
+      invalid_arg (Printf.sprintf "kernel %s: a requirement cannot use values that the body binds" c.place);
+    if c.place <> "" then Stdlib.Buffer.add_string c.header (";@ " ^ c.place ^ "\n");
+    Stdlib.Buffer.add_string c.header (apply "requires" [condition.text] ^ "\n")
 
   let result_of kind name args =
     let c = context () in
@@ -740,6 +748,17 @@ module Compute = struct
     let cover threads size = (threads + size - 1) / size in
     cover x gx, cover y gy, cover z gz
   let source kernel = with_lock kernel.guard (fun () -> source_raw kernel.handle)
+  type verdict = Proven | Refuted of string | Unproven of string
+  type verification = { races : verdict; bounds : verdict }
+  external verify_raw : owner -> int -> int * string * int * string = "scone_kernel_verify"
+  let verify ?(timeout=5.) kernel =
+    if not (timeout > 0. && timeout <= 1e6) then invalid_arg "verification needs a positive time limit";
+    let limit = Stdlib.max 1 (int_of_float (timeout *. 1000.)) in
+    let races, race_detail, bounds, bounds_detail =
+      with_lock kernel.guard (fun () -> verify_raw kernel.handle limit) in
+    let verdict code detail = match code with
+      | 1 -> Proven | 2 -> Refuted detail | _ -> Unproven detail in
+    { races = verdict races race_detail; bounds = verdict bounds bounds_detail }
   let close kernel = with_lock kernel.guard (fun () -> close_raw kernel.handle)
 end
 

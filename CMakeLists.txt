@@ -753,13 +753,21 @@ else()
   set(SCONEML_KERNEL_METAL src/kernel/KernelMetalStub.cpp)
 endif()
 add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
-  src/kernel/KernelInterpreter.cpp ${SCONEML_KERNEL_METAL})
+  src/kernel/KernelInterpreter.cpp src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
+  src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
 target_compile_options(SconeMLKernel PRIVATE -fexceptions)
 target_link_libraries(SconeMLKernel PUBLIC SconeMLRuntime)
 add_executable(kernel_contracts test/runner/KernelContracts.cpp)
 target_compile_options(kernel_contracts PRIVATE -fexceptions)
 target_link_libraries(kernel_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_contracts COMMAND kernel_contracts)
+# Runs the solver z3.
+add_executable(kernel_verify_contracts test/runner/KernelVerifyContracts.cpp)
+target_compile_options(kernel_verify_contracts PRIVATE -fexceptions)
+target_link_libraries(kernel_verify_contracts PRIVATE SconeMLKernel)
+add_test(NAME kernel_verify_known_contracts COMMAND kernel_verify_contracts known)
+add_test(NAME kernel_verify_requirement_contracts COMMAND kernel_verify_contracts requirements)
+add_test(NAME kernel_verify_random_contracts COMMAND kernel_verify_contracts fuzz 150)
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
   src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelMetalStub.cpp

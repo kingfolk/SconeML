@@ -354,6 +354,9 @@ module Compute : sig
   val local_id : axis -> u32 exp
   val group_id : axis -> u32 exp
   val group_count : axis -> u32 exp
+
+  (** The threads of the launch, [group_count] times the group size. *)
+  val global_count : axis -> u32 exp
   val local_index : u32 exp
   val lane : u32 exp
   val lane_count : u32 exp
@@ -403,6 +406,11 @@ module Compute : sig
   val barrier : unit -> unit
   val storage_barrier : unit -> unit
 
+  (** A condition that every launch must meet, and that [verify] may use. It
+      compares parameters, lengths, [group_count], [global_count] and literals.
+      Its arithmetic is exact: nothing wraps. *)
+  val requires : bool exp -> unit
+
   (** Single i32 and u32, returning the previous value. *)
   val atomic_add : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
   val atomic_min : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
@@ -450,6 +458,21 @@ module Compute : sig
 
   (** The fewest groups with at least that many threads per axis. *)
   val groups_for : 'launch t -> threads:int * int * int -> int * int * int
+
+  type verdict =
+    | Proven  (** For every launch that meets the requirements. *)
+    | Refuted of string  (** By this launch and the error it gives on [CPU]. *)
+    | Unproven of string  (** The accesses in question. *)
+
+  (** [races]: threads never touch an element without a barrier between them if
+      one of them writes, unless both accesses are atomic. [bounds]: no index
+      lies outside its array, so that [~checked:false] is safe. *)
+  type verification = { races : verdict; bounds : verdict }
+
+  (** Considers all inputs, sizes and schedules without running the kernel. Needs
+      the program z3, whose queries take at most [timeout] seconds each. See
+      docs/kernel-verification.md for what a proof assumes. *)
+  val verify : ?timeout:float -> 'launch t -> verification
 
   (** The generated Metal source. *)
   val source : 'launch t -> string

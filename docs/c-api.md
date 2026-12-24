@@ -74,6 +74,9 @@ of one node by several others. See [gradients](gradients.md).
 M33 adds `sconeml_builder_scatter_add`, the reverse of `gather`. See [movement and
 results](movement-and-results.md).
 
+M34 adds `sconeml_kernel_verify`, which runs the program z3. See
+[kernel verification](kernel-verification.md).
+
 M34 adds the dtype `SCONEML_F16`, whose storage is packed, the operation
 `SCONEML_CAST`, and dtypes of single inputs and nodes:
 `sconeml_builder_create_typed`, `sconeml_builder_constant_typed`,

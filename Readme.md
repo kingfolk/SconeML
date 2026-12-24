@@ -27,6 +27,8 @@ and executes them on the same CPU and Metal backends. The
 [restricted OCaml PPX](docs/ocaml-ppx.md) adds `[%scone ...]` tensor expressions.
 [Compute kernels](docs/kernels.md) are written in OCaml with `let%kernel`, with
 explicit threads, shared memory, barriers and compile-time specialization.
+[Verification](docs/kernel-verification.md) proves that a kernel has no data races
+and no outer indices for any input and size, or shows a launch that fails.
 The [compiled Metal session guide](docs/metal-sessions.md) covers reusable
 libraries/pipelines through C++, C ABI and typed OCaml sessions.
 [Device tensors](docs/device-tensors.md) chain sessions and kernels in device
