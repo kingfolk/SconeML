@@ -17,6 +17,7 @@ struct ShapedMetalProgram {
   std::string source, entrypoint;
   MetalKernelLayout layout;
   std::vector<int64_t> shape;
+  MetalElementFunction element = {};
 };
 ShapedMetalProgram prepareShapedMetal(const std::string &expression,
     std::span<const ShapedTensorArgumentSpec> arguments, bool f32);

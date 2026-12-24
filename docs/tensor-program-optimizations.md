@@ -32,7 +32,8 @@ Per-buffer and total budgets apply to physical allocation capacities using
 checked division/subtraction arithmetic. No physical memory, pipeline or device
 is accessed by this planner. For the 2x3/3x4/bias[4] program with two consecutive
 bias additions, the unoptimized plan has four compute steps, seven buffers and
-192 requested bytes. Fusion alone gives three steps/six buffers/160 bytes;
+192 requested bytes. Fusion alone gives two steps/five buffers/128 bytes, since M36 lets
+the sum compute both additions;
 reuse alone retains four steps but gives six allocations/160 bytes. The native execution checks below independently verify these counts.
 
 ## Executing explicit plans
@@ -54,7 +55,7 @@ when an explicit optimized execution fails. Whole host-only identities remain
 device-free and errors clear this call's published statistics.
 
 Real Apple M1 direct checks execute all four policies (none/fusion/reuse/both)
-and both matmul kernels. The small two-bias example confirms fusion4→3 dispatches
+and both matmul kernels. The small two-bias example confirms fusion4→3 dispatches (2 since M36)
 and reuse7→6 allocations/192→160 requested bytes with unchanged88 uploaded/
 8 read-back bytes and one command. Thirty independent calls also cover changed
 and partially aliased inputs, owning outputs, shared producers, grouped

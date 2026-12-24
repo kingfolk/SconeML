@@ -25,7 +25,8 @@ void TensorProgramResidentPlan::trackLifetimes() {
   auto mark = [&](size_t id) { storage[id].needed = storage[id].elements; };
   for (const auto &step : work)
     if (step.kind == ResidentTensorStep::Kind::Compute) {
-      mark(step.output);
+      for (auto id : step.outputs())
+        mark(id);
       for (auto id : step.inputs)
         mark(id);
     }
@@ -48,7 +49,8 @@ void TensorProgramResidentPlan::trackLifetimes() {
       b.firstUse = std::min(b.firstUse, t);
       b.lastUse = std::max(b.lastUse, t);
     };
-    touch(work[t].output);
+    for (auto id : work[t].outputs())
+      touch(id);
     for (auto id : work[t].inputs)
       touch(id);
   }
@@ -61,9 +63,10 @@ void TensorProgramResidentPlan::findWaits() {
   // Allocations used since the last step that waits.
   std::set<size_t> read, written;
   for (const auto &step : work) {
-    const auto to = placement[step.output];
-    bool wait = step.kind == ResidentTensorStep::Kind::Zero ||
-                read.contains(to) || written.contains(to);
+    bool wait = step.kind == ResidentTensorStep::Kind::Zero;
+    for (auto output : step.outputs())
+      wait |= read.contains(placement[output]) ||
+              written.contains(placement[output]);
     for (auto input : step.inputs)
       wait |= written.contains(placement[input]);
     if (wait) {
@@ -71,7 +74,8 @@ void TensorProgramResidentPlan::findWaits() {
       written.clear();
     }
     waiting.push_back(wait);
-    written.insert(to);
+    for (auto output : step.outputs())
+      written.insert(placement[output]);
     for (auto input : step.inputs)
       read.insert(placement[input]);
   }

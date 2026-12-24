@@ -425,7 +425,9 @@ const char *scalarName(mlir::Type type) {
 }
 class Emitter {
 public:
-  explicit Emitter(llvm::raw_ostream &stream) : stream(stream) {}
+  // For an element function, the stored value is returned instead.
+  explicit Emitter(llvm::raw_ostream &stream, bool element = false)
+      : stream(stream), element(element) {}
 
   void emitBlock(mlir::Block &block, unsigned indent) {
     for (auto &op : block) {
@@ -435,9 +437,13 @@ public:
         emitBlock(guard.getThenRegion().front(), indent + 2);
         stream.indent(indent) << "}\n";
       } else if (auto store = mlir::dyn_cast<mlir::memref::StoreOp>(op)) {
-        stream.indent(indent)
-            << "output[" << names.lookup(store.getIndices()[0])
-            << "] = " << names.lookup(store.getValue()) << ";\n";
+        if (element)
+          stream.indent(indent)
+              << "return " << names.lookup(store.getValue()) << ";\n";
+        else
+          stream.indent(indent)
+              << "output[" << names.lookup(store.getIndices()[0])
+              << "] = " << names.lookup(store.getValue()) << ";\n";
       } else if (mlir::isa<mlir::gpu::ReturnOp, mlir::scf::YieldOp>(op)) {
         // Function/block delimiters represent these zero-value terminators.
       } else {
@@ -533,6 +539,7 @@ public:
 
 private:
   llvm::raw_ostream &stream;
+  bool element;
   unsigned nextValue = 0;
 };
 
@@ -654,6 +661,22 @@ mlir::FailureOr<MetalKernelSource> exportMetalKernel(mlir::ModuleOp module) {
   emitter.names[entry.getArgument(result.inputCount + 1)] = "count";
   emitter.emitBlock(entry, 2);
   stream << "}\n";
+  // The same computation as a function: the guarded body for a given index.
+  auto &function = result.element;
+  function.conversions = conversions;
+  function.elementary = elementary;
+  function.resultType = scalarName(types.back());
+  llvm::raw_string_ostream body(function.body);
+  Emitter elements(body, true);
+  for (unsigned i = 0; i < result.inputCount; ++i) {
+    function.inputTypes.push_back(scalarName(types[i]));
+    elements.names[entry.getArgument(i)] = "input" + std::to_string(i);
+  }
+  auto guard = *entry.getOps<mlir::scf::IfOp>().begin();
+  auto &guarded = guard.getThenRegion().front();
+  auto store = mlir::cast<mlir::memref::StoreOp>(*std::prev(guarded.end(), 2));
+  elements.names[store.getIndices()[0]] = "index";
+  elements.emitBlock(guarded, 2);
   return result;
 }
 

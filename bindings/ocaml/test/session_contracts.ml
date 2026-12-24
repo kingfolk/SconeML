@@ -37,8 +37,9 @@ let () =
     List.iter (fun backend -> List.iter (fun kernel ->
       let owner = Session.create ~backend ~kernel p in
       let initial = Session.compilation_statistics owner in
-      (* Resident runs four stages, two of them with the same kernel. *)
-      let stages = if backend=Resident then 4L else 3L and count = 3L in
+      (* Resident runs four stages, two of them with the same kernel. The sum of an
+         optimized program computes both additions itself. *)
+      let stages,count = if backend=Resident then 4L,3L else 2L,2L in
       require (initial.library_compilations=count && initial.pipeline_creations=count && initial.command_queue_creations= !queues) "compiled stage counts";
       queues := 0L;
       let saved = ref None in

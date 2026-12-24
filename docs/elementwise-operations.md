@@ -55,6 +55,16 @@ elements are then loaded and stored in total, and if no other step needs its
 buffer. For the optimizer of the [training example](gradients.md#cost) this
 removes most intermediate buffers. The bits do not change.
 
+Since M36 a reduction computes the elements of a map itself where only reductions read
+them, so the map stores nothing. If several reductions read it, this must move fewer
+elements than storing it. A long sum does so in its first dispatch. Maps of equally many
+elements that read common buffers share one dispatch with several results, such as the
+weights and means of an optimizer, and load these buffers once. The order of additions
+and all bits stay the same. An update of the training example takes 5 % less time with
+`Fast` and 2 % less with `Auto`; generating text with GPT-2 gains at most 1 %
+([data](benchmarks/m36-m1.csv): medians of 60 pairs in random order). The optimizer alone,
+for 4.2 million weights, takes 10 % less time in one dispatch than in three.
+
 `(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs now runs as one dispatch instead of
 five. Its median GPU time on Apple M1 fell from 0.90 ms to 0.20 ms (21 samples).
 

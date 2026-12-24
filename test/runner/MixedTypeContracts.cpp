@@ -567,6 +567,27 @@ void reductions(std::span<const TensorProgramRunOptions> all) {
         results.push_back(b.maximum(0, int64_t(axis)));
     }
     results.push_back(b.sum(0));
+    // Maps that the reductions compute themselves, also of other types.
+    const auto two = b.constantBits(0x4000, F16),
+               three = b.constantBits(3, I32);
+    const auto single = b.cast(0, F32),
+               integer = b.cast(b.binary(TensorOp::Multiply, 0, two), I32);
+    for (size_t axis = 0; axis < shape.size(); ++axis) {
+      results.push_back(
+          b.sum(b.binary(TensorOp::Multiply, 0, two), int64_t(axis)));
+      results.push_back(
+          b.sum(b.binary(TensorOp::Multiply, single, single), int64_t(axis)));
+      results.push_back(
+          b.sum(b.binary(TensorOp::Multiply, integer, three), int64_t(axis)));
+      if (shape[axis]) {
+        results.push_back(
+            b.minimum(b.binary(TensorOp::Subtract, 0, two), int64_t(axis)));
+        results.push_back(
+            b.maximum(b.binary(TensorOp::Subtract, single, b.cast(two, F32)),
+                      int64_t(axis)));
+      }
+    }
+    results.push_back(b.sum(b.unary(TensorOp::HyperbolicTangent, single)));
     if (count(shape)) {
       results.push_back(b.minimum(0));
       results.push_back(b.sum(b.cast(0, F32)));

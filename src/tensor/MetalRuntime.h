@@ -118,6 +118,18 @@ inline uint to_int(float x) {
                                : uint(int(x));
 }
 )";
+// The computation of one element of a map as an MSL function of its input
+// buffers, called input0 and so on, and the index of the element. Other kernels
+// call it in place of reading the result of the map.
+struct MetalElementFunction {
+  std::vector<std::string> inputTypes;
+  std::string resultType, body;
+  // Which helpers the body calls.
+  bool conversions = false, elementary = false;
+  std::string define(const std::string &name) const;
+};
+// The start of a source file with these helpers.
+std::string metalPrelude(bool conversions, bool elementary);
 namespace detail {
 using MetalByteInput = std::span<const std::byte>;
 ShapedMetalLaunch validateShapedMetalBytes(

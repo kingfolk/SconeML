@@ -24,11 +24,11 @@ struct KernelSource {
   std::string source, entry;
   auto operator<=>(const KernelSource &) const = default;
 };
-KernelSource kernelSource(const ProgramMetalStage &stage) {
+KernelSource kernelSource(const ProgramMetalStage &stage, size_t pass) {
   if (const auto *map = std::get_if<ShapedMetalProgram>(&stage))
     return {map->source, map->entrypoint};
   if (const auto *sum = std::get_if<SumMetalProgram>(&stage))
-    return {sum->source, "sum_tree"};
+    return {sum->sourceOf(pass), "sum_tree"};
   const auto &mat = std::get<MatmulMetalProgram>(stage);
   return {mat.source, mat.entrypoint};
 }
@@ -191,16 +191,12 @@ public:
         const auto &step = plan_->steps()[i];
         if (step.kind != ResidentTensorStep::Kind::Compute)
           continue;
-        auto key = @(step.value);
-        auto pipeline = pipelines_[key];
-        if (!pipeline) {
-          const auto kernel = kernelSource(plan_->shaders().stages[step.value]);
-          auto &shared = compiled[kernel];
-          if (!shared)
-            shared = compile(device, kernel, libraries_, functions_);
-          pipeline = shared;
-          pipelines_[key] = pipeline;
-        }
+        const auto kernel =
+            kernelSource(plan_->shaders().stages[step.value], step.sumPass);
+        auto &pipeline = compiled[kernel];
+        if (!pipeline)
+          pipeline = compile(device, kernel, libraries_, functions_);
+        pipelines_[@(i)] = pipeline;
         geometry_[i] = geometry(plan_->shaders().stages[step.value],
                                 step.sumPass, pipeline, device);
       }
@@ -396,7 +392,7 @@ private:
         continue;
       }
       const auto &stage = plan.shaders().stages[step.value];
-      auto pipeline = pipelines_[@(step.value)];
+      auto pipeline = pipelines_[@(stepIndex)];
       if (!compute.encoder)
         compute.encoder = [command
             computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
@@ -412,17 +408,22 @@ private:
           throw std::runtime_error("resident input buffer missing");
         [encoder setBuffer:input offset:0 atIndex:i];
       }
-      [encoder setBuffer:dest offset:0 atIndex:step.inputs.size()];
+      auto slot = step.inputs.size();
+      for (auto output : step.outputs()) {
+        if (!buffers[output])
+          throw std::runtime_error("resident output buffer missing");
+        [encoder setBuffer:buffers[output] offset:0 atIndex:slot++];
+      }
       if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
         const auto &d = sum->dispatches[step.sumPass];
         uint32_t params[] = {uint32_t(d.length), uint32_t(d.parts),
                              uint32_t(d.baseStride), uint32_t(d.inputStride),
                              uint32_t(d.groupCount)};
         for (size_t i = 0; i < 5; ++i)
-          [encoder setBytes:&params[i] length:4 atIndex:i + 2];
+          [encoder setBytes:&params[i] length:4 atIndex:slot + i];
       } else {
         uint32_t count = uint32_t(plan.buffers()[step.output].elements);
-        [encoder setBytes:&count length:4 atIndex:step.inputs.size() + 1];
+        [encoder setBytes:&count length:4 atIndex:slot];
       }
       const auto &launch = geometry_[stepIndex];
       [encoder dispatchThreadgroups:launch.groups

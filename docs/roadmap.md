@@ -314,7 +314,14 @@ See [element types](element-types.md).
 
 See [model files](model-files.md).
 
+## M36: Fewer dispatches
+
+1. [x] Let reductions compute the maps that they read.
+2. [x] Compute several results that read common buffers in one dispatch.
+3. [x] Keep all bits, and measure the gain: 5 % of a training step with `Fast`.
+
+See [fusion](elementwise-operations.md#fusion).
+
 ## Further milestones
 
-- Combine maps with the reductions that read them, and maps with several results.
 - Further hardware backends against the M25 kernel form.

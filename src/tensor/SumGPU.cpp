@@ -54,9 +54,25 @@ std::string rowTree(size_t length, bool sum) {
     }
   return s;
 }
+SumMetalProgram exportReduction(const SumPlan &, MetalElementType,
+                                MetalLaunchOptions,
+                                const MetalElementFunction *map);
 } // namespace
 SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
                                MetalLaunchOptions options) {
+  return exportReduction(plan, type, options, nullptr);
+}
+SumMetalProgram exportMapSumMetal(const SumPlan &plan, MetalElementType type,
+                                  const MetalElementFunction &map) {
+  auto p = exportReduction(plan, type, {}, &map);
+  p.mapInputs = map.inputTypes.size();
+  p.laterSource = exportSumMetal(plan, type).source;
+  return p;
+}
+namespace {
+SumMetalProgram exportReduction(const SumPlan &plan, MetalElementType type,
+                                MetalLaunchOptions options,
+                                const MetalElementFunction *map) {
   validateSumPlan(plan);
   if (options.threadsPerThreadgroup &&
       options.threadsPerThreadgroup != LeavesPerChunk)
@@ -97,8 +113,10 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
           ? leaves
           : std::min<size_t>(leaves, plan.inputStride == 1 ? 4 : 8);
   p.threads = leaves / own;
-  p.source = "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC "
-             "FP_CONTRACT OFF\n";
+  p.source =
+      metalPrelude(half || (map && map->conversions), map && map->elementary);
+  if (map)
+    p.source += map->define("map_element");
   if (!sum) {
     const bool maximum = plan.reduction == Reduction::Maximum;
     const std::string identity = maximum ? "int(0x80000000u)" : "0x7fffffff";
@@ -144,22 +162,40 @@ inline uint sum_element(uint v) { return v; }
 inline uint sum_add(uint a, uint b) { return a + b; }
 constant uint identity = 0u;
 )";
-  if (half)
-    p.source += MetalConversions;
   // F16 elements come in and go out as such; partial results do not.
   const std::string bits = sum ? "" : "as_type<uint>",
                     asFloat = sum ? "" : "as_type<float>";
   // `results` of the dispatch: one for each chunk of 256 leaves of a row.
   const std::string element = half ? "half" : "Element";
-  p.source += "kernel void sum_tree(device const " + element +
-              " *input [[buffer(0)]],\n                     device " + element +
-              R"( *output [[buffer(1)]],
-                     constant uint &length [[buffer(2)]],
-                     constant uint &parts [[buffer(3)]],
-                     constant uint &base_stride [[buffer(4)]],
-                     constant uint &input_stride [[buffer(5)]],
-                     constant uint &results [[buffer(6)]],
-)";
+  const std::string indent(21, ' ');
+  std::string parameters, buffers;
+  size_t slot = 0;
+  auto parameter = [&](const std::string &declaration) {
+    parameters += (slot ? indent : "") + declaration + " [[buffer(" +
+                  std::to_string(slot) + ")]],\n";
+    ++slot;
+  };
+  if (map)
+    for (const auto &from : map->inputTypes) {
+      const auto name = "input" + std::to_string(slot);
+      buffers += name + ", ";
+      parameter("device const " + from + " *" + name);
+    }
+  else
+    parameter("device const " + element + " *input");
+  parameter("device " + element + " *output");
+  for (auto name :
+       {"length", "parts", "base_stride", "input_stride", "results"})
+    parameter(std::string("constant uint &") + name);
+  p.source += "kernel void sum_tree(" + parameters;
+  // The element at an index, as sum_normalize takes it.
+  auto load = [&](const std::string &index) {
+    auto value =
+        map ? "map_element(" + buffers + index + ")" : "input[" + index + "]";
+    if (half)
+      value = "float(" + value + ")";
+    return half || map ? (f32 ? bits + "(" + value + ")" : value) : value;
+  };
   const auto number = [](size_t n) { return std::to_string(n) + "u"; };
   const auto inner = number(plan.inputStride);
   if (p.threads == 1) {
@@ -167,17 +203,14 @@ constant uint identity = 0u;
     p.source += R"(                     uint row [[thread_position_in_grid]]) {
   if (row >= results)
     return;
-  device const )" +
-                element + " *from = input + ";
+  const uint from = )";
     p.source += leading ? "row"
                 : between
                     ? "(row / " + inner + ") * base_stride + row % " + inner
                     : "row * " + number(plan.baseStride);
-    const auto load = "from[(at) * " + inner + "]";
     p.source +=
-        ";\n#define leaf(at) sum_normalize(" +
-        (half ? bits + "(float(" + load + "))" : load) + ")\n" +
-        rowTree(plan.length, sum) + "  output[row] = " +
+        ";\n#define leaf(at) sum_normalize(" + load("from + (at) * " + inner) +
+        ")\n" + rowTree(plan.length, sum) + "  output[row] = " +
         (half ? "to_half(" + asFloat + "(sum_element(x)))" : "sum_element(x)") +
         ";\n}\n";
     return p;
@@ -198,13 +231,15 @@ constant uint identity = 0u;
                 inner + ") * base_stride + row % " + inner + ";\n";
     origin = "base";
   }
-  const auto at = "[" + origin + " + (at) * input_stride]";
-  p.source += "#define leaf(at) ((at) < length ? sum_normalize(" +
-              (half ? "first ? " + bits + "(float(input" + at +
-                          ")) : ((device const Element *)input)" + at
-                    : "input" + at) +
-              ") : identity)\n";
-  if (half) // later dispatches read fewer partial results
+  // A map is computed by the first dispatch only, which has its own source.
+  const auto at = origin + " + (at) * input_stride";
+  p.source +=
+      "#define leaf(at) ((at) < length ? sum_normalize(" +
+      (half && !map ? "first ? " + load(at) +
+                          " : ((device const Element *)input)[" + at + "]"
+                    : load(at)) +
+      ") : identity)\n";
+  if (half && !map) // later dispatches read fewer partial results
     p.source += "  const bool first = length == " + number(plan.length) + ";\n";
   p.source += "  scratch[lane] = " + leafTree(0, own, own) + ";\n";
   p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -229,6 +264,7 @@ constant uint identity = 0u;
                      "\n}\n";
   return p;
 }
+} // namespace
 SumGrid sumGrid(const SumMetalProgram &p, const SumDispatch &d) {
   if (p.threads > 1)
     return {d.groupCount, p.threads};

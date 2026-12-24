@@ -131,9 +131,10 @@ int main(int argc, char **argv) {
         }();
         const auto initial = session.compilationStatistics();
         // The two additions of a resident program have equal kernels.
-        const uint64_t pipelines = 3;
-        const uint64_t dispatches =
-            backend == TensorProgramBackend::MetalResident ? 4 : 3;
+        // The sum of an optimized one computes both.
+        const bool resident = backend == TensorProgramBackend::MetalResident;
+        const uint64_t pipelines = resident ? 3 : 2,
+                       dispatches = resident ? 4 : 2;
         require(initial.events ==
                     MetalCompilationEvents{pipelines, pipelines,
                                            std::exchange(queues, 0)},

@@ -518,11 +518,14 @@ void plans(std::span<const TensorProgramRunOptions> targets) {
            {"reshape(x,shape=[2,6])", 0, 0, {}},
            {"reshape(transpose(reshape(x,shape=[1,12])),shape=[12])", 0, 0, {}},
            {"reshape(reshape(x,shape=[12])*2,shape=[2,2,3])", 1, 1, {}},
-           {"sum(reshape(x+x,shape=[12]))", 2, 2, {}},
+           {"sum(reshape(x+x,shape=[12]))", 2, 1, {"sum(p0+p0)"}},
            // A computed value read in two orders stays materialized.
            {"let s=z*z in s+transpose(s)", 3, 2, {"p0+transpose(p1)"}},
            {"let s=z*z in s+reshape(s,shape=[3,3])", 2, 2, {}},
-           {"let s=z*z in sum(s+1)*sum(reshape(s,shape=[9])*2)", 6, 6, {}},
+           {"let s=z*z in sum(s+1)*sum(reshape(s,shape=[9])*2)",
+            6,
+            4,
+            {"sum(p0+p1)", "sum(p0*p1)"}},
            // Matmul reads transposed operands in place, sum and reshape do not.
            {"matmul(x,transpose(x))", 2, 1, {}},
            {"matmul(transpose(x*2),x)", 3, 2, {}},
@@ -547,7 +550,32 @@ void plans(std::span<const TensorProgramRunOptions> targets) {
            // Other movement and extrema read contiguous storage.
            {"concat(x,x+x,axis=0)", 2, 2, {}},
            {"slice(x+x,axis=0,start=1,stop=2)*2", 3, 3, {}},
-           {"max(x-1)", 2, 2, {}},
+           {"max(x-1)", 2, 1, {"max(p0-p1)"}},
+           // Reductions compute maps, unless storing them moves less.
+           {"sum((x+1)*x,axis=1)", 3, 1, {"sum((p0+p1)*p0,axis=1)"}},
+           {"let s=x+1 in sum(s,axis=0), sum(s,axis=1), sum(s)",
+            4,
+            3,
+            {"sum(p0+p1,axis=0)", "sum(p0+p1,axis=1)", "sum(p0+p1)"}},
+           {"let s=x*reshape(y,shape=[3,4]) in "
+            "sum(s,axis=0), sum(s,axis=1), sum(s)",
+            4,
+            4,
+            {}},
+           {"let s=x*2 in sum(s), s", 2, 2, {}},
+           {"sum(transpose(x))", 2, 2, {}},
+           {"let s=sum(x+1,axis=1) in max(s*2)",
+            4,
+            2,
+            {"sum(p0+p1,axis=1)", "max(p0*p1)"}},
+           // Maps that read common buffers share a dispatch.
+           {"x+1, x*v, exp(x)", 3, 1, {}},
+           {"x+1, reshape(x*2,shape=[4,3])", 2, 1, {}},
+           {"x+1, y*2", 2, 2, {}},
+           {"let s=x+1 in s, sum(s*x,axis=0), s*2",
+            4,
+            3,
+            {"sum(p0*p1,axis=0)"}},
            // Results stay materialized.
            {"let s=x+1 in s*2", 2, 1, {"(p0+p1)*p2"}},
            {"let s=x+1 in s*2, s", 2, 2, {}}}) {
