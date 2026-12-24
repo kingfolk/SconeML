@@ -46,6 +46,8 @@ programs train it there.
 [Model files](docs/model-files.md) in the safetensors format hold weights and training
 states; an example generates text with the published weights of GPT-2.
 
+SconeML is available under the [MIT license](LICENSE).
+
 ## Earlier language experiments
 
 These lists describe the broader ML-language experiments; they are separate

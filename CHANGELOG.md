@@ -2,7 +2,7 @@
 
 ## 0.4.0 (in development)
 
-Nothing yet.
+- SconeML is available under the [MIT license](LICENSE).
 
 ## 0.3.0 (2026-12-24)
 
