@@ -626,6 +626,9 @@ interpreter, also without Metal, against a reference that follows the profile te
 and [proves](kernel-verification.md#built-in-matmuls) with z3 that they have no data race and
 no index outside their buffers.
 
+`map_kernel_contracts` (since M44) does [the same](kernel-verification.md#built-in-maps) for
+random elementwise maps, `slice`, `concatenate`, `gather` and `scatter_add`.
+
 `test/reference/generate_m10.py --check` independently derives 23 cross-tile
 numeric expectations with integer/Fraction binary32 arithmetic, plus invalid
 and full-shader fixtures. Its anchors remain active under `python3 -O`.

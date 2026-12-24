@@ -121,7 +121,7 @@ def ir_case(length, width, program, index):
         if name != 'cpu':
             text += annotation(name, 'compare', 'cpu', True)
             text += annotation(name, 'source-unchanged', 'true', True)
-            text += annotation(name, 'entrypoint', 'tensor_map', True)
+            text += annotation(name, 'entrypoint', 'compute_kernel', True)
     if program == 'shared':
         text += annotation('metal', 'ir-check',
             'CHECK: %[[X:.*]] = memref.load\n'

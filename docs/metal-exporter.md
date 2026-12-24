@@ -25,30 +25,29 @@ The entry block must contain the F2 linear-index envelope: x block ID, block dim
 
 Inside the guard, the first K operations load each input at `index`, in parameter order, and the last write stores a local scalar result to `output[index]`. Between them, the exporter accepts only i32 integer constants and wrapping add/subtract/multiply. Operands must refer to the loaded element or earlier scalar results. No-wrap promises, captured count values inside scalar computation, other types, arbitrary casts/control flow, extra memory accesses, and incompatible indexing are rejected.
 
-## SSA values become temporaries
+## From MLIR to a kernel to Metal
 
-Operations are emitted in their existing order. Each result gets one local name, such as `v7` or `v8`. A value-to-name table records these names for later operands.
+Since M44 the exporter does not write Metal itself. It writes the map in the [text form of kernels](kernels.md#text-form-and-c-abi), for which the tests [prove](kernel-verification.md#built-in-maps) that no launch has a data race or an index outside a buffer, and the exporter of kernels derives the Metal source. `MetalKernelSource::kernel` is this text.
 
-For example, a shared square becomes:
+Operations keep their order. Each result gets one name, and constants stand where they are used. For example, a shared square becomes:
 
-```metal
-const uint v8 = v7 * v7;
-const uint v9 = v8 + v8;
+```lisp
+(let v1 (mul v0 v0))
+(let v2 (add v1 v1))
 ```
 
-The square is defined once and referenced twice; the exporter does not recursively expand it into two expressions. Source SSA names are not copied into Metal identifiers.
+The square is defined once and referenced twice; the exporter does not recursively expand it into two expressions. Source SSA names are not copied into kernels or Metal identifiers.
 
 ## Integer and launch contract
 
 Buffers use `device const uint*` and `device uint*`, and all scalar/index arithmetic uses uint. Constants are emitted as their unsigned 32-bit bit patterns with a `u` suffix: -1 becomes `4294967295u`, INT_MIN becomes `2147483648u`, and INT_MAX becomes `2147483647u`. Integer arithmetic therefore retains the intended modulo-2^32 behavior. The bounds predicate uses bool.
 
-The emitted entrypoint is always `tensor_map`, independent of the input GPU function's symbol name. The result explicitly returns that name. For K inputs, bindings are inputs at buffer(0..K-1), output at buffer(K), and a uint count at buffer(K+1). `inputCount` records validated K for runtime arity checking; K=1 preserves original shader text and bindings.
+The emitted entrypoint is always `compute_kernel`, independent of the input GPU function's symbol name. The result explicitly returns that name. For K inputs, bindings are inputs at buffer(0..K-1) and output at buffer(K). A shaped kernel has all sizes as constants. A flat one takes K+2 words at buffer(K+1): the lengths of all buffers and the count, which are equal. `inputCount` records validated K for runtime arity checking.
 
-The index formula uses `threadgroup_position_in_grid.x * threads_per_threadgroup.x + thread_position_in_threadgroup.x`. A launcher must:
+The index is `thread_position_in_grid.x`. A launcher must:
 
 - Use a one-dimensional grid and uniform one-dimensional threadgroups, padding the last group and relying on the generated bounds guard.
 - Check count, buffer capacities, separate input/output allocations, and the u32 range of padded indices before execution.
-- Avoid nonuniform final groups whose actual width could change the meaning of `block_id * block_dim`.
 
 MLIR index width is target-dependent. This exporter accepts the validated F2 pattern under the above u32 launch contract; it is not a general index-width lowering. The [Metal runtime](metal-runtime.md) implements these launch and capacity checks.
 

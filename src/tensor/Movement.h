@@ -14,7 +14,7 @@ namespace sconeml::tensor::detail {
 std::vector<size_t> movementOperands(std::span<const TensorValue>,
                                      const TensorValue &);
 // One thread per element, some of which do nothing. Buffers are
-// movementOperands, the output and the element count.
+// movementOperands and the output.
 ShapedMetalProgram exportMovementMetal(std::span<const TensorValue>,
                                        const TensorValue &);
 // `operands` follows movementOperands. F16 elements and indices are given

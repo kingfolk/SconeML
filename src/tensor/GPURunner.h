@@ -1,12 +1,13 @@
 #ifndef SCONEML_GPU_RUNNER_H
 #define SCONEML_GPU_RUNNER_H
 
-#include <string>
-#include <vector>
-#include <cstdint>
+#include "src/tensor/MapKernel.h"
 #include "src/tensor/MetalRuntime.h"
 #include "src/tensor/ScalarProgram.h"
 #include "src/tensor/TensorArgument.h"
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace sconeml::tensor {
 
@@ -17,7 +18,8 @@ struct ShapedMetalProgram {
   std::string source, entrypoint;
   MetalKernelLayout layout;
   std::vector<int64_t> shape;
-  MetalElementFunction element = {};
+  std::string kernel = {}; // in the kernel form
+  MapElement element = {}; // what an elementwise map computes
 };
 ShapedMetalProgram prepareShapedMetal(const std::string &expression,
     std::span<const ShapedTensorArgumentSpec> arguments, bool f32);

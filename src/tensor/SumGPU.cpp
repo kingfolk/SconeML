@@ -18,7 +18,7 @@ uint32_t number(size_t n) {
 }
 SumMetalProgram exportReduction(const SumPlan &plan, MetalElementType type,
                                 MetalLaunchOptions options,
-                                const MetalElementFunction *map) {
+                                const MapElement *map) {
   validateSumPlan(plan);
   if (options.threadsPerThreadgroup &&
       options.threadsPerThreadgroup != LeavesPerChunk)
@@ -76,13 +76,18 @@ SumMetalProgram exportReduction(const SumPlan &plan, MetalElementType type,
       auto text = sumKernelText(shape);
       parsed.push_back(kernel::parseKernel(text));
       std::string source;
-      std::optional<kernel::ComputedInput> computed;
       if (first && map) {
-        source = metalPrelude(map->conversions, map->elementary) +
-                 map->define("map_element");
-        computed = {"map_element", map->inputTypes};
-      }
-      source += exportKernelMetal(parsed.back(), false, computed).source;
+        // The sum reads elements of the map below its count only, which is
+        // what the map's own thread for that element meets as well.
+        const auto elements = mapKernel(*map, plan.inputCount);
+        exportMapMetal(elements); // checks the sizes
+        const auto computed = kernel::parseKernel(elements.text);
+        source =
+            exportKernelMetal(parsed.back(), false,
+                              kernel::ComputedInput{computed, elements.sizes})
+                .source;
+      } else
+        source = exportKernelMetal(parsed.back(), false).source;
       p.kernels.push_back({shape, std::move(text), std::move(source)});
     }
     // Tests prove that a launch that meets the requirements of its kernel has
@@ -103,7 +108,7 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
   return exportReduction(plan, type, options, nullptr);
 }
 SumMetalProgram exportMapSumMetal(const SumPlan &plan, MetalElementType type,
-                                  const MetalElementFunction &map) {
+                                  const MapElement &map) {
   return exportReduction(plan, type, {}, &map);
 }
 void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,

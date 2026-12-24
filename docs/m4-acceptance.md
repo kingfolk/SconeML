@@ -20,7 +20,7 @@ contraction disabled still flushed subnormal operands/results and detected
 multiplication tininess before rounding, while the CPU retained subnormals and
 could round an exact tiny product up to the minimum normal. The selected
 `f32-ftz` profile explicitly resolves this difference with integer bit tests and
-exact 48-bit significand checks on both paths. Every input and constant
+exact significand checks on both paths. Every input and constant
 subnormal becomes same-sign zero; arithmetic with exact magnitude below
 `2^-126` becomes same-sign zero before rounding. Other finite arithmetic uses
 RNE binary32 at each source operation, without contraction/reassociation.

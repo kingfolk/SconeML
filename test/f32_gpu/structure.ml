@@ -18,14 +18,13 @@ runs:
 *)
 (* @assert:device:text-check
 CHECK: #pragma STDC FP_CONTRACT OFF
-CHECK: device const float *input0
-CHECK: device const float *input1
-CHECK: device float *output
-CHECK: constant uint &count
-CHECK: const uint
-CHECK: const float
-CHECK: const ulong
-CHECK: 140737488355328ul
+CHECK: device const float *a0
+CHECK: device const float *a1
+CHECK: device float *a2
+CHECK-NOT: ulong
+CHECK: a1[k_rem(v0, 3u)]
+CHECK: (as_type<int>({{.*}}) >> (31u & 31u))
+CHECK: a2[v0] =
 *)
 (* @assert:device:ir-check
 CHECK: sconeml.element_bytes = 4 : i64
@@ -35,7 +34,7 @@ CHECK: arith.mulf
 CHECK-NOT: fastmath<
 *)
 (* @assert:device:entrypoint
-tensor_map
+compute_kernel
 *)
 (* @assert:device:source-unchanged
 true

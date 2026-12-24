@@ -26,7 +26,7 @@
 // true
 // @end
 // @assert:metal:entrypoint
-// tensor_map
+// compute_kernel
 // @end
 // @assert:metal-auto:result
 // [-2147483648, 2147483645, -3, 0]
@@ -38,7 +38,7 @@
 // true
 // @end
 // @assert:metal-auto:entrypoint
-// tensor_map
+// compute_kernel
 // @end
 module {
   func.func @map_source(%input: memref<4xi32>, %output: memref<4xi32>) {

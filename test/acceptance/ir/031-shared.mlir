@@ -26,7 +26,7 @@
 // true
 // @end
 // @assert:metal:entrypoint
-// tensor_map
+// compute_kernel
 // @end
 // @assert:metal-auto:result
 // [0, 2, 2, 0, 2, -176096, 9266, 0, 0, 0, -19844472, 1464169394, -1817145912, 1731534848, 635433928, -706023374, 1620477586, -1917044126, 1230400584, -633806840, 60240258, 2013616850, -164348446, -355053440, -1805083520, 1065694802, 1908287650, 2076903552, -2082045440, 1563722632, -1403412352]
@@ -38,7 +38,7 @@
 // true
 // @end
 // @assert:metal-auto:entrypoint
-// tensor_map
+// compute_kernel
 // @end
 // @assert:metal:ir-check
 // CHECK: %[[X:.*]] = memref.load

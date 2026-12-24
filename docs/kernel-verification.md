@@ -124,8 +124,32 @@ bounds checks. Users cannot call `verify` on them, but the tests do, for all of 
   Each launch is checked against it when the program is compiled.
 
 The proofs cover the reduction. If a [fused](elementwise-operations.md#fusion) map computes
-its input, they show that the reduction asks only for elements that exist, not that the
-map reads its own buffers correctly. The maps are not kernels of this form yet.
+its input, they show that the reduction asks only for elements that exist. For each of
+these the map reads what its own thread would read, which the proofs of the next section
+cover.
+
+## Built-in maps
+
+Elementwise operations, transposes, `broadcast`, `slice`, `concatenate`, `gather` and
+`scatter_add` are kernels in this form too, with one thread per element. The tests prove
+them for all sizes:
+
+- A map can compute anything, for up to 24 buffers and several results at once. But its
+  thread `i` writes only element `i` of each result, and each of its loads has its own
+  parameters and its own condition in `requires`. So one proof per kind of load is enough.
+- The index of a load is a sum of up to 8 terms `i / divisor % extent * stride` and an
+  offset. What remains are 355 kinds of access: by the number of terms, by which of the
+  divisions, remainders and factors are needed, and by whether there is an offset. A test
+  checks for 1000 random kernels, of up to four maps each, that all of their accesses are
+  among these.
+- The other movements choose elements by data or by the operand, and are 327 kernels: by the
+  types, by the number of operands and, for `scatter_add`, by the length of the inner axes
+  up to 32. The proofs hold for whatever the indices say.
+- `requires` states that the last element that a load can reach lies in its buffer. Each
+  launch is checked against this when the program is compiled. As for matmuls, the Metal
+  source has the sizes as constants.
+
+All proofs together take about 40 seconds of one processor.
 
 ## Built-in matmuls
 

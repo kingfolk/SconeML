@@ -5,6 +5,7 @@
 #include "src/tensor/Sum.h"
 namespace sconeml::tensor {
 struct ShapedMetalProgram;
+struct MapElement;
 enum class SumGPUExecution { Resident, HostMaterialized };
 struct SumGPUStatistics {
   double frontendMs = 0, totalMs = 0;
@@ -73,7 +74,7 @@ inline SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
 // Reduces the elements that a map computes, without storing them. The buffers
 // of the map take the place of the input in the first dispatch.
 SumMetalProgram exportMapSumMetal(const SumPlan &, MetalElementType,
-                                  const MetalElementFunction &);
+                                  const MapElement &);
 // Of the partial results that one dispatch leaves to the next.
 inline constexpr size_t SumPartialBytes = 4;
 // Verifies canonical metadata, dispatch dependencies/source, typed capacities

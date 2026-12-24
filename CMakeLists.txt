@@ -159,9 +159,13 @@ add_library(SconeMLTensorGPU STATIC src/conversion/LowerTensorToGPU.cpp
 target_link_libraries(SconeMLTensorGPU PUBLIC
   SconeMLFrontend)
 
+add_library(SconeMLMapKernel STATIC src/tensor/MapKernel.cpp src/tensor/MovementKernel.cpp)
+target_compile_options(SconeMLMapKernel PRIVATE -fexceptions)
+target_link_libraries(SconeMLMapKernel PUBLIC SconeMLKernel)
 add_library(SconeMLMetalExporter STATIC src/conversion/MetalExporter.cpp)
+target_compile_options(SconeMLMetalExporter PRIVATE -fexceptions)
 target_link_libraries(SconeMLMetalExporter PUBLIC
-  SconeMLFrontend)
+  SconeMLFrontend SconeMLMapKernel)
 
 add_library(SconeMLTestSpec STATIC test/runner/TestSpec.cpp)
 target_compile_options(SconeMLTestSpec PRIVATE -fexceptions)
@@ -577,7 +581,7 @@ add_library(SconeMLTensorProgram STATIC src/tensor/TensorProgram.cpp
   src/tensor/TensorProgramBuilder.cpp src/tensor/TensorProgramGradients.cpp
   src/tensor/TensorProgramVerifier.cpp src/tensor/Movement.cpp)
 target_compile_options(SconeMLTensorProgram PRIVATE -fexceptions)
-target_link_libraries(SconeMLTensorProgram PUBLIC SconeMLMatmulCPU SconeMLSumCPU)
+target_link_libraries(SconeMLTensorProgram PUBLIC SconeMLMatmulCPU SconeMLSumCPU SconeMLMapKernel)
 add_executable(tensor_program_plans test/runner/TensorProgramPlans.cpp)
 target_compile_options(tensor_program_plans PRIVATE -fexceptions)
 target_link_libraries(tensor_program_plans PRIVATE SconeMLTensorProgram)
@@ -780,6 +784,15 @@ foreach(mode launches family refutations)
 endforeach()
 foreach(part 0 1 2 3)
   add_test(NAME matmul_kernel_proof_contracts_${part} COMMAND matmul_kernel_contracts proofs ${part} 4)
+endforeach()
+add_executable(map_kernel_contracts test/runner/MapKernelContracts.cpp)
+target_compile_options(map_kernel_contracts PRIVATE -fexceptions)
+target_link_libraries(map_kernel_contracts PRIVATE SconeMLSumGPU)
+foreach(mode launches family refutations)
+  add_test(NAME map_kernel_${mode}_contracts COMMAND map_kernel_contracts ${mode})
+endforeach()
+foreach(part 0 1 2 3)
+  add_test(NAME map_kernel_proof_contracts_${part} COMMAND map_kernel_contracts proofs ${part} 4)
 endforeach()
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp

@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
     std::array<TensorArgument, 1> empty{{{first.name, {}}}};
     std::string shader = "stale shader";
     require(runTensorGPU(test.program, empty, &shader, {4}).empty() &&
-                shader.find("kernel void tensor_map") != std::string::npos &&
+                shader.find("kernel void compute_kernel") != std::string::npos &&
                 shader.find("stale shader") == std::string::npos,
             "empty GPU call must export and return without device access");
     rejects("empty or missing an operand", [&] { runTensorGPU("", empty); });

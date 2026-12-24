@@ -2,7 +2,8 @@
 
 These two MSL files are hand-authored expectations for the documented uint ABI,
 SSA order, guarded flattened index, row/column division/remainder and singleton
-zero index. They are not captured or refreshed from compiler output.
+zero index. Since M44 they, and `f32-add.msl`, show the kernel form of a map
+(`MapKernel.cpp`) as the kernel exporter writes it with the sizes as constants. They are not captured or refreshed from compiler output.
 
 `generate_m3.py` embeds them into self-contained source fixtures as complete
 `text-equal` assertions. Numeric expectations still come from an independent

@@ -517,7 +517,7 @@ expect_success(f32-errors-before-device "12 passed, 0 skipped, 0 failed" --no-me
 
 # A golden changed by one byte must fail even when device execution is disabled.
 read_source_case("${DATA_ROOT}/acceptance_m4/structure.ml" "f32-add-golden" float_golden)
-string(REPLACE "const float v18 = v16 + v17;" "const float v18 = v16 - v17;" changed "${float_golden}")
+string(REPLACE "const float v8 = (v7 + " "const float v8 = (v7 - " changed "${float_golden}")
 file(WRITE "${SCRATCH}/wrong-f32-golden.ml" "${changed}")
 expect_failure(wrong-f32-golden "actual:" --no-metal
   --file "${SCRATCH}/wrong-f32-golden.ml" --run device)

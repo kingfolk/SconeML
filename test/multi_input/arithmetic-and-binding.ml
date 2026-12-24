@@ -29,13 +29,13 @@ runs:
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: device const uint *input0
+CHECK: device const uint *a0
 CHECK-SAME: buffer(0)
-CHECK: device const uint *input1
+CHECK: device const uint *a1
 CHECK-SAME: buffer(1)
-CHECK: device uint *output
+CHECK: device uint *a2
 CHECK-SAME: buffer(2)
-CHECK: constant uint &count
+CHECK: constant uint *arguments
 CHECK-SAME: buffer(3)
 *)
 a + b

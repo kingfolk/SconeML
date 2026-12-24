@@ -36,10 +36,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -81,10 +81,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -126,10 +126,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -171,10 +171,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -216,10 +216,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -261,10 +261,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -306,10 +306,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -351,10 +351,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -396,10 +396,10 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647
 
@@ -441,9 +441,9 @@ cpu
 cpu
 *)
 (* @assert:metal:text-check
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 xs * xs + 17 * xs - 2147483647

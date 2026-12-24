@@ -42,25 +42,22 @@
 // @assert:shader:text-equal
 // #include <metal_stdlib>
 // using namespace metal;
-//
-// kernel void tensor_map(device const uint *input [[buffer(0)]],
-//                        device uint *output [[buffer(1)]],
-//                        constant uint &count [[buffer(2)]],
-//                        uint3 group_id [[threadgroup_position_in_grid]],
-//                        uint3 group_size [[threads_per_threadgroup]],
-//                        uint3 local_id [[thread_position_in_threadgroup]]) {
-//   const uint v0 = group_id.x;
-//   const uint v1 = group_size.x;
-//   const uint v2 = local_id.x;
-//   const uint v3 = v0 * v1;
-//   const uint v4 = v3 + v2;
-//   const uint v5 = count;
-//   const bool v6 = v4 < v5;
-//   if (v6) {
-//     const uint v7 = input[v4];
-//     const uint v8 = v7 * v7;
-//     const uint v9 = v8 + v8;
-//     output[v4] = v9;
+// #pragma STDC FP_CONTRACT OFF
+// kernel void compute_kernel(
+//     device const uint *a0 [[buffer(0)]],
+//     device uint *a1 [[buffer(1)]],
+//     constant uint *arguments [[buffer(2)]],
+//     uint3 global_id [[thread_position_in_grid]],
+//     uint3 local_id [[thread_position_in_threadgroup]],
+//     uint3 group_id [[threadgroup_position_in_grid]],
+//     uint3 group_count [[threadgroups_per_grid]],
+//     uint local_index [[thread_index_in_threadgroup]]) {
+//   const uint v0 = global_id.x;
+//   if ((v0 < arguments[2])) {
+//     const uint v1 = a0[v0];
+//     const uint v2 = (v1 * v1);
+//     const uint v3 = (v2 + v2);
+//     a1[v0] = v3;
 //   }
 // }
 // @end

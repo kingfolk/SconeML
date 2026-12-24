@@ -25,9 +25,9 @@ CHECK-NOT: letalg.tensor_map
 true
 *)
 (* @assert:shader:text-check
-CHECK: kernel void tensor_map
+CHECK: kernel void compute_kernel
 CHECK: const uint
-CHECK: output[
+CHECK: a1[v0] =
 *)
 (* @assert:shader:source-unchanged
 true
@@ -36,11 +36,11 @@ true
 CHECK: llvm.func @tensor_literal
 *)
 (* @assert:metal:text-check
-CHECK: kernel void tensor_map
-CHECK: threadgroup_position_in_grid
-CHECK: threads_per_threadgroup
-CHECK: thread_position_in_threadgroup
-CHECK: const uint v0 = group_id.x;
+CHECK: kernel void compute_kernel
+CHECK: constant uint *arguments
+CHECK: thread_position_in_grid
+CHECK: const uint v0 = global_id.x;
+CHECK: if ((v0 < arguments[2])) {
 *)
 (* @assert:metal:compare
 cpu

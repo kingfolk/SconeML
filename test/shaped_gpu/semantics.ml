@@ -217,21 +217,20 @@ true
 true
 *)
 (* @assert:msl:text-check
-CHECK: device const uint *input0
+CHECK: device const uint *a0
 CHECK-SAME: buffer(0)
-CHECK: device const uint *input1
+CHECK: device const uint *a1
 CHECK-SAME: buffer(1)
-CHECK: device const uint *input2
+CHECK: device const uint *a2
 CHECK-SAME: buffer(2)
-CHECK: device uint *output
+CHECK: device uint *a3
 CHECK-SAME: buffer(3)
-CHECK: constant uint &count
-CHECK-SAME: buffer(4)
-CHECK: if (
-CHECK: input0[
-CHECK: input1[
-CHECK: input2[
-CHECK: output[
+CHECK-NOT: arguments
+CHECK: if ((v0 < 6u)) {
+CHECK: a0[v0]
+CHECK: a1[v0]
+CHECK: a2[v0]
+CHECK: a3[v0] =
 *)
 a * b + c - a
 

@@ -104,7 +104,8 @@ struct MetalExecutionStats {
   double allocationMs = 0;
   size_t bufferAllocations = 0, allocatedBytes = 0, retainedBufferBytes = 0;
 };
-// MSL functions for the conversions of ScalarOp::Cast. The comparison in
+// MSL functions for the conversions of ScalarOp::Cast, for shaders that do not
+// come from the kernel form. The comparison in
 // to_half matters: the Metal compiler drops a conversion to half and back where
 // the number came from an integer.
 inline constexpr char MetalConversions[] =
@@ -118,18 +119,6 @@ inline uint to_int(float x) {
                                : uint(int(x));
 }
 )";
-// The computation of one element of a map as an MSL function of its input
-// buffers, called input0 and so on, and the index of the element. Other kernels
-// call it in place of reading the result of the map.
-struct MetalElementFunction {
-  std::vector<std::string> inputTypes;
-  std::string resultType, body;
-  // Which helpers the body calls.
-  bool conversions = false, elementary = false;
-  std::string define(const std::string &name) const;
-};
-// The start of a source file with these helpers.
-std::string metalPrelude(bool conversions, bool elementary);
 namespace detail {
 using MetalByteInput = std::span<const std::byte>;
 ShapedMetalLaunch validateShapedMetalBytes(
@@ -151,7 +140,8 @@ void runMetalKernel(const std::string &source, const std::string &entrypoint,
                     std::size_t elementCount, MetalLaunchOptions options = {});
 
 // Export metadata must agree with the actual 1–3 input buffers. Each buffer
-// covers elementCount elements. Inputs bind at 0..K-1, output at K, count K+1.
+// covers elementCount elements. Inputs bind at 0..K-1 and the output at K. K+2
+// words at K+1 are the lengths of all buffers and the count, which are equal.
 void validateMetalInputs(std::size_t exportedInputCount,
                          std::span<const MetalInput> inputs, std::size_t count);
 void runMetalKernel(const std::string &source, const std::string &entrypoint,

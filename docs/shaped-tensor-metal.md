@@ -98,10 +98,10 @@ count is 6; input byte allocations/copies are respectively 24, 12 and 8, and
 output is 24 bytes. The existing M3-C runtime already supports these separate
 sizes and exact input-length/output-count validation.
 
-Inputs bind at slots 0..K-1, output at K, and count at K+1. Larger output capacity
-is allowed but only the specialized prefix is written. Readback occurs after
-successful command completion. Old flat APIs retain their equal-length and
-requested-prefix contracts.
+Inputs bind at slots 0..K-1 and output at K; the shader has all sizes as
+constants. Larger output capacity is allowed but only the specialized prefix is
+written. Readback occurs after successful command completion. Old flat APIs
+retain their equal-length and requested-prefix contracts.
 
 ## Tests
 

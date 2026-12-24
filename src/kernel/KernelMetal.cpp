@@ -184,19 +184,22 @@ std::string name(Type type) {
 class Exporter {
 public:
   Exporter(const Kernel &kernel, bool checked,
-           const std::optional<ComputedInput> &computed,
+           std::optional<ComputedInput> computed,
            std::span<const uint32_t> constants)
       : kernel(kernel), checked(checked), computed(computed),
         constants(constants), bounds(kernel.variables.size(), Unbounded) {}
   KernelMetalSource run() {
-    if (!constants.empty() &&
-        constants.size() != kernel.bufferCount() + kernel.parameters.size())
-      throw std::invalid_argument("a kernel needs the length of every buffer "
-                                  "and the bits of every parameter");
-    if (computed && (!kernel.bufferCount() ||
-                     kernel.arrays[0].space != Space::Input || checked))
-      throw std::invalid_argument(
-          "only an unchecked kernel can compute its first input");
+    checkConstants();
+    std::string function;
+    if (computed) {
+      if (!kernel.bufferCount() || kernel.arrays[0].space != Space::Input ||
+          checked)
+        throw std::invalid_argument(
+            "only an unchecked kernel can compute its first input");
+      Exporter map(computed->map, false, {}, computed->constants);
+      function = map.function();
+      elementary = map.elementary, vectors = map.vectors;
+    }
     statements(kernel.body, 1);
     std::string out = "#include <metal_stdlib>\nusing namespace metal;\n"
                       "#pragma STDC FP_CONTRACT OFF\n";
@@ -210,6 +213,7 @@ public:
                       "elementary_float(uint x) { return as_type<float>(x); "
                       "}\n") +
           tensor::ElementaryF32Source + Elementary;
+    library += function;
     out += helpers(library) + library;
     // Buffers, then one block of buffer lengths followed by parameter bits.
     out += "kernel void compute_kernel(\n";
@@ -220,8 +224,9 @@ public:
              ")]],\n";
     };
     if (computed)
-      for (const auto &type : computed->bufferTypes)
-        bind("device const " + type + " *" + computedName(slot));
+      for (size_t i = 0; i + 1 < computed->map.bufferCount(); ++i)
+        bind("device const " + name(computed->map.arrays[i].type) + " *" +
+             computedName(i));
     for (size_t i = computed ? 1 : 0; i < buffers; ++i) {
       const auto &array = kernel.arrays[i];
       bind(std::string("device ") +
@@ -251,6 +256,52 @@ public:
   }
 
 private:
+  void checkConstants() const {
+    if (!constants.empty() &&
+        constants.size() != kernel.bufferCount() + kernel.parameters.size())
+      throw std::invalid_argument("a kernel needs the length of every buffer "
+                                  "and the bits of every parameter");
+  }
+  // A map as a function of its inputs and of the index of an element. Its body
+  // names the thread and then, if there is such an element, computes it.
+  std::string function() {
+    using Kind = Statement::Kind;
+    checkConstants();
+    const auto buffers = kernel.bufferCount();
+    const auto &body = kernel.body;
+    bool ok = !constants.empty() && buffers && buffers == kernel.arrays.size();
+    for (size_t i = 0; ok && i < buffers; ++i)
+      ok = (kernel.arrays[i].space == Space::Output) == (i + 1 == buffers);
+    ok = ok && body.size() == 2 && body[0].kind == Kind::Let &&
+         body[0].values[0].op == Op::GlobalId && !body[0].values[0].literal &&
+         body[1].kind == Kind::If && body[1].otherwise.empty() &&
+         !body[1].body.empty();
+    const auto isIndex = [&](const Expression &e) {
+      return e.op == Op::Variable && e.reference == body[0].reference;
+    };
+    if (ok) {
+      const auto &condition = body[1].values[0];
+      const auto &store = body[1].body.back();
+      ok = condition.op == Op::Less && isIndex(condition.operands[0]) &&
+           (condition.operands[1].op == Op::Parameter ||
+            condition.operands[1].op == Op::Length) &&
+           store.kind == Kind::Store && isIndex(store.values[0]);
+    }
+    for (size_t i = 0; ok && i + 1 < body[1].body.size(); ++i)
+      ok = body[1].body[i].kind == Kind::Let;
+    if (!ok)
+      throw std::invalid_argument("a computed input needs an elementwise map");
+    auto text =
+        "inline " + name(kernel.arrays[buffers - 1].type) + " k_element(";
+    for (size_t i = 0; i + 1 < buffers; ++i)
+      text += "device const " + name(kernel.arrays[i].type) + " *" +
+              arrayName(i) + ", ";
+    text += "uint " + variableName(body[0].reference) + ") {\n";
+    const std::span list(body[1].body);
+    statements(list.first(list.size() - 1), 1);
+    line(1, "return " + value(list.back().values[1]) + ";");
+    return text + code + "}\n";
+  }
   // The helpers that the statements and `library` call, also through others.
   std::string helpers(const std::string &library) const {
     std::string result;
@@ -266,7 +317,7 @@ private:
   }
   const Kernel &kernel;
   bool checked, elementary = false, vectors = false;
-  const std::optional<ComputedInput> &computed;
+  const std::optional<ComputedInput> computed;
   const std::span<const uint32_t> constants;
   std::string code;
   std::set<Op> used;
@@ -290,6 +341,10 @@ private:
     case Op::Parameter:
       return constants.empty() ? Unbounded
                                : constants[kernel.bufferCount() + e.reference];
+    case Op::Length:
+      if (const auto count = kernel.arrays[e.reference].count)
+        return count;
+      return constants.empty() ? Unbounded : constants[e.reference];
     case Op::LocalId:
       return kernel.group[e.literal] - 1;
     case Op::LocalIndex:
@@ -417,11 +472,14 @@ private:
                  isGuarded = guarded(e.reference, e.operands[0], count);
       const auto load = [&](const std::string &at) {
         if (isComputed) {
-          auto result =
-              "as_type<" + name(array.type) + ">(" + computed->function + "(";
-          for (size_t i = 0; i < computed->bufferTypes.size(); ++i)
+          const auto last = computed->map.bufferCount() - 1;
+          std::string result = "k_element(";
+          for (size_t i = 0; i < last; ++i)
             result += computedName(i) + ", ";
-          return result + at + "))";
+          result += at + ")";
+          return computed->map.arrays[last].type == array.type
+                     ? result
+                     : "as_type<" + name(array.type) + ">(" + result + ")";
         }
         return isGuarded ? "k_load(" + arrayName(e.reference) + ", " +
                                length(e.reference) + ", " + at + ")"
@@ -589,7 +647,7 @@ private:
              ? "if (" + index + " < " + length(e.reference) + ") " + operation
              : operation);
   }
-  void statements(const std::vector<Statement> &list, int indent) {
+  void statements(std::span<const Statement> list, int indent) {
     using Kind = Statement::Kind;
     for (const auto &s : list)
       switch (s.kind) {

@@ -1,4 +1,5 @@
 #include "src/tensor/Movement.h"
+#include "src/tensor/MovementKernel.h"
 #include "src/tensor/TensorIndexing.h"
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
@@ -40,53 +41,9 @@ uint32_t addElements(uint32_t a, uint32_t b, bool f32) {
       flushed(std::bit_cast<float>(a) + flushed(std::bit_cast<float>(b)));
   return std::isnan(sum) ? 0x7fc00000u : std::bit_cast<uint32_t>(sum);
 }
-std::string number(size_t value) { return std::to_string(value) + "u"; }
 std::vector<IndexTerm> broadcastTerms(const std::vector<int64_t> &operand,
                                       const std::vector<int64_t> &result) {
   return makeIndexTerms(operand, rowMajorStrides(operand), result);
-}
-// Declares the element `found` of an axis that the index `bits` selects.
-std::string declareFound(bool f32, size_t extent) {
-  const auto last = number(extent - 1);
-  // Negative numbers and NaNs, numbers from 2^32, and the rest.
-  return f32 ? "  const uint found = bits > 0x7f800000u ? 0u\n"
-               "      : bits >= 0x4f800000u ? " +
-                   last + " : min(uint(as_type<float>(bits)), " + last + ");\n"
-             : "  const uint found = int(bits) > 0 ? min(bits, " + last +
-                   ") : 0u;\n";
-}
-// Elements that one thread of a scatter adds up side by side.
-constexpr size_t ScatterWidth = 32;
-// Every thread reads all indices, and only the elements that belong to its own.
-std::string scatterBody(size_t count, const Axis &to,
-                        const std::string &readIndex, bool f32) {
-  const auto inner = number(to.inner), extent = number(to.extent),
-             width = number(std::min(to.inner, ScatterWidth));
-  std::string body =
-      "  const uint j = i / " + inner + ", column = i % " + inner + ";\n";
-  if (to.inner > 1)
-    body += "  if (column % " + width + ")\n    return;\n";
-  body += "  const uint row = j % " + extent + ", outer = j / " + extent +
-          ", width = min(" + width + ", " + inner + " - column);\n" +
-          "  Element total[" + width + "];\n" +
-          "  for (uint c = 0u; c < width; ++c)\n    total[c] = 0;\n" +
-          "  for (uint k = 0u; k < " + number(count) +
-          "; ++k) {\n  const uint bits = " + readIndex + ";\n" +
-          declareFound(f32, to.extent) +
-          "    if (found != row)\n      continue;\n"
-          "    for (uint c = 0u; c < width; ++c)\n"
-          "      total[c] = add(total[c], input0[(outer * " +
-          number(count) + " + k) * " + inner + " + column + c]);\n  }\n" +
-          "  for (uint c = 0u; c < width; ++c)\n"
-          "    output[i + c] = bits_of(total[c]);\n";
-  return body;
-}
-// Reads an index as the bits that declareFound expects.
-std::string readIndex(TensorDType type, const std::string &at) {
-  const auto element = "input1[" + at + "]";
-  return type == TensorDType::F16
-             ? "as_type<uint>(float(as_type<half>(" + element + ")))"
-             : element;
 }
 } // namespace
 std::vector<size_t> movementOperands(std::span<const TensorValue> nodes,
@@ -102,122 +59,66 @@ ShapedMetalProgram exportMovementMetal(std::span<const TensorValue> nodes,
   if (!isMovement(n.op))
     throw std::invalid_argument("node does not move elements");
   const auto operands = movementOperands(nodes, n);
-  ShapedMetalProgram program{{}, "tensor_move", {}, n.shape};
+  ShapedMetalProgram program{{}, "compute_kernel", {}, n.shape};
   auto &layout = program.layout;
   for (auto id : operands)
     layout.inputElementCounts.push_back(tensorProgramElements(nodes[id].shape));
   layout.outputElementCount = tensorProgramElements(n.shape);
-  layout.elementType = n.dtype == TensorDType::F16 ? n.dtype : TensorDType::I32;
+  // Numbers of 32 bits are words, unless they are added up.
+  const auto word = n.dtype == TensorDType::F16 ? n.dtype : TensorDType::I32;
+  layout.elementType = word;
   layout.elementByteSize = elementBytes(n.dtype);
   // Indices may have another size than the elements.
   const bool indexed = operands.size() == 2 && (n.op == TensorOp::Gather ||
                                                 n.op == TensorOp::ScatterAdd);
   const auto indexType = indexed ? nodes[operands[1]].dtype : n.dtype;
-  const bool floatIndex = indexType != TensorDType::I32;
   if (elementBytes(indexType) != elementBytes(n.dtype))
     for (auto id : operands)
       layout.inputTypes.push_back(nodes[id].dtype);
-  auto word = [](TensorDType type) {
-    return std::string(type == TensorDType::F16 ? "ushort" : "uint");
-  };
-  if (!layout.outputElementCount)
+  if (n.op == TensorOp::ScatterAdd && n.dtype != TensorDType::I32)
+    layout.floatProfile = MetalFloatProfile::Mixed;
+  const auto count = layout.outputElementCount;
+  if (!count)
     return program;
-  std::string body, helpers;
-  if (n.op == TensorOp::ScatterAdd) {
-    body = operands.empty() // nothing to add
-               ? "  output[i] = 0u;\n"
-               : scatterBody(layout.inputElementCounts[1],
-                             around(n.shape, *n.axis),
-                             readIndex(indexType, "k"), floatIndex);
-    // F16 elements add up as F32 numbers, and each total is rounded once.
-    helpers = n.dtype != TensorDType::I32
-                  ? R"(#pragma STDC FP_CONTRACT OFF
-using Element = float;
-inline float flush(float v) {
-  uint bits = as_type<uint>(v);
-  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
-}
-inline float add(float a, uint b) { return flush(a + flush(as_type<float>(b))); }
-inline float add(float a, ushort b) { return a + float(as_type<half>(b)); }
-)"
-                  : "using Element = uint;\n"
-                    "inline uint add(uint a, uint b) { return a + b; }\n"
-                    "inline uint bits_of(uint v) { return v; }\n";
-    if (n.dtype != TensorDType::I32)
-      layout.floatProfile = MetalFloatProfile::Mixed;
-    if (n.dtype == TensorDType::F32)
-      helpers += "inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u "
-                 ": as_type<uint>(v); }\n";
-    else if (n.dtype == TensorDType::F16)
-      helpers += std::string(MetalConversions) +
-                 "inline ushort bits_of(float v) { return isnan(v) ? "
-                 "ushort(0x7e00) : as_type<ushort>(to_half(v)); }\n";
-  } else if (n.op == TensorOp::Slice) {
+  const auto &lengths = layout.inputElementCounts;
+  MapKernel moved;
+  if (n.op == TensorOp::Gather) {
     const auto from = around(nodes[operands[0]].shape, *n.axis);
-    const auto row = number(size_t(n.shape[*n.axis]) * from.inner);
-    // The first row alone needs no division.
-    body = "i / " + row + " * " + number(from.extent * from.inner) + " + i % " +
-           row;
-    if (std::all_of(n.shape.begin(), n.shape.begin() + *n.axis,
-                    [](auto extent) { return extent == 1; }))
-      body = "i";
-    body = "  output[i] = input0[" + body + " + " +
-           number(n.literal * from.inner) + "];\n";
-  } else if (n.op == TensorOp::Broadcast) {
-    for (const auto &term : broadcastTerms(nodes[operands[0]].shape, n.shape)) {
-      if (!body.empty())
-        body += " + ";
-      body += "i";
-      if (term.divisor != 1)
-        body += " / " + number(term.divisor);
-      if (term.modulus)
-        body += " % " + number(term.modulus);
-      if (term.stride != 1)
-        body += " * " + number(term.stride);
-    }
-    body = "  output[i] = input0[" + (body.empty() ? "0u" : body) + "];\n";
-  } else if (n.op == TensorOp::Gather) {
-    const auto from = around(nodes[operands[0]].shape, *n.axis);
-    const auto count = number(layout.inputElementCounts[1]),
-               inner = number(from.inner);
-    body = "  const uint j = i / " + inner + ", outer = j / " + count +
-           ";\n  const uint bits = " + readIndex(indexType, "j % " + count) +
-           ";\n";
-    body += declareFound(floatIndex, from.extent) +
-            "  output[i] = input0[(outer * " + number(from.extent) +
-            " + found) * " + inner + " + i % " + inner + "];\n";
-  } else {
+    moved = gatherKernel(
+        {word, indexType, lengths[0], lengths[1], from.extent, from.inner},
+        count);
+  } else if (n.op == TensorOp::ScatterAdd && indexed) {
     const auto to = around(n.shape, *n.axis);
-    const auto row = number(to.extent * to.inner);
-    body = "  const uint outer = i / " + row + ", n = i % " + row + ";\n";
-    size_t end = 0;
-    for (size_t k = 0; k < operands.size(); ++k) {
-      const auto from = around(nodes[operands[k]].shape, *n.axis);
-      const auto width = from.extent * from.inner, begin = end;
-      end += width;
-      body += k + 1 == operands.size() ? "  else\n"
-                                       : std::string(k ? "  else if" : "  if") +
-                                             " (n < " + number(end) + ")\n";
-      body += "    output[i] = input" + std::to_string(k) + "[outer * " +
-              number(width) + " + (n - " + number(begin) + ")];\n";
+    moved = scatterKernel(
+        {n.dtype, indexType, lengths[0], lengths[1], to.extent, to.inner},
+        count);
+  } else if (n.op == TensorOp::Concatenate && operands.size() > 1) {
+    std::vector<size_t> widths;
+    for (auto id : operands) {
+      const auto from = around(nodes[id].shape, *n.axis);
+      widths.push_back(from.extent * from.inner);
     }
-    if (operands.size() == 1)
-      body = "  output[i] = input0[i];\n";
+    moved = concatenationKernel(word, widths, count);
+  } else {
+    auto &map = program.element;
+    map.type = word;
+    for (auto length : lengths)
+      map.inputs.push_back({word, length});
+    if (operands.empty()) // nothing to add
+      map.result = n.dtype == TensorDType::F16 ? "(f16 0x0)" : "(u32 0)";
+    else if (n.op == TensorOp::Broadcast)
+      map.inputs[0].terms = broadcastTerms(nodes[operands[0]].shape, n.shape);
+    else if (n.op == TensorOp::Slice) {
+      const auto from = around(nodes[operands[0]].shape, *n.axis);
+      const auto row = size_t(n.shape[*n.axis]) * from.inner;
+      map.inputs[0].offset = n.literal * from.inner;
+      if (row != count) // the first row alone needs no division
+        map.inputs[0].terms = {{1, row, 1}, {row, 0, from.extent * from.inner}};
+    }
+    moved = mapKernel(map, count);
   }
-  auto &source = program.source;
-  source = "#include <metal_stdlib>\nusing namespace metal;\n" + helpers +
-           "kernel void tensor_move(";
-  for (size_t i = 0; i < operands.size(); ++i)
-    source += "device const " + word(indexed && i == 1 ? indexType : n.dtype) +
-              " *input" + std::to_string(i) + " [[buffer(" + std::to_string(i) +
-              ")]],\n    ";
-  source += "device " + word(n.dtype) + " *output [[buffer(" +
-            std::to_string(operands.size()) +
-            ")]],\n    constant uint &count [[buffer(" +
-            std::to_string(operands.size() + 1) +
-            ")]],\n    uint i [[thread_position_in_grid]]) {\n"
-            "  if (i >= count)\n    return;\n" +
-            body + "}\n";
+  program.source = exportMapMetal(moved);
+  program.kernel = std::move(moved.text);
   return program;
 }
 void moveCPU(std::span<const TensorValue> nodes, const TensorValue &n,

@@ -200,6 +200,6 @@ M2-C now generalizes the same APIs to 1-3 inputs. All names must be unique and
 all lengths must match, including unused arguments and empty arrays. Read-only
 host spans may alias; output remains independent. K=1 shader text/bindings and
 literal convenience behavior are preserved. For K>1 inputs bind at 0..K-1,
-output at K and count at K+1; the exported inputCount is checked by the runtime.
+output at K and the sizes at K+1; the exported inputCount is checked by the runtime.
 The original single-input runMetalKernel overload delegates to the generalized
 implementation. See [M2-C details and tests](multi-input-tensor-map.md).

@@ -49,50 +49,37 @@ inline mlir::Value flushF32(mlir::OpBuilder &b, mlir::Location loc,
 }
 
 // Metal detects multiplication underflow before rounding. In particular,
-// minNormal * nextDown(1) flushes although RNE alone would give minNormal.
-// Normal significands are exact 24-bit integers. Their 48-bit product is tiny
-// iff E1+E2 < 127, or E1+E2 == 127 and M1*M2 < 2^47.
+// minNormal * nextDown(1) flushes although RNE alone would give minNormal. Only
+// a rounded magnitude of exactly minNormal is ambiguous. There the 48-bit
+// product of the significands is within 2^31 of a multiple of 2^32, and lies
+// below it exactly when its low word is negative. So subtract 1 for those.
 inline mlir::Value flushF32Product(mlir::OpBuilder &b, mlir::Location loc,
                                    mlir::Value raw, mlir::Value left,
                                    mlir::Value right) {
-  auto c32 = [&](uint32_t n) {
-    return mlir::arith::ConstantIntOp::create(b, loc, n, 32).getResult();
+  namespace arith = mlir::arith;
+  auto c = [&](uint32_t n) -> mlir::Value {
+    return arith::ConstantIntOp::create(b, loc, int32_t(n), 32);
   };
-  auto bits = [&](mlir::Value v) {
-    return mlir::arith::BitcastOp::create(b, loc, b.getI32Type(), v)
-        .getResult();
+  auto bits = [&](mlir::Value v) -> mlir::Value {
+    return arith::BitcastOp::create(b, loc, b.getI32Type(), v);
   };
-  auto exponentMask = c32(0x7f800000), shift = c32(23),
-       sigMask = c32(0x007fffff), implicit = c32(0x00800000),
-       boundary = c32(127), signMask = c32(0x80000000u);
-  auto a = bits(left), d = bits(right);
-  auto exponent = [&](mlir::Value v) {
-    auto masked = mlir::arith::AndIOp::create(b, loc, v, exponentMask);
-    return mlir::arith::ShRUIOp::create(b, loc, masked, shift).getResult();
+  auto fraction = c(0x007fffff), minNormal = c(0x00800000),
+       mask = c(0x7fffffff), signMask = c(1u << 31), last = c(31);
+  auto significand = [&](mlir::Value v) -> mlir::Value {
+    auto masked = arith::AndIOp::create(b, loc, bits(v), fraction);
+    return arith::OrIOp::create(b, loc, masked, minNormal);
   };
-  auto ea = exponent(a), eb = exponent(d);
-  auto sum = mlir::arith::AddIOp::create(b, loc, ea, eb);
-  auto below = mlir::arith::CmpIOp::create(
-      b, loc, mlir::arith::CmpIPredicate::ult, sum, boundary);
-  auto equal = mlir::arith::CmpIOp::create(
-      b, loc, mlir::arith::CmpIPredicate::eq, sum, boundary);
-  auto significand = [&](mlir::Value v) {
-    auto masked = mlir::arith::AndIOp::create(b, loc, v, sigMask);
-    auto sig = mlir::arith::OrIOp::create(b, loc, masked, implicit);
-    return mlir::arith::ExtUIOp::create(b, loc, b.getI64Type(), sig)
-        .getResult();
-  };
-  auto ma = significand(a), mb = significand(d);
-  auto product = mlir::arith::MulIOp::create(b, loc, ma, mb);
-  auto limit = mlir::arith::ConstantIntOp::create(b, loc, 1LL << 47, 64);
-  auto small = mlir::arith::CmpIOp::create(
-      b, loc, mlir::arith::CmpIPredicate::ult, product, limit);
-  auto edge = mlir::arith::AndIOp::create(b, loc, equal, small);
-  auto tiny = mlir::arith::OrIOp::create(b, loc, below, edge);
-  auto resultBits = bits(raw);
-  auto sign = mlir::arith::AndIOp::create(b, loc, resultBits, signMask);
-  auto selected = mlir::arith::SelectOp::create(b, loc, tiny, sign, resultBits);
-  return mlir::arith::BitcastOp::create(b, loc, b.getF32Type(), selected);
+  auto l = significand(left), r = significand(right);
+  mlir::Value low = arith::MulIOp::create(b, loc, l, r);
+  mlir::Value below = arith::ShRSIOp::create(b, loc, low, last);
+  auto rawBits = bits(raw);
+  mlir::Value rounded = arith::AndIOp::create(b, loc, rawBits, mask);
+  mlir::Value magnitude = arith::AddIOp::create(b, loc, rounded, below);
+  mlir::Value tiny = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ult,
+                                           magnitude, minNormal);
+  mlir::Value sign = arith::AndIOp::create(b, loc, rawBits, signMask);
+  mlir::Value selected = arith::SelectOp::create(b, loc, tiny, sign, rawBits);
+  return arith::BitcastOp::create(b, loc, b.getF32Type(), selected);
 }
 
 // A quotient can also round up to minNormal from below, because subnormal
