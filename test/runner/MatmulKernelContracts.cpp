@@ -295,8 +295,9 @@ std::vector<float> numbers(size_t count, bool half, bool tiny,
     const uint32_t exponent = half   ? 103 + r % (tiny ? 12 : 40)
                               : tiny ? (r % 5 ? 55 + r % 50 : r % 2)
                                      : 120 + r % 14;
-    x = std::bit_cast<float>((r & 0x80000000) | exponent << 23 |
-                             (r % 3 ? random() & 0x7fffff : 0x7fffff));
+    // Generators may return wider numbers than they make.
+    const uint32_t fraction = r % 3 ? random() & 0x7fffff : 0x7fffff;
+    x = std::bit_cast<float>((r & 0x80000000) | exponent << 23 | fraction);
     if (r % 97 == 0)
       x = std::bit_cast<float>(r % 2 ? 0x7f800000u : 0xffc00000u);
     if (half)
