@@ -19,7 +19,7 @@ jobs:
       - name: Install LLVM and build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install llvm@22 cmake zstd ocaml opam
+        run: brew install llvm@22 cmake zstd z3 ocaml opam
 
       - name: Set up OCaml binding dependencies
         run: |

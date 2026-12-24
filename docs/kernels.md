@@ -39,7 +39,8 @@ input or an i32 index are OCaml type errors at the source line.
 | `let r = ref e in`, `!r`, `r := e` | a variable per thread |
 | `let s = shared f32 64 in`, `let t = local f32 8 in` | an array per group, and one per thread |
 | `if`, `for ... to/downto`, `while`, `let`, `let f a b = ...` | as in OCaml; `if` with `else` is also a value |
-| `global_id.x`, `local_id.y`, `group_id.z`, `group_count.x` | positions; also `local_index`, `lane`, `lane_count`, `subgroup_id` |
+| `global_id.x`, `local_id.y`, `group_id.z`, `group_count.x`, `global_count.x` | positions and sizes; also `local_index`, `lane`, `lane_count`, `subgroup_id` |
+| `requires (n <= Array.length x)` | a condition that every launch must meet; see [verification](kernel-verification.md#requirements) |
 | `barrier ()`, `storage_barrier ()` | wait for the group, then see its writes to shared arrays, or also to buffers |
 | `atomic_add a i e`, `atomic_min`, `atomic_max` | on i32 and u32 outputs and shared arrays; give the old value |
 | `subgroup_sum`, `_min`, `_max`, `_prefix_sum`, `_any`, `_all`, `_broadcast e 0`, `_shuffle e lane` | over the threads of a SIMD-group that execute the statement; the prefix excludes the thread itself |
@@ -135,7 +136,9 @@ reports data races, undefined reads and endless loops with the thread and line:
 kernel race blur.ml:4:5: thread (1,0,0) of group (0,0,0): data race on y[0]
 ```
 
-It is a slow reference for tests. The interpreter has 32 lanes unless
+It is a slow reference for tests. [Verification](kernel-verification.md) excludes
+races and outer indices for all inputs and sizes instead, given what `requires`
+states about a launch. The interpreter has 32 lanes unless
 `~subgroup` requires another number; the device decides otherwise, and
 `compile ~subgroup:32` fails if the pipeline has a different width.
 
@@ -156,7 +159,7 @@ OCaml passes the kernel as text, which other frontends can produce too.
 ```
 
 ```text
-KERNEL    (kernel NAME (group X Y Z) [(subgroup N)] BUFFER* {PARAMETER | SHARED}* STATEMENT*)
+KERNEL    (kernel NAME (group X Y Z) [(subgroup N)] BUFFER* {PARAMETER | SHARED | (requires E)}* STATEMENT*)
           (input NAME T)  (output NAME T)  (parameter NAME T)  (shared NAME T COUNT)
 STATEMENT (let NAME E)  (var NAME E)  (set NAME E)  (array NAME T COUNT)
           (store ARRAY INDEX E)  (if E (then S*) [(else S*)])
@@ -167,7 +170,7 @@ E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (f16 0xBITS)  (bool true)
           (load ARRAY INDEX)  (length ARRAY)  (select E E E)  (convert T E)  (bits T E)
           add sub mul div rem neg abs min max fma floor sqrt exp log tanh
           and or xor not shl shr lt le eq ne
-          (global_id AXIS) local_id group_id group_count (local_index) (lane) (lane_count) (subgroup_id)
+          (global_id AXIS) local_id group_id group_count global_count (local_index) (lane) (lane_count) (subgroup_id)
 LET ONLY  (atomic_add ARRAY INDEX E) atomic_min atomic_max
           (subgroup_sum E) subgroup_min subgroup_max subgroup_prefix_sum subgroup_any subgroup_all
           (subgroup_broadcast E (u32 LANE)) (subgroup_shuffle E LANE)

@@ -1,5 +1,6 @@
 #include "src/kernel/KernelProgram.h"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <map>
 #include <span>
@@ -59,7 +60,8 @@ const std::map<std::string_view, Signature> operations{
 const std::map<std::string_view, Op> axes{{"global_id", Op::GlobalId},
                                           {"local_id", Op::LocalId},
                                           {"group_id", Op::GroupId},
-                                          {"group_count", Op::GroupCount}};
+                                          {"group_count", Op::GroupCount},
+                                          {"global_count", Op::GroupCount}};
 const std::map<std::string_view, Op> values{{"local_index", Op::LocalIndex},
                                             {"lane", Op::Lane},
                                             {"lane_count", Op::LaneCount},
@@ -278,9 +280,75 @@ private:
           fail(item.items[2].offset, "a parameter is a single number");
       } else if (kind == "shared")
         array(item, Space::Shared);
-      else
+      else if (kind == "requires") {
+        size(item, 2);
+        auto condition = typed(item.items[1], Type::Bool);
+        requirementBits(condition, item.items[1].offset);
+        kernel.requirements.push_back(
+            {std::move(condition), place(item.offset)});
+      } else
         return;
     }
+  }
+  // Checks the condition of a launch and returns the size of its exact value.
+  uint32_t requirementBits(const Expression &e, size_t offset) const {
+    std::vector<uint32_t> bits;
+    for (const auto &operand : e.operands)
+      bits.push_back(requirementBits(operand, offset));
+    uint32_t result = 0;
+    if (e.type.width == 1 && !e.type.isFloat())
+      switch (e.op) {
+      case Op::Literal:
+        result = e.type == Type::I32
+                     ? 32
+                     : std::max(1u, uint32_t(std::bit_width(e.literal)));
+        break;
+      case Op::Parameter:
+      case Op::Length:
+      case Op::GroupCount:
+        result = 32;
+        break;
+      case Op::Add:
+      case Op::Subtract:
+        result = std::max(bits[0], bits[1]) + 1;
+        break;
+      case Op::Multiply:
+        result = bits[0] + bits[1];
+        break;
+      case Op::Negate:
+      case Op::Absolute:
+      case Op::Divide:
+      case Op::Remainder:
+        result = bits[0];
+        break;
+      case Op::Minimum:
+      case Op::Maximum:
+        result = std::max(bits[0], bits[1]);
+        break;
+      case Op::Less:
+      case Op::LessEqual:
+      case Op::Equal:
+      case Op::NotEqual:
+        if (!e.operands[0].type.isFloat())
+          result = 1;
+        break;
+      case Op::And:
+      case Op::Or:
+      case Op::Not:
+        if (e.type == Type::Bool)
+          result = 1;
+        break;
+      default:
+        break;
+      }
+    if (!result)
+      fail(offset,
+           "a requirement consists of parameters, lengths, group_count, "
+           "global_count, literals, comparisons and + - * / mod min max "
+           "abs");
+    if (result > 120)
+      fail(offset, "a requirement multiplies at most three numbers");
+    return result;
   }
   size_t array(const Node &node, Space space) {
     size(node, 4);
@@ -368,7 +436,14 @@ private:
       const auto axis = number<uint32_t>(items[1], "an axis");
       if (axis > 2)
         fail(items[1].offset, "axis must be 0, 1 or 2");
-      return {found->second, Type::U32, axis, 0, {}};
+      Expression result{found->second, Type::U32, axis};
+      if (op == "global_count" && kernel.group[axis] > 1)
+        return {Op::Multiply,
+                Type::U32,
+                0,
+                0,
+                {result, literal(Type::U32, kernel.group[axis])}};
+      return result;
     }
     if (auto found = values.find(op); found != values.end()) {
       size(node, 1);

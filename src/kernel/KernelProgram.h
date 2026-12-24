@@ -130,6 +130,12 @@ struct Statement {
   // The latest ;@ label before the statement, or its line and column.
   std::string location{};
 };
+// A condition on parameters, buffer lengths and group counts. Its arithmetic is
+// exact: nothing wraps, and differences may be negative.
+struct Requirement {
+  Expression condition;
+  std::string location;
+};
 struct Kernel {
   std::string name;
   std::array<uint32_t, 3> group{1, 1, 1};
@@ -137,6 +143,7 @@ struct Kernel {
   std::vector<Array> arrays;
   std::vector<Variable> parameters;
   std::vector<Variable> variables;
+  std::vector<Requirement> requirements; // of every launch
   std::vector<Statement> body;
   uint32_t groupThreads() const { return group[0] * group[1] * group[2]; }
   // Device buffers precede all other arrays, in binding order.

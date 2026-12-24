@@ -419,6 +419,20 @@ sconeml_kernel_launch(const sconeml_kernel *, sconeml_buffer *const *buffers,
                       size_t buffer_count, const uint32_t *parameters,
                       size_t parameter_count, const uint32_t groups[3],
                       sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. Decides for all launches at once whether two threads may race and whether an
+ * index may lie outside its array, with the solver z3, which must be installed.
+ * Each result is UNPROVEN, PROVEN or REFUTED. Its detail names a failing launch or the open
+ * questions, and is empty if proven; it is borrowed until the next call for this
+ * kernel, which must not run at the same time, or kernel_release. A query of the
+ * solver takes at most timeout_ms, or 5000 for 0. */
+#define SCONEML_UNPROVEN 0u
+#define SCONEML_PROVEN 1u
+#define SCONEML_REFUTED 2u
+sconeml_status sconeml_kernel_verify(sconeml_kernel *, uint32_t timeout_ms,
+                                     uint32_t *races, const char **race_detail,
+                                     uint32_t *bounds,
+                                     const char **bounds_detail,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_kernel_release(sconeml_kernel *) SCONEML_NOEXCEPT;
 #ifdef __cplusplus
 }

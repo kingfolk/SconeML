@@ -24,7 +24,7 @@ let%kernel saxpy (x : f32 input) (y : f32 output) (a : f32) =
   if i < Array.length y then y.(i) <- a * x.(i) + y.(i)
 
 (* A labelled parameter specializes the kernel. *)
-let%kernel sum_groups ~size (x : u32 input) (y : u32 output) =
+let%cube sum_group ~size (x : u32 input) (y : u32 output) =
   let cells = shared u32 [%comptime size] in
   cells.(local_index) <- x.(global_id.x);
   let stride = ref 1 in
@@ -36,6 +36,7 @@ let%kernel sum_groups ~size (x : u32 input) (y : u32 output) =
     stride := !stride * 2
   done;
   if local_index = 0 then y.(group_id.x) <- cells.(0)
+let%kernel sum_groups ~size (x : u32 input) (y : u32 output) = sum_group ~size x y
 
 let%kernel histogram (x : u32 input) (bins : u32 output) =
   atomic_add bins x.(global_id.x) 1
@@ -51,7 +52,7 @@ let%kernel evaluate ~coefficients (x : f32 input) (y : f32 output) =
   let i = global_id.x in
   y.(i) <- polynomial ~coefficients x.(i)
 
-let%kernel matmul ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner : u32) (columns : u32) =
+let%cube multiply ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner : u32) (columns : u32) =
   let left = shared f32 [%comptime tile*tile] and right = shared f32 [%comptime tile*tile] in
   let row = global_id.y and column = global_id.x in
   let cell = local_id.y * [%comptime tile] + local_id.x in
@@ -69,6 +70,8 @@ let%kernel matmul ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner 
     barrier ()
   done;
   c.(row * columns + column) <- !total
+let%kernel matmul ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner : u32) (columns : u32) =
+  multiply ~tile a b c inner columns
 
 let%kernel lanes (y : u32 output) =
   let x = local_index + 1 in
@@ -306,5 +309,56 @@ let () =
   let kernel = C.compile ~backend:Scone.CPU ~group:(4,1,1) race in
   reports (Printf.sprintf "kernel_contracts.ml:%d:5: thread (1,0,0) of group (0,0,0): data race on y[0]" (line+15))
     (fun () -> C.launch kernel ~groups:(1,1,1) (B.create C.U32 4));
+
+  (* Static verification: the same kernels with and without their requirements. *)
+  let verify ?group ?subgroup definition =
+    let kernel = C.compile ~backend:Scone.CPU ?group ?subgroup definition in
+    Fun.protect ~finally:(fun () -> C.close kernel) (fun () -> C.verify ~timeout:20. kernel) in
+  let show = function
+    | C.Proven -> "proven" | C.Refuted s -> "refuted: " ^ s | C.Unproven s -> "unproven: " ^ s in
+  let expect what (v : C.verification) races bounds =
+    let holds expected verdict = match expected,verdict with
+      | `Proven,C.Proven -> true
+      | `Refuted part,C.Refuted s | `Unproven part,C.Unproven s -> contains s part
+      | _ -> false in
+    require (holds races v.races && holds bounds v.bounds)
+      (Printf.sprintf "%s: races %s; bounds %s" what (show v.races) (show v.bounds)) in
+  expect "saxpy" (verify ~group:(8,1,1) saxpy) (`Refuted "data race on y[") (`Refuted "is outside ");
+  expect "histogram" (verify ~group:(8,1,1) histogram) `Proven (`Refuted "is outside ");
+  expect "control" (verify ~group:(4,1,1) lanes) (`Refuted "data race on y[") (`Refuted "is outside ");
+  let%kernel sum_line ~size (x : u32 input) (y : u32 output) =
+    requires (group_count.y = 1 && group_count.z = 1);
+    requires (global_count.x <= Array.length x && group_count.x <= Array.length y);
+    sum_group ~size x y in
+  List.iter (fun size -> expect "sum_groups" (verify ~group:(size,1,1) (sum_line ~size)) `Proven `Proven) [8;256];
+  expect "sum_groups in a larger group" (verify ~group:(16,1,1) (sum_line ~size:8))
+    `Proven (`Refuted "is outside ");
+  let _,line,_,_ = __POS__ in
+  let%kernel product ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner : u32) (columns : u32) =
+    requires (group_count.z = 1 && global_count.x <= columns);
+    requires (global_count.y * columns <= Array.length c);
+    requires (global_count.y * inner <= Array.length a && inner * columns <= Array.length b);
+    multiply ~tile a b c inner columns in
+  List.iter (fun tile -> expect "matmul" (verify ~group:(tile,tile,1) (product ~tile)) `Proven `Proven) [2;8];
+  expect "matmul without requirements" (verify ~group:(4,4,1) (matmul ~tile:4))
+    (`Refuted "data race on c[") (`Refuted "is outside ");
+  let zeros n = f32s (Array.make n 0.) in
+  each ~group:(2,2,1) (product ~tile:2) (fun kernel ->
+    C.launch kernel ~groups:(1,1,1) (zeros 4) (zeros 4) (zeros 4) 2 2;
+    C.launch kernel ~groups:(0,1,1) (zeros 1) (zeros 1) (zeros 1) 2 2;
+    reports (Printf.sprintf "kernel_contracts.ml:%d:5: the launch does not meet the requirement \
+        (global_count.y * columns) <= Array.length c: global_count.y = 2, columns = 2, Array.length c = 3" (line+3))
+      (fun () -> C.launch kernel ~groups:(1,1,1) (zeros 4) (zeros 4) (zeros 3) 2 2));
+  let kernel = C.compile ~backend:Scone.CPU saxpy in
+  reports "positive time limit" (fun () -> C.verify ~timeout:0. kernel);
+  C.close kernel;
+  reports "closed" (fun () -> C.verify kernel);
+  let%kernel bound (y : u32 output) (n : u32) =
+    let width = n * 2 in
+    requires (width < 4);
+    y.(0) <- width in
+  reports "a requirement cannot use values that the body binds" (fun () -> C.text bound);
+  let%kernel position (y : u32 output) = requires (global_id.x < 4); y.(0) <- 1 in
+  reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+25)) (fun () -> C.compile ~backend:Scone.CPU position);
   Printf.printf "Kernel syntax, specialization, results and diagnostics passed; Metal=%b\n"
     (List.length backends = 2)

@@ -55,7 +55,7 @@ let atomics = ["atomic_add";"atomic_min";"atomic_max"]
 let subgroups = ["subgroup_sum";"subgroup_min";"subgroup_max";"subgroup_prefix_sum";
   "subgroup_any";"subgroup_all";"subgroup_shuffle"]
 let indices = ["local_index";"lane";"lane_count";"subgroup_id"]
-let positions = ["global_id";"local_id";"group_id";"group_count"]
+let positions = ["global_id";"local_id";"group_id";"group_count";"global_count"]
 
 let comptime_payload = function
   | {pexp_desc=Pexp_extension ({txt="comptime";_},PStr [{pstr_desc=Pstr_eval (e,_);_}]);_} -> Some e
@@ -92,7 +92,7 @@ let rec is_statement e = match e.pexp_desc with
   | Pexp_for _ | Pexp_while _ | Pexp_ifthenelse (_,_,None) | Pexp_construct ({txt=Lident "()";_},None) -> true
   | Pexp_ifthenelse (_,a,Some b) -> is_statement a || is_statement b
   | Pexp_constraint (_,{ptyp_desc=Ptyp_constr ({txt=Lident "unit";_},[]);_}) -> true
-  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident (":="|"barrier"|"storage_barrier"|"ignore");_};_},_) -> true
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident (":="|"barrier"|"storage_barrier"|"requires"|"ignore");_};_},_) -> true
   | Pexp_apply (f,_) -> is_array_operation "set" f
   | Pexp_extension ({txt="comptime";_},_) ->
     (match comptime_payload e with Some e -> is_statement e | None -> false)
@@ -240,7 +240,7 @@ and call env ~loc f args =
   | Pexp_ident {txt=Lident n;_} when builtin env n &&
       (List.mem_assoc n pure || List.mem_assoc n dotted || List.mem_assoc n conversions ||
        List.mem n atomics || List.mem n subgroups ||
-       List.mem n ["!";"&&";"||";"subgroup_broadcast";":=";"ref";"shared";"local";"barrier";"storage_barrier";"ignore"]) ->
+       List.mem n ["!";"&&";"||";"subgroup_broadcast";":=";"ref";"shared";"local";"barrier";"storage_barrier";"requires";"ignore"]) ->
     (match n with
      | "!" -> op ~loc "get" (List.map (value env) (unlabelled 1))
      | "&&" | "||" ->
@@ -257,7 +257,7 @@ and call env ~loc f args =
         | _ -> assert false)
      | "ref" -> fail ~loc "ref is only allowed as let r = ref e in ..."
      | "shared" | "local" -> fail ~loc (n^" is only allowed as let a = "^n^" f32 16 in ...")
-     | ":=" | "barrier" | "storage_barrier" | "ignore" -> fail ~loc (n^" has no value")
+     | ":=" | "barrier" | "storage_barrier" | "requires" | "ignore" -> fail ~loc (n^" has no value")
      | _ when List.mem n atomics -> array 3 (op ~loc n)
      | _ when List.mem n subgroups -> values (if n = "subgroup_shuffle" then 2 else 1) (op ~loc n)
      | _ ->
@@ -326,11 +326,14 @@ and statement env e =
        {inner with pexp_desc=Pexp_let (rec_,bindings,statement (host_names env bindings) body)}
      | _ -> fail ~loc "expected for%comptime, if%comptime or let%comptime")
   | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident n;_};_},args) when builtin env n &&
-      List.mem n [":=";"barrier";"storage_barrier";"ignore"] ->
+      List.mem n [":=";"barrier";"storage_barrier";"requires";"ignore"] ->
     (match n,args with
      | ":=",[Nolabel,r;Nolabel,v] -> at ~loc (sequence ~loc env [r,false;v,true] (op ~loc "assign"))
      | ("barrier"|"storage_barrier"),[Nolabel,{pexp_desc=Pexp_construct ({txt=Lident "()";_},None);_}] ->
        at ~loc (op ~loc n [unit_ ~loc])
+     | "requires",[Nolabel,v] ->
+       if not (quiet env v) then fail ~loc "a requirement runs no statements";
+       at ~loc (op ~loc n [value env v])
      | "ignore",[Nolabel,v] -> at ~loc (apply ~loc (ident ~loc "Stdlib.ignore") [value env v])
      | _ -> fail ~loc (n^" has other arguments"))
   | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident n;_};_} as f,args) when builtin env n && List.mem n atomics ->

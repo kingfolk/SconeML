@@ -1,5 +1,6 @@
 #include "sconeml.h"
 #include "src/kernel/KernelRuntime.h"
+#include "src/kernel/KernelVerifier.h"
 #include "src/runtime/Tuner.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
@@ -36,6 +37,7 @@ struct sconeml_kernel {
   sconeml::kernel::Kernel program;
   std::string source;
   std::optional<sconeml::kernel::KernelMetal> metal;
+  sconeml::kernel::KernelVerification verification{};
 };
 namespace {
 void require(bool b, const char *s) {
@@ -858,6 +860,32 @@ sconeml_kernel_launch(const sconeml_kernel *kernel,
       kernel->metal->launch(launch);
     else
       runKernelCPU(kernel->program, launch);
+  });
+}
+sconeml_status
+sconeml_kernel_verify(sconeml_kernel *kernel, uint32_t timeoutMs,
+                      uint32_t *races, const char **raceDetail,
+                      uint32_t *bounds, const char **boundsDetail,
+                      sconeml_error *e) noexcept {
+  using sconeml::kernel::Verdict;
+  static_assert(uint32_t(Verdict::Unproven) == SCONEML_UNPROVEN &&
+                uint32_t(Verdict::Proven) == SCONEML_PROVEN &&
+                uint32_t(Verdict::Refuted) == SCONEML_REFUTED);
+  for (auto *out : {races, bounds})
+    if (out)
+      *out = SCONEML_UNPROVEN;
+  for (auto **out : {raceDetail, boundsDetail})
+    if (out)
+      *out = nullptr;
+  return call(e, [&] {
+    require(kernel && races && raceDetail && bounds && boundsDetail,
+            "kernel handle or output pointer is null");
+    kernel->verification = sconeml::kernel::verifyKernel(kernel->program,
+                                        timeoutMs ? timeoutMs : 5000);
+    *races = uint32_t(kernel->verification.races);
+    *raceDetail = kernel->verification.raceDetail.c_str();
+    *bounds = uint32_t(kernel->verification.bounds);
+    *boundsDetail = kernel->verification.boundsDetail.c_str();
   });
 }
 void sconeml_kernel_release(sconeml_kernel *kernel) noexcept { delete kernel; }
