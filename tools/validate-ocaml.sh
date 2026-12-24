@@ -11,80 +11,58 @@ task_build="$(cd "$task_build" && pwd)"
 export SCONEML_INCLUDE_DIR="$task_root/include"
 export SCONEML_LIBRARY_DIR="$task_build"
 dune build --root "$task_root/bindings/ocaml" @all
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/contracts.exe
-fi
-python3 "$task_root/bindings/ocaml/test/check_types.py" \
-  --cmi-dir "$task_root/bindings/ocaml/_build/default/lib/.scone.objs/byte" \
-  --ocamlc "$(command -v ocamlc)"
+task_tests="$task_root/bindings/ocaml/_build/default"
+task_logs="$(mktemp -d "${TMPDIR:-/tmp}/sconeml-ocaml.XXXXXX")"
+trap 'rm -rf "$task_logs"' EXIT
 
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/ppx_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/ppx_contracts.exe
-fi
-python3 "$task_root/bindings/ocaml/test/check_ppx.py" \
-  --driver "$task_root/bindings/ocaml/_build/default/ppx/ppx_driver.exe" \
-  --cmi-dir "$task_root/bindings/ocaml/_build/default/lib/.scone.objs/byte" \
-  --ocamlc "$(command -v ocamlc)"
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/kernel_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/kernel_contracts.exe
-fi
-python3 "$task_root/bindings/ocaml/test/check_kernels.py" \
-  --driver "$task_root/bindings/ocaml/_build/default/ppx/ppx_driver.exe" \
-  --cmi-dir "$task_root/bindings/ocaml/_build/default/lib/.scone.objs/byte" \
-  --ocamlc "$(command -v ocamlc)"
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/session_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/session_contracts.exe
-fi
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/device_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/device_contracts.exe
-fi
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/tune_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/tune_contracts.exe
-fi
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/transformer_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/transformer_contracts.exe
-fi
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/training_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/training_contracts.exe
-fi
-
-if [[ -n "$task_mode" ]]; then
-  dune exec --root "$task_root/bindings/ocaml" test/mixed_contracts.exe -- "$task_mode"
-else
-  dune exec --root "$task_root/bindings/ocaml" test/mixed_contracts.exe
-fi
-
-for task_test in file_contracts gpt2_contracts; do
-  if [[ -n "$task_mode" ]]; then
-    dune exec --root "$task_root/bindings/ocaml" "test/$task_test.exe" -- "$task_mode"
+# Runs one named check, keeps its output together, and leaves a mark if it fails.
+run_check() {
+  local name="$1"
+  shift
+  if "$@" >"$task_logs/$name.log" 2>&1; then
+    cat "$task_logs/$name.log"
   else
-    dune exec --root "$task_root/bindings/ocaml" "test/$task_test.exe"
+    printf 'FAILED %s (status %s)\n%s\n' "$name" "$?" "$(cat "$task_logs/$name.log")"
+    : >"$task_logs/$name.failed"
   fi
-done
+}
+finish_checks() {
+  wait
+  if compgen -G "$task_logs/*.failed" >/dev/null; then
+    exit 1
+  fi
+}
+run_contracts() {
+  run_check "$1" "$task_tests/test/$1.exe" ${task_mode:+"$task_mode"}
+}
+run_diagnostics() {
+  run_check "$1" python3 "$task_root/bindings/ocaml/test/$1.py" "${@:2}" \
+    --cmi-dir "$task_tests/lib/.scone.objs/byte" --ocamlc "$(command -v ocamlc)"
+}
+
+# Compiler diagnostics and contracts do not depend on each other. Each group holds
+# at most four of them, so that a machine with few cores is not overloaded.
+run_contracts contracts &
+run_contracts ppx_contracts &
+run_contracts session_contracts &
+run_contracts kernel_contracts &
+finish_checks
+run_contracts transformer_contracts &
+run_contracts training_contracts &
+run_contracts mixed_contracts &
+run_contracts file_contracts &
+finish_checks
+run_contracts gpt2_contracts &
+run_diagnostics check_types &
+run_diagnostics check_ppx --driver "$task_tests/ppx/ppx_driver.exe" &
+run_diagnostics check_kernels --driver "$task_tests/ppx/ppx_driver.exe" &
+finish_checks
+# These two watch commands and times of the device, so nothing runs beside them.
+run_contracts device_contracts
+run_contracts tune_contracts
 # The published weights are no part of the repository.
-dune exec --root "$task_root/bindings/ocaml" test/gpt2_check.exe -- ${SCONEML_GPT2_DIR:+"$SCONEML_GPT2_DIR"}
+run_check gpt2_check "$task_tests/test/gpt2_check.exe" ${SCONEML_GPT2_DIR:+"$SCONEML_GPT2_DIR"}
+finish_checks
 
 # A separate Dune project resolves installed public names, not private libraries.
 task_install="$task_build/ocaml-install"

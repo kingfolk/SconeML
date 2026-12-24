@@ -12,10 +12,9 @@ The verified macOS recipe uses LLVM/MLIR22.1.8, CMake4.4.2, SDK15.5 and Apple M1
 LLVM/MLIR22.1 is required by CMake; the Homebrew commands select major22, not a
 hermetic package lock. A C++20 compiler/standard library and exceptions are
 required. Metal execution needs a usable macOS device in the current process;
-CPU and pure plan inspection do not. Other hosts use the explicit Metal stub;
-a complete non-macOS build was not established by this acceptance record.
+CPU and pure plan inspection do not. Other hosts use the explicit Metal stub.
 
-From the repository root, with the dependencies installed:
+From the repository root on macOS, with the dependencies installed:
 
 ```sh
 LLVM_PREFIX="$(brew --prefix llvm@22)"
@@ -35,6 +34,25 @@ cmake --build build --parallel 3
 every possible program/thread/memory requirement. Each execution checks actual
 limits. The documented recipe is repeatable; no bit-identical/hermetic binary
 reproducibility or distributed binary package is claimed.
+
+### Linux
+
+Linux has everything but Metal: the CPU backend, plans and Metal source for inspection, the
+interpreter and the [verifier](kernel-verification.md) of kernels, the C library and the
+OCaml binding. CI tests this on Ubuntu 24.04 for x86-64 and arm64. The first command
+installs LLVM and MLIR 22 from apt.llvm.org, build tools and z3, and asks for `sudo`:
+
+```sh
+tools/install-linux.sh
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
+  -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+cmake --build build
+ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+opam exec -- tools/validate-ocaml.sh build
+```
+
+The last line needs an opam switch with OCaml 5.4 or later, `dune` and `ppxlib`.
 
 ## Run and inspect
 

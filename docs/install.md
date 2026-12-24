@@ -3,8 +3,9 @@
 [Releases](https://github.com/kingfolk/SconeML/releases) have a package for Macs with Apple
 silicon and macOS 15 or later. It holds the C library, the command line tool and the OCaml
 library. The parts of LLVM and MLIR that SconeML uses are inside, so neither they nor
-Homebrew have to be installed. Everything else, such as Linux, needs a [build from the
-sources](tensor-program-cli.md#configure-and-build).
+Homebrew have to be installed. Everything else needs a [build from the
+sources](tensor-program-cli.md#configure-and-build), also [Linux](tensor-program-cli.md#linux),
+where programs and kernels run on the CPU only.
 
 ## OCaml
 

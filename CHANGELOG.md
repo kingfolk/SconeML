@@ -2,7 +2,9 @@
 
 ## 0.5.0 (in development)
 
-Nothing yet.
+- SconeML builds and runs on Linux, for x86-64 and arm64: programs on the CPU, the
+  interpreter and verification of kernels, the C library and the OCaml binding. The GPU
+  backend still needs macOS ([building](docs/tensor-program-cli.md#linux)).
 
 ## 0.4.0 (2026-12-24)
 

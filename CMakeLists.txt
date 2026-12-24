@@ -113,14 +113,20 @@ target_include_directories(mlir_example
   ${LLVM_INCLUDE_DIRS}
 )
 
+# The language frontend and its dialect. Archives that use them name this library, so
+# that linkers which read archives once, in order, find every symbol.
+add_library(SconeMLFrontend STATIC src/tensor/TensorFrontend.cpp
+  src/dialect/LetAlgDialect.cpp)
+add_dependencies(SconeMLFrontend LetAlgDialectIncGen)
+target_compile_options(SconeMLFrontend PRIVATE -fexceptions)
+target_link_libraries(SconeMLFrontend PUBLIC SconeMLLLVM)
+
 add_llvm_executable(tester
   test/tester.cpp
-  src/dialect/LetAlgDialect.cpp
 )
 
 target_compile_options(tester PRIVATE -fexceptions)
 
-add_dependencies(tester LetAlgDialectIncGen)
 
 get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
 get_property(conversion_libs GLOBAL PROPERTY MLIR_CONVERSION_LIBS)
@@ -150,13 +156,12 @@ endif()
 # Pipeline libraries are also consumed by the unified test runner.
 add_library(SconeMLTensorGPU STATIC src/conversion/LowerTensorToGPU.cpp
   src/conversion/LowerShapedTensorToGPU.cpp)
-add_dependencies(SconeMLTensorGPU LetAlgDialectIncGen)
 target_link_libraries(SconeMLTensorGPU PUBLIC
-  SconeMLLLVM)
+  SconeMLFrontend)
 
 add_library(SconeMLMetalExporter STATIC src/conversion/MetalExporter.cpp)
 target_link_libraries(SconeMLMetalExporter PUBLIC
-  SconeMLLLVM)
+  SconeMLFrontend)
 
 add_library(SconeMLTestSpec STATIC test/runner/TestSpec.cpp)
 target_compile_options(SconeMLTestSpec PRIVATE -fexceptions)
@@ -172,7 +177,6 @@ target_sources(tester PRIVATE
   test/runner/Pipelines.cpp
   test/runner/MapExecution.cpp
   test/runner/Assertions.cpp
-  src/tensor/TensorFrontend.cpp
   src/tensor/CPURunner.cpp
   src/tensor/GPURunner.cpp
   src/tensor/MetalLaunch.cpp
@@ -192,11 +196,8 @@ endif()
 # Keep only interface-level contracts that cannot be expressed as program data.
 # This target intentionally does not link CPU runner/ExecutionEngine.
 add_llvm_executable(tensor_interfaces
-  test/runner/Interfaces.cpp
-  src/tensor/TensorFrontend.cpp
-  src/dialect/LetAlgDialect.cpp)
+  test/runner/Interfaces.cpp)
 target_compile_options(tensor_interfaces PRIVATE -fexceptions)
-add_dependencies(tensor_interfaces LetAlgDialectIncGen)
 target_link_libraries(tensor_interfaces PRIVATE
   SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 
@@ -218,23 +219,17 @@ target_compile_definitions(metal_stub_checks PRIVATE SCONEML_EXPECT_METAL_STUB)
 
 add_llvm_executable(cpu_input_contracts
   test/runner/CPUInputContracts.cpp
-  src/tensor/CPURunner.cpp
-  src/tensor/TensorFrontend.cpp
-  src/dialect/LetAlgDialect.cpp)
+  src/tensor/CPURunner.cpp)
 target_compile_options(cpu_input_contracts PRIVATE -fexceptions)
-add_dependencies(cpu_input_contracts LetAlgDialectIncGen)
-target_link_libraries(cpu_input_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
+target_link_libraries(cpu_input_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 
 function(add_gpu_input_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/GPUInputContracts.cpp
     src/tensor/GPURunner.cpp
-    src/tensor/TensorFrontend.cpp
     src/tensor/MetalLaunch.cpp
-    src/dialect/LetAlgDialect.cpp
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
-  add_dependencies(${target} LetAlgDialectIncGen)
   target_link_libraries(${target} PRIVATE
     SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
@@ -253,24 +248,18 @@ target_link_libraries(grouped_spec_checks PRIVATE SconeMLTestSpec)
 
 add_llvm_executable(shaped_cpu_contracts
   test/runner/ShapedCPUContracts.cpp
-  src/tensor/CPURunner.cpp
-  src/tensor/TensorFrontend.cpp
-  src/dialect/LetAlgDialect.cpp)
+  src/tensor/CPURunner.cpp)
 target_compile_options(shaped_cpu_contracts PRIVATE -fexceptions)
-add_dependencies(shaped_cpu_contracts LetAlgDialectIncGen)
-target_link_libraries(shaped_cpu_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
+target_link_libraries(shaped_cpu_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 
 function(add_shaped_gpu_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/ShapedGPUContracts.cpp
     test/runner/BroadcastGPUContracts.cpp
     src/tensor/GPURunner.cpp
-    src/tensor/TensorFrontend.cpp
     src/tensor/MetalLaunch.cpp
-    src/dialect/LetAlgDialect.cpp
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
-  add_dependencies(${target} LetAlgDialectIncGen)
   target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_shaped_gpu_contract_target(shaped_gpu_contracts ${SCONEML_GPU_RUNTIME})
@@ -336,12 +325,9 @@ add_test(NAME runner_contracts COMMAND ${CMAKE_COMMAND}
 
 add_llvm_executable(f32_cpu_contracts
   test/runner/F32CPUContracts.cpp
-  src/tensor/CPURunner.cpp
-  src/tensor/TensorFrontend.cpp
-  src/dialect/LetAlgDialect.cpp)
+  src/tensor/CPURunner.cpp)
 target_compile_options(f32_cpu_contracts PRIVATE -fexceptions)
-add_dependencies(f32_cpu_contracts LetAlgDialectIncGen)
-target_link_libraries(f32_cpu_contracts PRIVATE SconeMLTestSpec SconeMLLLVM)
+target_link_libraries(f32_cpu_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 add_test(NAME f32_cpu_contracts COMMAND f32_cpu_contracts
   ${CMAKE_CURRENT_SOURCE_DIR}/test/f32_cpu/semantics.ml)
 
@@ -349,12 +335,9 @@ function(add_f32_gpu_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/F32GPUContracts.cpp
     src/tensor/GPURunner.cpp
-    src/tensor/TensorFrontend.cpp
     src/tensor/MetalLaunch.cpp
-    src/dialect/LetAlgDialect.cpp
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
-  add_dependencies(${target} LetAlgDialectIncGen)
   target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
 add_f32_gpu_contract_target(f32_gpu_contracts ${SCONEML_GPU_RUNTIME})
@@ -375,14 +358,12 @@ add_test(NAME f32_acceptance_reference_fixtures COMMAND ${Python3_EXECUTABLE}
 
 add_library(SconeMLSumCPU STATIC src/tensor/SumFrontend.cpp src/tensor/SumCPU.cpp src/tensor/CPURunner.cpp)
 target_compile_options(SconeMLSumCPU PRIVATE -fexceptions)
-target_link_libraries(SconeMLSumCPU PUBLIC SconeMLLLVM)
+target_link_libraries(SconeMLSumCPU PUBLIC SconeMLFrontend)
 target_sources(tester PRIVATE test/runner/SumExecution.cpp)
 target_link_libraries(tester PRIVATE SconeMLSumCPU)
-add_llvm_executable(sum_cpu_contracts test/runner/SumCPUContracts.cpp
-  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
-add_dependencies(sum_cpu_contracts LetAlgDialectIncGen)
+add_llvm_executable(sum_cpu_contracts test/runner/SumCPUContracts.cpp)
 target_compile_options(sum_cpu_contracts PRIVATE -fexceptions)
-target_link_libraries(sum_cpu_contracts PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLLLVM)
+target_link_libraries(sum_cpu_contracts PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLFrontend)
 add_test(NAME sum_cpu_contracts COMMAND sum_cpu_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_cpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 add_test(NAME sum_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_sum.py --check)
@@ -407,9 +388,8 @@ function(add_sum_gpu_contract target runtime)
     set(map_runtime ${SCONEML_GPU_RUNTIME})
   endif()
   add_llvm_executable(${target} test/runner/SumGPUContracts.cpp
-    src/tensor/SumGPU.cpp ${runtime} src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp
+    src/tensor/SumGPU.cpp ${runtime}
     src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${map_runtime})
-  add_dependencies(${target} LetAlgDialectIncGen)
   target_compile_options(${target} PRIVATE -fexceptions)
   target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
 endfunction()
@@ -424,17 +404,13 @@ target_compile_definitions(sum_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_S
 add_test(NAME sum_gpu_contracts COMMAND sum_gpu_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_gpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 add_test(NAME sum_gpu_stub_contracts COMMAND sum_gpu_stub_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_gpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 
-add_llvm_executable(sum_walkthrough examples/sum_walkthrough.cpp
-  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
-add_dependencies(sum_walkthrough LetAlgDialectIncGen)
+add_llvm_executable(sum_walkthrough examples/sum_walkthrough.cpp)
 target_compile_options(sum_walkthrough PRIVATE -fexceptions)
 target_link_libraries(sum_walkthrough PRIVATE SconeMLSumGPU SconeMLSumCPU SconeMLLLVM)
 add_test(NAME sum_walkthrough COMMAND sum_walkthrough)
 
 # Observational benchmark, deliberately excluded from timing-based CTest gates.
-add_llvm_executable(sum_benchmark examples/sum_benchmark.cpp
-  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
-add_dependencies(sum_benchmark LetAlgDialectIncGen)
+add_llvm_executable(sum_benchmark examples/sum_benchmark.cpp)
 target_compile_options(sum_benchmark PRIVATE -fexceptions)
 target_link_libraries(sum_benchmark PRIVATE SconeMLSumGPU SconeMLLLVM)
 
@@ -599,9 +575,7 @@ add_test(NAME tiled_matmul_observations COMMAND ${Python3_EXECUTABLE}
 
 add_library(SconeMLTensorProgram STATIC src/tensor/TensorProgram.cpp
   src/tensor/TensorProgramBuilder.cpp src/tensor/TensorProgramGradients.cpp
-  src/tensor/TensorProgramVerifier.cpp src/tensor/Movement.cpp
-  src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
-add_dependencies(SconeMLTensorProgram LetAlgDialectIncGen)
+  src/tensor/TensorProgramVerifier.cpp src/tensor/Movement.cpp)
 target_compile_options(SconeMLTensorProgram PRIVATE -fexceptions)
 target_link_libraries(SconeMLTensorProgram PUBLIC SconeMLMatmulCPU SconeMLSumCPU)
 add_executable(tensor_program_plans test/runner/TensorProgramPlans.cpp)
