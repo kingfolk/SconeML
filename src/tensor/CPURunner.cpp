@@ -28,8 +28,9 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
 
-#include "llvm/Support/Error.h"
 #include "src/tensor/CPUInitialization.h"
+#include "src/tensor/CPUKernelCache.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -244,39 +245,59 @@ std::vector<int32_t> runTensorCPU(const std::string &expression,
 }
 
 namespace {
+// Checks the arguments and compiles their map, or finds it compiled. A request
+// for the lowered IR always compiles.
 template <class Translate>
-ShapedTensorResult runShapedCPU(std::span<const ShapedTensorArgument> arguments,
-                                std::string *loweredLLVMIR,
-                                Translate translate) {
+std::shared_ptr<const detail::CPUKernel>
+shapedKernel(std::string key, std::span<const ShapedTensorArgumentSpec> specs,
+             std::string *loweredLLVMIR, Translate translate) {
+  auto compile = [&] {
+    auto context = makeCPUContext();
+    mlir::OwningOpRef<mlir::ModuleOp> module =
+        mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
+    detail::CPUKernel kernel;
+    kernel.shape = translate(*module, specs);
+    if (!tensorElementCount(kernel.shape))
+      return kernel;
+    kernel.engine = compileCPU(*module, loweredLLVMIR, true);
+    auto function =
+        kernel.engine->lookup("_mlir_ciface_shaped_tensor_expression");
+    if (!function)
+      throwLLVMError(function.takeError(), "shaped CPU JIT lookup failed");
+    kernel.function = *function;
+    return kernel;
+  };
+  if (loweredLLVMIR)
+    return std::make_shared<const detail::CPUKernel>(compile());
+  detail::appendKey(key, specs);
+  return detail::cachedCPU<detail::CPUKernel>(key, compile);
+}
+template <class Translate>
+ShapedTensorResult
+runShapedCPU(std::string key, std::span<const ShapedTensorArgument> arguments,
+             std::string *loweredLLVMIR, Translate translate) {
   if (loweredLLVMIR)
     loweredLLVMIR->clear();
   std::vector<ShapedTensorArgumentSpec> specs;
-  for (const auto &argument : arguments)
-    specs.push_back({argument.name, argument.values.size(), argument.shape});
-  auto context = makeCPUContext();
-  mlir::OwningOpRef<mlir::ModuleOp> module =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
-  std::vector<int64_t> shape = translate(*module, specs);
-  const auto count = tensorElementCount(shape);
-  ShapedTensorResult result{{}, std::move(shape)};
-  if (!count)
-    return result;
-  result.values.resize(count);
-  auto engine = compileCPU(*module, loweredLLVMIR, true);
-  auto function = engine->lookup("_mlir_ciface_shaped_tensor_expression");
-  if (!function)
-    throwLLVMError(function.takeError(), "shaped CPU JIT lookup failed");
   std::vector<TensorArgument> flat;
-  for (const auto &argument : arguments)
+  for (const auto &argument : arguments) {
+    specs.push_back({argument.name, argument.values.size(), argument.shape});
     flat.push_back({argument.name, argument.values});
-  invokeFlatBuffers(*function, std::span<const TensorArgument>(flat),
-                    result.values);
+  }
+  const auto kernel =
+      shapedKernel("i32 " + key, specs, loweredLLVMIR, translate);
+  ShapedTensorResult result{
+      std::vector<int32_t>(tensorElementCount(kernel->shape)), kernel->shape};
+  if (kernel->function)
+    invokeFlatBuffers(kernel->function, std::span<const TensorArgument>(flat),
+                      result.values);
   return result;
 }
 
 template <class Translate>
 ShapedTensorF32Result
-runShapedF32CPU(std::span<const ShapedTensorF32Argument> arguments,
+runShapedF32CPU(std::string key,
+                std::span<const ShapedTensorF32Argument> arguments,
                 std::string *loweredLLVMIR, Translate translate) {
   if (loweredLLVMIR)
     loweredLLVMIR->clear();
@@ -290,21 +311,23 @@ runShapedF32CPU(std::span<const ShapedTensorF32Argument> arguments,
           "f32 nonempty input requires nonnull storage");
     specs.push_back({argument.name, argument.values.size(), argument.shape});
   }
-  auto context = makeCPUContext();
-  mlir::OwningOpRef<mlir::ModuleOp> module =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
-  std::vector<int64_t> shape = translate(*module, specs);
-  const auto count = tensorElementCount(shape);
-  ShapedTensorF32Result result{{}, std::move(shape)};
-  if (!count)
-    return result;
-  result.values.resize(count);
-  auto engine = compileCPU(*module, loweredLLVMIR, true);
-  auto function = engine->lookup("_mlir_ciface_shaped_tensor_expression");
-  if (!function)
-    throwLLVMError(function.takeError(), "f32 CPU JIT lookup failed");
-  invokeFlatBuffers(*function, arguments, result.values);
+  const auto kernel =
+      shapedKernel("f32 " + key, specs, loweredLLVMIR, translate);
+  ShapedTensorF32Result result{
+      std::vector<float>(tensorElementCount(kernel->shape)), kernel->shape};
+  if (kernel->function)
+    invokeFlatBuffers(kernel->function, arguments, result.values);
   return result;
+}
+std::string mapKey(const std::string &expression) {
+  std::string key = "text ";
+  detail::appendKey(key, expression);
+  return key;
+}
+std::string mapKey(const ScalarProgram &program) {
+  std::string key = "graph ";
+  detail::appendKey(key, program);
+  return key;
 }
 
 // The JIT wrapper binds at most three buffers.
@@ -317,7 +340,7 @@ ShapedTensorResult
 runShapedTensorCPU(const std::string &expression,
                    std::span<const ShapedTensorArgument> arguments,
                    std::string *loweredLLVMIR) {
-  return runShapedCPU(arguments, loweredLLVMIR,
+  return runShapedCPU(mapKey(expression), arguments, loweredLLVMIR,
                       [&](mlir::ModuleOp module, const auto &specs) {
                         return translateShapedTensorExpression(
                             module, expression, specs);
@@ -327,7 +350,7 @@ ShapedTensorF32Result
 runShapedTensorF32CPU(const std::string &expression,
                       std::span<const ShapedTensorF32Argument> arguments,
                       std::string *loweredLLVMIR) {
-  return runShapedF32CPU(arguments, loweredLLVMIR,
+  return runShapedF32CPU(mapKey(expression), arguments, loweredLLVMIR,
                          [&](mlir::ModuleOp module, const auto &specs) {
                            return translateShapedTensorF32Expression(
                                module, expression, specs);
@@ -337,18 +360,20 @@ ShapedTensorResult
 runShapedTensorCPU(const ScalarProgram &program,
                    std::span<const ShapedTensorArgument> arguments) {
   requireCPUArity(arguments.size());
-  return runShapedCPU(
-      arguments, nullptr, [&](mlir::ModuleOp module, const auto &specs) {
-        return translateShapedTensorMap(module, program, specs, false);
-      });
+  return runShapedCPU(mapKey(program), arguments, nullptr,
+                      [&](mlir::ModuleOp module, const auto &specs) {
+                        return translateShapedTensorMap(module, program, specs,
+                                                        false);
+                      });
 }
 ShapedTensorF32Result
 runShapedTensorF32CPU(const ScalarProgram &program,
                       std::span<const ShapedTensorF32Argument> arguments) {
   requireCPUArity(arguments.size());
-  return runShapedF32CPU(
-      arguments, nullptr, [&](mlir::ModuleOp module, const auto &specs) {
-        return translateShapedTensorMap(module, program, specs, true);
-      });
+  return runShapedF32CPU(mapKey(program), arguments, nullptr,
+                         [&](mlir::ModuleOp module, const auto &specs) {
+                           return translateShapedTensorMap(module, program,
+                                                           specs, true);
+                         });
 }
 } // namespace sconeml::tensor

@@ -57,6 +57,8 @@ extern "C" {
 #define SCONEML_GATHER 23u
 #define SCONEML_RANGE 24u
 #define SCONEML_BROADCAST 25u
+/* Additive to ABI 1. Requires an axis; its extent is in the shape. */
+#define SCONEML_SCATTER_ADD 26u
 #define SCONEML_CPU 0u
 #define SCONEML_METAL 1u
 #define SCONEML_RESIDENT 2u
@@ -202,6 +204,14 @@ sconeml_status sconeml_builder_concat(sconeml_builder *, const size_t *operands,
 sconeml_status sconeml_builder_gather(sconeml_builder *, size_t operand,
                                       size_t indices, int64_t axis, size_t *out,
                                       sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. The reverse of gather: the shape of operand holds the
+ * shape of indices from axis on, which one axis of the given size replaces.
+ * Each element is added where gather would select it, in ascending order from
+ * zero and with the rounding of SUM. */
+sconeml_status sconeml_builder_scatter_add(sconeml_builder *, size_t operand,
+                                           size_t indices, int64_t axis,
+                                           int64_t size, size_t *out,
+                                           sconeml_error *) SCONEML_NOEXCEPT;
 /* The numbers 0 to count-1; at most 2^24 of them for f32. */
 sconeml_status sconeml_builder_range(sconeml_builder *, int64_t count,
                                      size_t *out,

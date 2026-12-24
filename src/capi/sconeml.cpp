@@ -79,7 +79,7 @@ TensorDType dtype(uint32_t t) {
   return t == SCONEML_I32 ? TensorDType::I32 : TensorDType::F32;
 }
 TensorOp operation(uint32_t op) {
-  require(op <= SCONEML_BROADCAST, "unknown operation");
+  require(op <= SCONEML_SCATTER_ADD, "unknown operation");
   return static_cast<TensorOp>(op);
 }
 std::optional<int64_t> axis(int32_t has, int64_t value) {
@@ -355,6 +355,13 @@ sconeml_status sconeml_builder_gather(sconeml_builder *b, size_t a,
                                       size_t indices, int64_t axis, size_t *out,
                                       sconeml_error *e) noexcept {
   return node(b, out, e, [&](auto &v) { return v.gather(a, indices, axis); });
+}
+sconeml_status sconeml_builder_scatter_add(sconeml_builder *b, size_t a,
+                                           size_t indices, int64_t axis,
+                                           int64_t size, size_t *out,
+                                           sconeml_error *e) noexcept {
+  return node(b, out, e,
+              [&](auto &v) { return v.scatterAdd(a, indices, axis, size); });
 }
 sconeml_status sconeml_builder_range(sconeml_builder *b, int64_t count,
                                      size_t *out, sconeml_error *e) noexcept {

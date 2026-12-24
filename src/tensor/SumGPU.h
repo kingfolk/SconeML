@@ -16,12 +16,17 @@ struct SumDispatch {
 struct SumMetalProgram {
   SumPlan plan;
   MetalElementType dtype = MetalElementType::I32;
-  size_t width = 256, elementBytes = 4;
+  // Leaves of one tree, and the threads that share them.
+  size_t width = 256, threads = 1, elementBytes = 4;
   std::string profile, source;
   std::vector<SumDispatch> dispatches;
 };
 SumMetalProgram exportSumMetal(const SumPlan &, bool f32,
                                MetalLaunchOptions = {});
+struct SumGrid {
+  size_t groups, threads; // per group
+};
+SumGrid sumGrid(const SumMetalProgram &, const SumDispatch &);
 // Verifies canonical metadata, dispatch dependencies/source, typed capacities
 // and checked byte limits before any device access or buffer allocation.
 void validateSumMetal(

@@ -2,6 +2,7 @@
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 namespace sconeml::tensor {
 TensorProgramResidentPlan::TensorProgramResidentPlan(const TensorProgram &p)
@@ -54,6 +55,26 @@ void TensorProgramResidentPlan::trackLifetimes() {
   for (auto id : results)
     if (storage[id].needed)
       storage[id].lastUse = work.size(); // final readback
+}
+void TensorProgramResidentPlan::findWaits() {
+  waiting.clear();
+  // Allocations used since the last step that waits.
+  std::set<size_t> read, written;
+  for (const auto &step : work) {
+    const auto to = placement[step.output];
+    bool wait = step.kind == ResidentTensorStep::Kind::Zero ||
+                read.contains(to) || written.contains(to);
+    for (auto input : step.inputs)
+      wait |= written.contains(placement[input]);
+    if (wait) {
+      read.clear();
+      written.clear();
+    }
+    waiting.push_back(wait);
+    written.insert(to);
+    for (auto input : step.inputs)
+      read.insert(placement[input]);
+  }
 }
 TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
                                                     MatmulKernel kernel,
@@ -114,6 +135,7 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
       plan.physical.push_back({buffer.elements, plan.isHostVisible(i)});
     }
   }
+  plan.findWaits();
   return plan;
 }
 void detail::selectMatmulVariants(

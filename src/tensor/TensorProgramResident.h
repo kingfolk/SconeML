@@ -51,6 +51,10 @@ public:
   const std::vector<size_t> &allocationForBuffers() const { return placement; }
   const std::vector<ResidentMapFusion> &fusions() const { return fused; }
   bool isOptimized() const { return optimized; }
+  // Whether each step must wait for the ones before it. The steps from one that
+  // waits to the next may run at the same time: none uses an allocation that
+  // another of them writes.
+  const std::vector<bool> &waits() const { return waiting; }
   // The buffer that holds each program result: an input, a constant, a range or
   // a computed one. Results may share a buffer.
   const std::vector<size_t> &resultBuffers() const { return outputs; }
@@ -62,6 +66,8 @@ private:
   bool isHostVisible(size_t buffer) const;
   // Recomputes which buffers exist and their lifetimes from the steps.
   void trackLifetimes();
+  // Finds `waits` from the steps and the placement of their buffers.
+  void findWaits();
   TensorProgram graph;
   detail::ProgramMetalStages exported;
   std::vector<size_t> outputs;
@@ -70,6 +76,7 @@ private:
   size_t bytes = 0;
   std::vector<ResidentTensorAllocation> physical;
   std::vector<size_t> placement;
+  std::vector<bool> waiting;
   std::vector<ResidentMapFusion> fused;
   bool optimized = false;
   friend TensorProgramResidentPlan

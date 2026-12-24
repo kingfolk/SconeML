@@ -35,7 +35,7 @@ The text form of programs (`.scone`) has no gradients.
 
 | Operation | Derivative |
 | --- | --- |
-| Comparisons, indices of `gather`, the condition of `if` | 0 |
+| Comparisons, indices of `gather` and `scatter_add`, the condition of `if` | 0 |
 | `min a b`, `max a b` of equal elements | goes to `a` |
 | `min a`, `max a` with several least or greatest elements | shared equally among them |
 | `gather` that selects an element several times | the sum |
@@ -53,9 +53,11 @@ rules:
 
 - the gradient of a matmul is one matmul for each operand that needs it. If a
   batch shares one matrix, its gradient is a single product over all rows;
-- the gradient of `gather` is a product with a matrix of zeros and ones, which
-  costs as much as a matmul of that size;
+- the gradient of `gather` is one [`scatter_add`](movement-and-results.md);
 - all intermediate values that the gradients use stay in memory until then.
+
+The CPU backend compiles each distinct stage once per process and keeps the 256
+most recently used ones (M33), so only the first update pays for compiling.
 
 ## The training example
 
@@ -83,6 +85,21 @@ observations, not thresholds):
 
 The loss alone takes 15 ms with the exact kernels and 7.7 ms with `Fast`; loss and
 gradients take 50 and 27 ms.
+
+M33 made updates faster. The numbers above are from M32 on an idle machine. For the
+comparison the machine was busy with other programs, so both versions took turns,
+one update at a time in random order. Medians of 60 updates, and the median ratio
+of neighboring updates ([data](benchmarks/m33-m1.csv)):
+
+| Backend and kernel | M32 | M33 | Ratio |
+| --- | ---: | ---: | ---: |
+| Resident | 79.7 ms | 79.8 ms | 1.00 |
+| Optimized | 58.7 ms | 54.5 ms | 0.92 |
+| Optimized, `Fast` | 39.4 ms | 34.2 ms | 0.88 |
+
+`Resident` runs every operation by itself, so it gains nothing from fusion. On the
+CPU, a small update that took 14 s takes 3.3 s the first time and 0.09 s after
+that.
 
 ## Verification
 

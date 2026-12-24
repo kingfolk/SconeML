@@ -38,8 +38,8 @@ b`, `sqrt`, `exp`, `log`, `tanh`, the comparisons `<`, `<=`, `>`, `>=`, `=` and
 `<>`, `matmul a b`, the reductions `sum a`, `min a` and `max a` with optional
 `~axis` and `~keep`, `transpose a`, `transpose ~axes:[|...|] a`, `reshape
 ~shape:[|...|] a`, `broadcast ~shape:[|...|] a`, `slice ~axis ~start ~stop a`,
-`concat ~axis [a; b]`, `gather ~axis a indices`, `range n`, `if c then a else b`,
-and nonrecursive lexical `let`, including `let ... and ...`. Labels may stand
+`concat ~axis [a; b]`, `gather ~axis a indices`, `scatter_add
+~axis ~size a indices`, `range n`, `if c then a else b`, and nonrecursive lexical `let`, including `let ... and ...`. Labels may stand
 before or after the operand. A tuple at the end of the expression makes a program
 with [several results](movement-and-results.md#several-results). `grad loss (w, b)`
 gives [gradients](gradients.md). Parentheses

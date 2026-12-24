@@ -27,6 +27,7 @@ external broadcast_raw : builder_owner -> int -> int array -> int = "scone_broad
 external slice_raw : builder_owner -> int -> int -> int -> int -> int = "scone_slice"
 external concat_raw : builder_owner -> int array -> int -> int = "scone_concat"
 external gather_raw : builder_owner -> int -> int -> int -> int = "scone_gather"
+external scatter_add_raw : builder_owner -> int -> int -> int -> int -> int = "scone_scatter_add"
 external range_raw : builder_owner -> int -> int = "scone_range"
 external gradients_raw : builder_owner -> int -> int array -> int array = "scone_gradients"
 external shape_raw : builder_owner -> int -> int array = "scone_shape"
@@ -135,6 +136,11 @@ let gather ~axis a indices =
   same a indices;
   let axis = position a axis in
   node a.owner (fun raw -> gather_raw raw a.id indices.id axis)
+let scatter_add ~axis ~size a indices =
+  same a indices;
+  let rank = Array.length (dims a) - Array.length (dims indices) + 1 in
+  let axis = if axis < 0 then axis + rank else axis in
+  node a.owner (fun raw -> scatter_add_raw raw a.id indices.id axis size)
 let range owner count = node owner (fun raw -> range_raw raw count)
 let gradients (loss : f32 expr) (values : f32 expr array) =
   Array.iter (same loss) values;

@@ -269,6 +269,18 @@ See [movement and results](movement-and-results.md).
 
 See [gradients](gradients.md).
 
+## M33: Faster training
+
+1. [x] Fuse larger maps, and compute shared values again where that moves fewer
+   elements.
+2. [x] Give reductions as many threads as they can use, with the same tree and bits.
+3. [x] Let `matmul` read transposed operands in place.
+4. [x] Add `scatter_add`, the reverse of `gather`, and use it for gradients.
+5. [x] Run steps that do not depend on each other at the same time.
+6. [x] Keep the compiled kernels of the CPU backend.
+
+See [the cost of a training step](gradients.md#cost).
+
 ## M34: Verification of kernels
 
 1. [x] Prove for all inputs, sizes and schedules that a kernel has no data races
@@ -282,6 +294,5 @@ See [kernel verification](kernel-verification.md).
 
 ## Further milestones
 
-- Faster training: fewer dispatches for optimizers, transposed operands of matmul
-  without a copy, and an operation for the gradient of `gather`.
+- Combine maps with the reductions that read them, and maps with several results.
 - Further hardware backends against the M25 kernel form.

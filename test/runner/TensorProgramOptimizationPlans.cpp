@@ -83,6 +83,19 @@ int main() {
                 shared.fusions()[0].members == std::vector<size_t>({3, 4, 5}) &&
                 shared.fusions()[0].expression == "let t0=p0*p0 in t0+p1+t0",
             "shared producer computed once inside its region");
+    // Two maps that read one input each recompute `y` instead of loading it.
+    auto repeated = make("let y=a+b in matmul(reshape(y*a,shape=[1,4]),"
+                         "reshape(y*b,shape=[4,1]))");
+    require(repeated.fusions().size() == 2 &&
+                repeated.fusions()[0].expression == "(p0+p1)*p0" &&
+                repeated.fusions()[1].expression == "(p0+p1)*p1",
+            "cheap producer repeated in every reader");
+    // Repetition would load six values for the three stored and loaded ones.
+    auto stored = make("let y=a*b+c in matmul(reshape(y*2,shape=[1,4]),"
+                       "reshape(y*3,shape=[4,1]))");
+    require(stored.fusions().size() == 1 &&
+                stored.fusions()[0].expression == "p0*p1+p2",
+            "expensive producer stored once");
     auto final = make("let y=a+b in let unused=y+b in y");
     require(final.fusions().empty(), "visible result cannot be removed");
     std::array<ShapedTensorArgumentSpec, 2> changed{
@@ -100,7 +113,7 @@ int main() {
     auto bounded = optimizeTensorProgramResident(
         planTensorProgramResident(prepareTensorProgram(expr, longInput)));
     for (const auto &group : bounded.fusions())
-      require(group.members.size() <= 16, "bounded fusion region");
+      require(group.members.size() <= 32, "bounded fusion region");
     rejects([&] { optimizeTensorProgramResident(fused); });
     std::cout << "Explicit fusion tree/sharing/shape limits and private "
                  "nonoverlapping allocations passed\n";

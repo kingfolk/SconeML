@@ -11,6 +11,7 @@ Transformer, which `bindings/ocaml/examples/transformer.ml` writes in OCaml.
 | Part of an axis | `slice(a, axis=1, start=2, stop=5)` | `slice ~axis:1 ~start:2 ~stop:5 a` | `slice` | `sconeml_builder_slice` |
 | Join along an axis | `concat(a, b, axis=0)` | `concat ~axis:0 [a; b]` | `concat` | `sconeml_builder_concat` |
 | Select by index | `gather(a, i, axis=0)` | `gather ~axis:0 a i` | `gather` | `sconeml_builder_gather` |
+| Add by index (M33) | `scatter_add(a, i, axis=0, size=4)` | `scatter_add ~axis:0 ~size:4 a i` | `scatter_add` | `sconeml_builder_scatter_add` |
 | Numbers 0 to n-1 | `range(5)` | `range 5` | `range builder 5` | `sconeml_builder_range` |
 | Repeat elements | `broadcast(a, shape=[4,3])` | `broadcast ~shape:[|4;3|] a` | `broadcast` | `sconeml_builder_broadcast` |
 | Several results | `let y = a + 1 in y, sum(y)` | `let y = a + 1 in y, sum y` | `finish_all [|y; sum y|]` | `sconeml_builder_finish_many` |
@@ -24,9 +25,14 @@ Transformer, which `bindings/ocaml/examples/transformer.ml` writes in OCaml.
   have the dtype of the program. They truncate toward zero and are clamped to the
   axis, so every index is defined; NaN selects element 0. An f32 index is exact up
   to 2^24. Selecting from an empty axis is rejected.
+- `scatter_add` is the reverse of `gather`. The axes of the indices, which start at
+  `axis` of `a`, become one axis of extent `size`. Every element of `a` is added
+  where `gather` would select it; places without one are 0. Elements add in
+  ascending order from +0 with the rules of `sum`, so the bits are fixed, and any
+  NaN gives `0x7fc00000`.
 - `range` gives at most 2^24 numbers in f32, so all are exact.
 - `broadcast` adds leading axes and repeats axes of extent 1.
-- Slices, joins, selections and repetitions move bits without arithmetic: NaN
+- Slices, joins, `gather` and repetitions move bits without arithmetic: NaN
   payloads and subnormals survive.
 - A program has 1 to 1024 results. They may repeat, share storage, and be inputs
   or constants. It has at most 1024 inputs and 16384 nodes.
@@ -83,7 +89,11 @@ cost nothing:
 - a map reads a broadcast through strides, like a transpose;
 - a range is computed once, when a session first allocates its memory.
 
-An extremum uses the 256-lane tree of `sum`. Stages with equal kernels share one
+`scatter_add` is one dispatch too. Each thread adds one result, for up to 32
+neighbors at a time, and reads all indices, so the time grows with the product of
+`size` and the number of indices.
+
+An extremum uses the tree of `sum`. Stages with equal kernels share one
 compiled pipeline: a step of the example below runs 167 dispatches with 30
 pipelines.
 
@@ -111,12 +121,14 @@ samples of `bindings/ocaml/bench/transformer_bench.ml`
 | Optimized, `Fast` | 2.2 ms | 1.45 ms |
 
 A step for one token has small matrices, which the exact kernels handle as well
-as the fast one.
+as the fast one. With M33, reading 64 tokens and writing 33 takes 5 % less time on
+the resident backend and 8 to 10 % less on the optimized one
+([data](benchmarks/m33-m1.csv)).
 
 ## Representation
 
 `TensorOp::ReduceMinimum` and `ReduceMaximum` have an optional `axis` like `Sum`.
-`Slice`, `Concatenate` and `Gather` require one. The first index of a slice is in
+`Slice`, `Concatenate`, `Gather` and `ScatterAdd` require one. The first index of a slice is in
 `literal`; extents of slices, ranges and broadcasts are in `shape`. The verifier
 checks all of this on imported graphs too.
 

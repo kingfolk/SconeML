@@ -34,7 +34,8 @@ enum class TensorOp {
   Concatenate,
   Gather,
   Range,
-  Broadcast
+  Broadcast,
+  ScatterAdd
 };
 // The element operation of a broadcasting map; empty for all other nodes.
 std::optional<ScalarOp> elementwiseOperation(TensorOp);
@@ -48,7 +49,8 @@ struct TensorValue {
   TensorDType dtype;
   std::vector<int64_t> shape;
   std::vector<size_t> operands;
-  // Optional for reductions; required by Slice, Concatenate and Gather.
+  // Optional for reductions; required by Slice, Concatenate, Gather and
+  // ScatterAdd.
   std::optional<int64_t> axis;
   // Constant bits, for Transpose the operand axis of result axis i in bits
   // 4i..4i+3, or for Slice the first index. Zero otherwise.
@@ -144,6 +146,10 @@ public:
   // Indices have the program's dtype, truncate toward zero, and are clamped to
   // the axis; NaN selects element 0.
   size_t gather(size_t operand, size_t indices, int64_t axis);
+  // The reverse: replaces the axes of `indices`, which begin at `axis`, by one
+  // axis of the given size. Adds each element of the operand to the element
+  // that gather would select, in ascending order from zero as Sum adds two.
+  size_t scatterAdd(size_t operand, size_t indices, int64_t axis, int64_t size);
   // The numbers 0 to count-1; at most 2^24 of them for F32, which are exact.
   size_t range(int64_t count);
   // Repeats elements along new leading axes and axes of extent 1.

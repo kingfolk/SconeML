@@ -94,11 +94,20 @@ owns plan, dtype, byte size, profile, source and dispatch dependencies. Validati
 reconstructs the canonical program and rejects altered source/metadata, buffer
 length/type errors and byte limits before device work.
 
-Each threadgroup loads up to 256 items into shared scratch, initializes inactive
-lanes with zero, and adds adjacent pairs at strides 1,2,4,...128. Every lane
-participates in each barrier. One partial is written per group. Subsequent
-passes use a contiguous partial matrix and repeat until one result per output
-remains. Axis=0 initially uses strided column loads; axis=1 uses contiguous rows.
+Each group of 256 items gives one partial. Subsequent passes use a contiguous
+partial matrix and repeat until one result per output remains. Axis=0 initially
+uses strided column loads; axis=1 uses contiguous rows.
+
+Since M33 the number of threads is chosen by speed. It does not change the tree
+or any bit of the result:
+
+- For at least 2048 results of at most 256 items, one thread adds all items of a
+  result. The length is a constant of the kernel, and 64 results share a group.
+- Otherwise a thread adds 4 adjacent items, or 8 if they are not contiguous, and
+  up to 64 threads combine their partials in shared scratch at strides 1,2,4,...
+  Items beyond the end count as zero.
+
+The width 256 in the interfaces is that of the tree, not a number of threads.
 
 The runtime uses separate ordinary serial compute encoders in one command
 buffer and tracked buffers, preserving producer/consumer dependencies.
@@ -106,7 +115,7 @@ M6-B uses private storage for intermediate results and shared storage for host
 inputs and the final result.
 A precise-lifetime owner retains all partial buffers until completion; no
 threadgroup barrier is treated as a cross-group barrier. Host/device byte limits,
-256-lane and static scratch limits, pipeline/command errors are checked.
+thread and static scratch limits, pipeline/command errors are checked.
 Explicit GPU execution has no CPU fallback. Empty-output and empty-reduction
 identities succeed without compiling/accessing a device, with an empty dump.
 

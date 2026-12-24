@@ -63,6 +63,27 @@ void compare(const TensorProgram &p, const std::vector<std::vector<T>> &inputs,
     }
   }
 }
+// Steps that may run at the same time do not use what another one writes.
+void checkWaits(const TensorProgramResidentPlan &plan) {
+  const auto &steps = plan.steps();
+  const auto &slots = plan.allocationForBuffers();
+  require(plan.waits().size() == steps.size(), "one wait per step");
+  for (size_t later = 0; later < steps.size(); ++later) {
+    if (steps[later].kind == ResidentTensorStep::Kind::Zero)
+      require(plan.waits()[later], "a zero step waits");
+    for (size_t earlier = later; earlier > 0 && !plan.waits()[earlier];) {
+      const auto &a = steps[--earlier], &b = steps[later];
+      auto uses = [&](const ResidentTensorStep &step, size_t slot) {
+        return slots[step.output] == slot ||
+               std::any_of(step.inputs.begin(), step.inputs.end(),
+                           [&](auto id) { return slots[id] == slot; });
+      };
+      require(!uses(a, slots[b.output]) && !uses(b, slots[a.output]),
+              "overlapping steps " + std::to_string(earlier) + " and " +
+                  std::to_string(later) + "\n" + plan.program().dump());
+    }
+  }
+}
 // Small integers keep every f32 result exact, so the interpreter's plain
 // arithmetic order does not matter.
 template <class T> std::vector<T> numbers(size_t n, std::mt19937 &random) {
@@ -105,7 +126,7 @@ TensorProgram randomProgram(std::mt19937 &random,
     const auto axis = int64_t(random() % std::max<size_t>(shape.size(), 1));
     size_t made;
     try {
-      switch (random() % (f32 ? 16 : 15)) {
+      switch (random() % (f32 ? 17 : 16)) {
       case 0:
       case 1: {
         Shape axes(shape.size());
@@ -163,6 +184,20 @@ TensorProgram randomProgram(std::mt19937 &random,
           continue;
         break;
       }
+      case 15: {
+        // Indices with the leading extents of the operand, some repeated.
+        const auto rank =
+            random() % (shape.size() - (shape.empty() ? 0 : axis) + 1);
+        const Shape some(shape.begin() + axis, shape.begin() + axis + rank);
+        const auto indices = builder.reshape(builder.range(count(some)), some);
+        made = builder.scatterAdd(
+            a,
+            random() % 2 ? indices
+                         : builder.binary(TensorOp::Less, indices,
+                                          builder.range(1)), // 0 everywhere
+            axis, 1 + int64_t(random() % 5));
+        break;
+      }
       case 12: {
         auto to = shape;
         for (auto &extent : to)
@@ -180,7 +215,7 @@ TensorProgram randomProgram(std::mt19937 &random,
           continue;
         made = builder.range(shape.back());
         break;
-      case 15: {
+      case 16: {
         if (shape.size() < 2)
           continue;
         Shape axes(shape.size());
@@ -300,6 +335,7 @@ void elements(std::span<const TensorProgramRunOptions> targets) {
     }
   };
   const float inf = INFINITY;
+  const auto zero = 0u, minus = 0x80000000u, nan = 0x7fc00000u;
   check("gather(a,i,axis=0)", {{"a", 3, {3}}, {"i", 11, {11}}},
         {{10, 11, 12},
          {-5, -0.5f, 0.99f, 1, 1.99f, 2, 3, 5e9f, inf, -inf,
@@ -310,7 +346,30 @@ void elements(std::span<const TensorProgramRunOptions> targets) {
             bits.push_back(std::bit_cast<uint32_t>(10.0f + i));
           return bits;
         }());
-  const auto zero = 0u, minus = 0x80000000u, nan = 0x7fc00000u;
+  // In ascending order from zero: 2^24 + 1 + 1 stays, 1 + 1 + 2^24 does not.
+  // Positions clamp as those of gather. Zeros and subnormals become +0.
+  check("scatter_add(a,i,axis=0,size=4)", {{"a", 10, {5, 2}}, {"i", 5, {5}}},
+        {{16777216, 1, 1, 1, 1, 16777216, number(0x80000001u), number(minus),
+          inf, number(0x7f800001u)},
+         {-3, 0.5f, 0, 1, 9}},
+        {0x4b800000u, 0x4b800001u, 0u, 0u, 0u, 0u, 0x7f800000u, nan});
+  check("scatter_add(slice(a,axis=0,start=1,stop=1),range(0),axis=0,size=3)",
+        {{"a", 2, {1, 2}}}, {{1, 2}}, std::vector<uint32_t>(6));
+  // More columns than one thread adds up, and a scalar index.
+  {
+    std::vector<float> wide(100);
+    std::iota(wide.begin(), wide.end(), 0.0f);
+    std::vector<uint32_t> bits(150);
+    for (int i = 0; i < 50; ++i)
+      bits[50 + i] = std::bit_cast<uint32_t>(float(2 * i + 50));
+    check("scatter_add(a,i,axis=0,size=3)",
+          {{"a", 100, {2, 50}}, {"i", 2, {2}}}, {wide, {1, 1}}, bits);
+    bits.assign(200, 0);
+    for (int i = 0; i < 100; ++i)
+      bits[2 * i + 1] = std::bit_cast<uint32_t>(wide[i]);
+    check("scatter_add(a,1,axis=2,size=2)", {{"a", 100, {2, 50}}}, {wide},
+          bits);
+  }
   const std::vector<float> rows{number(minus),
                                 0,
                                 number(minus),
@@ -453,8 +512,15 @@ void plans(std::span<const TensorProgramRunOptions> targets) {
            // A computed value read in two orders stays materialized.
            {"let s=z*z in s+transpose(s)", 3, 2, {"p0+transpose(p1)"}},
            {"let s=z*z in s+reshape(s,shape=[3,3])", 2, 2, {}},
-           // Matmul, sum and reshape read contiguous storage.
-           {"matmul(x,transpose(x))", 2, 2, {}},
+           {"let s=z*z in sum(s+1)*sum(reshape(s,shape=[9])*2)", 6, 6, {}},
+           // Matmul reads transposed operands in place, sum and reshape do not.
+           {"matmul(x,transpose(x))", 2, 1, {}},
+           {"matmul(transpose(x*2),x)", 3, 2, {}},
+           {"let t=transpose(y) in matmul(t,y)+matmul(t,transpose(x))",
+            5,
+            3,
+            {}},
+           {"let t=transpose(y) in matmul(t,y)*sum(t)", 4, 4, {}},
            {"let t=transpose(y) in sum(t)+t", 3, 3, {}},
            {"reshape(transpose(x),shape=[12])", 1, 1, {}},
            // Broadcasts are views, but a map infers its shape from its inputs.
@@ -548,6 +614,12 @@ void syntax() {
                     "gather(reshape,s,axis=1)",
                     "gather(reshape,s)",
                     "gather(slice(reshape,axis=0,start=2,stop=2),s,axis=0)",
+                    "scatter_add(reshape,transpose,axis=0,size=2)",
+                    "scatter_add(reshape,reshape,axis=0,size=0)",
+                    "scatter_add(reshape,reshape,axis=0,size=-1)",
+                    "scatter_add(reshape,reshape,axis=1,size=2)",
+                    "scatter_add(reshape,reshape,axis=0)",
+                    "scatter_add(transpose,reshape,axis=0,size=2)",
                     "range(-1)",
                     "range(16777217)",
                     "range(s)",
@@ -570,6 +642,11 @@ void syntax() {
                       .values()
                       .back()
                       .shape == Shape{2, 2, 3} &&
+              prepareTensorProgram(
+                  "scatter_add(transpose,transpose,axis=0,size=9)", specs)
+                      .values()
+                      .back()
+                      .shape == Shape{9} &&
               prepareTensorProgram("range(16777216)", specs)
                       .values()
                       .back()
@@ -604,6 +681,17 @@ void syntax() {
   import({TensorOp::Range, F, {3}, {}, {}});
   import({TensorOp::Concatenate, F, {2, 9}, {0, 0, 0}, 1});
   import({TensorOp::Gather, F, {2, 2, 3}, {0, 0}, 1});
+  import({TensorOp::ScatterAdd, F, {7}, {0, 0}, 0});
+  rejects([&] { import({TensorOp::ScatterAdd, F, {7}, {0, 0}, {}}); },
+          "scatter without axis");
+  rejects([&] { import({TensorOp::ScatterAdd, F, {7}, {0, 0}, 1}); },
+          "scatter axis range");
+  rejects([&] { import({TensorOp::ScatterAdd, F, {0}, {0, 0}, 0}); },
+          "scatter into nothing");
+  rejects([&] { import({TensorOp::ScatterAdd, F, {7, 3}, {0, 0}, 0}); },
+          "scatter shape");
+  rejects([&] { import({TensorOp::ScatterAdd, F, {7}, {0, 0}, 0, 1}); },
+          "scatter literal");
   rejects([&] { import({TensorOp::Slice, F, {2, 1}, {0}, 1, 3}); },
           "slice start");
   rejects([&] { import({TensorOp::Slice, F, {2, 2}, {0}, 1, 0xffffffffu}); },
@@ -667,10 +755,19 @@ int main(int argc, char **argv) {
       auto chosen = metal && i % 4 ? targets.subspan(1) : targets;
       std::vector<std::vector<float>> floats;
       std::vector<std::vector<int32_t>> ints;
-      auto f = randomProgram<float>(random, floats);
-      compare<float>(f, floats, chosen);
-      auto n = randomProgram<int32_t>(random, ints);
-      compare<int32_t>(n, ints, chosen);
+      auto checked = [&]<class T>(const TensorProgram &p,
+                                  const std::vector<std::vector<T>> &inputs) {
+        try {
+          const auto plan = planTensorProgramResident(p);
+          checkWaits(plan);
+          checkWaits(optimizeTensorProgramResident(plan));
+          compare<T>(p, inputs, chosen);
+        } catch (const std::logic_error &e) {
+          throw std::runtime_error(e.what() + ("\n" + p.dump()));
+        }
+      };
+      checked(randomProgram<float>(random, floats), floats);
+      checked(randomProgram<int32_t>(random, ints), ints);
     }
     std::cout << "Shapes: random graphs, batches, bit movement, extrema, "
                  "indices, several results, plans and syntax passed; Metal="

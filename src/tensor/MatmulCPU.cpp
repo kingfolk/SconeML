@@ -13,6 +13,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
 #include "src/tensor/CPUInitialization.h"
+#include "src/tensor/CPUKernelCache.h"
 #include "src/tensor/CPURunner.h"
 #include "src/tensor/F32Support.h"
 #include "src/tensor/Matmul.h"
@@ -38,6 +39,8 @@ mlir::Value normalize(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v) {
 } // namespace
 void buildMatmulCPU(mlir::ModuleOp m, const MatmulPlan &p) {
   validateMatmulPlan(p);
+  if (!p.leftStrides.empty() || !p.rightStrides.empty())
+    throw std::invalid_argument("CPU matmul requires row-major operands");
   if (!m.getBody()->empty())
     throw std::invalid_argument(
         "matmul builder requires an empty module; raw IR is unsupported");
@@ -104,9 +107,6 @@ void buildMatmulCPU(mlir::ModuleOp m, const MatmulPlan &p) {
 struct CompiledMatmulF32CPU::Impl {
   detail::MatmulSignature signature;
   std::string ir;
-  // Destruction is reverse declaration order: JIT before IR before context.
-  std::unique_ptr<mlir::MLIRContext> context;
-  mlir::OwningOpRef<mlir::ModuleOp> module;
   std::unique_ptr<mlir::ExecutionEngine> engine;
   using Function = void (*)(StridedMemRefType<float, 1> *,
                             StridedMemRefType<float, 1> *,
@@ -139,11 +139,9 @@ compileMatmulF32CPU(const std::string &source,
   detail::initializeTensorCPU();
   mlir::DialectRegistry registry;
   mlir::registerAllToLLVMIRTranslations(registry);
-  state->context = std::make_unique<mlir::MLIRContext>(registry);
-  auto &context = *state->context;
-  state->module = mlir::OwningOpRef<mlir::ModuleOp>(
+  mlir::MLIRContext context(registry);
+  auto module = mlir::OwningOpRef<mlir::ModuleOp>(
       mlir::ModuleOp::create(mlir::UnknownLoc::get(&context)));
-  auto &module = state->module;
   // Batches repeat one compiled matrix product.
   const auto m = static_cast<int64_t>(plan.m), k = static_cast<int64_t>(plan.k),
              n = static_cast<int64_t>(plan.n);
@@ -229,9 +227,16 @@ runMatmulF32CPU(const std::string &source,
   std::vector<ShapedTensorArgumentSpec> specs;
   for (const auto &arg : args)
     specs.push_back({arg.name, arg.values.size(), arg.shape});
-  auto compiled = compileMatmulF32CPU(source, specs);
-  if (dump)
+  if (dump) {
+    auto compiled = compileMatmulF32CPU(source, specs);
     *dump = compiled.llvmIR();
-  return compiled.execute(args);
+    return compiled.execute(args);
+  }
+  std::string key;
+  detail::appendKey(key, source);
+  detail::appendKey(key, std::span<const ShapedTensorArgumentSpec>(specs));
+  return detail::cachedCPU<CompiledMatmulF32CPU>(
+             key, [&] { return compileMatmulF32CPU(source, specs); })
+      ->execute(args);
 }
 } // namespace sconeml::tensor

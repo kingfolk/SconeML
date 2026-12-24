@@ -176,7 +176,7 @@ void randomGraph(std::mt19937 &random, bool again) {
     const auto axis = int64_t(random() % std::max<size_t>(from.size(), 1));
     size_t made;
     try {
-      switch (random() % 17) {
+      switch (random() % 18) {
       case 0:
         made =
             b.binary(random() % 2 ? TensorOp::Add : TensorOp::Subtract, x, y);
@@ -255,6 +255,18 @@ void randomGraph(std::mt19937 &random, bool again) {
         made = b.gather(x, scaled, axis);
         break;
       }
+      case 17: {
+        // Positions of leading axes of x, some of which meet.
+        const auto rank = random() % (from.size() - axis + 1);
+        const Shape some(from.begin() + axis, from.begin() + axis + rank);
+        made = b.scatterAdd(
+            x,
+            b.binary(TensorOp::Minimum,
+                     b.reshape(b.range(tensorProgramElements(some)), some),
+                     random() % 2 ? one : b.constantBits(0x40400000)), // 3
+            axis, 1 + int64_t(random() % 4));
+        break;
+      }
       case 16: {
         auto to = from;
         for (auto &extent : to)
@@ -323,7 +335,7 @@ void layers(std::mt19937 &random) {
     x = double(random() % 6);
   const auto gradients = b.gradients(loss, inputs);
   check(b, loss, gradients, specs, at, random);
-  // One product serves all rows of the batch.
+  // One product serves all rows of the batch, and none adds up embeddings.
   const auto graph = b.build(gradients);
   for (const auto &n : graph.values())
     require(n.op != TensorOp::Matmul || n.shape != Shape{2, 4, 5},

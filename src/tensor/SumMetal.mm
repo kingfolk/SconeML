@@ -54,12 +54,13 @@ void execute(const SumMetalProgram &p, MetalElementType type,
     validateSumMetal(p, type, p.plan.inputCount, output.size() / 4,
                      device.maxBufferLength);
     auto pipeline = compile(device, p.source, "sum_tree");
-    if (pipeline.maxTotalThreadsPerThreadgroup < 256 ||
-        device.maxThreadsPerThreadgroup.width < 256 ||
+    if (const auto threads = sumGrid(p, p.dispatches.front()).threads;
+        pipeline.maxTotalThreadsPerThreadgroup < threads ||
+        device.maxThreadsPerThreadgroup.width < threads ||
         pipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength)
       throw std::runtime_error(
-          "sum device does not support required 256-lane scratch/threadgroup");
+          "sum device does not support the required threadgroup");
     id<MTLComputePipelineState> mapPipeline = nil;
     ShapedMetalLaunch mapLaunch;
     if (map) {
@@ -151,11 +152,13 @@ void execute(const SumMetalProgram &p, MetalElementType type,
       uint32_t params[] = {static_cast<uint32_t>(d.length),
                            static_cast<uint32_t>(d.parts),
                            static_cast<uint32_t>(d.baseStride),
-                           static_cast<uint32_t>(d.inputStride)};
-      for (unsigned i = 0; i < 4; ++i)
+                           static_cast<uint32_t>(d.inputStride),
+                           static_cast<uint32_t>(d.groupCount)};
+      for (unsigned i = 0; i < 5; ++i)
         [encoder setBytes:&params[i] length:sizeof(uint32_t) atIndex:i + 2];
-      [encoder dispatchThreadgroups:MTLSizeMake(d.groupCount, 1, 1)
-              threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+      const auto grid = sumGrid(p, d);
+      [encoder dispatchThreadgroups:MTLSizeMake(grid.groups, 1, 1)
+              threadsPerThreadgroup:MTLSizeMake(grid.threads, 1, 1)];
       [encoder endEncoding];
       current = next;
     }

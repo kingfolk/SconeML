@@ -46,9 +46,14 @@ both targets detect it explicitly.
 
 A map absorbs a producer map of the same shape when no other step reads it. The
 producer need not be adjacent. Regions keep the exact operation graph, including
-grouping, and compute a shared value once. They hold at most 16 operations and
-8 distinct input buffers. A producer read by two different steps, a result, or a
-map of another shape stays separate.
+grouping, and compute a shared value once. They hold at most 32 operations (16
+before M33) and 8 distinct input buffers. A result, or a map of another shape,
+stays separate.
+
+A producer that several maps read is computed again in each of them if fewer
+elements are then loaded and stored in total, and if no other step needs its
+buffer. For the optimizer of the [training example](gradients.md#cost) this
+removes most intermediate buffers. The bits do not change.
 
 `(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs now runs as one dispatch instead of
 five. Its median GPU time on Apple M1 fell from 0.90 ms to 0.20 ms (21 samples).

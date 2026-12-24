@@ -1,8 +1,11 @@
+#include "src/tensor/CPUKernelCache.h"
 #include "src/tensor/Sum.h"
 #include "test/runner/TestSpec.h"
 #include <array>
+#include <atomic>
 #include <iostream>
 #include <limits>
+#include <thread>
 using namespace sconeml::tensor;
 using namespace sconeml::test;
 namespace {
@@ -15,10 +18,68 @@ template <typename F> void rejects(const char *message, F action) {
   }
   throw std::runtime_error("accepted invalid sum contract");
 }
+void kernelCache() {
+  constexpr size_t limit = detail::MaxCachedCPUKernels;
+  std::atomic<size_t> compiled = 0;
+  auto get = [&](size_t i) {
+    const auto value = *detail::cachedCPU<size_t>(
+        "kernel " + std::to_string(i), [&] { return ++compiled, i; });
+    require(value == i, "a kernel of another key");
+  };
+  for (size_t i = 0; i < limit; ++i)
+    get(i);
+  for (size_t i = 0; i < limit; ++i)
+    get(i);
+  require(compiled == limit, "a kept kernel was compiled again");
+  get(0);
+  get(limit); // replaces 1, the least recently used
+  get(0);
+  get(2);
+  require(compiled == limit + 1, "the wrong kernel was replaced");
+  get(1);
+  require(compiled == limit + 2, "a replaced kernel is still there");
+  rejects("cannot compile", [&] {
+    detail::cachedCPU<size_t>("failure", []() -> size_t {
+      throw std::runtime_error("cannot compile");
+    });
+  });
+  require(*detail::cachedCPU<size_t>("failure", [] { return size_t(7); }) == 7,
+          "a failure was kept");
+  // More keys than places, so threads also replace kernels that others use.
+  std::vector<std::thread> threads;
+  std::atomic<bool> failed = false;
+  for (size_t t = 0; t < 8; ++t)
+    threads.emplace_back([&, t] {
+      try {
+        for (size_t i = 0; i < 4000; ++i)
+          get((i * (t + 1)) % (limit + 40));
+      } catch (...) {
+        failed = true;
+      }
+    });
+  for (auto &thread : threads)
+    thread.join();
+  require(!failed, "threads that share the cache");
+  // Lists and names that only differ in their borders have different keys.
+  std::string left, right;
+  detail::appendKey(left, std::vector{1, 23});
+  detail::appendKey(right, std::vector{12, 3});
+  require(left != right, "keys of lists");
+  auto spec = [](std::string name, std::vector<int64_t> shape) {
+    std::string key;
+    const std::array specs{ShapedTensorArgumentSpec{name, 6, shape}};
+    detail::appendKey(key, std::span<const ShapedTensorArgumentSpec>(specs));
+    return key;
+  };
+  require(spec("a", {2, 3}) != spec("a", {3, 2}) &&
+              spec("a", {6}) != spec("a1", {6}),
+          "keys of arguments");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
     require(argc == 3, "sum and composition fixtures required");
+    kernelCache();
     auto test = readCase(argv[1], "rows");
     auto data = test.runs[0].arguments->at(0).values;
     auto original = data;

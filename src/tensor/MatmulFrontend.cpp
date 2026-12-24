@@ -54,6 +54,30 @@ std::vector<IndexTerm> MatmulPlan::leftBatch() const {
 std::vector<IndexTerm> MatmulPlan::rightBatch() const {
   return makeIndexTerms(rightAxes, rowMajorStrides(rightAxes), batchAxes());
 }
+namespace {
+MatmulOperand operand(const std::vector<int64_t> &shape,
+                      std::vector<int64_t> strides,
+                      std::span<const int64_t> batchAxes) {
+  if (strides.empty())
+    strides = rowMajorStrides(shape);
+  const auto axes = shape.size() - 2;
+  MatmulOperand result{size_t(strides[axes]), size_t(strides[axes + 1])};
+  // Strides of unit axes are arbitrary. One of 1 permits more kernels.
+  if (shape[axes + 1] == 1)
+    result.columnStride = 1;
+  else if (shape[axes] == 1 && result.columnStride != 1)
+    result.rowStride = 1;
+  result.batch = makeIndexTerms(std::span(shape).first(axes),
+                                std::span(strides).first(axes), batchAxes);
+  return result;
+}
+} // namespace
+MatmulOperand MatmulPlan::left() const {
+  return operand(matrixShape(leftAxes, m, k), leftStrides, batchAxes());
+}
+MatmulOperand MatmulPlan::right() const {
+  return operand(matrixShape(rightAxes, k, n), rightStrides, batchAxes());
+}
 MatmulPlan makeMatmulPlan(std::span<const int64_t> a,
                           std::span<const int64_t> b) {
   MatmulPlan p;
@@ -77,9 +101,17 @@ void validateMatmulPlan(const MatmulPlan &p) {
     if (d > std::numeric_limits<uint32_t>::max())
       throw std::invalid_argument(
           "matmul extents require nonnegative u32 range");
-  if (p != makeMatmulPlan(matrixShape(p.leftAxes, p.m, p.k),
-                          matrixShape(p.rightAxes, p.k, p.n)))
+  const auto left = matrixShape(p.leftAxes, p.m, p.k),
+             right = matrixShape(p.rightAxes, p.k, p.n);
+  auto canonical = makeMatmulPlan(left, right);
+  canonical.leftStrides = p.leftStrides;
+  canonical.rightStrides = p.rightStrides;
+  if (p != canonical)
     throw std::invalid_argument("matmul metadata does not match dimensions");
+  if ((!p.leftStrides.empty() && !isPermutedView(left, p.leftStrides)) ||
+      (!p.rightStrides.empty() && !isPermutedView(right, p.rightStrides)))
+    throw std::invalid_argument(
+        "matmul operand strides must permute the axes of its buffer");
 }
 PreparedMatmul prepareMatmul(const std::string &source,
                              std::span<const ShapedTensorArgumentSpec> args) {

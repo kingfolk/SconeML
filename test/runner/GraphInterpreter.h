@@ -176,6 +176,19 @@ std::vector<Dense<T>> interpret(const TensorProgram &p,
       });
       break;
     }
+    case TensorOp::ScatterAdd: {
+      const auto rank = arg(1).shape.size();
+      std::fill(r.values.begin(), r.values.end(), T(0));
+      each(arg(0).shape, [&](const Shape &c) {
+        const auto begin = c.begin() + *n.axis;
+        const auto index = int64_t(arg(1).at({begin, begin + rank}));
+        Shape to(c.begin(), begin);
+        to.push_back(std::clamp<int64_t>(index, 0, n.shape[*n.axis] - 1));
+        to.insert(to.end(), begin + rank, c.end());
+        r.at(to) += arg(0).at(c);
+      });
+      break;
+    }
     case TensorOp::Range:
       std::iota(r.values.begin(), r.values.end(), T(0));
       break;

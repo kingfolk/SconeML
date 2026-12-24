@@ -3,7 +3,10 @@
 #include "test/runner/TestSpec.h"
 #include <array>
 #include <bit>
+#include <cmath>
 #include <iostream>
+#include <limits>
+#include <random>
 using namespace sconeml::tensor;
 using namespace sconeml::test;
 namespace {
@@ -16,6 +19,92 @@ template <typename F> void rejects(const char *message, F action) {
   }
   throw std::runtime_error("accepted invalid sum GPU contract");
 }
+#ifndef SCONEML_EXPECT_METAL_STUB
+float normalize(float v) {
+  return std::abs(v) < std::numeric_limits<float>::min() ? 0.0f : v;
+}
+// The documented tree: chunks of 256 padded leaves, adjacent pairs first.
+uint32_t treeSum(std::vector<uint32_t> v, bool f32) {
+  do {
+    v.resize((v.size() + 255) / 256 * 256);
+    if (f32)
+      for (auto &bits : v)
+        bits = std::bit_cast<uint32_t>(normalize(std::bit_cast<float>(bits)));
+    for (int level = 0; level < 8; ++level) {
+      for (size_t i = 0; i < v.size() / 2; ++i)
+        v[i] = f32 ? std::bit_cast<uint32_t>(
+                         normalize(std::bit_cast<float>(v[2 * i]) +
+                                   std::bit_cast<float>(v[2 * i + 1])))
+                   : v[2 * i] + v[2 * i + 1];
+      v.resize(v.size() / 2);
+    }
+  } while (v.size() > 1);
+  return v[0];
+}
+// Few and many rows of every kind of length take different kernels.
+void reductionKernels() {
+  std::mt19937 random(33);
+  size_t programs = 0;
+  auto check = [&](size_t length, size_t rows, size_t layout, Reduction kind,
+                   bool f32, bool special) {
+    const auto n = int64_t(length), r = int64_t(rows);
+    // The reduced axis is last, first, or between two others.
+    const auto shape = layout == 0   ? std::vector<int64_t>{r, n}
+                       : layout == 1 ? std::vector<int64_t>{n, r}
+                                     : std::vector<int64_t>{r / 3, n, 3};
+    const auto plan = makeSumPlan(shape, layout == 0 ? 1 : layout - 1, kind);
+    std::vector<uint32_t> input(plan.inputCount), output(plan.outputCount),
+        expected(plan.outputCount);
+    for (auto &x : input) {
+      const uint32_t bits = random();
+      // Magnitudes near one, so that rounding depends on the order.
+      x = f32 ? (bits & 0x83ffffffu) | 0x3c000000u : bits;
+      if (f32 && special && bits % 61 < 4)
+        x = std::array{0x7f800000u, 0xff800000u, 0x7fa00001u,
+                       0x80000001u}[bits % 61];
+    }
+    if (kind == Reduction::Sum) {
+      for (size_t row = 0; row < plan.outputCount; ++row) {
+        std::vector<uint32_t> leaves(length);
+        for (size_t k = 0; k < length; ++k)
+          leaves[k] = input[row / plan.inputStride * plan.baseStride +
+                            row % plan.inputStride + k * plan.inputStride];
+        expected[row] = treeSum(std::move(leaves), f32);
+      }
+    } else
+      reduceExtremumCPU(plan, f32, input, expected);
+    const auto program = exportSumMetal(plan, f32);
+    detail::runSumMetalBytes(
+        program, f32 ? MetalElementType::F32 : MetalElementType::I32,
+        std::as_bytes(std::span<const uint32_t>(input)),
+        std::as_writable_bytes(std::span(output)));
+    for (size_t i = 0; i < output.size(); ++i)
+      if (output[i] != expected[i] &&
+          !(f32 && std::isnan(std::bit_cast<float>(output[i])) &&
+            std::isnan(std::bit_cast<float>(expected[i]))))
+        throw std::runtime_error(
+            "reduction of " + std::to_string(length) + " elements, " +
+            std::to_string(rows) + " rows, layout " + std::to_string(layout) +
+            ", kind " + std::to_string(int(kind)) + ", f32 " +
+            std::to_string(f32) + ", " + std::to_string(program.threads) +
+            " threads differs at " + std::to_string(i));
+    ++programs;
+  };
+  for (const size_t rows : {3, 2049}) {
+    for (size_t length : {1,   2,   3,   4,   5,   6,   7,   8,   9,   12,  15,
+                          16,  17,  24,  31,  33,  40,  63,  64,  65,  100, 127,
+                          128, 129, 136, 200, 247, 248, 255, 256, 257, 300})
+      check(length, rows, 0, Reduction::Sum, true, length % 2);
+    for (size_t layout = 0; layout < 3; ++layout)
+      for (const auto kind :
+           {Reduction::Sum, Reduction::Maximum, Reduction::Minimum})
+        for (const bool f32 : {false, true})
+          for (size_t length : {1, 6, 13, 64, 255})
+            check(length, rows, layout, kind, f32, true);
+  }
+  std::cout << programs << " reductions agree with the documented tree\n";
+}
+#endif
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -159,6 +248,7 @@ int main(int argc, char **argv) {
             [&] { runSumI32GPU(test.program, args); });
 #else
     try {
+      reductionKernels();
       auto result = runSumI32GPU(test.program, args, &dump);
       Number expected;
       for (const auto &a : test.assertions.at("cpu"))

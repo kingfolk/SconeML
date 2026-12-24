@@ -3,6 +3,8 @@
 #include "src/tensor/TensorProgramValidation.h"
 #include <algorithm>
 #include <bit>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 namespace sconeml::tensor::detail {
@@ -28,10 +30,56 @@ size_t gatherIndex(uint32_t bits, bool f32, size_t extent) {
   return value < 4294967296.0f ? std::min<size_t>(size_t(value), extent - 1)
                                : extent - 1;
 }
+uint32_t addElements(uint32_t a, uint32_t b, bool f32) {
+  if (!f32)
+    return a + b;
+  auto flushed = [](float v) {
+    return std::abs(v) < std::numeric_limits<float>::min() ? 0.0f : v;
+  };
+  const auto sum =
+      flushed(std::bit_cast<float>(a) + flushed(std::bit_cast<float>(b)));
+  return std::isnan(sum) ? 0x7fc00000u : std::bit_cast<uint32_t>(sum);
+}
 std::string number(size_t value) { return std::to_string(value) + "u"; }
 std::vector<IndexTerm> broadcastTerms(const std::vector<int64_t> &operand,
                                       const std::vector<int64_t> &result) {
   return makeIndexTerms(operand, rowMajorStrides(operand), result);
+}
+// Declares the element `found` of an axis that the index `bits` selects.
+std::string declareFound(bool f32, size_t extent) {
+  const auto last = number(extent - 1);
+  // Negative numbers and NaNs, numbers from 2^32, and the rest.
+  return f32 ? "  const uint found = bits > 0x7f800000u ? 0u\n"
+               "      : bits >= 0x4f800000u ? " +
+                   last + " : min(uint(as_type<float>(bits)), " + last + ");\n"
+             : "  const uint found = int(bits) > 0 ? min(bits, " + last +
+                   ") : 0u;\n";
+}
+// Elements that one thread of a scatter adds up side by side.
+constexpr size_t ScatterWidth = 32;
+// Every thread reads all indices, and only the elements that belong to its own.
+std::string scatterBody(const TensorValue &n, size_t count, const Axis &to) {
+  const bool f32 = n.dtype == TensorDType::F32;
+  const auto inner = number(to.inner), extent = number(to.extent),
+             width = number(std::min(to.inner, ScatterWidth));
+  std::string body =
+      "  const uint j = i / " + inner + ", column = i % " + inner + ";\n";
+  if (to.inner > 1)
+    body += "  if (column % " + width + ")\n    return;\n";
+  body += "  const uint row = j % " + extent + ", outer = j / " + extent +
+          ", width = min(" + width + ", " + inner + " - column);\n" +
+          "  Element total[" + width + "];\n" +
+          "  for (uint c = 0u; c < width; ++c)\n    total[c] = 0;\n" +
+          "  for (uint k = 0u; k < " + number(count) +
+          "; ++k) {\n  const uint bits = input1[k];\n" +
+          declareFound(f32, to.extent) +
+          "    if (found != row)\n      continue;\n"
+          "    for (uint c = 0u; c < width; ++c)\n"
+          "      total[c] = add(total[c], input0[(outer * " +
+          number(count) + " + k) * " + inner + " + column + c]);\n  }\n" +
+          "  for (uint c = 0u; c < width; ++c)\n"
+          "    output[i + c] = bits_of(total[c]);\n";
+  return body;
 }
 } // namespace
 std::vector<size_t> movementOperands(std::span<const TensorValue> nodes,
@@ -54,8 +102,26 @@ ShapedMetalProgram exportMovementMetal(std::span<const TensorValue> nodes,
   layout.outputElementCount = tensorProgramElements(n.shape);
   if (!layout.outputElementCount)
     return program;
-  std::string body;
-  if (n.op == TensorOp::Slice) {
+  std::string body, helpers;
+  if (n.op == TensorOp::ScatterAdd) {
+    body = operands.empty() // nothing to add
+               ? "  output[i] = 0u;\n"
+               : scatterBody(n, layout.inputElementCounts[1],
+                             around(n.shape, *n.axis));
+    helpers = n.dtype == TensorDType::F32
+                  ? R"(#pragma STDC FP_CONTRACT OFF
+using Element = float;
+inline float flush(float v) {
+  uint bits = as_type<uint>(v);
+  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
+}
+inline float add(float a, uint b) { return flush(a + flush(as_type<float>(b))); }
+inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u : as_type<uint>(v); }
+)"
+                  : "using Element = uint;\n"
+                    "inline uint add(uint a, uint b) { return a + b; }\n"
+                    "inline uint bits_of(uint v) { return v; }\n";
+  } else if (n.op == TensorOp::Slice) {
     const auto from = around(nodes[operands[0]].shape, *n.axis);
     const auto row = number(size_t(n.shape[*n.axis]) * from.inner);
     // The first row alone needs no division.
@@ -82,18 +148,11 @@ ShapedMetalProgram exportMovementMetal(std::span<const TensorValue> nodes,
   } else if (n.op == TensorOp::Gather) {
     const auto from = around(nodes[operands[0]].shape, *n.axis);
     const auto count = number(layout.inputElementCounts[1]),
-               inner = number(from.inner), last = number(from.extent - 1);
+               inner = number(from.inner);
     body = "  const uint j = i / " + inner + ", outer = j / " + count +
            ";\n  const uint bits = input1[j % " + count + "];\n";
-    body += n.dtype == TensorDType::F32
-                // Negative numbers and NaNs, numbers from 2^32, and the rest.
-                ? "  const uint found = bits > 0x7f800000u ? 0u\n"
-                  "      : bits >= 0x4f800000u ? " +
-                      last + " : min(uint(as_type<float>(bits)), " + last +
-                      ");\n"
-                : "  const uint found = int(bits) > 0 ? min(bits, " + last +
-                      ") : 0u;\n";
-    body += "  output[i] = input0[(outer * " + number(from.extent) +
+    body += declareFound(n.dtype == TensorDType::F32, from.extent) +
+            "  output[i] = input0[(outer * " + number(from.extent) +
             " + found) * " + inner + " + i % " + inner + "];\n";
   } else {
     const auto to = around(n.shape, *n.axis);
@@ -114,7 +173,7 @@ ShapedMetalProgram exportMovementMetal(std::span<const TensorValue> nodes,
       body = "  output[i] = input0[i];\n";
   }
   auto &source = program.source;
-  source = "#include <metal_stdlib>\nusing namespace metal;\n"
+  source = "#include <metal_stdlib>\nusing namespace metal;\n" + helpers +
            "kernel void tensor_move(";
   for (size_t i = 0; i < operands.size(); ++i)
     source += "device const uint *input" + std::to_string(i) + " [[buffer(" +
@@ -139,6 +198,23 @@ void moveCPU(std::span<const TensorValue> nodes, const TensorValue &n,
     throw std::invalid_argument("movement storage does not match its node");
   if (output.empty())
     return;
+  if (n.op == TensorOp::ScatterAdd) {
+    std::fill(output.begin(), output.end(), 0);
+    if (ids.empty())
+      return;
+    const bool f32 = n.dtype == TensorDType::F32;
+    const auto to = around(n.shape, *n.axis);
+    auto from = operands[0].begin();
+    for (size_t outer = 0; from != operands[0].end(); ++outer)
+      for (auto bits : operands[1]) {
+        auto total =
+            output.begin() +
+            (outer * to.extent + gatherIndex(bits, f32, to.extent)) * to.inner;
+        for (size_t c = 0; c < to.inner; ++c, ++total)
+          *total = addElements(*total, *from++, f32);
+      }
+    return;
+  }
   if (n.op == TensorOp::Broadcast) {
     const auto terms = broadcastTerms(nodes[ids[0]].shape, n.shape);
     for (size_t i = 0; i < output.size(); ++i)
