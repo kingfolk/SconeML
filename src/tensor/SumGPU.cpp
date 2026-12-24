@@ -189,9 +189,9 @@ constant uint identity = 0u;
     parameter(std::string("constant uint &") + name);
   p.source += "kernel void sum_tree(" + parameters;
   // The element at an index, as sum_normalize takes it.
-  auto load = [&](const std::string &index) {
-    auto value =
-        map ? "map_element(" + buffers + index + ")" : "input[" + index + "]";
+  auto load = [&](const std::string &index, const char *array = "input") {
+    auto value = map ? "map_element(" + buffers + index + ")"
+                     : array + ("[" + index) + "]";
     if (half)
       value = "float(" + value + ")";
     return half || map ? (f32 ? bits + "(" + value + ")" : value) : value;
@@ -203,14 +203,18 @@ constant uint identity = 0u;
     p.source += R"(                     uint row [[thread_position_in_grid]]) {
   if (row >= results)
     return;
-  const uint from = )";
+  )";
+    // The elements of the row, or the index of its first one.
+    p.source += map ? "const uint from = "
+                    : "device const " + element + " *from = input + ";
     p.source += leading ? "row"
                 : between
                     ? "(row / " + inner + ") * base_stride + row % " + inner
                     : "row * " + number(plan.baseStride);
     p.source +=
-        ";\n#define leaf(at) sum_normalize(" + load("from + (at) * " + inner) +
-        ")\n" + rowTree(plan.length, sum) + "  output[row] = " +
+        ";\n#define leaf(at) sum_normalize(" +
+        load((map ? "from + (at) * " : "(at) * ") + inner, "from") + ")\n" +
+        rowTree(plan.length, sum) + "  output[row] = " +
         (half ? "to_half(" + asFloat + "(sum_element(x)))" : "sum_element(x)") +
         ";\n}\n";
     return p;

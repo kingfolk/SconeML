@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
                     stats.metal->uploadedBytes == (materialized ? 200u : 88u) &&
                     stats.metal->readbackBytes == (materialized ? 104u : 8u) &&
                     stats.metal->commandBuffers == (materialized ? 4u : 1u) &&
-                    stats.metal->dispatches == (optimized ? 3u : 4u),
+                    stats.metal->dispatches == (optimized ? 2u : 4u),
                 "public backend resource reporting");
         require(stats.allocationCountersComplete != materialized &&
                     bool(stats.constantUploadBytes) != materialized,
