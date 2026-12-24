@@ -1,0 +1,66 @@
+# Releasing
+
+A tag on `main` makes a release. GitHub builds the package, checks it and publishes it; no
+file comes from the machine of a developer.
+
+## Steps
+
+1. Test the commit with [Metal and the published weights of GPT-2](testing.md), which GitHub
+   does only in part:
+
+   ```sh
+   tools/validate.sh build --require-metal
+   opam exec --set-switch --switch sconeml -- tools/validate-ocaml.sh build --require-metal
+   ```
+
+2. Turn the version in development into a release, and merge the change as a pull request:
+
+   ```sh
+   tools/version.py release
+   ```
+
+   It writes the date into the [changelog](../CHANGELOG.md) and the number into all files that
+   name it. The changelog becomes the text of the release; `tools/version.py notes 0.5.0`
+   shows it.
+
+3. Tag the merged commit:
+
+   ```sh
+   git fetch origin
+   git tag v0.5.0 origin/main
+   git push origin v0.5.0
+   ```
+
+4. Begin the next version, as another pull request:
+
+   ```sh
+   tools/version.py develop 0.6.0
+   ```
+
+Between steps 2 and 3 the [install guide](install.md) of `main` already names the new package.
+
+## What the tag starts
+
+The workflow `Release` has four jobs. Nothing is public before the last one:
+
+| Job | Work |
+| --- | --- |
+| Version and notes | The tag belongs to the version, all files agree, the commit is part of `main`, and the version is not released yet |
+| Linux | All [Linux tests](tensor-program-cli.md#linux), also with [sanitizers](testing.md#sanitizers) |
+| Package for Apple silicon | `tools/package.sh`, then `tools/validate-package.sh` with Metal required |
+| Publish | The release with the package, its SHA-256 and the notes; then a download from its public address |
+
+GitHub is sometimes short of Macs. A job that gets none within 15 minutes is cancelled, and
+"Re-run failed jobs" on the page of the run tries again; finished jobs are kept. If something
+else is wrong, delete the tag, correct `main` and tag again. A published version stays as it
+is: a correction gets a new number.
+
+Pull requests that touch the package compare the versions, and build and check the package.
+So does the workflow when it is started by hand. Neither publishes anything.
+
+## The version
+
+The number stands in the C++ header, the Dune project, a test, the readme, the install guide
+and the changelog. `tools/version.py check` compares them, and CTest runs it as
+`version_contracts`. Between releases the version is `0.5.0-dev`, in opam `0.5.0~dev`, and the
+install guide names the latest release.

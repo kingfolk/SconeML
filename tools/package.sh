@@ -60,4 +60,4 @@ done
 COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --no-xattrs --options 'xz:compression-level=9' \
   -cJf "$task_output/$task_name.tar.xz" -C "$task_build/package" "$task_name"
 (cd "$task_output" && shasum -a 256 "$task_name.tar.xz" | tee "$task_name.tar.xz.sha256")
-ls -l "$task_output/$task_name.tar.xz"
+ls -l "$task_output/$task_name.tar.xz" "$task_stage/lib/libsconeml.1.0.0.dylib"

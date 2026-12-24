@@ -1,0 +1,146 @@
+name: Release
+
+# A tag v* publishes a release. A pull request that touches the package, or a run by hand,
+# builds and checks the package only. See docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - CMakeLists.txt
+      - packages/**
+      - tools/package.sh
+      - tools/validate-package.sh
+      - tools/version.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Version and notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository with its history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Compare all places that name the version
+        run: tools/version.py check
+
+      - name: Check the tag and write the notes
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tools/version.py check --tag "$TAG"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not a commit of main"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released"
+            exit 1
+          fi
+          tools/version.py notes "${TAG#v}" | tee notes.md
+
+      - name: Keep the notes
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+          # Another attempt of the same run replaces the file.
+          overwrite: true
+
+  linux:
+    name: Linux
+    needs: version
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/linux.yml
+
+  package:
+    name: Package for Apple silicon
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install LLVM and build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install llvm@22 cmake zstd z3 ocaml opam
+
+      - name: Set up OCaml
+        run: |
+          opam init --bare --no-setup -y
+          opam switch create sconeml ocaml-system -y
+          opam install --switch sconeml dune ppxlib -y
+
+      - name: Build the package
+        run: tools/package.sh build-package dist
+
+      - name: Check the package without Homebrew and this checkout
+        run: |
+          opam exec --set-switch --switch sconeml -- \
+            tools/validate-package.sh dist/sconeml-*-macos-arm64.tar.xz --require-metal
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+          # Another attempt of the same run replaces the file.
+          overwrite: true
+
+  publish:
+    name: Publish
+    needs: [version, linux, package]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Get the notes and the package
+        uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      # The files are uploaded to a draft, which is then published as a whole.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          archive="sconeml-${TAG#v}-macos-arm64.tar.xz"
+          sha256sum --check --strict "$archive.sha256"
+          gh release create "$TAG" "$archive" "$archive.sha256" \
+            --verify-tag --title "SconeML ${TAG#v}" --notes-file notes.md
+
+      - name: Download it as a user would
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          archive="sconeml-${TAG#v}-macos-arm64.tar.xz"
+          mkdir published
+          curl -fsSL --retry 5 --retry-all-errors -o "published/$archive" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$archive"
+          cd published && sha256sum --check --strict "../$archive.sha256"

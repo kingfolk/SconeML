@@ -358,6 +358,16 @@ See [installing](install.md).
 
 See [building on Linux](tensor-program-cli.md#linux) and [sanitizers](testing.md#sanitizers).
 
+## M41: Releases by tag
+
+1. [x] Keep the version in one state with `tools/version.py`, checked by CTest, and derive the
+   text of a release from the changelog.
+2. [x] Build, check and publish the package on GitHub when a tag is pushed, after the Linux
+   tests of the same commit.
+3. [x] Build and check the package for pull requests that touch it.
+
+See [releasing](releasing.md).
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.
