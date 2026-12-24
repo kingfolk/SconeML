@@ -9,6 +9,7 @@
 #include "src/parser/Parser.h"
 
 #include <algorithm>
+#include <exception>
 #include <stdexcept>
 #include <limits>
 #include <set>
@@ -397,19 +398,28 @@ std::vector<int64_t> translateShaped(
   maps.push_back(builder.getMultiDimIdentityMap(shape.size()));
   llvm::SmallVector<mlir::utils::IteratorType> iterators(
       shape.size(), mlir::utils::IteratorType::parallel);
+  // MLIR is compiled without exceptions: one that crosses its frames leaks the
+  // operation under construction. The module owns it once create returns.
+  std::exception_ptr failure;
   mlir::linalg::GenericOp::create(
       builder, loc, mlir::ValueRange(views).drop_back(),
       mlir::ValueRange{views.back()}, maps, iterators,
       [&](mlir::OpBuilder &body, mlir::Location bodyLoc,
           mlir::ValueRange elements) {
-        llvm::SmallVector<mlir::Value> inputs;
-        for (size_t i = 0; i < arguments.size(); ++i)
-          inputs.push_back(elements[i].getType().isF32()
-                               ? flushF32(body, bodyLoc, elements[i])
-                               : elements[i]);
-        mlir::linalg::YieldOp::create(body, bodyLoc,
-                                      translate(body, bodyLoc, inputs));
+        try {
+          llvm::SmallVector<mlir::Value> inputs;
+          for (size_t i = 0; i < arguments.size(); ++i)
+            inputs.push_back(elements[i].getType().isF32()
+                                 ? flushF32(body, bodyLoc, elements[i])
+                                 : elements[i]);
+          mlir::linalg::YieldOp::create(body, bodyLoc,
+                                        translate(body, bodyLoc, inputs));
+        } catch (...) {
+          failure = std::current_exception();
+        }
       });
+  if (failure)
+    std::rethrow_exception(failure);
   mlir::func::ReturnOp::create(builder, loc);
   validateShapedTensorExpression(module);
   return shape;

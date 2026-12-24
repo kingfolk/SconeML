@@ -574,10 +574,11 @@ module Compute = struct
   let splat4 a = vector widen4 [a]
   let component : type a w. (a, w) vector exp -> int -> a exp = fun v i ->
     let text = apply "component" [v.text; string_of_int i] in
-    match v.kind with
-    | Number (X2 e) -> { text; kind = Number e }
-    | Number (X4 e) -> { text; kind = Number e }
-    | _ -> assert false
+    (* OCaml 5.4 knows that no other case exists, and 5.5 wants it covered. *)
+    (match v.kind with
+     | Number (X2 e) -> { text; kind = Number e }
+     | Number (X4 e) -> { text; kind = Number e }
+     | _ -> assert false) [@warning "-unreachable-case"]
 
   type axis = X | Y | Z
   let index name = { text = apply name []; kind = u32_kind }

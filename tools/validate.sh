@@ -20,7 +20,7 @@ if [[ "$#" -gt 2 || ( -n "$task_mode" && "$task_mode" != "--require-metal" ) ]];
 fi
 case "$task_build" in /*) ;; *) task_build="$PWD/$task_build" ;; esac
 cmake --build "$task_build" --parallel "${SCONEML_JOBS:-3}"
-ctest --test-dir "$task_build" --output-on-failure
+ctest --test-dir "$task_build" --output-on-failure --parallel "${SCONEML_JOBS:-3}"
 if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/tester" --require-metal
   "$task_build/matmul_tile_compile" --require-metal
