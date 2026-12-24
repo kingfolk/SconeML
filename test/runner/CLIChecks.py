@@ -9,7 +9,7 @@ def command(argv,code=0,message=''):
     if result.returncode!=code or message not in result.stderr:raise RuntimeError(str(argv)+'\n'+result.stdout+result.stderr)
     if code and result.stdout:raise RuntimeError('failure emitted non-JSON stdout: '+result.stdout)
     return result
-assert command(['--version']).stdout.split()==['SconeML','0.4.0-dev']
+assert command(['--version']).stdout.split()==['SconeML','0.4.0']
 assert 'usage:' in command(['--help']).stdout
 available=json.loads(command(['--capabilities']).stdout)['metalAvailable']
 if a.require_metal and not available:raise RuntimeError('real Metal required for CLI acceptance')

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (in development)
+## 0.4.0 (2026-12-24)
 
 - A [package](docs/install.md) for Macs with Apple silicon holds the C library, the command
   line tool and the OCaml library. It needs neither LLVM nor Homebrew.

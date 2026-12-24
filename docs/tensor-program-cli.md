@@ -1,6 +1,6 @@
 # Tensor program API and CLI
 
-SconeML's development version is `0.4.0-dev`, which `sconeml --version` prints. The C library keeps ABI 1
+SconeML's version is `0.4.0`, which `sconeml --version` prints. The C library keeps ABI 1
 stable; the C++ and OCaml interfaces may still change between versions.
 The supported tensor language/numerical contract is documented in
 [typed programs](tensor-programs.md), [resident execution](resident-tensor-programs.md)

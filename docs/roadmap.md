@@ -345,6 +345,7 @@ types](element-types.md#measurements).
 2. [x] Package the library, the tool and the OCaml binding for Apple silicon. opam installs
    them from one address.
 3. [x] Check the archive without Homebrew, LLVM and the checkout.
+4. [x] Release version 0.4.0 with this package.
 
 See [installing](install.md).
 
