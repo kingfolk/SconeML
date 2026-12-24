@@ -1,19 +1,32 @@
 (** Synchronous typed graph construction over SconeML C ABI 1.
     Tensors are dense, row-major and of rank 0 to 8.
-    Inputs/results contain explicit binary32/i32 bits. Owners are abstract;
+    Inputs/results contain explicit binary32/binary16/i32 bits. Owners are abstract;
     close releases eagerly, GC finalizers provide a fallback. *)
 type i32
-type f32
-type _ dtype = I32 : i32 dtype | F32 : f32 dtype
+
+(** Operations such as [matmul] and [div] take any floating type. *)
+type !'precision floating
+type single
+type half
+type f32 = single floating
+type f16 = half floating
+
+(** A type known only while the program runs, see {!section-mixed}. *)
+type any
+type _ dtype = I32 : i32 dtype | F32 : f32 dtype | F16 : f16 dtype
+
+(** The parameter is the type of constants, ranges and inputs that name no other. *)
 type 'a builder
 type 'a expr
+
+(** All inputs and results of an ['a program] have the type ['a]. *)
 type 'a program
 type 'a tensor
 type backend = CPU | Metal | Resident | Optimized
 (** Matmul kernels but [Fast] produce identical bits. [Auto], the default,
     selects one from the shape. [Measured] is for sessions: [Session.create]
     times the kernels on the device, once for each shape, and selects the
-    fastest. [Tiled16] and [Blocked] require an f32 Metal backend. [Fast] is
+    fastest. [Tiled16] and [Blocked] require a Metal backend and f32 or f16. [Fast] is
     valid wherever [Auto] is. It permits f32 matmuls on Metal to round
     differently from the CPU, which makes most of them faster. *)
 type kernel = Baseline | Tiled16 | Blocked | Auto | Measured | Fast
@@ -24,17 +37,25 @@ val create : 'a dtype -> (string * int array) array -> 'a builder
 val close_builder : 'a builder -> unit
 val input : 'a builder -> int -> 'a expr
 val constant_bits : 'a builder -> int32 -> 'a expr
-val i32 : i32 builder -> int32 -> i32 expr
-val f32 : f32 builder -> float -> f32 expr
+val i32 : 'a builder -> int32 -> i32 expr
+val f32 : 'a builder -> float -> f32 expr
+val f16 : 'a builder -> float -> f16 expr
+
+(** Rounds to nearest even; f16 numbers are infinite from 65520 on. Conversions
+    to i32 round toward zero and saturate, and NaN gives 0. *)
+val cast : 'b dtype -> 'a expr -> 'b expr
+val to_i32 : 'a expr -> i32 expr
+val to_f32 : 'a expr -> f32 expr
+val to_f16 : 'a expr -> f16 expr
 val add : 'a expr -> 'a expr -> 'a expr
 val sub : 'a expr -> 'a expr -> 'a expr
 val mul : 'a expr -> 'a expr -> 'a expr
 
 (** Products over the last two axes; leading axes broadcast. *)
-val matmul : f32 expr -> f32 expr -> f32 expr
+val matmul : 'p floating expr -> 'p floating expr -> 'p floating expr
 
-(** Correctly rounded f32 quotient under the signed-FTZ profile. *)
-val div : f32 expr -> f32 expr -> f32 expr
+(** Correctly rounded quotient, for f32 under the signed-FTZ profile. *)
+val div : 'p floating expr -> 'p floating expr -> 'p floating expr
 
 (** [-0.] orders below [+0.]; any NaN operand gives NaN. i32 is signed. *)
 val minimum : 'a expr -> 'a expr -> 'a expr
@@ -49,11 +70,11 @@ val not_equal : 'a expr -> 'a expr -> 'a expr
 
 (** The square root is correctly rounded. The other functions have a bounded
     error and return the same bits on every backend. *)
-val square_root : f32 expr -> f32 expr
+val square_root : 'p floating expr -> 'p floating expr
 
-val exponential : f32 expr -> f32 expr
-val logarithm : f32 expr -> f32 expr
-val hyperbolic_tangent : f32 expr -> f32 expr
+val exponential : 'p floating expr -> 'p floating expr
+val logarithm : 'p floating expr -> 'p floating expr
+val hyperbolic_tangent : 'p floating expr -> 'p floating expr
 
 (** [select c a b] is [a] where [c] is nonzero or NaN, else [b]. All operands
     broadcast and both branches are evaluated. *)
@@ -98,28 +119,29 @@ val slice : axis:int -> ?start:int -> ?stop:int -> 'a expr -> 'a expr
 val concat : axis:int -> 'a expr list -> 'a expr
 
 (** [gather ~axis a indices] selects elements of one axis of [a]. The shape of
-    [indices] replaces that axis. Indices truncate toward zero and are clamped
-    to the axis; NaN selects element 0. *)
-val gather : axis:int -> 'a expr -> 'a expr -> 'a expr
+    [indices] replaces that axis. Indices of any type truncate toward zero and are
+    clamped to the axis; NaN selects element 0. *)
+val gather : axis:int -> 'a expr -> 'i expr -> 'a expr
 
 (** [scatter_add ~axis ~size a indices] is the reverse of [gather]. The shape of
     [a] holds the shape of [indices] from [axis] on; one axis of extent [size]
     replaces it. Each element of [a] is added where [gather ~axis] would select
     it, in ascending order from zero and with the rounding of [sum]. A negative
     [axis] counts from the end of the result. *)
-val scatter_add : axis:int -> size:int -> 'a expr -> 'a expr -> 'a expr
+val scatter_add : axis:int -> size:int -> 'a expr -> 'i expr -> 'a expr
 
-(** The numbers from 0 to [count - 1]; at most 2{^24} of them for f32. *)
+(** The numbers from 0 to [count - 1]; at most 2{^24} of them for f32 and
+    2{^11} for f16. *)
 val range : 'a builder -> int -> 'a expr
 
 (** [gradients loss values] are the derivatives of [loss], which has one element,
     with respect to every element of [values]. They are ordinary expressions:
     other results can use them, and they have gradients as well. [loss] depends
     on a value only through its expression, so a value that did not take part in
-    computing it has gradient 0. So have comparisons and indices. [minimum] and
+    computing it has gradient 0. So have comparisons, indices and casts through i32. [minimum] and
     [maximum] of equal operands follow the first one, and equal extrema of a
     reduction share the gradient. *)
-val gradients : f32 expr -> f32 expr array -> f32 expr array
+val gradients : 'p floating expr -> 'q floating expr array -> 'q floating expr array
 
 val finish : 'a expr -> 'a program
 
@@ -127,14 +149,43 @@ val finish : 'a expr -> 'a program
     [execute_all], [Session.run_all] or [Session.launch_all]; the functions for
     one result reject such a program. *)
 val finish_all : 'a expr array -> 'a program
+
+(** {1:mixed Several types in one program}
+    Token numbers are i32 and weights may be f16 in an f32 program. Such inputs
+    and results share arrays as values of type [any]. The functions with a [dtype]
+    turn them back, and raise [Invalid_argument] if they have another type. *)
+
+type any_dtype = Dtype : 'a dtype -> any_dtype [@@unboxed]
+val any : 'a expr -> any expr
+val typed : 'a dtype -> any expr -> 'a expr
+
+(** Inputs with their own types. *)
+val create_mixed : 'a dtype -> (string * any_dtype * int array) array -> 'a builder
+
+(** The same graph with another type for constants, ranges and inputs. *)
+val using : 'b dtype -> 'a builder -> 'b builder
+val input_as : 'b dtype -> 'a builder -> int -> 'b expr
+
+(** Takes any inputs and results, while [finish_all] requires one type. *)
+val finish_any : any expr array -> any program
+val any_tensor : 'a tensor -> any tensor
+val typed_tensor : 'a dtype -> any tensor -> 'a tensor
+val dtype : 'a tensor -> any_dtype
+
+(** {1 Programs and tensors} *)
+
 val verify : 'a program -> unit
 val close_program : 'a program -> unit
 val tensor_bits : 'a dtype -> shape:int array -> int32 array -> 'a tensor
 val tensor_i32 : shape:int array -> int32 array -> i32 tensor
 val tensor_f32 : shape:int array -> float array -> f32 tensor
+val tensor_f16 : shape:int array -> float array -> f16 tensor
 val shape : 'a tensor -> int array
+
+(** One word for each element; f16 bits are its lower half. *)
 val bits : 'a tensor -> int32 array
 val values_f32 : f32 tensor -> float array
+val values_f16 : f16 tensor -> float array
 val execute : ?backend:backend -> ?kernel:kernel -> 'a program ->
   (string * 'a tensor) array -> 'a tensor
 val execute_all : ?backend:backend -> ?kernel:kernel -> 'a program ->
@@ -146,11 +197,18 @@ module Kernel : sig
   type 'a t =
     | Definition of string list * ('a builder -> 'a expr)
     | Results of string list * ('a builder -> 'a expr array)
+    | Mixed of (string * any_dtype option) list * ('a builder -> any expr array)
+        (** Inputs that name a type, as in [fun (tokens : i32) x -> ...]. *)
   val make : string array -> ('a builder -> 'a expr) -> 'a t
   val make_all : string array -> ('a builder -> 'a expr array) -> 'a t
   val compile : 'a dtype -> (string * int array) array -> 'a t -> 'a program
 
-  (** PPX support: constants of either dtype, and the builder of a value. *)
+  (** For inputs or results of several types. The dtype is that of inputs that
+      name none. *)
+  val compile_any : 'a dtype -> (string * int array) array -> 'a t -> any program
+
+  (** PPX support: constants of any dtype, and the builder of a value, for the type
+      of that value. *)
   val integer : 'a builder -> int32 -> 'a expr
   val host : 'a builder -> int -> 'a expr
   val builder : 'a expr -> 'a builder
@@ -169,7 +227,7 @@ module Compute : sig
   type u32
 
   (** Half precision. Host values are rounded to it. *)
-  type f16
+  type nonrec f16 = f16
   type two
   type four
 
@@ -416,6 +474,10 @@ module Device : sig
   (** The same memory for kernels, in row-major order. *)
   val buffer : 'a t -> 'a Compute.Buffer.t
   val of_buffer : shape:int array -> 'a Compute.Buffer.t -> 'a t
+
+  (** The same memory, for programs of several types. *)
+  val any : 'a t -> any t
+  val typed : 'a dtype -> any t -> 'a t
   val close : 'a t -> unit
 
   (** Waits for all device work. Raises if any failed since the last call. *)

@@ -6,8 +6,10 @@
 namespace sconeml::tensor {
 struct ResidentTensorBuffer {
   size_t elements = 0;
+  TensorDType dtype = TensorDType::F32;
   bool needed = false;
   size_t firstUse = 0, lastUse = 0;
+  size_t bytes() const { return elements * elementBytes(dtype); }
 };
 struct ResidentTensorStep {
   enum class Kind { Compute, Zero };
@@ -17,7 +19,7 @@ struct ResidentTensorStep {
   size_t sumPass = 0;
 };
 struct ResidentTensorAllocation {
-  size_t elements;
+  size_t bytes;
   bool hostVisible;
 };
 struct ResidentMapFusion {

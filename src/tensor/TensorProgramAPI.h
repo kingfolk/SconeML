@@ -33,6 +33,14 @@ ShapedTensorF32Result executeTensorProgramF32(
 ShapedTensorResult executeTensorProgramI32(
     const TensorProgram &, std::span<const ShapedTensorArgument>,
     TensorProgramRunOptions = {}, TensorProgramRunStatistics * = nullptr);
+// Programs of any types: inputs and outputs are the bytes of the arguments and
+// results, in the program's order. Elements are little-endian and dense, and
+// outputs must not overlap. Sizes are checked before target work.
+void executeTensorProgramBytes(const TensorProgram &,
+                               std::span<const std::span<const std::byte>>,
+                               std::span<const std::span<std::byte>> outputs,
+                               TensorProgramRunOptions = {},
+                               TensorProgramRunStatistics * = nullptr);
 // All results in the program's order. The functions above and below return one
 // result and reject programs with several.
 std::vector<ShapedTensorF32Result> executeTensorProgramResultsF32(

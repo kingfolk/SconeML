@@ -129,14 +129,16 @@ CAMLprim value scone_create(value type, value signature) {
   out = new_owner(&builder_ops);
   sconeml_argument args[count + 1];
   int64_t shapes[count + 1][SCONEML_MAX_RANK];
+  uint32_t types[count + 1];
   for (size_t i = 0; i < count; ++i) {
     value a = Field(signature, i);
     args[i] = argument(Field(a, 0), Field(a, 1), shapes[i]);
+    types[i] = (uint32_t)Long_val(Field(a, 2));
   }
   sconeml_error e;
   sconeml_builder *raw = NULL;
   sconeml_status s =
-      sconeml_builder_create(Int_val(type), args, count, &raw, &e);
+      sconeml_builder_create_typed(Int_val(type), args, types, count, &raw, &e);
   OWNER(out) = raw;
   check(s, &e);
   CAMLreturn(out);
@@ -168,12 +170,23 @@ CAMLprim value scone_input(value v, value index) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
-CAMLprim value scone_constant(value v, value bits) {
-  CAMLparam2(v, bits);
+CAMLprim value scone_constant(value v, value type, value bits) {
+  CAMLparam3(v, type, bits);
   size_t id;
   sconeml_error e;
-  sconeml_status s = sconeml_builder_constant(
-      owner(v, &builder_ops), (uint32_t)Int32_val(bits), &id, &e);
+  sconeml_status s = sconeml_builder_constant_typed(
+      owner(v, &builder_ops), (uint32_t)Long_val(type),
+      (uint32_t)Int32_val(bits), &id, &e);
+  check(s, &e);
+  CAMLreturn(Val_long(id));
+}
+CAMLprim value scone_cast(value v, value a, value type) {
+  CAMLparam3(v, a, type);
+  size_t id;
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_builder_cast(owner(v, &builder_ops), (size_t)Long_val(a),
+                           (uint32_t)Long_val(type), &id, &e);
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
@@ -321,12 +334,13 @@ CAMLprim value scone_gradients(value v, value scalar, value wrt) {
     Store_field(out, i, Val_long(results[i]));
   CAMLreturn(out);
 }
-CAMLprim value scone_range(value v, value count) {
-  CAMLparam2(v, count);
+CAMLprim value scone_range(value v, value type, value count) {
+  CAMLparam3(v, type, count);
   size_t id;
   sconeml_error e;
-  sconeml_status s =
-      sconeml_builder_range(owner(v, &builder_ops), Long_val(count), &id, &e);
+  sconeml_status s = sconeml_builder_range_typed(owner(v, &builder_ops),
+                                                 (uint32_t)Long_val(type),
+                                                 Long_val(count), &id, &e);
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
@@ -373,11 +387,8 @@ static void tensor_inputs(value input, sconeml_tensor *args,
   for (size_t i = 0; i < count; ++i) {
     value a = Field(input, i), data = Field(a, 2);
     struct caml_ba_array *ba = Caml_ba_array_val(data);
-    if (ba->num_dims != 1 || (ba->flags & CAML_BA_KIND_MASK) != CAML_BA_INT32 ||
-        (ba->flags & CAML_BA_LAYOUT_MASK) != CAML_BA_C_LAYOUT)
-      caml_invalid_argument("SconeML expects a contiguous int32 bit array");
     args[i].spec = argument(Field(a, 0), Field(a, 1), shapes[i]);
-    if ((size_t)ba->dim[0] != args[i].spec.count)
+    if (caml_ba_byte_size(ba) != args[i].spec.count * Long_val(Field(a, 3)))
       caml_invalid_argument("tensor storage count does not match shape");
     args[i].bits = (const uint32_t *)ba->data;
   }
@@ -421,6 +432,12 @@ CAMLprim value scone_execute(value v, value input, value backend,
   check(s, &e);
   CAMLreturn(out);
 }
+/* Storage for the elements of a result. */
+static value result_bytes(const sconeml_result_view *view) {
+  const size_t size = view->dtype == SCONEML_F16 ? 2 : 4;
+  return caml_ba_alloc_dims(CAML_BA_CHAR | CAML_BA_C_LAYOUT, 1, NULL,
+                            (intnat)(view->count * size));
+}
 CAMLprim value scone_read_result(value v) {
   CAMLparam1(v);
   CAMLlocal3(out, shape, bits);
@@ -429,10 +446,10 @@ CAMLprim value scone_read_result(value v) {
   sconeml_status s = sconeml_result_get_view(owner(v, &result_ops), &view, &e);
   check(s, &e);
   shape = shape_array(view.shape, view.rank);
-  bits = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT, 1, NULL,
-                            (intnat)view.count);
+  bits = result_bytes(&view);
   if (view.count)
-    memcpy(Caml_ba_data_val(bits), view.bits, view.count * sizeof(uint32_t));
+    memcpy(Caml_ba_data_val(bits), view.bits,
+           caml_ba_byte_size(Caml_ba_array_val(bits)));
   out = caml_alloc_tuple(3);
   Store_field(out, 0, Val_int(view.dtype));
   Store_field(out, 1, shape);
@@ -518,8 +535,7 @@ CAMLprim value scone_session_execute(value v, value input) {
         &e);
   uint32_t dtype = view.dtype;
   shape = shape_array(view.shape, view.rank);
-  bits = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT, 1, NULL,
-                            (intnat)view.count);
+  bits = result_bytes(&view);
   size_t count = values(input);
   sconeml_tensor args[count + 1];
   int64_t shapes[count + 1][SCONEML_MAX_RANK];
@@ -676,9 +692,9 @@ CAMLprim value scone_kernel_launch_bytecode(value *argv, int argc) {
 }
 
 /* Device tensors. */
-CAMLprim value scone_session_result_shapes(value v) {
+CAMLprim value scone_session_results(value v) {
   CAMLparam1(v);
-  CAMLlocal1(out);
+  CAMLlocal3(out, result, shape);
   size_t count;
   sconeml_result_view view;
   sconeml_error e;
@@ -688,7 +704,11 @@ CAMLprim value scone_session_result_shapes(value v) {
     check(sconeml_session_result_signature_at(owner(v, &session_ops), i, &view,
                                               &e),
           &e);
-    Store_field(out, i, shape_array(view.shape, view.rank));
+    shape = shape_array(view.shape, view.rank);
+    result = caml_alloc_tuple(2);
+    Store_field(result, 0, Val_long(view.dtype));
+    Store_field(result, 1, shape);
+    Store_field(out, i, result);
   }
   CAMLreturn(out);
 }

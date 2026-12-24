@@ -3,11 +3,14 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "src/tensor/ScalarProgram.h"
-#include <string>
+#include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace sconeml::tensor {
+// Marks maps whose elements have several types, or F16.
+inline constexpr char MixedFloatProfile[] = "mixed-ftz";
 // Populate and verify a module using the shared CPU/GPU frontend.
 // Throws on translation or verification failure; no target code is executed.
 void translateTensorSource(mlir::ModuleOp module, const std::string &source);
@@ -33,6 +36,8 @@ struct ShapedTensorArgumentSpec {
   std::size_t elementCount;
   std::vector<int64_t> shape;
   std::vector<int64_t> strides = {};
+  // Empty for the type of the whole expression or tensor program.
+  std::optional<TensorDType> dtype = {};
 };
 // Infers trailing-axis broadcasting over every declared input, validates names,
 // shapes and storage, and returns the checked output shape. Builds flat C-ABI
@@ -44,8 +49,10 @@ std::vector<int64_t> translateShapedTensorExpression(
 std::vector<int64_t> translateShapedTensorF32Expression(
     mlir::ModuleOp module, const std::string &expression,
     std::span<const ShapedTensorArgumentSpec> arguments);
-// Same buffers, broadcasting and scalar normalization for an element program over
-// one to MaxMapInputs arguments. Argument names are not interpreted.
+// Same buffers, broadcasting and scalar normalization for an element program
+// over one to MaxMapInputs arguments. Argument names are not interpreted.
+// Arguments have their own type, or else F32 or I32 as `f32` says. A lone input
+// node with f32 = false moves the bits of any type.
 std::vector<int64_t>
 translateShapedTensorMap(mlir::ModuleOp module, const ScalarProgram &program,
                          std::span<const ShapedTensorArgumentSpec> arguments,

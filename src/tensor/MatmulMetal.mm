@@ -52,7 +52,7 @@ public:
       NSError *error = nil;
       NSString *sourceString = [NSString stringWithUTF8String:p.source.c_str()];
       MTLCompileOptions *compileOptions = nil;
-      if (layout.elementType == MetalElementType::F32) {
+      if (layout.floatProfile != MetalFloatProfile::None) {
         compileOptions = [MTLCompileOptions new];
         if (@available(macOS 15.0, *)) {
           compileOptions.mathMode = MTLMathModeSafe;
@@ -113,7 +113,7 @@ public:
                                 device.maxThreadsPerThreadgroup.width);
       std::vector<size_t> lengths;
       for (auto input : inputs)
-        lengths.push_back(input.size() / layout.elementByteSize);
+        lengths.push_back(input.size() / layout.inputBytes(lengths.size()));
       const auto tile = grid(options);
       const auto shaped = planShapedMetalLaunch(
           layout, lengths, output.size() / layout.elementByteSize, elementCount,
@@ -241,7 +241,7 @@ public:
 } // namespace
 std::unique_ptr<MatmulMetalExecutor>
 compileMatmulMetal(const MatmulMetalProgram &p, MatmulBufferPolicy policy) {
-  validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
+  validateMatmulMetal(p, p.plan.outputType, p.layout.inputElementCounts,
                       p.plan.outputCount);
   return std::make_unique<Executor>(p, policy);
 }

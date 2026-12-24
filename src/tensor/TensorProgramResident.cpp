@@ -83,7 +83,7 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   TensorProgramResidentPlan plan(p);
   plan.exported = detail::prepareTensorProgramStages(p, kernel);
   for (const auto &n : p.values())
-    plan.storage.push_back({tensorProgramElements(n.shape)});
+    plan.storage.push_back({tensorProgramElements(n.shape), n.dtype});
   for (size_t i = 0; i < p.values().size(); ++i) {
     if (std::holds_alternative<std::monostate>(plan.exported.stages[i]) ||
         !plan.storage[i].elements)
@@ -102,7 +102,9 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
         auto output = i;
         if (pass + 1 < sum->dispatches.size()) {
           output = plan.storage.size();
-          plan.storage.push_back({sum->dispatches[pass].groupCount});
+          plan.storage.push_back(
+              {sum->dispatches[pass].groupCount,
+               sum->dtype == TensorDType::F16 ? TensorDType::F32 : sum->dtype});
         }
         plan.work.push_back(
             {ResidentTensorStep::Kind::Compute, i, output, {input}, pass});
@@ -126,13 +128,12 @@ TensorProgramResidentPlan planTensorProgramResident(const TensorProgram &p,
   for (size_t i = 0; i < plan.storage.size(); ++i) {
     const auto &buffer = plan.storage[i];
     if (buffer.needed) {
-      if (buffer.elements > maxBuffer / 4 ||
-          buffer.elements > (maxTotal - plan.bytes) / 4)
+      if (buffer.bytes() > maxBuffer || buffer.bytes() > maxTotal - plan.bytes)
         throw std::invalid_argument(
             "resident tensor buffer/total byte budget exceeded");
-      plan.bytes += buffer.elements * 4;
+      plan.bytes += buffer.bytes();
       plan.placement[i] = plan.physical.size();
-      plan.physical.push_back({buffer.elements, plan.isHostVisible(i)});
+      plan.physical.push_back({buffer.bytes(), plan.isHostVisible(i)});
     }
   }
   plan.findWaits();

@@ -186,7 +186,7 @@ llvm::json::Object explain(const TensorProgram &p,
     buffers.push_back(std::move(v));
   }
   for (const auto &a : plan.allocations())
-    allocations.push_back(llvm::json::Object{{"elements", int64_t(a.elements)},
+    allocations.push_back(llvm::json::Object{{"bytes", int64_t(a.bytes)},
                                              {"hostVisible", a.hostVisible}});
   for (const auto &step : plan.steps()) {
     llvm::json::Array inputs;

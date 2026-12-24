@@ -40,6 +40,7 @@ if [[ "$task_mode" == "--require-metal" ]]; then
     "$task_root/test/acceptance_m13/numerics.ml"
   "$task_build/elementwise_contracts" --require-metal
   "$task_build/shape_contracts" --require-metal
+  "$task_build/mixed_type_contracts" --require-metal
   "$task_build/gradient_contracts" --require-metal
   "$task_build/elementary_contracts" --require-metal
   "$task_build/tensor_program_api_contracts" --require-metal

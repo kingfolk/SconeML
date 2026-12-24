@@ -1,3 +1,4 @@
+#include "src/tensor/Half.h"
 #include "src/tensor/Matmul.h"
 #include "src/tensor/Sum.h"
 #include "src/tensor/TensorIndexing.h"
@@ -65,14 +66,19 @@ std::vector<int64_t> broadcast(const std::vector<int64_t> &a,
   return shape;
 }
 
+static void requireType(TensorDType type) {
+  if (type != TensorDType::F32 && type != TensorDType::I32 &&
+      type != TensorDType::F16)
+    throw std::invalid_argument("unknown tensor program dtype");
+}
 void verifyTensorProgramSignature(
     std::span<const ShapedTensorArgumentSpec> args, TensorDType dtype) {
-  if (dtype != TensorDType::F32 && dtype != TensorDType::I32)
-    throw std::invalid_argument("unknown tensor program dtype");
+  requireType(dtype);
   if (args.size() > MaxProgramInputs)
     throw std::invalid_argument("tensor program input limit exceeded");
   std::set<std::string> names;
   for (const auto &a : args) {
+    requireType(a.dtype.value_or(dtype));
     if (!a.strides.empty())
       throw std::invalid_argument("tensor program inputs must be row-major");
     if (!tensorProgramIdentifier(a.name) || !names.insert(a.name).second)
@@ -83,11 +89,31 @@ void verifyTensorProgramSignature(
           "tensor program storage count does not match shape");
   }
 }
+// Requires arity and topology to be valid.
+static void checkTypes(const TensorValue &n,
+                       std::span<const TensorValue> previous,
+                       std::span<const ShapedTensorArgumentSpec> args,
+                       TensorDType dtype) {
+  requireType(n.dtype);
+  if (n.op == TensorOp::Cast) {
+    if (previous[n.operands[0]].dtype == n.dtype)
+      throw std::invalid_argument("cast requires an operand of another dtype");
+    return;
+  }
+  auto expected = n.dtype;
+  if (n.op == TensorOp::Input && n.input < args.size())
+    expected = args[n.input].dtype.value_or(dtype);
+  // Indices may have any type.
+  const bool indexed = n.op == TensorOp::Gather || n.op == TensorOp::ScatterAdd;
+  for (auto id : std::span(n.operands).first(indexed ? 1 : n.operands.size()))
+    if (previous[id].dtype != n.dtype)
+      expected = previous[id].dtype;
+  if (n.dtype != expected)
+    throw std::invalid_argument("tensor program node dtype mismatch");
+}
 std::vector<int64_t> inferTensorValueShape(
     const TensorValue &n, std::span<const TensorValue> previous,
-    std::span<const ShapedTensorArgumentSpec> args, TensorDType dtype) {
-  if (n.dtype != dtype)
-    throw std::invalid_argument("tensor program node dtype mismatch");
+    std::span<const ShapedTensorArgumentSpec> args, TensorDType programType) {
   size_t arity;
   switch (n.op) {
   case TensorOp::Input:
@@ -106,6 +132,7 @@ std::vector<int64_t> inferTensorValueShape(
   case TensorOp::Exponential:
   case TensorOp::Logarithm:
   case TensorOp::HyperbolicTangent:
+  case TensorOp::Cast:
     arity = 1;
     break;
   case TensorOp::Add:
@@ -138,6 +165,8 @@ std::vector<int64_t> inferTensorValueShape(
     if (id >= previous.size())
       throw std::invalid_argument(
           "tensor program operand must precede its user");
+  checkTypes(n, previous, args, programType);
+  const auto dtype = n.dtype;
   const bool positioned = n.op == TensorOp::Slice ||
                           n.op == TensorOp::Concatenate ||
                           n.op == TensorOp::Gather;
@@ -161,11 +190,17 @@ std::vector<int64_t> inferTensorValueShape(
         throw std::invalid_argument(
             "tensor program f32 constant requires finite signed-FTZ bits");
     }
+    if (dtype == TensorDType::F16 &&
+        (n.literal > 0xffffu || (n.literal & 0x7c00u) == 0x7c00u))
+      throw std::invalid_argument(
+          "tensor program f16 constant requires finite binary16 bits");
     return {};
   }
   if (n.op == TensorOp::Range) {
     // Larger counts would repeat numbers that are not exact.
-    const auto limit = int64_t(1) << (dtype == TensorDType::F32 ? 24 : 31);
+    const auto limit = int64_t(1) << (dtype == TensorDType::F32   ? 24
+                                      : dtype == TensorDType::F16 ? 11
+                                                                  : 31);
     if (n.shape.size() != 1 || n.shape[0] < 0 || n.shape[0] > limit)
       throw std::invalid_argument("range count is outside its dtype's limit");
     return n.shape;
@@ -244,18 +279,18 @@ std::vector<int64_t> inferTensorValueShape(
     return n.shape;
   }
   if (arity == 1) {
-    if (dtype != TensorDType::F32)
-      throw std::invalid_argument("elementary functions require f32");
+    if (dtype == TensorDType::I32 && n.op != TensorOp::Cast)
+      throw std::invalid_argument("elementary functions require f32 or f16");
     return a;
   }
   const auto &b = previous[n.operands[1]].shape;
   if (n.op == TensorOp::Matmul) {
-    if (dtype != TensorDType::F32)
-      throw std::invalid_argument("matmul requires f32");
+    if (dtype == TensorDType::I32)
+      throw std::invalid_argument("matmul requires f32 or f16");
     return makeMatmulPlan(a, b).outputShape();
   }
-  if (n.op == TensorOp::Divide && dtype != TensorDType::F32)
-    throw std::invalid_argument("division requires f32");
+  if (n.op == TensorOp::Divide && dtype == TensorDType::I32)
+    throw std::invalid_argument("division requires f32 or f16");
   auto shape = broadcast(a, b);
   return n.op == TensorOp::Select
              ? broadcast(shape, previous[n.operands[2]].shape)
@@ -298,16 +333,23 @@ bool isLeaf(TensorOp op) {
   return op == TensorOp::Input || op == TensorOp::Constant ||
          op == TensorOp::Range;
 }
+uint32_t integerBits(int32_t value, TensorDType type) {
+  return type == TensorDType::I32   ? uint32_t(value)
+         : type == TensorDType::F32 ? std::bit_cast<uint32_t>(float(value))
+                                    : roundHalf(float(value));
+}
 void writeLeaf(const TensorValue &n, std::span<std::byte> output) {
-  if (output.size() != tensorProgramElements(n.shape) * 4 ||
+  const auto size = elementBytes(n.dtype);
+  if (output.size() != tensorProgramElements(n.shape) * size ||
       (n.op != TensorOp::Constant && n.op != TensorOp::Range))
     throw std::logic_error("only constants and ranges have known elements");
-  for (size_t i = 0; i < output.size() / 4; ++i) {
-    const uint32_t bits = n.op == TensorOp::Constant ? n.literal
-                          : n.dtype == TensorDType::F32
-                              ? std::bit_cast<uint32_t>(float(i))
-                              : uint32_t(i);
-    std::memcpy(&output[4 * i], &bits, 4);
+  // Little-endian: the lower half of an F16 word comes first.
+  static_assert(std::endian::native == std::endian::little);
+  for (size_t i = 0; i < output.size() / size; ++i) {
+    const uint32_t bits = n.op == TensorOp::Constant
+                              ? n.literal
+                              : integerBits(int32_t(i), n.dtype);
+    std::memcpy(&output[size * i], &bits, size);
   }
 }
 bool isMovement(TensorOp op) {
@@ -362,6 +404,8 @@ std::optional<ScalarOp> elementwiseOperation(TensorOp op) {
     return ScalarOp::Logarithm;
   case TensorOp::HyperbolicTangent:
     return ScalarOp::HyperbolicTangent;
+  case TensorOp::Cast:
+    return ScalarOp::Cast;
   default:
     return std::nullopt;
   }

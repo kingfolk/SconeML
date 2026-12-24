@@ -116,6 +116,12 @@ std::string matmulStride(size_t stride, const char *name, size_t extent);
 // The product of an index and a stride.
 std::string matmulOffset(const std::string &index, size_t stride,
                          const char *name, size_t extent);
+// The parameters of a kernel for the operands and the result.
+std::string matmulParameters(const MatmulPlan &, const char *kernel);
+// Functions for the conversion of results, if they are F16.
+std::string matmulConversions(const MatmulPlan &);
+// A total as an element of the result.
+std::string matmulResult(const MatmulPlan &, const std::string &total);
 // Whether a kernel reads operands with the strides of the plan efficiently:
 // rows or columns must be contiguous.
 bool matmulReadsStrides(const MatmulPlan &);

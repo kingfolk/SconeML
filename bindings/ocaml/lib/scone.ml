@@ -1,7 +1,39 @@
 open Bigarray
 type i32
-type f32
-type _ dtype = I32 : i32 dtype | F32 : f32 dtype
+type !'precision floating
+type single
+type half
+type f32 = single floating
+type f16 = half floating
+type any
+type _ dtype = I32 : i32 dtype | F32 : f32 dtype | F16 : f16 dtype
+type any_dtype = Dtype : 'a dtype -> any_dtype [@@unboxed]
+(* Elements in memory, at a byte offset. *)
+type bytes = (char, int8_unsigned_elt, c_layout) Array1.t
+external set16 : bytes -> int -> int -> unit = "%caml_bigstring_set16"
+external set32 : bytes -> int -> int32 -> unit = "%caml_bigstring_set32"
+external get16 : bytes -> int -> int = "%caml_bigstring_get16"
+external get32 : bytes -> int -> int32 = "%caml_bigstring_get32"
+(* The nearest f16 value, or the even one of two. *)
+let half_bits x =
+  let sign = if Float.sign_bit x then 0x8000 else 0 and a = Float.abs x in
+  if Float.is_nan a then sign lor 0x7e00
+  else if a >= 65520. then sign lor 0x7c00
+  else begin
+    let exponent = if a < 0x1p-14 then -14 else snd (Float.frexp a) - 1 in
+    let units = Float.ldexp a (10 - exponent) in
+    let below = Float.to_int units in
+    let rest = units -. Float.of_int below in
+    let n = if rest > 0.5 || (rest = 0.5 && below land 1 = 1) then below + 1 else below in
+    sign lor (((exponent + 14) lsl 10) + n)
+  end
+let of_half_bits bits =
+  let exponent = (bits lsr 10) land 31 and fraction = Float.of_int (bits land 0x3ff) in
+  let magnitude =
+    if exponent = 31 then (if fraction = 0. then infinity else nan)
+    else if exponent = 0 then Float.ldexp fraction (-24)
+    else Float.ldexp (fraction +. 1024.) (exponent - 25) in
+  if bits land 0x8000 <> 0 then -.magnitude else magnitude
 type backend = CPU | Metal | Resident | Optimized
 type kernel = Baseline | Tiled16 | Blocked | Auto | Measured | Fast
 let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3 | Measured -> 4 | Fast -> 5
@@ -10,13 +42,13 @@ let () = Callback.register_exception "sconeml.error" (Error (0, ""))
 type builder_owner
 type program_owner
 type result_owner
-type storage = (int32, int32_elt, c_layout) Array1.t
 external abi_version : unit -> int = "scone_abi_version"
 external metal_available : unit -> bool = "scone_metal_available"
-external create_raw : int -> (string * int array) array -> builder_owner = "scone_create"
+external create_raw : int -> (string * int array * int) array -> builder_owner = "scone_create"
 external close_builder_raw : builder_owner -> unit = "scone_close_builder"
 external input_raw : builder_owner -> int -> int = "scone_input"
-external constant_raw : builder_owner -> int32 -> int = "scone_constant"
+external constant_raw : builder_owner -> int -> int32 -> int = "scone_constant"
+external cast_raw : builder_owner -> int -> int -> int = "scone_cast"
 external binary_raw : builder_owner -> int -> int -> int -> int = "scone_binary"
 external unary_raw : builder_owner -> int -> int -> int = "scone_unary"
 external select_raw : builder_owner -> int -> int -> int -> int = "scone_select"
@@ -28,63 +60,93 @@ external slice_raw : builder_owner -> int -> int -> int -> int -> int = "scone_s
 external concat_raw : builder_owner -> int array -> int -> int = "scone_concat"
 external gather_raw : builder_owner -> int -> int -> int -> int = "scone_gather"
 external scatter_add_raw : builder_owner -> int -> int -> int -> int -> int = "scone_scatter_add"
-external range_raw : builder_owner -> int -> int = "scone_range"
+external range_raw : builder_owner -> int -> int -> int = "scone_range"
 external gradients_raw : builder_owner -> int -> int array -> int array = "scone_gradients"
 external shape_raw : builder_owner -> int -> int array = "scone_shape"
 external finish_raw : builder_owner -> int array -> program_owner = "scone_finish"
 external verify_raw : program_owner -> unit = "scone_verify"
 external close_program_raw : program_owner -> unit = "scone_close_program"
-external execute_raw : program_owner -> (string * int array * storage) array ->
+external execute_raw : program_owner -> (string * int array * bytes * int) array ->
   int -> int -> result_owner array = "scone_execute"
-external read_result : result_owner -> int * int array * storage = "scone_read_result"
+external read_result : result_owner -> int * int array * bytes = "scone_read_result"
 external close_result : result_owner -> unit = "scone_close_result"
 let () = if abi_version () <> 1 then failwith "SconeML C ABI 1 required"
-type 'a builder = { raw : builder_owner; dtype : 'a dtype; mutex : Mutex.t }
+let dtype_code : type a. a dtype -> int = function I32 -> 0 | F32 -> 1 | F16 -> 2
+let element_bytes code = if code = 2 then 2 else 4
+let dtype_name code = if code < 0 then "no tensor type" else [|"i32";"f32";"f16"|].(code)
+(* Type parameters describe `code`, except `any`: then only the code tells. *)
+type 'a builder = { raw : builder_owner; code : int; mutex : Mutex.t; inputs : (string * int) array }
 type 'a expr = { owner : 'a builder; id : int }
-type 'a program = { program : program_owner; dtype : 'a dtype; mutex : Mutex.t }
-type 'a tensor = { dimensions : int array; data : storage }
-let dtype_code : type a. a dtype -> int = function I32 -> 0 | F32 -> 1
+type 'a program = { program : program_owner; mutex : Mutex.t; signature : (string * int) array }
+type 'a tensor = { dimensions : int array; type_ : int; data : bytes }
 let with_lock mutex f =
   Mutex.lock mutex;
   Fun.protect ~finally:(fun () -> Mutex.unlock mutex) f
+let create_mixed dtype signature =
+  let signature = Array.map (fun (name, Dtype t, shape) -> name, Array.copy shape, dtype_code t) signature in
+  { raw = create_raw (dtype_code dtype) signature; code = dtype_code dtype; mutex = Mutex.create ();
+    inputs = Array.map (fun (name,_,code) -> name,code) signature }
 let create dtype signature =
-  let signature = Array.map (fun (name, shape) -> name, Array.copy shape) signature in
-  { raw = create_raw (dtype_code dtype) signature; dtype; mutex = Mutex.create () }
+  create_mixed dtype (Array.map (fun (name,shape) -> name, Dtype dtype, shape) signature)
 let close_builder (b : 'a builder) = with_lock b.mutex (fun () -> close_builder_raw b.raw)
-let input (owner : 'a builder) index = with_lock owner.mutex (fun () -> { owner; id = input_raw owner.raw index })
-let constant_bits (owner : 'a builder) bits = with_lock owner.mutex (fun () -> { owner; id = constant_raw owner.raw bits })
-let i32 b x = constant_bits b x
+(* The same graph, whose constants, ranges and inputs have another type. *)
+let retype code (b : 'a builder) : 'b builder =
+  { raw = b.raw; code; mutex = b.mutex; inputs = b.inputs }
+let using dtype b = retype (dtype_code dtype) b
+let node (owner : 'a builder) make : 'a expr = with_lock owner.mutex (fun () -> { owner; id = make owner.raw })
+let input (owner : 'a builder) index =
+  let a = node owner (fun raw -> input_raw raw index) in
+  if snd owner.inputs.(index) <> owner.code then
+    invalid_arg (Printf.sprintf "input %s is %s, not %s" (fst owner.inputs.(index))
+      (dtype_name (snd owner.inputs.(index))) (dtype_name owner.code));
+  a
+let input_as dtype b index = input (using dtype b) index
+let constant_bits (owner : 'a builder) bits = node owner (fun raw -> constant_raw raw owner.code bits)
+let i32 b x = constant_bits (using I32 b) x
 let f32 b x =
   let bits = Int32.bits_of_float x in
   let exp = Int32.logand bits 0x7f800000l in
   let frac = Int32.logand bits 0x007fffffl in
   let bits = if exp = 0l && frac <> 0l then Int32.logand bits 0x80000000l else bits in
-  constant_bits b bits
+  constant_bits (using F32 b) bits
+let f16 b x = constant_bits (using F16 b) (Int32.of_int (half_bits x))
+let any (a : 'a expr) : any expr = { owner = retype a.owner.code a.owner; id = a.id }
+let typed dtype (a : any expr) =
+  if a.owner.code <> dtype_code dtype then
+    invalid_arg (Printf.sprintf "the value is %s, not %s" (dtype_name a.owner.code) (dtype_name (dtype_code dtype)));
+  { owner = using dtype a.owner; id = a.id }
+let cast dtype (a : 'a expr) =
+  node (using dtype a.owner) (fun raw -> cast_raw raw a.id (dtype_code dtype))
+let to_i32 a = cast I32 a
+let to_f32 a = cast F32 a
+let to_f16 a = cast F16 a
 let same a b =
-  if a.owner != b.owner then invalid_arg "SconeML operands belong to different builders"
-let node (owner : 'a builder) make = with_lock owner.mutex (fun () -> { owner; id = make owner.raw })
+  if a.owner.raw != b.owner.raw then invalid_arg "SconeML operands belong to different builders"
 let binary op a b = same a b; node a.owner (fun raw -> binary_raw raw op a.id b.id)
 let add a b = binary 2 a b
 let sub a b = binary 3 a b
 let mul a b = binary 4 a b
-let matmul (a : f32 expr) (b : f32 expr) = binary 5 a b
-let div (a : f32 expr) (b : f32 expr) = binary 7 a b
+let matmul (a : 'p floating expr) (b : 'p floating expr) = binary 5 a b
+let div (a : 'p floating expr) (b : 'p floating expr) = binary 7 a b
 let minimum a b = binary 8 a b
 let maximum a b = binary 9 a b
 let less a b = binary 10 a b
 let equal a b = binary 11 a b
 let unary op a = node a.owner (fun raw -> unary_raw raw op a.id)
-let square_root a = unary 15 a
-let exponential a = unary 16 a
-let logarithm a = unary 17 a
-let hyperbolic_tangent a = unary 18 a
+let square_root (a : 'p floating expr) = unary 15 a
+let exponential (a : 'p floating expr) = unary 16 a
+let logarithm (a : 'p floating expr) = unary 17 a
+let hyperbolic_tangent (a : 'p floating expr) = unary 18 a
 let select condition a b =
   same condition a; same a b;
   node a.owner (fun raw -> select_raw raw condition.id a.id b.id)
-let constant_like : type a. a expr -> int32 -> a expr = fun a value ->
-  match a.owner.dtype with
-  | I32 -> i32 a.owner value
-  | F32 -> f32 a.owner (Int32.to_float value)
+(* An integer in the type of the builder. *)
+let integer (owner : 'a builder) value =
+  constant_bits owner (match owner.code with
+    | 0 -> value
+    | 1 -> Int32.bits_of_float (Int32.to_float value)
+    | _ -> Int32.of_int (half_bits (Int32.to_float value)))
+let constant_like (a : 'a expr) value = integer a.owner value
 let neg a = let minus_one = constant_like a (-1l) in mul a minus_one
 let less_equal a b = let l = less a b in let e = equal a b in maximum l e
 let not_equal a b = let e = equal a b in let one = constant_like a 1l in sub one e
@@ -141,19 +203,29 @@ let scatter_add ~axis ~size a indices =
   let rank = Array.length (dims a) - Array.length (dims indices) + 1 in
   let axis = if axis < 0 then axis + rank else axis in
   node a.owner (fun raw -> scatter_add_raw raw a.id indices.id axis size)
-let range owner count = node owner (fun raw -> range_raw raw count)
-let gradients (loss : f32 expr) (values : f32 expr array) =
+let range (owner : 'a builder) count = node owner (fun raw -> range_raw raw owner.code count)
+let gradients (loss : 'p floating expr) (values : 'q floating expr array) =
   Array.iter (same loss) values;
-  let owner = loss.owner in
-  with_lock owner.mutex (fun () -> gradients_raw owner.raw loss.id (Array.map (fun a -> a.id) values))
-  |> Array.map (fun id -> { owner; id })
-let finish_all results =
+  with_lock loss.owner.mutex (fun () ->
+    gradients_raw loss.owner.raw loss.id (Array.map (fun a -> a.id) values))
+  |> Array.map2 (fun a id -> { owner = a.owner; id }) values
+let finish_owned results : 'a program =
   if results = [||] then invalid_arg "a program needs a result";
   let owner = results.(0).owner in
   Array.iter (same results.(0)) results;
   with_lock owner.mutex (fun () ->
     { program = finish_raw owner.raw (Array.map (fun a -> a.id) results);
-      dtype = owner.dtype; mutex = Mutex.create () })
+      mutex = Mutex.create (); signature = owner.inputs })
+let finish_any (results : any expr array) : any program = finish_owned results
+let finish_all (results : 'a expr array) : 'a program =
+  let check code =
+    if code <> results.(0).owner.code then
+      invalid_arg "inputs and results have different types; use the function for any" in
+  if results <> [||] then begin
+    Array.iter (fun a -> check a.owner.code) results;
+    Array.iter (fun (_,code) -> check code) results.(0).owner.inputs
+  end;
+  finish_owned results
 let finish a = finish_all [|a|]
 let verify p = with_lock p.mutex (fun () -> verify_raw p.program)
 let close_program p = with_lock p.mutex (fun () -> close_program_raw p.program)
@@ -163,38 +235,62 @@ let elements shape =
   Array.fold_right (fun d count ->
     if d <> 0 && count > Int64.div 0xffffffffL (Int64.of_int d) then invalid_arg "tensor count exceeds u32";
     Int64.mul (Int64.of_int d) count) shape 1L |> Int64.to_int
-let tensor_bits (_ : 'a dtype) ~shape values : 'a tensor =
-  let shape = Array.copy shape in
-  if Array.length values <> elements shape then invalid_arg "tensor storage count does not match shape";
-  let data = Array1.create int32 c_layout (Array.length values) in
-  Array.iteri (Array1.set data) values;
-  { dimensions = Array.copy shape; data }
+let store code data i bits =
+  if code = 2 then set16 data (2 * i) (Int32.to_int bits) else set32 data (4 * i) bits
+let load code data i =
+  if code = 2 then Int32.of_int (get16 data (2 * i)) else get32 data (4 * i)
+let make_tensor dtype ~shape values bits : 'a tensor =
+  let type_ = dtype_code dtype and count = elements shape in
+  if Array.length values <> count then invalid_arg "tensor storage count does not match shape";
+  let data = Array1.create char c_layout (element_bytes type_ * count) in
+  Array.iteri (fun i x -> store type_ data i (bits x)) values;
+  { dimensions = Array.copy shape; type_; data }
+let tensor_bits dtype ~shape values = make_tensor dtype ~shape values Fun.id
 let tensor_i32 ~shape values = tensor_bits I32 ~shape values
-let tensor_f32 ~shape values = tensor_bits F32 ~shape (Array.map Int32.bits_of_float values)
+let tensor_f32 ~shape values = make_tensor F32 ~shape values Int32.bits_of_float
+let tensor_f16 ~shape values = make_tensor F16 ~shape values (fun x -> Int32.of_int (half_bits x))
 let shape t = Array.copy t.dimensions
-let bits t = Array.init (Array1.dim t.data) (Array1.get t.data)
-let values_f32 (t : f32 tensor) = Array.map Int32.float_of_bits (bits t)
+let dtype (t : 'a tensor) = match t.type_ with 0 -> Dtype I32 | 1 -> Dtype F32 | _ -> Dtype F16
+let bits t = Array.init (elements t.dimensions) (load t.type_ t.data)
+let values_f32 (t : f32 tensor) = Array.init (elements t.dimensions) (fun i -> Int32.float_of_bits (get32 t.data (4 * i)))
+let values_f16 (t : f16 tensor) = Array.init (elements t.dimensions) (fun i -> of_half_bits (get16 t.data (2 * i)))
+let any_tensor (t : 'a tensor) : any tensor = { dimensions = t.dimensions; type_ = t.type_; data = t.data }
+let mismatch code dtype =
+  if code <> dtype_code dtype then
+    invalid_arg (Printf.sprintf "the tensor is %s, not %s" (dtype_name code) (dtype_name (dtype_code dtype)))
+let typed_tensor (dtype : 'a dtype) (t : any tensor) : 'a tensor =
+  mismatch t.type_ dtype;
+  { dimensions = t.dimensions; type_ = t.type_; data = t.data }
+(* The library knows only sizes, so tensors of any type are checked here. *)
+let check_inputs signature codes =
+  Array.iter (fun (name,code) ->
+    Array.iter (fun (expected,wanted) ->
+      if name = expected && code <> wanted then
+        invalid_arg (Printf.sprintf "input %s is %s, not %s" name (dtype_name code) (dtype_name wanted))) signature) codes
+let arguments signature inputs =
+  check_inputs signature (Array.map (fun (name,(t : 'a tensor)) -> name,t.type_) inputs);
+  Array.map (fun (name,(t : 'a tensor)) -> name,t.dimensions,t.data,element_bytes t.type_) inputs
 (* Reads and releases the results of one execution. *)
-let take dtype results =
+let take results : 'a tensor array =
   Fun.protect ~finally:(fun () -> Array.iter close_result results) (fun () ->
     Array.map (fun result ->
-      let code,dimensions,data = read_result result in
-      if code <> dtype_code dtype then failwith "SconeML result dtype mismatch";
-      { dimensions; data }) results)
+      let type_,dimensions,data = read_result result in
+      { dimensions; type_; data }) results)
 let single = function
   | [|result|] -> result
   | _ -> invalid_arg "the program has several results"
 let execute_all ?(backend=CPU) ?(kernel=Auto) p inputs =
-  let args = Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
+  let args = arguments p.signature inputs in
   let backend = match backend with CPU -> 0 | Metal -> 1 | Resident -> 2 | Optimized -> 3 in
   let kernel = kernel_code kernel in
-  take p.dtype (with_lock p.mutex (fun () -> execute_raw p.program args backend kernel))
+  take (with_lock p.mutex (fun () -> execute_raw p.program args backend kernel))
 let execute ?backend ?kernel p inputs = single (execute_all ?backend ?kernel p inputs)
 
 module Kernel = struct
   type 'a t =
     | Definition of string list * ('a builder -> 'a expr)
     | Results of string list * ('a builder -> 'a expr array)
+    | Mixed of (string * any_dtype option) list * ('a builder -> any expr array)
   let make names construct = Definition (Array.to_list names, construct)
   let make_all names construct = Results (Array.to_list names, construct)
   let at file line column f =
@@ -202,40 +298,42 @@ module Kernel = struct
     try f () with
     | Error (code,message) -> raise (Error (code,prefix message))
     | Invalid_argument message -> raise (Invalid_argument (prefix message))
-  let integer : type a. a builder -> int32 -> a expr = fun builder value ->
-    match builder.dtype with
-    | I32 -> i32 builder value
-    | F32 -> f32 builder (Int32.to_float value)
+  let integer = integer
   let host builder value =
     if Int32.to_int (Int32.of_int value) <> value then invalid_arg "integer outside the i32 range";
     integer builder (Int32.of_int value)
   let builder a = a.owner
-  let compile dtype signature definition =
-    let names, construct = match definition with
-      | Definition (names, construct) -> names, fun builder -> [|construct builder|]
-      | Results (names, construct) -> names, construct in
-    if List.length names > 1024 then invalid_arg "kernel input limit exceeded";
-    let seen = Hashtbl.create (List.length names) in
-    List.iter (fun name ->
+  let build dtype signature definition finish =
+    let unmarked = List.map (fun name -> name, None) in
+    let inputs, construct = match definition with
+      | Definition (names, construct) -> unmarked names, fun builder -> [|any (construct builder)|]
+      | Results (names, construct) -> unmarked names, fun builder -> Array.map any (construct builder)
+      | Mixed (inputs, construct) -> inputs, construct in
+    if List.length inputs > 1024 then invalid_arg "kernel input limit exceeded";
+    let seen = Hashtbl.create (List.length inputs) in
+    List.iter (fun (name,_) ->
       if Hashtbl.mem seen name then invalid_arg "duplicate kernel input name";
-      Hashtbl.add seen name ()) names;
-    if Array.length signature <> List.length names then
+      Hashtbl.add seen name ()) inputs;
+    if Array.length signature <> List.length inputs then
       invalid_arg "kernel signature must contain exactly the declared inputs";
-    let signature = Array.map (fun name ->
+    let signature = Array.map (fun (name,marked) ->
       match Array.to_list signature |> List.filter (fun (n,_) -> n = name) with
-      | [binding] -> binding
-      | _ -> invalid_arg ("kernel requires exactly one input named " ^ name)) (Array.of_list names) in
-    let builder = create dtype signature in
+      | [_,shape] -> name, Option.value marked ~default:(Dtype dtype), shape
+      | _ -> invalid_arg ("kernel requires exactly one input named " ^ name)) (Array.of_list inputs) in
+    let builder = create_mixed dtype signature in
     Fun.protect ~finally:(fun () -> close_builder builder) (fun () ->
       let results = construct builder in
-      if Array.exists (fun result -> result.owner != builder) results then
+      if Array.exists (fun result -> result.owner.raw != builder.raw) results then
         invalid_arg "kernel returned an expression from another builder";
-      finish_all results)
+      finish results)
+  let compile dtype signature definition =
+    build dtype signature definition (fun results -> finish_all (Array.map (typed dtype) results))
+  let compile_any dtype signature definition = build dtype signature definition finish_any
 end
 
 module Compute = struct
   type u32
-  type f16
+  type nonrec f16 = f16
   type two
   type four
   type (!'a, !'width) vector
@@ -270,26 +368,6 @@ module Compute = struct
   let kind_name : type a. a kind -> string = function
     | Bool -> "bool" | Number e -> element_name e
   let u32_kind = Number U32
-  (* The nearest f16 value, or the even one of two. *)
-  let half_bits x =
-    let sign = if Float.sign_bit x then 0x8000 else 0 and a = Float.abs x in
-    if Float.is_nan a then sign lor 0x7e00
-    else if a >= 65520. then sign lor 0x7c00
-    else begin
-      let exponent = if a < 0x1p-14 then -14 else snd (Float.frexp a) - 1 in
-      let units = Float.ldexp a (10 - exponent) in
-      let below = Float.to_int units in
-      let rest = units -. Float.of_int below in
-      let n = if rest > 0.5 || (rest = 0.5 && below land 1 = 1) then below + 1 else below in
-      sign lor (((exponent + 14) lsl 10) + n)
-    end
-  let of_half_bits bits =
-    let exponent = (bits lsr 10) land 31 and fraction = Float.of_int (bits land 0x3ff) in
-    let magnitude =
-      if exponent = 31 then (if fraction = 0. then infinity else nan)
-      else if exponent = 0 then Float.ldexp fraction (-24)
-      else Float.ldexp (fraction +. 1024.) (exponent - 25) in
-    if bits land 0x8000 <> 0 then -.magnitude else magnitude
   (* The 32 bits of a parameter. *)
   let bits_of : type a h. (a, h) element -> h -> int = fun element x ->
     match element with
@@ -301,11 +379,6 @@ module Compute = struct
       if x < 0 || x > 0xffffffff then invalid_arg "value is outside the u32 range";
       x
   (* Values in memory, at a byte offset. *)
-  type bytes = (char, int8_unsigned_elt, c_layout) Array1.t
-  external set16 : bytes -> int -> int -> unit = "%caml_bigstring_set16"
-  external set32 : bytes -> int -> int32 -> unit = "%caml_bigstring_set32"
-  external get16 : bytes -> int -> int = "%caml_bigstring_get16"
-  external get32 : bytes -> int -> int32 = "%caml_bigstring_get32"
   let rec encode : type a h. (a, h) element -> bytes -> int -> h -> unit = fun element data at x ->
     let components : type b k. (b, k) element -> int -> k Stdlib.Array.t -> unit = fun e width x ->
       if Array.length x <> width then invalid_arg "a vector value has another number of components";
@@ -334,20 +407,22 @@ module Compute = struct
     external write_raw : owner -> int -> ('x, 'y, c_layout) Array1.t -> unit = "scone_buffer_write"
     external read_raw : owner -> int -> ('x, 'y, c_layout) Array1.t -> unit = "scone_buffer_read"
     type memory = { handle : owner; id : int; size : int; guard : Mutex.t }
-    type !'a t = { memory : memory; count : int }
+    (* The code of the elements' dtype, or -1 for other elements. *)
+    type !'a t = { memory : memory; count : int; code : int }
     let ids = Atomic.make 0
-    let make ~size count =
+    let code : type a h. (a, h) element -> int = function I32 -> 0 | F32 -> 1 | F16 -> 2 | _ -> -1
+    let make ~code ~size count =
       if count < 0 || count > 0xffffffff then invalid_arg "invalid buffer size";
       let size = size * count in
-      { memory = { handle = create_raw size; id = Atomic.fetch_and_add ids 1; size; guard = Mutex.create () }; count }
+      { memory = { handle = create_raw size; id = Atomic.fetch_and_add ids 1; size; guard = Mutex.create () }; count; code }
     let create (element : ('a, 'host) element) count : 'a t =
       ignore (element_name element);
-      make ~size:(element_size element) count
+      make ~code:(code element) ~size:(element_size element) count
     let view (element : ('b, 'host) element) (b : 'a t) : 'b t =
       ignore (element_name element);
       let size = element_size element in
       if b.memory.size mod size <> 0 then invalid_arg "buffer does not hold whole elements of the new type";
-      { memory = b.memory; count = b.memory.size / size }
+      { memory = b.memory; count = b.memory.size / size; code = code element }
     let using b f = with_lock b.memory.guard (fun () -> f b.memory.handle)
     (* In one global order, so concurrent launches cannot block each other. *)
     let with_all memories f =
@@ -678,15 +753,22 @@ module Device = struct
     let allocations, live_bytes, pooled_bytes = statistics_raw () in
     { allocations; live_bytes; pooled_bytes }
   type !'a t = { shape : int array; buffer : 'a Compute.Buffer.t }
-  let make shape : 'a t = { shape; buffer = Compute.Buffer.make ~size:4 (elements shape) }
-  let create (_ : 'a dtype) ~shape : 'a t = make (Array.copy shape)
+  let make code shape : 'a t =
+    { shape; buffer = Compute.Buffer.make ~code ~size:(element_bytes code) (elements shape) }
+  let create dtype ~shape : 'a t = make (dtype_code dtype) (Array.copy shape)
   let of_tensor (t : 'a tensor) : 'a t =
-    let device = make t.dimensions in
+    let device = make t.type_ t.dimensions in
     Compute.Buffer.copy_in device.buffer 0 t.data;
     device
   let to_tensor (t : 'a t) : 'a tensor =
-    let data = Array1.create int32 c_layout t.buffer.count in
-    { dimensions = t.shape; data = Compute.Buffer.copy_out t.buffer 0 data }
+    if t.buffer.code < 0 then invalid_arg "the buffer has no tensor elements";
+    let data = Array1.create char c_layout (element_bytes t.buffer.code * t.buffer.count) in
+    { dimensions = t.shape; type_ = t.buffer.code; data = Compute.Buffer.copy_out t.buffer 0 data }
+  let any (t : 'a t) : any t =
+    { shape = t.shape; buffer = { memory = t.buffer.memory; count = t.buffer.count; code = t.buffer.code } }
+  let typed dtype (t : any t) : 'a t =
+    mismatch t.buffer.code dtype;
+    { shape = t.shape; buffer = { memory = t.buffer.memory; count = t.buffer.count; code = t.buffer.code } }
   let of_buffer ~shape buffer =
     if elements shape <> Compute.Buffer.length buffer then
       invalid_arg "buffer length does not match shape";
@@ -736,40 +818,42 @@ module Session = struct
   external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
   external close_raw : session_owner -> unit = "scone_session_close"
   external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
-  external execute_raw : session_owner -> (string * int array * storage) array -> (int * int array * storage) * run_statistics = "scone_session_execute"
-  type 'a t = { handle : session_owner; dtype : 'a dtype; lock : Mutex.t }
+  external execute_raw : session_owner -> (string * int array * bytes * int) array -> (int * int array * bytes) * run_statistics = "scone_session_execute"
+  type 'a t = { handle : session_owner; signature : (string * int) array; lock : Mutex.t }
   let create ?(backend=Resident) ?(kernel=Auto) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
     let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
     let kernel=kernel_code kernel in
     let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
-    { handle; dtype=p.dtype; lock=Mutex.create () }
+    { handle; signature=p.signature; lock=Mutex.create () }
   let close session = with_lock session.lock (fun () -> close_raw session.handle)
   let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
   let run_with_statistics session inputs =
-    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
-    let (dtype,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
-    if dtype <> dtype_code session.dtype then failwith "SconeML session result dtype mismatch";
-    { dimensions; data },stats
+    let args=arguments session.signature inputs in
+    let (type_,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
+    { dimensions; type_; data },stats
   let run session inputs = fst (run_with_statistics session inputs)
-  external execute_many_raw : session_owner -> (string * int array * storage) array ->
+  external execute_many_raw : session_owner -> (string * int array * bytes * int) array ->
     result_owner array * run_statistics = "scone_session_execute_many"
   let run_all_with_statistics session inputs =
-    let args=Array.map (fun (name,t) -> name,t.dimensions,t.data) inputs in
+    let args=arguments session.signature inputs in
     let results,stats=with_lock session.lock (fun () -> execute_many_raw session.handle args) in
-    take session.dtype results,stats
+    take results,stats
   let run_all session inputs = fst (run_all_with_statistics session inputs)
-  external result_shapes_raw : session_owner -> int array array = "scone_session_result_shapes"
+  external results_raw : session_owner -> (int * int array) array = "scone_session_results"
   external launch_raw : session_owner -> (string * int array * Compute.Buffer.owner) array ->
     Compute.Buffer.owner array -> unit = "scone_session_launch"
-  let result_shapes session = with_lock session.lock (fun () -> result_shapes_raw session.handle)
+  let results session = with_lock session.lock (fun () -> results_raw session.handle)
+  let result_shapes session = Array.map snd (results session)
   let result_shape session = single (result_shapes session)
   let launch_all ?into session inputs =
-    let shapes = result_shapes session in
+    let expected = results session in
+    check_inputs session.signature
+      (Array.map (fun (name,(t : 'a Device.t)) -> name,t.buffer.code) inputs);
     let results = match into with
-      | None -> Array.map Device.make shapes
+      | None -> Array.map (fun (code,shape) -> Device.make code shape) expected
       | Some results ->
-        if Array.map (fun (t : 'a Device.t) -> t.shape) results <> shapes then
-          invalid_arg "the results have other shapes";
+        if Array.map (fun (t : 'a Device.t) -> t.buffer.code,t.shape) results <> expected then
+          invalid_arg "the results have other shapes or types";
         results in
     let memory (t : 'a Device.t) = t.buffer.memory in
     with_lock session.lock (fun () ->

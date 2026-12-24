@@ -66,3 +66,12 @@
 (rule
  (alias runtest)
  (action (run ./training_contracts.exe)))
+
+(executable
+ (name mixed_contracts)
+ (modules mixed_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./mixed_contracts.exe)))

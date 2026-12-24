@@ -1,7 +1,10 @@
 #ifndef SCONEML_SHAPED_GPU_INDEXING_H
 #define SCONEML_SHAPED_GPU_INDEXING_H
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "src/tensor/MetalRuntime.h"
 #include "src/tensor/ScalarProgram.h"
+#include "src/tensor/TensorFrontend.h"
 #include "src/tensor/TensorIndexing.h"
 #include <algorithm>
 #include <limits>
@@ -9,6 +12,27 @@
 #include <vector>
 
 namespace sconeml {
+using tensor::MixedFloatProfile;
+// `types` are the elements of all inputs and the output.
+inline void describeElements(tensor::MetalKernelLayout &layout,
+                             const std::vector<mlir::Type> &types,
+                             mlir::StringAttr profile) {
+  using tensor::MetalFloatProfile;
+  auto name = [](mlir::Type type) {
+    return type.isF32()                         ? tensor::MetalElementType::F32
+           : type.getIntOrFloatBitWidth() == 16 ? tensor::MetalElementType::F16
+                                                : tensor::MetalElementType::I32;
+  };
+  layout.elementType = name(types.back());
+  layout.elementByteSize = tensor::elementBytes(layout.elementType);
+  layout.floatProfile = !profile ? MetalFloatProfile::None
+                        : profile.getValue() == MixedFloatProfile
+                            ? MetalFloatProfile::Mixed
+                            : MetalFloatProfile::SignedFTZ;
+  if (layout.floatProfile == MetalFloatProfile::Mixed)
+    for (size_t i = 0; i + 1 < types.size(); ++i)
+      layout.inputTypes.push_back(name(types[i]));
+}
 // Flattened loads of broadcast and axis-permuted dense inputs. An input without
 // terms always loads element zero. This describes target indexing, not a
 // general affine/view execution API.

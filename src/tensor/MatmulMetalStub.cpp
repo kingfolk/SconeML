@@ -3,7 +3,7 @@
 namespace sconeml::tensor::detail {
 std::unique_ptr<MatmulMetalExecutor>
 compileMatmulMetal(const MatmulMetalProgram &p, MatmulBufferPolicy) {
-  validateMatmulMetal(p, MetalElementType::F32, p.layout.inputElementCounts,
+  validateMatmulMetal(p, p.plan.outputType, p.layout.inputElementCounts,
                       p.plan.outputCount);
   throw std::runtime_error("the Metal GPU backend is only available on macOS");
 }

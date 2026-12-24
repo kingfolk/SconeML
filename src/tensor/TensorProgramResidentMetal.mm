@@ -144,7 +144,7 @@ class CompiledResidentMetal final : public ResidentMetalExecutor {
       return;
     for (size_t i = 0; i < physical.size(); ++i)
       if (physical[i])
-        stats.retainedBufferBytes += plan_->allocations()[i].elements * 4;
+        stats.retainedBufferBytes += plan_->allocations()[i].bytes;
     retained_ = std::move(physical);
   }
   // The buffer of a plan value, allocated when nil. Returns whether it is new.
@@ -155,13 +155,13 @@ class CompiledResidentMetal final : public ResidentMetalExecutor {
       return false;
     const auto &b = plan_->allocations()[slot];
     physical[slot] = [runtime::metalContext().device
-        newBufferWithLength:b.elements * 4
+        newBufferWithLength:nativeBytes(b.bytes)
                     options:b.hostVisible ? MTLResourceStorageModeShared
                                           : MTLResourceStorageModePrivate];
     if (!physical[slot])
       throw std::runtime_error("resident Metal buffer allocation failed");
     ++stats.bufferAllocations;
-    stats.allocatedBytes += b.elements * 4;
+    stats.allocatedBytes += b.bytes;
     return true;
   }
 
@@ -179,7 +179,7 @@ public:
       if (!device)
         throw std::runtime_error("no Metal GPU for resident tensor program");
       for (const auto &b : plan_->allocations())
-        if (b.elements > device.maxBufferLength / 4)
+        if (nativeBytes(b.bytes) > device.maxBufferLength)
           throw std::invalid_argument("resident buffer exceeds device limit");
       pipelines_ = [NSMutableDictionary new];
       libraries_ = [NSMutableArray new];
@@ -355,12 +355,16 @@ public:
 
 private:
   using Buffers = std::vector<__strong id<MTLBuffer>>;
+  // Fills cover whole words on macOS. Buffers of callers have room for that
+  // too.
+  static size_t nativeBytes(size_t bytes) { return (bytes + 3) / 4 * 4; }
   static bool isKnown(TensorOp op) {
     return isLeaf(op) && op != TensorOp::Input;
   }
   static void uploadLeaf(id<MTLBuffer> buffer, const TensorValue &leaf,
                          TensorProgramResidentStatistics &measured) {
-    const auto bytes = tensorProgramElements(leaf.shape) * 4;
+    const auto bytes =
+        tensorProgramElements(leaf.shape) * elementBytes(leaf.dtype);
     writeLeaf(leaf, {static_cast<std::byte *>(buffer.contents), bytes});
     measured.metal.uploadedBytes += bytes;
     measured.constantUploadBytes += bytes;
@@ -384,7 +388,8 @@ private:
           throw std::runtime_error("resident zero encoder creation failed");
         [blit
             fillBuffer:dest
-                 range:NSMakeRange(0, plan.buffers()[step.output].elements * 4)
+                 range:NSMakeRange(
+                           0, nativeBytes(plan.buffers()[step.output].bytes()))
                  value:0];
         [blit endEncoding];
         ++measured.zeroInitializations;

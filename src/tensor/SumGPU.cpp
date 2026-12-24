@@ -55,7 +55,7 @@ std::string rowTree(size_t length, bool sum) {
   return s;
 }
 } // namespace
-SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
+SumMetalProgram exportSumMetal(const SumPlan &plan, MetalElementType type,
                                MetalLaunchOptions options) {
   validateSumPlan(plan);
   if (options.threadsPerThreadgroup &&
@@ -64,9 +64,14 @@ SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
         "sum numerical contract requires threadgroup width 256");
   SumMetalProgram p;
   p.plan = plan;
-  p.dtype = f32 ? MetalElementType::F32 : MetalElementType::I32;
+  p.dtype = type;
+  p.elementBytes = elementBytes(type);
+  const bool half = type == MetalElementType::F16,
+             f32 = half || type == MetalElementType::F32;
   const bool sum = plan.reduction == Reduction::Sum;
-  if (f32)
+  if (half)
+    p.profile = sum ? "f16-sum-tree256" : "f16-extremum";
+  else if (f32)
     p.profile = sum ? "f32-sum-tree256-ftz" : "f32-extremum-ftz";
   if (!plan.outputCount || !plan.length)
     return p;
@@ -139,9 +144,16 @@ inline uint sum_element(uint v) { return v; }
 inline uint sum_add(uint a, uint b) { return a + b; }
 constant uint identity = 0u;
 )";
+  if (half)
+    p.source += MetalConversions;
+  // F16 elements come in and go out as such; partial results do not.
+  const std::string bits = sum ? "" : "as_type<uint>",
+                    asFloat = sum ? "" : "as_type<float>";
   // `results` of the dispatch: one for each chunk of 256 leaves of a row.
-  p.source += R"(kernel void sum_tree(device const Element *input [[buffer(0)]],
-                     device Element *output [[buffer(1)]],
+  const std::string element = half ? "half" : "Element";
+  p.source += "kernel void sum_tree(device const " + element +
+              " *input [[buffer(0)]],\n                     device " + element +
+              R"( *output [[buffer(1)]],
                      constant uint &length [[buffer(2)]],
                      constant uint &parts [[buffer(3)]],
                      constant uint &base_stride [[buffer(4)]],
@@ -155,14 +167,19 @@ constant uint identity = 0u;
     p.source += R"(                     uint row [[thread_position_in_grid]]) {
   if (row >= results)
     return;
-  device const Element *from = input + )";
+  device const )" +
+                element + " *from = input + ";
     p.source += leading ? "row"
                 : between
                     ? "(row / " + inner + ") * base_stride + row % " + inner
                     : "row * " + number(plan.baseStride);
-    p.source += ";\n#define leaf(at) sum_normalize(from[(at) * " + inner +
-                "])\n" + rowTree(plan.length, sum) +
-                "  output[row] = sum_element(x);\n}\n";
+    const auto load = "from[(at) * " + inner + "]";
+    p.source +=
+        ";\n#define leaf(at) sum_normalize(" +
+        (half ? bits + "(float(" + load + "))" : load) + ")\n" +
+        rowTree(plan.length, sum) + "  output[row] = " +
+        (half ? "to_half(" + asFloat + "(sum_element(x)))" : "sum_element(x)") +
+        ";\n}\n";
     return p;
   }
   const auto threads = number(p.threads);
@@ -181,8 +198,14 @@ constant uint identity = 0u;
                 inner + ") * base_stride + row % " + inner + ";\n";
     origin = "base";
   }
-  p.source += "#define leaf(at) ((at) < length ? sum_normalize(input[" +
-              origin + " + (at) * input_stride]) : identity)\n";
+  const auto at = "[" + origin + " + (at) * input_stride]";
+  p.source += "#define leaf(at) ((at) < length ? sum_normalize(" +
+              (half ? "first ? " + bits + "(float(input" + at +
+                          ")) : ((device const Element *)input)" + at
+                    : "input" + at) +
+              ") : identity)\n";
+  if (half) // later dispatches read fewer partial results
+    p.source += "  const bool first = length == " + number(plan.length) + ";\n";
   p.source += "  scratch[lane] = " + leafTree(0, own, own) + ";\n";
   p.source += R"(  threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint stride = 1u; stride < )" +
@@ -191,9 +214,19 @@ constant uint identity = 0u;
       scratch[lane] = sum_add(scratch[lane], scratch[lane + stride]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  if (lane == 0u) output[group] = sum_element(scratch[0]);
+  )";
+  p.source += half ? R"(if (lane == 0u) {
+    const Element result = sum_element(scratch[0]);
+    if (parts == 1u)
+      output[group] = to_half()" +
+                         asFloat + R"((result));
+    else
+      ((device Element *)output)[group] = result;
+  }
 }
-)";
+)"
+                   : "if (lane == 0u) output[group] = sum_element(scratch[0]);"
+                     "\n}\n";
   return p;
 }
 SumGrid sumGrid(const SumMetalProgram &p, const SumDispatch &d) {
@@ -206,9 +239,10 @@ void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
                       size_t in, size_t out, size_t maxBytes) {
   validateSumPlan(p.plan);
   if (p.dtype != actual ||
-      (p.dtype != MetalElementType::I32 && p.dtype != MetalElementType::F32))
+      (p.dtype != MetalElementType::I32 && p.dtype != MetalElementType::F32 &&
+       p.dtype != MetalElementType::F16))
     throw std::invalid_argument("sum buffer dtype does not match metadata");
-  auto canonical = exportSumMetal(p.plan, p.dtype == MetalElementType::F32);
+  auto canonical = exportSumMetal(p.plan, p.dtype);
   if (p.width != canonical.width || p.threads != canonical.threads ||
       p.elementBytes != canonical.elementBytes ||
       p.profile != canonical.profile || p.source != canonical.source ||
@@ -217,20 +251,22 @@ void validateSumMetal(const SumMetalProgram &p, MetalElementType actual,
         "sum Metal metadata/source/dispatch dependencies are not canonical");
   if (in != p.plan.inputCount || out != p.plan.outputCount)
     throw std::invalid_argument("sum buffer lengths do not match metadata");
-  auto bytes = [&](size_t n) {
-    if (n > std::numeric_limits<size_t>::max() / 4 || n * 4 > maxBytes)
+  auto bytes = [&](size_t n, size_t size) {
+    if (n > std::numeric_limits<size_t>::max() / size || n * size > maxBytes)
       throw std::invalid_argument(
           "sum buffer byte size exceeds supported limit");
   };
-  bytes(in);
-  bytes(out);
+  bytes(in, p.elementBytes);
+  bytes(out, p.elementBytes);
   for (const auto &d : p.dispatches)
-    bytes(d.groupCount);
+    bytes(d.groupCount, d.parts > 1 ? SumPartialBytes : p.elementBytes);
 }
 ShapedMetalLaunch detail::validateMapSumMetalBytes(
     const ShapedMetalProgram &map, const SumMetalProgram &sum,
     MetalElementType type, std::span<const MetalByteInput> inputs,
     std::span<std::byte> output, size_t maxBytes) {
+  if (type == MetalElementType::F16)
+    throw std::invalid_argument("map/sum requires i32 or f32");
   if (output.size() % 4)
     throw std::invalid_argument("sum buffer bytes are not whole elements");
   validateSumMetal(sum, type, map.layout.outputElementCount, output.size() / 4,
@@ -283,8 +319,8 @@ SumResult<T> run(const std::string &source, std::span<const A> args,
     specs.push_back({a.name, a.values.size(), a.shape});
   }
   auto plan = prepareSum(source, specs, f32);
-  auto program = exportSumMetal(plan, f32, options);
   auto type = f32 ? MetalElementType::F32 : MetalElementType::I32;
+  auto program = exportSumMetal(plan, type, options);
   validateSumMetal(program, type, plan.inputCount, plan.outputCount);
   SumResult<T> result{std::vector<T>(plan.outputCount), plan.outputShape};
   if (dump)

@@ -39,6 +39,9 @@ mlir::Value normalize(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v) {
 } // namespace
 void buildMatmulCPU(mlir::ModuleOp m, const MatmulPlan &p) {
   validateMatmulPlan(p);
+  if (p.leftType != TensorDType::F32 || p.rightType != TensorDType::F32 ||
+      p.outputType != TensorDType::F32)
+    throw std::invalid_argument("CPU matmul requires f32 elements");
   if (!p.leftStrides.empty() || !p.rightStrides.empty())
     throw std::invalid_argument("CPU matmul requires row-major operands");
   if (!m.getBody()->empty())

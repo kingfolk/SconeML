@@ -7,7 +7,8 @@ bool tensorProgramIdentifier(std::string_view);
 void verifyTensorProgramSignature(std::span<const ShapedTensorArgumentSpec>,
                                   TensorDType);
 // Checks fields, arity and topology before accessing any referenced value.
-// Returns the inferred shape; does not trust the supplied result shape.
+// Returns the inferred shape; does not trust the supplied result shape. Also
+// checks the node's dtype, given that of the program.
 std::vector<int64_t>
 inferTensorValueShape(const TensorValue &,
                       std::span<const TensorValue> previous,
@@ -21,6 +22,8 @@ bool transposeMovesData(std::span<const TensorValue>, const TensorValue &);
 bool keepsStorageOrder(std::span<const TensorValue>, const TensorValue &);
 // Nodes without operands. Their elements are known without computation.
 bool isLeaf(TensorOp);
+// The bits of a number that the type holds exactly.
+uint32_t integerBits(int32_t, TensorDType);
 // Writes the elements of a Constant or Range node.
 void writeLeaf(const TensorValue &, std::span<std::byte>);
 // Slice, Concatenate, Gather, Broadcast and ScatterAdd, see Movement.h.

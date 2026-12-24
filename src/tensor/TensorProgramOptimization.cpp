@@ -89,7 +89,7 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
     region.inputs.push_back(
         {id,
          {"p" + std::to_string(index), tensorProgramElements(shape),
-          std::move(shape), std::move(strides)}});
+          std::move(shape), std::move(strides), n.dtype}});
     return index;
   };
   std::vector<int64_t> identity(
@@ -127,7 +127,7 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
       continue;
     }
     auto op = elementwiseOperation(n.op).value();
-    ScalarNode node{op, {}};
+    ScalarNode node{op, {}, 0, n.dtype};
     for (size_t i = 0; i < n.operands.size(); ++i)
       node.operands.push_back(operand(i));
     computed[id] = region.program.nodes.size();
@@ -183,6 +183,11 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
       break;
     case ScalarOp::HyperbolicTangent:
       value = function("tanh");
+      break;
+    case ScalarOp::Cast:
+      value = function(n.dtype == TensorDType::I32   ? "i32"
+                       : n.dtype == TensorDType::F32 ? "f32"
+                                                     : "f16");
       break;
     default:
       value = function("select");
@@ -247,13 +252,16 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
     }
     return shape;
   };
-  // What a map costs, in elements moved between memory and the GPU, which
-  // dominate. Functions take about a quarter of the time of a move.
+  // What a map costs, in 4-byte elements moved between memory and the GPU,
+  // which dominate. Functions take about a quarter of the time of a move.
   auto cost = [&](const Region &region, size_t value) {
     const double elements = plan.storage[value].elements;
-    double moved = elements;
+    auto size = [&](size_t id) {
+      return double(detail::valueBytes(p.values()[id])) / 4;
+    };
+    double moved = size(value);
     for (const auto &input : region.inputs)
-      moved += double(tensorProgramElements(p.values()[input.value].shape));
+      moved += size(input.value);
     size_t functions = 0;
     for (const auto &node : region.program.nodes)
       functions += isElementary(node.op);
@@ -356,7 +364,8 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
                          double(side ? m.rightCount : m.leftCount);
     return reads <= (matmul.variant.kernel == MatmulKernel::Fast ? 1024 : 64);
   };
-  // Let a matmul read transposed operands from where they are transposed from.
+  // Let a matmul read transposed operands from where they are transposed from,
+  // and f16 operands that were cast to f32 as they are: loading them converts.
   auto readInPlace = [&](ResidentTensorStep &step) {
     auto *matmul =
         std::get_if<MatmulMetalProgram>(&plan.exported.stages[step.value]);
@@ -366,16 +375,25 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
     auto viewed = matmul->plan;
     for (size_t side = 0; side < 2; ++side) {
       const auto operand = p.values()[step.value].operands[side];
-      std::set<size_t> transposes;
-      for (auto id = operand; p.values()[id].op == TensorOp::Transpose;
-           id = p.values()[id].operands[0])
-        transposes.insert(id);
-      if (transposes.empty() || !prefersViews(*matmul, side))
+      std::set<size_t> chain;
+      for (auto id = operand;; id = p.values()[id].operands[0]) {
+        const auto &n = p.values()[id];
+        const bool widens = n.op == TensorOp::Cast &&
+                            n.dtype == TensorDType::F32 &&
+                            p.values()[n.operands[0]].dtype == TensorDType::F16;
+        if (!widens &&
+            (n.op != TensorOp::Transpose || !prefersViews(*matmul, side)))
+          break;
+        chain.insert(id);
+      }
+      if (chain.empty())
         continue;
-      const auto source = describe(p, operand, transposes)->inputs.front();
+      const auto source = describe(p, operand, chain)->inputs.front();
       auto candidate = viewed;
       (side ? candidate.rightStrides : candidate.leftStrides) =
           source.view.strides;
+      (side ? candidate.rightType : candidate.leftType) =
+          source.view.dtype.value();
       if (!detail::matmulReadsStrides(candidate))
         continue;
       viewed = std::move(candidate);
@@ -390,7 +408,8 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
       readInPlace(step);
     for (size_t i = plan.work.size(); i-- > 0;)
       if (const auto value = plan.work[i].value;
-          p.values()[value].op == TensorOp::Transpose &&
+          (p.values()[value].op == TensorOp::Transpose ||
+           p.values()[value].op == TensorOp::Cast) &&
           !plan.isComputedResult(value) && readers(value).empty())
         plan.work.erase(plan.work.begin() + i);
     // What needs no repetition comes first, so that nothing is repeated that
@@ -410,7 +429,8 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
       // Pure data movement keeps every bit pattern, as unfused transposes do.
       const bool arithmetic = region.program.nodes.back().op != ScalarOp::Input;
       auto fused = prepareShapedMetal(
-          region.program, specs, arithmetic && p.dtype() == TensorDType::F32);
+          region.program, specs,
+          arithmetic && p.values()[step.value].dtype == TensorDType::F32);
       if (fused.shape != detail::programMapShape(p.values()[step.value].shape))
         throw std::runtime_error("fused map shape differs from logical graph");
       plan.exported.stages[step.value] = std::move(fused);
@@ -444,24 +464,23 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
     if (options.reuseTemporaries && !visible)
       for (size_t slot = 0; slot < plan.physical.size(); ++slot) {
         const auto &a = plan.physical[slot];
-        if (!a.hostVisible && last[slot] < b.firstUse &&
-            a.elements >= b.elements &&
+        if (!a.hostVisible && last[slot] < b.firstUse && a.bytes >= b.bytes() &&
             (selected == plan.physical.size() ||
-             a.elements < plan.physical[selected].elements))
+             a.bytes < plan.physical[selected].bytes))
           selected = slot;
       }
     if (selected == plan.physical.size()) {
-      plan.physical.push_back({b.elements, visible});
+      plan.physical.push_back({b.bytes(), visible});
       last.push_back(b.lastUse);
     } else
       last[selected] = b.lastUse;
     plan.placement[id] = selected;
   }
   for (const auto &a : plan.physical) {
-    if (a.elements > maxBuffer / 4 || a.elements > (maxTotal - plan.bytes) / 4)
+    if (a.bytes > maxBuffer || a.bytes > maxTotal - plan.bytes)
       throw std::invalid_argument(
           "optimized resident physical byte budget exceeded");
-    plan.bytes += a.elements * 4;
+    plan.bytes += a.bytes;
   }
   plan.findWaits();
   return plan;

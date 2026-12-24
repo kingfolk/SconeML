@@ -1,6 +1,7 @@
 #ifndef SCONEML_METAL_RUNTIME_H
 #define SCONEML_METAL_RUNTIME_H
 
+#include "src/tensor/ScalarProgram.h"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -32,18 +33,26 @@ MetalLaunch planMetalLaunch(
     std::size_t elementCount, std::size_t inputCapacity,
     std::size_t outputCapacity, MetalLaunchOptions options = {},
     std::size_t maxThreads = std::numeric_limits<uint32_t>::max(),
-    std::size_t maxBufferBytes = std::numeric_limits<std::size_t>::max());
+    std::size_t maxBufferBytes = std::numeric_limits<std::size_t>::max(),
+    std::size_t bytesPerElement = 4);
 
 // Owned shape-specialized counts exported from verified device IR. Each input
 // retains its own size; no MLIR/context references escape into the runtime.
-enum class MetalElementType { I32, F32 };
-enum class MetalFloatProfile { None, SignedFTZ };
+using MetalElementType = TensorDType;
+// Mixed kernels follow ScalarProgram for each type. None and F16 means that
+// elements only move.
+enum class MetalFloatProfile { None, SignedFTZ, Mixed };
 struct MetalKernelLayout {
   std::vector<std::size_t> inputElementCounts;
   std::size_t outputElementCount = 0;
   MetalElementType elementType = MetalElementType::I32;
   std::size_t elementByteSize = 4;
   MetalFloatProfile floatProfile = MetalFloatProfile::None;
+  // One for each input, or empty if all have the type of the output.
+  std::vector<MetalElementType> inputTypes = {};
+  std::size_t inputBytes(std::size_t i) const {
+    return inputTypes.empty() ? elementByteSize : elementBytes(inputTypes[i]);
+  }
 };
 struct ShapedMetalLaunch {
   MetalLaunch output;
@@ -95,6 +104,20 @@ struct MetalExecutionStats {
   double allocationMs = 0;
   size_t bufferAllocations = 0, allocatedBytes = 0, retainedBufferBytes = 0;
 };
+// MSL functions for the conversions of ScalarOp::Cast. The comparison in
+// to_half matters: the Metal compiler drops a conversion to half and back where
+// the number came from an integer.
+inline constexpr char MetalConversions[] =
+    R"(inline half to_half(float x) {
+  return fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x);
+}
+inline uint to_int(float x) {
+  return x != x ? 0u
+         : x >= 2147483648.0f ? 0x7fffffffu
+         : x <= -2147483648.0f ? 0x80000000u
+                               : uint(int(x));
+}
+)";
 namespace detail {
 using MetalByteInput = std::span<const std::byte>;
 ShapedMetalLaunch validateShapedMetalBytes(

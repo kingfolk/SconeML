@@ -26,17 +26,26 @@ class Problem {
   std::vector<std::unique_ptr<ResidentMetalExecutor>> compiled;
 
   static TensorProgram build(const std::vector<int64_t> &left,
-                             const std::vector<int64_t> &right) {
+                             const std::vector<int64_t> &right,
+                             TensorDType type) {
     const std::array<ShapedTensorArgumentSpec, 2> signature{
         {{"a", tensorProgramElements(left), left},
          {"b", tensorProgramElements(right), right}}};
-    TensorProgramBuilder builder(signature);
+    TensorProgramBuilder builder(signature, type);
     return builder.build(
         builder.binary(TensorOp::Matmul, builder.input(0), builder.input(1)));
   }
-  static void fill(runtime::DeviceBuffer &buffer) {
+  static void fill(runtime::DeviceBuffer &buffer, TensorDType type) {
     std::minstd_rand random(1);
     const auto bytes = buffer.contents();
+    if (type == TensorDType::F16) {
+      for (size_t i = 0; i < bytes.size(); i += 2) {
+        const auto r = uint16_t(random()),
+                   bits = uint16_t(0x3c00u | (r & 0x83ffu));
+        std::memcpy(&bytes[i], &bits, 2);
+      }
+      return;
+    }
     for (size_t i = 0; i < bytes.size(); i += 4) {
       // Magnitudes in [1,2), so that no operand needs normalization.
       const uint32_t r = uint32_t(random()),
@@ -46,14 +55,16 @@ class Problem {
   }
 
 public:
-  Problem(const std::vector<int64_t> &left, const std::vector<int64_t> &right)
-      : program(build(left, right)), a(tensorProgramElements(left) * 4),
-        b(tensorProgramElements(right) * 4),
+  Problem(const std::vector<int64_t> &left, const std::vector<int64_t> &right,
+          TensorDType type)
+      : program(build(left, right, type)),
+        a(tensorProgramElements(left) * elementBytes(type)),
+        b(tensorProgramElements(right) * elementBytes(type)),
         output(tensorProgramElements(program.values()[program.result()].shape) *
-               4),
+               elementBytes(type)),
         compiled(matmulCandidates().size()) {
-    fill(a);
-    fill(b);
+    fill(a, type);
+    fill(b, type);
   }
   void compile(size_t candidate, MetalCompilationEvents &events) {
     if (compiled[candidate])
@@ -90,11 +101,16 @@ MatmulVariant measuredMatmulVariant(const MatmulPlan &plan,
   std::string key = "matmul-1";
   for (auto extent : {batch, m, k, n})
     key += " " + std::to_string(extent);
+  // Operands of two types are measured as f32.
+  const auto type =
+      plan.leftType == plan.rightType ? plan.leftType : TensorDType::F32;
+  if (type == TensorDType::F16)
+    key += " f16";
   runtime::Tuner tuner(key, names);
   std::optional<Problem> problem;
   while (auto candidate = tuner.next()) {
     if (!problem)
-      problem.emplace(std::vector{batch, m, k}, std::vector{batch, k, n});
+      problem.emplace(std::vector{batch, m, k}, std::vector{batch, k, n}, type);
     try {
       problem->compile(*candidate, events);
     } catch (const std::invalid_argument &) {

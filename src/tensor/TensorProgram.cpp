@@ -234,11 +234,43 @@ struct Parser {
     need(")");
     return builder.scatterAdd(a, indices, axis, size);
   }
+  TensorDType type() {
+    for (auto [name, type] : {std::pair{"i32", TensorDType::I32},
+                              {"f32", TensorDType::F32},
+                              {"f16", TensorDType::F16}})
+      if (eat(name))
+        return type;
+    error("expected i32, f32 or f16");
+  }
   size_t range() {
     need("(");
     const auto count = integer("invalid range count");
+    const auto of = eat(",") ? type() : dtype;
     need(")");
-    return builder.range(count);
+    return builder.range(count, of);
+  }
+  size_t cast() {
+    need("(");
+    auto a = expression();
+    need(",");
+    const auto to = type();
+    need(")");
+    return builder.cast(a, to);
+  }
+  // The type of a literal, from the letter after its last digit.
+  TensorDType suffix() {
+    const auto after = pos + 1;
+    if (pos < source.size() &&
+        (after == source.size() ||
+         (!letter(source[after]) && !digit(source[after]))))
+      for (auto [letter, type] : {std::pair{'l', TensorDType::I32},
+                                  {'f', TensorDType::F32},
+                                  {'h', TensorDType::F16}})
+        if (source[pos] == letter) {
+          ++pos;
+          return type;
+        }
+    return dtype;
   }
   int64_t integer(const char *message) {
     space();
@@ -331,6 +363,8 @@ struct Parser {
       return scatterAdd();
     if (callee("range"))
       return range();
+    if (callee("cast"))
+      return cast();
     if (eat("sum")) {
       need("(");
       auto a = expression();
@@ -379,19 +413,23 @@ struct Parser {
           error("invalid literal exponent");
       }
       auto text = source.substr(start, pos - start);
+      const auto type = suffix();
       uint32_t bits;
-      if (dtype == TensorDType::F32) {
-        llvm::APFloat f(llvm::APFloat::IEEEsingle());
+      if (type != TensorDType::I32) {
+        const bool f32 = type == TensorDType::F32;
+        llvm::APFloat f(f32 ? llvm::APFloat::IEEEsingle()
+                            : llvm::APFloat::IEEEhalf());
         auto status =
             f.convertFromString(llvm::StringRef(text.data(), text.size()),
                                 llvm::APFloat::rmNearestTiesToEven);
         if (!status) {
           llvm::consumeError(status.takeError());
-          error("invalid f32 literal");
+          error(f32 ? "invalid f32 literal" : "invalid f16 literal");
         }
         if (!f.isFinite())
-          error("literal outside finite f32 range");
-        if (f.isDenormal())
+          error(f32 ? "literal outside finite f32 range"
+                    : "literal outside finite f16 range");
+        if (f32 && f.isDenormal())
           f = llvm::APFloat::getZero(f.getSemantics(), f.isNegative());
         bits = uint32_t(f.bitcastToAPInt().getZExtValue());
       } else {
@@ -403,7 +441,7 @@ struct Parser {
           error("expected i32 literal");
         bits = uint32_t(value);
       }
-      return builder.constantBits(bits);
+      return builder.constantBits(bits, type);
     }
     auto n = name();
     auto found = names.find(n);
@@ -431,15 +469,18 @@ prepareTensorProgram(const std::string &source,
 std::string TensorProgram::dump() const {
   std::ostringstream s;
   constexpr const char *ops[] = {
-      "input",  "constant",   "add",        "subtract", "multiply", "matmul",
-      "sum",    "divide",     "minimum",    "maximum",  "less",     "equal",
-      "select", "transpose",  "reshape",    "sqrt",     "exp",      "log",
-      "tanh",   "reduce_min", "reduce_max", "slice",    "concat",   "gather",
-      "range",  "broadcast",  "scatter_add"};
+      "input",  "constant",   "add",         "subtract", "multiply", "matmul",
+      "sum",    "divide",     "minimum",     "maximum",  "less",     "equal",
+      "select", "transpose",  "reshape",     "sqrt",     "exp",      "log",
+      "tanh",   "reduce_min", "reduce_max",  "slice",    "concat",   "gather",
+      "range",  "broadcast",  "scatter_add", "cast"};
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
     s << '%' << i << " = " << ops[int(n.op)] << " : "
-      << (n.dtype == TensorDType::F32 ? "f32" : "i32") << '[';
+      << (n.dtype == TensorDType::F32   ? "f32"
+          : n.dtype == TensorDType::F16 ? "f16"
+                                        : "i32")
+      << '[';
     for (size_t j = 0; j < n.shape.size(); ++j) {
       if (j)
         s << ',';

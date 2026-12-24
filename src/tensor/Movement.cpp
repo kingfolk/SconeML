@@ -58,8 +58,8 @@ std::string declareFound(bool f32, size_t extent) {
 // Elements that one thread of a scatter adds up side by side.
 constexpr size_t ScatterWidth = 32;
 // Every thread reads all indices, and only the elements that belong to its own.
-std::string scatterBody(const TensorValue &n, size_t count, const Axis &to) {
-  const bool f32 = n.dtype == TensorDType::F32;
+std::string scatterBody(size_t count, const Axis &to,
+                        const std::string &readIndex, bool f32) {
   const auto inner = number(to.inner), extent = number(to.extent),
              width = number(std::min(to.inner, ScatterWidth));
   std::string body =
@@ -71,7 +71,7 @@ std::string scatterBody(const TensorValue &n, size_t count, const Axis &to) {
           "  Element total[" + width + "];\n" +
           "  for (uint c = 0u; c < width; ++c)\n    total[c] = 0;\n" +
           "  for (uint k = 0u; k < " + number(count) +
-          "; ++k) {\n  const uint bits = input1[k];\n" +
+          "; ++k) {\n  const uint bits = " + readIndex + ";\n" +
           declareFound(f32, to.extent) +
           "    if (found != row)\n      continue;\n"
           "    for (uint c = 0u; c < width; ++c)\n"
@@ -80,6 +80,13 @@ std::string scatterBody(const TensorValue &n, size_t count, const Axis &to) {
           "  for (uint c = 0u; c < width; ++c)\n"
           "    output[i + c] = bits_of(total[c]);\n";
   return body;
+}
+// Reads an index as the bits that declareFound expects.
+std::string readIndex(TensorDType type, const std::string &at) {
+  const auto element = "input1[" + at + "]";
+  return type == TensorDType::F16
+             ? "as_type<uint>(float(as_type<half>(" + element + ")))"
+             : element;
 }
 } // namespace
 std::vector<size_t> movementOperands(std::span<const TensorValue> nodes,
@@ -100,15 +107,30 @@ ShapedMetalProgram exportMovementMetal(std::span<const TensorValue> nodes,
   for (auto id : operands)
     layout.inputElementCounts.push_back(tensorProgramElements(nodes[id].shape));
   layout.outputElementCount = tensorProgramElements(n.shape);
+  layout.elementType = n.dtype == TensorDType::F16 ? n.dtype : TensorDType::I32;
+  layout.elementByteSize = elementBytes(n.dtype);
+  // Indices may have another size than the elements.
+  const bool indexed = operands.size() == 2 && (n.op == TensorOp::Gather ||
+                                                n.op == TensorOp::ScatterAdd);
+  const auto indexType = indexed ? nodes[operands[1]].dtype : n.dtype;
+  const bool floatIndex = indexType != TensorDType::I32;
+  if (elementBytes(indexType) != elementBytes(n.dtype))
+    for (auto id : operands)
+      layout.inputTypes.push_back(nodes[id].dtype);
+  auto word = [](TensorDType type) {
+    return std::string(type == TensorDType::F16 ? "ushort" : "uint");
+  };
   if (!layout.outputElementCount)
     return program;
   std::string body, helpers;
   if (n.op == TensorOp::ScatterAdd) {
     body = operands.empty() // nothing to add
                ? "  output[i] = 0u;\n"
-               : scatterBody(n, layout.inputElementCounts[1],
-                             around(n.shape, *n.axis));
-    helpers = n.dtype == TensorDType::F32
+               : scatterBody(layout.inputElementCounts[1],
+                             around(n.shape, *n.axis),
+                             readIndex(indexType, "k"), floatIndex);
+    // F16 elements add up as F32 numbers, and each total is rounded once.
+    helpers = n.dtype != TensorDType::I32
                   ? R"(#pragma STDC FP_CONTRACT OFF
 using Element = float;
 inline float flush(float v) {
@@ -116,11 +138,20 @@ inline float flush(float v) {
   return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? 0u : bits);
 }
 inline float add(float a, uint b) { return flush(a + flush(as_type<float>(b))); }
-inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u : as_type<uint>(v); }
+inline float add(float a, ushort b) { return a + float(as_type<half>(b)); }
 )"
                   : "using Element = uint;\n"
                     "inline uint add(uint a, uint b) { return a + b; }\n"
                     "inline uint bits_of(uint v) { return v; }\n";
+    if (n.dtype != TensorDType::I32)
+      layout.floatProfile = MetalFloatProfile::Mixed;
+    if (n.dtype == TensorDType::F32)
+      helpers += "inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u "
+                 ": as_type<uint>(v); }\n";
+    else if (n.dtype == TensorDType::F16)
+      helpers += std::string(MetalConversions) +
+                 "inline ushort bits_of(float v) { return isnan(v) ? "
+                 "ushort(0x7e00) : as_type<ushort>(to_half(v)); }\n";
   } else if (n.op == TensorOp::Slice) {
     const auto from = around(nodes[operands[0]].shape, *n.axis);
     const auto row = number(size_t(n.shape[*n.axis]) * from.inner);
@@ -150,8 +181,9 @@ inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u : as_type<uint>(v);
     const auto count = number(layout.inputElementCounts[1]),
                inner = number(from.inner);
     body = "  const uint j = i / " + inner + ", outer = j / " + count +
-           ";\n  const uint bits = input1[j % " + count + "];\n";
-    body += declareFound(n.dtype == TensorDType::F32, from.extent) +
+           ";\n  const uint bits = " + readIndex(indexType, "j % " + count) +
+           ";\n";
+    body += declareFound(floatIndex, from.extent) +
             "  output[i] = input0[(outer * " + number(from.extent) +
             " + found) * " + inner + " + i % " + inner + "];\n";
   } else {
@@ -176,9 +208,11 @@ inline uint bits_of(float v) { return isnan(v) ? 0x7fc00000u : as_type<uint>(v);
   source = "#include <metal_stdlib>\nusing namespace metal;\n" + helpers +
            "kernel void tensor_move(";
   for (size_t i = 0; i < operands.size(); ++i)
-    source += "device const uint *input" + std::to_string(i) + " [[buffer(" +
-              std::to_string(i) + ")]],\n    ";
-  source += "device uint *output [[buffer(" + std::to_string(operands.size()) +
+    source += "device const " + word(indexed && i == 1 ? indexType : n.dtype) +
+              " *input" + std::to_string(i) + " [[buffer(" + std::to_string(i) +
+              ")]],\n    ";
+  source += "device " + word(n.dtype) + " *output [[buffer(" +
+            std::to_string(operands.size()) +
             ")]],\n    constant uint &count [[buffer(" +
             std::to_string(operands.size() + 1) +
             ")]],\n    uint i [[thread_position_in_grid]]) {\n"
@@ -202,14 +236,16 @@ void moveCPU(std::span<const TensorValue> nodes, const TensorValue &n,
     std::fill(output.begin(), output.end(), 0);
     if (ids.empty())
       return;
-    const bool f32 = n.dtype == TensorDType::F32;
+    const bool f32 = n.dtype != TensorDType::I32,
+               floatIndex = nodes[ids[1]].dtype != TensorDType::I32;
     const auto to = around(n.shape, *n.axis);
     auto from = operands[0].begin();
     for (size_t outer = 0; from != operands[0].end(); ++outer)
       for (auto bits : operands[1]) {
         auto total =
             output.begin() +
-            (outer * to.extent + gatherIndex(bits, f32, to.extent)) * to.inner;
+            (outer * to.extent + gatherIndex(bits, floatIndex, to.extent)) *
+                to.inner;
         for (size_t c = 0; c < to.inner; ++c, ++total)
           *total = addElements(*total, *from++, f32);
       }
@@ -233,10 +269,11 @@ void moveCPU(std::span<const TensorValue> nodes, const TensorValue &n,
     for (auto outer = operands[0].begin(); to != output.end();
          outer += from.extent * from.inner)
       for (auto bits : operands[1])
-        to = std::copy_n(outer + gatherIndex(bits, n.dtype == TensorDType::F32,
-                                             from.extent) *
-                                     from.inner,
-                         from.inner, to);
+        to = std::copy_n(
+            outer + gatherIndex(bits, nodes[ids[1]].dtype != TensorDType::I32,
+                                from.extent) *
+                        from.inner,
+            from.inner, to);
   } else
     for (size_t outer = 0; to != output.end(); ++outer)
       for (size_t k = 0; k < ids.size(); ++k) {
