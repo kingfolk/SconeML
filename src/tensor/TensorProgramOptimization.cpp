@@ -205,6 +205,63 @@ std::optional<Region> describe(const TensorProgram &p, size_t root,
   region.text += names.at(root).first;
   return region;
 }
+// Buffers of a dispatch for several maps.
+constexpr size_t MaxJoinedBuffers = 24;
+// Computes the elements of all maps before storing any, so that the compiler
+// can share loads and arithmetic between them.
+ShapedMetalProgram
+exportJoined(const detail::ProgramMetalStages &stages,
+             const std::vector<size_t> &maps,
+             const std::map<size_t, std::vector<size_t>> &operands,
+             const ResidentTensorStep &step) {
+  bool conversions = false, elementary = false;
+  std::string functions, parameters, compute, store;
+  std::vector<std::string> types(step.inputs.size());
+  for (size_t i = 0; i < maps.size(); ++i) {
+    const auto &element =
+        std::get<ShapedMetalProgram>(stages.stages[maps[i]]).element;
+    conversions |= element.conversions;
+    elementary |= element.elementary;
+    const auto n = std::to_string(i);
+    functions += element.define("element" + n);
+    compute +=
+        "  const " + element.resultType + " value" + n + " = element" + n + "(";
+    const auto &reads = operands.at(maps[i]);
+    for (size_t k = 0; k < reads.size(); ++k) {
+      const auto slot =
+          size_t(std::find(step.inputs.begin(), step.inputs.end(), reads[k]) -
+                 step.inputs.begin());
+      types[slot] = element.inputTypes[k];
+      compute += "input" + std::to_string(slot) + ", ";
+    }
+    compute += "i);\n";
+    store += "  output" + n + "[i] = value" + n + ";\n";
+  }
+  auto buffer = [&](const std::string &declaration, size_t slot) {
+    parameters +=
+        declaration + " [[buffer(" + std::to_string(slot) + ")]],\n    ";
+  };
+  for (size_t i = 0; i < types.size(); ++i)
+    buffer("device const " + types[i] + " *input" + std::to_string(i), i);
+  for (size_t i = 0; i < maps.size(); ++i)
+    buffer("device " +
+               std::get<ShapedMetalProgram>(stages.stages[maps[i]])
+                   .element.resultType +
+               " *output" + std::to_string(i),
+           types.size() + i);
+  buffer("constant uint &count", types.size() + maps.size());
+  auto program = std::get<ShapedMetalProgram>(stages.stages[maps[0]]);
+  // Only the elements decide the geometry of the launch.
+  program.layout.inputElementCounts.clear();
+  program.layout.inputTypes.clear();
+  program.entrypoint = "tensor_maps";
+  program.source = metalPrelude(conversions, elementary) + functions +
+                   "kernel void tensor_maps(" + parameters +
+                   "uint i [[thread_position_in_grid]]) {\n"
+                   "  if (i >= count)\n    return;\n" +
+                   compute + store + "}\n";
+  return program;
+}
 } // namespace
 TensorProgramResidentPlan
 optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
@@ -436,14 +493,133 @@ optimizeTensorProgramResident(const TensorProgramResidentPlan &original,
       plan.exported.stages[step.value] = std::move(fused);
     }
   }
+  // Reductions that compute the elements of a map themselves: by reduction, the
+  // map. Reading its operands once more for each of several reductions must
+  // cost less than storing its result.
+  std::map<size_t, size_t> reduced;
+  auto isFloatMap = [&](const ResidentTensorStep &step) {
+    return isMap(step) && !isViewRegion(step.value);
+  };
+  auto reduceMap = [&](size_t index) {
+    const auto map = plan.work[index];
+    if (!isFloatMap(map) || plan.isComputedResult(map.output))
+      return false;
+    const auto uses = readers(map.output);
+    if (uses.empty() || !std::all_of(uses.begin(), uses.end(), [&](auto *use) {
+          return use->kind == ResidentTensorStep::Kind::Compute &&
+                 std::holds_alternative<SumMetalProgram>(
+                     plan.exported.stages[use->value]) &&
+                 use->sumPass == 0 && !reduced.contains(use->value);
+        }))
+      return false;
+    const auto region = describe(p, map.value, regions[map.value]).value();
+    const double own = cost(region, map.value),
+                 result = plan.storage[map.output].bytes() / 4.0;
+    if (uses.size() * (own - result) >= own + uses.size() * result)
+      return false;
+    const auto &element =
+        std::get<ShapedMetalProgram>(plan.exported.stages[map.value]).element;
+    for (auto *use : uses) {
+      auto &stage = std::get<SumMetalProgram>(plan.exported.stages[use->value]);
+      stage = exportMapSumMetal(stage.plan, stage.dtype, element);
+      use->inputs = map.inputs;
+      reduced[use->value] = map.value;
+    }
+    plan.work.erase(plan.work.begin() + index);
+    return true;
+  };
+  // One dispatch for maps of equally many elements that read common buffers,
+  // such as the parts of an optimizer's state. It loads those once.
+  std::map<size_t, std::vector<size_t>> joined; // steps by their first value
+  auto joinMaps = [&](size_t first, size_t second) {
+    auto &a = plan.work[first], &b = plan.work[second];
+    if (!isFloatMap(a) || !isFloatMap(b) ||
+        plan.storage[a.output].elements != plan.storage[b.output].elements)
+      return false;
+    auto reads = [](const ResidentTensorStep &step, size_t buffer) {
+      return std::find(step.inputs.begin(), step.inputs.end(), buffer) !=
+             step.inputs.end();
+    };
+    // A map may read one buffer through several views.
+    std::vector<size_t> inputs;
+    bool shares = false;
+    for (const auto *step : {&a, &b})
+      for (auto id : step->inputs)
+        if (std::find(inputs.begin(), inputs.end(), id) == inputs.end())
+          inputs.push_back(id);
+        else
+          shares |= step == &b && reads(a, id);
+    if (!shares || inputs.size() + a.outputs().size() + b.outputs().size() >
+                       MaxJoinedBuffers)
+      return false;
+    // The first one moves down to the second, or else that one up.
+    auto depends = [&](const ResidentTensorStep &later,
+                       const ResidentTensorStep &earlier) {
+      const auto written = earlier.outputs();
+      return std::any_of(written.begin(), written.end(),
+                         [&](auto id) { return reads(later, id); });
+    };
+    bool down = true, up = true;
+    for (size_t i = first + 1; i <= second; ++i)
+      down &= !depends(plan.work[i], a);
+    for (size_t i = first; i < second; ++i)
+      up &= !depends(b, plan.work[i]);
+    if (!down && !up)
+      return false;
+    auto both = a;
+    both.inputs = std::move(inputs);
+    for (auto id : b.outputs())
+      both.moreOutputs.push_back(id);
+    auto maps = joined.try_emplace(a.value, std::vector{a.value}).first->second;
+    const auto &more =
+        joined.try_emplace(b.value, std::vector{b.value}).first->second;
+    maps.insert(maps.end(), more.begin(), more.end());
+    joined[a.value] = std::move(maps);
+    plan.work[down ? second : first] = std::move(both);
+    plan.work.erase(plan.work.begin() + (down ? first : second));
+    return true;
+  };
+  if (options.fuseMaps) {
+    for (size_t i = plan.work.size(); i-- > 0;)
+      reduceMap(i);
+    std::map<size_t, std::vector<size_t>> operands; // of each map by itself
+    for (const auto &step : plan.work)
+      operands[step.value] = step.inputs;
+    for (size_t i = 0; i < plan.work.size(); ++i)
+      for (size_t j = i + 1; j < plan.work.size();)
+        if (joinMaps(i, j)) // another step may take place i
+          j = i + 1;
+        else
+          ++j;
+    for (const auto &step : plan.work)
+      if (!step.moreOutputs.empty())
+        plan.exported.stages[step.value] =
+            exportJoined(plan.exported, joined[step.value], operands, step);
+  }
   plan.fused.clear();
   for (const auto &step : plan.work)
-    if (regions[step.value].size() > 1) {
-      auto e = describe(p, step.value, regions[step.value]).value();
+    if (const auto map = reduced.find(step.value);
+        map != reduced.end() && step.sumPass == 0) {
+      const auto &n = p.values()[step.value];
+      const auto e = describe(p, map->second, regions[map->second]).value();
+      std::vector<size_t> members(regions[map->second].begin(),
+                                  regions[map->second].end());
+      members.push_back(step.value);
+      const std::string name = n.op == TensorOp::Sum             ? "sum("
+                               : n.op == TensorOp::ReduceMinimum ? "min("
+                                                                 : "max(";
       plan.fused.push_back(
-          {step.value,
-           {regions[step.value].begin(), regions[step.value].end()},
-           e.text});
+          {step.value, std::move(members),
+           name + e.text +
+               (n.axis ? ",axis=" + std::to_string(*n.axis) + ")" : ")")});
+    } else {
+      const auto maps = joined.find(step.value);
+      for (auto value :
+           step.moreOutputs.empty() ? std::vector{step.value} : maps->second)
+        if (regions[value].size() > 1)
+          plan.fused.push_back({value,
+                                {regions[value].begin(), regions[value].end()},
+                                describe(p, value, regions[value])->text});
     }
   plan.trackLifetimes();
   plan.physical.clear();

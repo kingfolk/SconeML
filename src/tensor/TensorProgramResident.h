@@ -17,6 +17,13 @@ struct ResidentTensorStep {
   size_t value, output;
   std::vector<size_t> inputs;
   size_t sumPass = 0;
+  // Buffers after `output` that one dispatch of several maps writes too.
+  std::vector<size_t> moreOutputs = {};
+  std::vector<size_t> outputs() const {
+    std::vector<size_t> all{output};
+    all.insert(all.end(), moreOutputs.begin(), moreOutputs.end());
+    return all;
+  }
 };
 struct ResidentTensorAllocation {
   size_t bytes;
@@ -94,7 +101,8 @@ private:
 TensorProgramResidentPlan planTensorProgramResident(
     const TensorProgram &, MatmulKernel = MatmulKernel::Baseline,
     size_t maxBufferBytes = SIZE_MAX, size_t maxTotalBytes = SIZE_MAX);
-// Opt-in bounded adjacent map fusion and strictly disjoint private lifetimes.
+// Opt-in bounded map fusion, also into reductions and into one dispatch for
+// several results, and strictly disjoint private lifetimes.
 // Sum/matmul numerical order and shared/final buffer ownership are preserved.
 TensorProgramResidentPlan optimizeTensorProgramResident(
     const TensorProgramResidentPlan &, ResidentOptimizationOptions = {},

@@ -1,0 +1,5 @@
+workload,samples,m35_ms,m36_ms,median_ratio
+training_update_fast,60,27.78,26.36,0.945
+training_update_auto,60,49.15,48.01,0.975
+gpt2_f16_read_64_tokens,60,14.49,14.54,1.001
+gpt2_f16_token,60,12.64,12.44,0.989

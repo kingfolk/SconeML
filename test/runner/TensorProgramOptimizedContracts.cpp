@@ -67,11 +67,15 @@ int main(int argc, char **argv) {
         require(saved.values == std::vector<float>{208, 442} &&
                     saved.shape == std::vector<int64_t>{2},
                 "independent two-bias epilogue");
-        bool reduce = options.fuseMaps || options.reuseTemporaries;
+        const bool fuse = options.fuseMaps, reuse = options.reuseTemporaries;
         require(stats.metal.commandBuffers == 1 &&
-                    stats.metal.dispatches == (options.fuseMaps ? 3u : 4u) &&
-                    stats.metal.bufferAllocations == (reduce ? 6u : 7u) &&
-                    stats.metal.allocatedBytes == (reduce ? 160u : 192u) &&
+                    stats.metal.dispatches == (fuse ? 2u : 4u) &&
+                    stats.metal.bufferAllocations == (fuse    ? 5u
+                                                      : reuse ? 6u
+                                                              : 7u) &&
+                    stats.metal.allocatedBytes == (fuse    ? 128u
+                                                   : reuse ? 160u
+                                                           : 192u) &&
                     stats.metal.uploadedBytes == 88 &&
                     stats.metal.readbackBytes == 8,
                 "actual optimized compute/allocation/copy footprint");

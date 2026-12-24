@@ -20,13 +20,13 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     base=files('let y=matmul(x,w)+b in sum(y,axis=1)',f32)
     result=json.loads(command(base).stdout);assert result['values']==['0x43460000','0x43d80000'] and result['shape']==[2] and result['statistics'] is None
     plan=json.loads(command(base+['--backend','optimized','--explain','--dump-plan',str(dump)]).stdout)['plan']
-    assert plan['needsMetal'] and plan['requestedBytes']==160 and len(plan['steps'])==3 and json.loads(dump.read_text())==plan
+    assert plan['needsMetal'] and plan['requestedBytes']==128 and len(plan['steps'])==2 and json.loads(dump.read_text())==plan
     if available:
         for backend in ('metal','resident','optimized'):
             for kernel in ('auto','baseline','tiled','blocked'):
                 result=json.loads(command(base+['--backend',backend,'--kernel',kernel]).stdout)
                 assert result['values']==['0x43460000','0x43d80000'] and result['shape']==[2]
-                stats=result['statistics'];assert stats['dispatches']==3 and stats['commandBuffers']==(3 if backend=='metal' else 1)
+                stats=result['statistics'];assert stats['dispatches']==(2 if backend=='optimized' else 3) and stats['commandBuffers']==(3 if backend=='metal' else 1)
                 assert stats['uploadedBytes']==(152 if backend=='metal' else 88) and stats['readbackBytes']==(72 if backend=='metal' else 8)
                 assert (stats['allocatedBytes'] is None)==(backend=='metal')
     else:
@@ -79,6 +79,6 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
     with data.open('wb') as stream:stream.truncate(64*1024*1024+1)
     command(base,2,'file exceeds supported size')
     base=files('let y=matmul(x,w)+b in sum(y+b,axis=1)',f32)
-    for policy,steps,allocs in (('none',4,7),('fuse',3,6),('reuse',4,6),('both',3,6)):
+    for policy,steps,allocs in (('none',4,7),('fuse',2,5),('reuse',4,6),('both',2,5)):
         result=json.loads(command(base+['--backend','optimized','--optimizations',policy,'--explain']).stdout)['plan'];assert len(result['steps'])==steps and len(result['allocations'])==allocs
 print('CLI JSON/results/plans/diagnostics/backend/identity acceptance passed; Metal='+str(available))

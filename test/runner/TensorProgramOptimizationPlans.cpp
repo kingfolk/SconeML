@@ -25,12 +25,12 @@ int main() {
                 base.requestedBytes() == 192,
             "unoptimized epilogue baseline");
     auto fused = optimizeTensorProgramResident(base, {true, false});
-    require(fused.steps().size() == 3 && fused.fusions().size() == 1 &&
-                fused.fusions()[0].members == std::vector<size_t>({4, 5}) &&
-                fused.allocations().size() == 6 &&
-                fused.requestedBytes() == 160,
-            "two map fusion and bounded storage");
-    require(fused.fusions()[0].expression == "p0+p1+p1",
+    require(fused.steps().size() == 2 && fused.fusions().size() == 1 &&
+                fused.fusions()[0].members == std::vector<size_t>({4, 5, 6}) &&
+                fused.allocations().size() == 5 &&
+                fused.requestedBytes() == 128,
+            "fusion of two maps and a sum, and bounded storage");
+    require(fused.fusions()[0].expression == "sum(p0+p1+p1,axis=1)",
             "preserved left-associated arithmetic");
     auto reuse = optimizeTensorProgramResident(base, {false, true});
     require(
@@ -57,9 +57,9 @@ int main() {
                       "shared buffers never reused");
             }
     }
-    optimizeTensorProgramResident(base, {true, true}, 48, 160);
+    optimizeTensorProgramResident(base, {true, true}, 48, 128);
     rejects(
-        [&] { optimizeTensorProgramResident(base, {true, true}, 48, 159); });
+        [&] { optimizeTensorProgramResident(base, {true, true}, 48, 127); });
     std::array<ShapedTensorArgumentSpec, 3> a{
         {{"a", 4, {4}}, {"b", 4, {4}}, {"c", 4, {4}}}};
     auto make = [&](const std::string &s) {
@@ -96,6 +96,14 @@ int main() {
     require(stored.fusions().size() == 1 &&
                 stored.fusions()[0].expression == "p0*p1+p2",
             "expensive producer stored once");
+    // One dispatch computes both from one load of their common buffer.
+    auto joined = make("a*b, a+c, c*2");
+    require(joined.steps().size() == 1 &&
+                joined.steps()[0].outputs() == std::vector<size_t>({3, 4, 6}),
+            "several results of one dispatch");
+    auto chain = make("let y=a*b in y, matmul(reshape(y,shape=[1,4]),"
+                      "reshape(a+y,shape=[4,1]))");
+    require(chain.steps().size() == 3, "a map does not join its operand");
     auto final = make("let y=a+b in let unused=y+b in y");
     require(final.fusions().empty(), "visible result cannot be removed");
     std::array<ShapedTensorArgumentSpec, 2> changed{

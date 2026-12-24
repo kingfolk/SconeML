@@ -20,6 +20,13 @@ struct SumMetalProgram {
   size_t width = 256, threads = 1, elementBytes = 4;
   std::string profile, source;
   std::vector<SumDispatch> dispatches;
+  // Of a map that the first dispatch computes itself: the number of its
+  // buffers, and the source of the other dispatches.
+  size_t mapInputs = 0;
+  std::string laterSource;
+  const std::string &sourceOf(size_t dispatch) const {
+    return dispatch && mapInputs ? laterSource : source;
+  }
 };
 // F16 elements are reduced as F32 numbers, also between dispatches, and the
 // result is rounded once. The program tells the dispatches apart.
@@ -30,6 +37,9 @@ inline SumMetalProgram exportSumMetal(const SumPlan &plan, bool f32,
   return exportSumMetal(
       plan, f32 ? MetalElementType::F32 : MetalElementType::I32, options);
 }
+// Reduces the elements that a map computes, without storing them.
+SumMetalProgram exportMapSumMetal(const SumPlan &, MetalElementType,
+                                  const MetalElementFunction &);
 // Of the partial results that one dispatch leaves to the next.
 inline constexpr size_t SumPartialBytes = 4;
 struct SumGrid {

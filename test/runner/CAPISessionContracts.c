@@ -80,7 +80,7 @@ static void device_identity(const sconeml_session *session) {
   sconeml_memory_get_statistics(NULL);
 }
 /* total <- sum(a + 1), then a <- a + total by a kernel, without host copies. */
-static void device_chain(const sconeml_session *session) {
+static void device_chain(const sconeml_session *session, uint64_t steps) {
   static const char text[] =
       "(kernel add (group 3 1 1) (input total i32) (output a i32) "
       "(let i (local_index)) (store a i (add (load a i) (load total (u32 "
@@ -97,7 +97,7 @@ static void device_chain(const sconeml_session *session) {
   for (int i = 0; i < 100; ++i) {
     ok(sconeml_session_launch(session, &input, 1, total, &run, &error));
     /* The constant 1 is uploaded once. */
-    assert(run.dispatches == 2 && !run.readback_bytes &&
+    assert(run.dispatches == steps && !run.readback_bytes &&
            run.uploaded_bytes == (i ? 0 : 4) &&
            (i == 0 || !run.buffer_allocations) && !run.pipeline_creations);
     ok(sconeml_kernel_launch(kernel, bound, 2, NULL, 0, groups, &error));
@@ -264,8 +264,10 @@ int main(int argc, char **argv) {
     sconeml_run_options_default(&options);
     options.backend = backend;
     ok(sconeml_session_create(p, &options, &session, &created, &error));
-    assert(created.library_compilations == 2 &&
-           created.pipeline_creations == 2 &&
+    /* The optimized sum computes a + 1 itself. */
+    const uint64_t steps = backend == SCONEML_OPTIMIZED ? 1 : 2;
+    assert(created.library_compilations == steps &&
+           created.pipeline_creations == steps &&
            /* The buffers of device_identity created the shared queue. */
            created.command_queue_creations == 0);
     sconeml_result *saved = NULL;
@@ -279,7 +281,7 @@ int main(int argc, char **argv) {
       assert(!run.library_compilations && !run.pipeline_creations &&
              !run.command_queue_creations);
       assert((run.buffer_allocations > 0) == !i && run.retained_buffer_bytes &&
-             run.dispatches == 2 && run.command_buffers == 1);
+             run.dispatches == steps && run.command_buffers == 1);
       if (!i)
         saved = r;
       else
@@ -288,7 +290,7 @@ int main(int argc, char **argv) {
     }
     sconeml_session *chained = NULL;
     ok(sconeml_session_create(p, &options, &chained, NULL, &error));
-    device_chain(chained);
+    device_chain(chained, steps);
     several_results(backend);
     sconeml_session_release(chained);
     input.spec.count = SIZE_MAX;
@@ -308,7 +310,7 @@ int main(int argc, char **argv) {
            !view.bits);
     ok(sconeml_session_execute_into(session, &input, 1, &direct, 1, &run,
                                     &error));
-    assert(direct == 39 && !run.buffer_allocations && run.dispatches == 2);
+    assert(direct == 39 && !run.buffer_allocations && run.dispatches == steps);
     direct = 7;
     bad(sconeml_session_execute_into(session, &input, 1, &direct, 2, &run,
                                      &error));
@@ -324,7 +326,7 @@ int main(int argc, char **argv) {
     assert(!view.shape && !view.count);
     ok(sconeml_session_compilation_statistics(session, &queried, &error));
     assert(queried.pipeline_creations == created.pipeline_creations &&
-           queried.library_compilations == 2);
+           queried.library_compilations == steps);
     sconeml_session_release(session);
     session = NULL;
     ok(sconeml_result_get_view(saved, &view, &error));

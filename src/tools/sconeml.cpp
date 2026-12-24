@@ -211,6 +211,12 @@ llvm::json::Object explain(const TensorProgram &p,
         {"output", int64_t(step.output)},
         {"inputs", std::move(inputs)},
         {"sumPass", int64_t(step.sumPass)}});
+    if (!step.moreOutputs.empty()) {
+      llvm::json::Array more;
+      for (auto id : step.moreOutputs)
+        more.push_back(int64_t(id));
+      steps.back().getAsObject()->insert({"moreOutputs", std::move(more)});
+    }
   }
   for (const auto &f : plan.fusions()) {
     llvm::json::Array members;

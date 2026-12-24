@@ -15,6 +15,7 @@ struct MetalKernelSource {
   std::string entrypoint;
   std::size_t inputCount = 1;
   std::optional<tensor::MetalKernelLayout> shapedLayout;
+  tensor::MetalElementFunction element;
 };
 
 // Export a verified legacy/same-shape or normalized broadcast GPU map kernel.
