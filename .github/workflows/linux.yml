@@ -1,0 +1,99 @@
+name: Linux tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: ubuntu-24.04
+          - name: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install LLVM, z3 and build tools
+        run: tools/install-linux.sh
+
+      # The oldest supported version; macOS tests the latest one.
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.4"
+          opam-pin: false
+
+      - name: Install OCaml libraries
+        run: opam install -y dune ppxlib
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Run compiler data suite and runner contracts
+        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Build and run independent C ABI consumer
+        run: |
+          cmake -S examples/c-consumer -B build-c-consumer \
+            -DSCONEML_INCLUDE_DIR="$PWD/include" \
+            -DSCONEML_LIBRARY="$PWD/build/libsconeml.so"
+          cmake --build build-c-consumer
+          ./build-c-consumer/c_consumer
+
+      - name: Run OCaml graph binding and PPX contracts
+        run: opam exec -- tools/validate-ocaml.sh build
+
+  sanitizers:
+    name: Address and undefined-behavior sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install LLVM, z3 and build tools
+        run: tools/install-linux.sh
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm \
+            "-DLLVM_USE_SANITIZER=Address;Undefined"
+
+      - name: Build
+        run: cmake --build build
+
+      # Also reports memory that is never released.
+      - name: Run compiler data suite and runner contracts
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"

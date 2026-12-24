@@ -2,4 +2,4 @@
 build/
 /.cache/
 /bindings/ocaml/_build/
-/build-package/
+/build-*/

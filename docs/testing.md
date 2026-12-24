@@ -399,11 +399,28 @@ Keep full structural/golden assertions where appropriate rather than replacing t
 
 The former tensor semantics, GPU lowering, exporter, Metal compilation, and tensor target executables have been replaced by data cases and the unified adapters. Their obsolete source/expected pairs and C++ case tables were removed; Git history retains them. The standalone frontend/extraction and malformed-memory-IR contracts remain in `Interfaces.cpp` because they specifically test C++ linkage, automatic dialect loading, and object mutation, not text programs.
 
-CI and local CTest use the same runner. `RunnerChecks.cmake` generates temporary malformed configurations under the build directory and requires both a failing exit status and the expected reason. This prevents configuration typos, wrong error stages, and missing selections from appearing green.
+CI and local CTest use the same runner. On macOS, CI runs everything with the latest OCaml. On
+Linux, it does so for x86-64 and arm64 with the oldest supported OCaml and without Metal,
+and once more with sanitizers. `RunnerChecks.cmake` generates temporary malformed configurations under the build directory and requires both a failing exit status and the expected reason. This prevents configuration typos, wrong error stages, and missing selections from appearing green.
 
 On the installed LLVM 22.1 distribution, ExecutionEngine depends on the monolithic MLIR/LLVM libraries. The unified targets use that linkage consistently to avoid duplicate MLIR interface TypeIDs from mixing component archives with the shared library. LLVM FileCheck remains a separate archive, resolving its support symbols through LLVM.
 
 The test migration preserves compiler semantics. Runtime integration additionally provides `tensor-metal` execution through the GPU IR/exporter path without adding language syntax, file imports, or dynamic tensor inputs.
+
+## Sanitizers
+
+`-DLLVM_USE_SANITIZER="Address;Undefined"` builds everything with the address and
+undefined-behavior sanitizers of Clang. On Linux they also report memory that is never
+released. LLVM itself is not instrumented, which on macOS needs an option for its use of
+`std::vector`:
+
+```sh
+ASAN_OPTIONS=detect_container_overflow=0 ctest --test-dir build-asan --output-on-failure
+```
+
+Machine code from the CPU backend and shaders are not instrumented either. On macOS,
+`sconeml_cli_contracts` takes far more than ten minutes: it starts a process per call, and the shader
+cache of the system is slow with this memory allocator.
 
 ## Multi-input source execution (M2-C)
 

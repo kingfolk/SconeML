@@ -15,7 +15,8 @@ On a Mac with Apple silicon and macOS 15 or later, [install a package](docs/inst
 OCaml, C and the command line. It needs neither LLVM nor Homebrew.
 
 To build from the sources, start with [the API/CLI guide](docs/tensor-program-cli.md) and
-the [acceptance evidence](docs/m14-acceptance.md).
+the [acceptance evidence](docs/m14-acceptance.md). [Linux](docs/tensor-program-cli.md#linux)
+runs programs and kernels on the CPU.
 
 ```sh
 cmake --build build --target sconeml --parallel 3

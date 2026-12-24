@@ -349,6 +349,15 @@ types](element-types.md#measurements).
 
 See [installing](install.md).
 
+## M40: Linux
+
+1. [x] Build and test on Ubuntu 24.04 for x86-64 and arm64: the CPU backend, the interpreter
+   and verifier of kernels, the C library, the command line tool and the OCaml binding.
+2. [x] Run these tests for every pull request, beside those on macOS.
+3. [x] Run the tests with the address, leak and undefined-behavior sanitizers.
+
+See [building on Linux](tensor-program-cli.md#linux) and [sanitizers](testing.md#sanitizers).
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.
