@@ -73,11 +73,34 @@ let initial config weights =
   let weights = list weights and shapes = list (signature config) in
   zeros ["loss",[||];"step",[||]] @ weights @ zeros shapes @ zeros shapes
 
-let start ?(backend=Optimized) ?(kernel=Auto) config ~batch ~length ~rate weights =
+let start_from state ?(backend=Optimized) ?(kernel=Auto) config ~batch ~length ~rate =
   let program = program config ~batch ~length ~rate in
   Fun.protect ~finally:(fun () -> close_program program) (fun () ->
     { config; session = Session.create ~backend ~kernel program;
-      state = Array.of_list (List.map Device.of_tensor (initial config weights)); spare = None })
+      state = Array.of_list (List.map Device.of_tensor state); spare = None })
+let start ?backend ?kernel config ~batch ~length ~rate weights =
+  start_from (initial config weights) ?backend ?kernel config ~batch ~length ~rate
+
+(* {1 Files}
+   A file holds the whole state, so training goes on from it with the same bits. *)
+
+let describe { vocabulary; capacity; width; heads; depth } =
+  ["vocabulary",vocabulary;"capacity",capacity;"width",width;"heads",heads;"depth",depth]
+  |> List.map (fun (name,value) -> name,string_of_int value)
+let save t path =
+  Safetensors.write ~metadata:(describe t.config) path
+    (List.map2 (fun (name,_) state -> name,any_tensor (Device.to_tensor state))
+      (state_signature t.config) (Array.to_list t.state))
+let resume ?backend ?kernel config ~batch ~length ~rate path =
+  let file = Safetensors.read path in
+  if List.sort compare (Safetensors.metadata file) <> List.sort compare (describe config) then
+    failwith (path ^ " holds the state of another model");
+  let state = List.map (fun (name,expected) ->
+    match Safetensors.tensor F32 file name with
+    | tensor when shape tensor = expected -> tensor
+    | _ | exception (Not_found | Invalid_argument _) ->
+      failwith (Printf.sprintf "%s has no tensor %s of the expected shape" path name)) (state_signature config) in
+  start_from state ?backend ?kernel config ~batch ~length ~rate
 
 (* One update. It does not wait for the device. *)
 let update t ~inputs ~targets =

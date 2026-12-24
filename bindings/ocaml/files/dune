@@ -1,0 +1,4 @@
+(library
+ (name safetensors)
+ (public_name sconeml.safetensors)
+ (libraries scone unix))

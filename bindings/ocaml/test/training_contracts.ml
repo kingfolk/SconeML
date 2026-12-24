@@ -39,6 +39,29 @@ let same_bits available =
       [Metal;Resident;Optimized];
   close_program program
 
+(* Training from a file has the bits of training without a break. *)
+let resumes () =
+  let path = Filename.temp_file "scone" ".safetensors" in
+  let batches random count = List.init count (fun _ -> sample random) in
+  let train training = List.iter (fun (inputs,targets) -> Training.update training ~inputs ~targets) in
+  let state training = Array.map (fun t -> bits (Device.to_tensor t)) training.Training.state in
+  let random_state = Random.State.make [|6|] in
+  let before = batches random_state 3 in
+  let after = batches random_state 4 in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+    let whole = Training.start config ~batch ~length ~rate:0.003 (random config 5) in
+    train whole before;
+    Training.save whole path;
+    let saved = state whole in
+    let resumed = Training.resume config ~batch ~length ~rate:0.003 path in
+    require (state resumed = saved) "the file holds another state";
+    train whole after;
+    train resumed after;
+    require (state whole <> saved && state resumed = state whole) "resumed training differs";
+    match Training.resume { config with depth = 1 } ~batch ~length ~rate:0.003 path with
+    | exception Failure _ -> ()
+    | _ -> failwith "resumed another model")
+
 let learns kernel =
   let random_state = Random.State.make [|2|] in
   let training = Training.start ~kernel config ~batch ~length ~rate:0.003 (random config 5) in
@@ -62,6 +85,6 @@ let () =
   let available = metal_available () in
   require (not strict || available) "real Metal required";
   same_bits available;
-  if available then List.iter learns [Auto;Fast];
-  print_endline (if available then "Training: same update on CPU and Metal, and the model learns to repeat texts"
+  if available then (resumes (); List.iter learns [Auto;Fast]);
+  print_endline (if available then "Training: same update on CPU and Metal, resuming from a file, and the model learns to repeat texts"
     else "Training: update on CPU passed; SKIP real Metal")

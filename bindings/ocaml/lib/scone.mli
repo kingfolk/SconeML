@@ -172,6 +172,12 @@ val any_tensor : 'a tensor -> any tensor
 val typed_tensor : 'a dtype -> any tensor -> 'a tensor
 val dtype : 'a tensor -> any_dtype
 
+(** The memory of a tensor: its elements in row-major order, little-endian. Neither
+    function copies, so a change of the bytes changes the tensor. *)
+type bytes = (char, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
+val tensor_bytes : 'a tensor -> bytes
+val tensor_of_bytes : 'a dtype -> shape:int array -> bytes -> 'a tensor
+
 (** {1 Programs and tensors} *)
 
 val verify : 'a program -> unit

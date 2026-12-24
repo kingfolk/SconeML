@@ -75,3 +75,27 @@
 (rule
  (alias runtest)
  (action (run ./mixed_contracts.exe)))
+
+(executable
+ (name file_contracts)
+ (modules file_contracts)
+ (libraries scone safetensors unix))
+(rule
+ (alias runtest)
+ (action (run ./file_contracts.exe)))
+
+(library
+ (name gpt2_reference)
+ (modules gpt2_reference)
+ (libraries scone safetensors))
+(executable
+ (name gpt2_contracts)
+ (modules gpt2_contracts)
+ (libraries scone gpt2 gpt2_reference))
+(rule
+ (alias runtest)
+ (action (run ./gpt2_contracts.exe)))
+(executable
+ (name gpt2_check)
+ (modules gpt2_check)
+ (libraries scone gpt2 gpt2_reference unix))

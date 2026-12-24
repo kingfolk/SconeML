@@ -76,6 +76,16 @@ else
   dune exec --root "$task_root/bindings/ocaml" test/mixed_contracts.exe
 fi
 
+for task_test in file_contracts gpt2_contracts; do
+  if [[ -n "$task_mode" ]]; then
+    dune exec --root "$task_root/bindings/ocaml" "test/$task_test.exe" -- "$task_mode"
+  else
+    dune exec --root "$task_root/bindings/ocaml" "test/$task_test.exe"
+  fi
+done
+# The published weights are no part of the repository.
+dune exec --root "$task_root/bindings/ocaml" test/gpt2_check.exe -- ${SCONEML_GPT2_DIR:+"$SCONEML_GPT2_DIR"}
+
 # A separate Dune project resolves installed public names, not private libraries.
 task_install="$task_build/ocaml-install"
 dune build --root "$task_root/bindings/ocaml" @install

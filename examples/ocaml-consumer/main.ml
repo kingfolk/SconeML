@@ -36,4 +36,9 @@ let () =
     if bits (Device.to_tensor result) <> [|10l;34l;74l|] then
       failwith "independent device tensors differ"
   end;
+  let path = Filename.temp_file "sconeml" ".safetensors" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+    Safetensors.write path ["a",any_tensor (tensor_i32 ~shape:[|2|] [|7l;-1l|])];
+    if bits (Safetensors.tensor I32 (Safetensors.read path) "a") <> [|7l;-1l|] then
+      failwith "independent model file differs");
   print_endline "Installed OCaml library/PPX/session consumer passed"

@@ -6,5 +6,15 @@
 (library
  (name training)
  (modules training)
- (libraries scone transformer)
+ (libraries scone safetensors transformer)
  (preprocess (pps ppx_scone)))
+(library
+ (name gpt2)
+ (modules gpt2 bpe unicode_classes)
+ (wrapped false)
+ (libraries scone safetensors transformer)
+ (preprocess (pps ppx_scone)))
+(executable
+ (name gpt2_generate)
+ (modules gpt2_generate)
+ (libraries scone gpt2 unix))
