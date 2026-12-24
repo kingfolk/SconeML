@@ -5,7 +5,7 @@
 #include <memory>
 #include <span>
 namespace sconeml::kernel {
-// Buffers follow the kernel's binding order and hold whole 32-bit elements. A
+// Buffers follow the kernel's binding order and hold whole elements. A
 // buffer bound as an output must not be bound twice. Zero groups do nothing.
 struct KernelLaunch {
   std::span<runtime::DeviceBuffer *const> buffers;

@@ -42,6 +42,31 @@ let%kernel matmul ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner 
   done;
   c.(global_id.y * columns + global_id.x) <- !total
 
+(* The same two computations for any element type. A thread of the matmul computes
+   four columns of the result. *)
+let scaled_sum (type a h) (element : (a,h) C.element) (factor : h) =
+  [%kernel fun (x : [%host element] input) (y : [%host element] output) ->
+    let i = global_id.x in
+    y.(i) <- [%host C.number element factor] * x.(i) + y.(i)]
+let vector_matmul (type a) (element : (a,float) C.element) ~tile =
+  let four = C.X4 element in
+  [%kernel fun (a : [%host element] input) (b : [%host four] input) (c : [%host four] output)
+      (inner : u32) (columns : u32) ->
+    let left = shared [%host element] [%comptime tile*tile] and right = shared [%host four] [%comptime tile*tile] in
+    let cell = local_id.y * [%comptime tile] + local_id.x in
+    let total = ref (splat4 [%host C.number element 0.]) in
+    for block = 0 to inner / [%comptime tile] - 1 do
+      let base = block * [%comptime tile] in
+      left.(cell) <- a.(global_id.y * inner + base + local_id.x);
+      right.(cell) <- b.((base + local_id.y) * columns + global_id.x);
+      barrier ();
+      (for%comptime p = 0 to tile - 1 do
+        total := fma (splat4 left.(local_id.y * [%comptime tile] + p)) right.(p * [%comptime tile] + local_id.x) !total
+      done);
+      barrier ()
+    done;
+    c.(global_id.y * columns + global_id.x) <- !total]
+
 let () =
   Random.init 7;
   if not (Scone.metal_available ()) then (prerr_endline "requires a Metal device"; exit 1);
@@ -52,6 +77,22 @@ let () =
   let empty = C.compile (let%kernel k (y : f32 output) = y.(0) <- 1. in k) in
   measure samples "one_thread" (fun () -> C.launch empty ~groups:(1,1,1) y);
   measure ~repeat:1000 samples "one_thread_queued" (fun () -> C.launch empty ~groups:(1,1,1) y);
+  let vectors element factor suffix =
+    let four = C.X4 element in
+    let run element factor n name =
+      let x = B.create element n and y = B.create element n in
+      let kernel = C.compile ~group:(256,1,1) (scaled_sum element factor) in
+      measure samples name (fun () -> C.launch kernel ~groups:(n/256,1,1) x y) in
+    run element factor n ("saxpy_1m_"^suffix);
+    run four (Array.make 4 factor) (n/4) ("saxpy_1m_"^suffix^"x4");
+    List.iter (fun size ->
+      let matrix () = B.of_array element (random (size*size)) in
+      let a = matrix () and b = B.view four (matrix ()) and c = B.create four (size*size/4) in
+      let kernel = C.compile ~group:(8,8,1) (vector_matmul element ~tile:8) in
+      measure samples (Printf.sprintf "matmul_%d_%sx4" size suffix)
+        (fun () -> C.launch kernel ~groups:(size/32,size/8,1) a b c size (size/4))) [512;1024] in
+  vectors C.F32 0.5 "f32";
+  vectors C.F16 0.5 "f16";
   List.iter (fun checked ->
     let suffix = if checked then "" else "_unchecked" in
     let kernel = C.compile ~checked ~group:(256,1,1) saxpy in

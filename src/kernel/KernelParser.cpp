@@ -16,13 +16,13 @@ struct Signature {
   Op op;
   size_t arity;
   enum class Rule {
-    Same,       // number -> number
-    Float,      // f32 -> f32
+    Same,       // number -> number, as are the next two by component
+    Float,      // f32/f16
     Integer,    // u32/i32
     Bitwise,    // u32/i32/bool
-    Comparison, // number -> bool
-    Equality,   // any -> bool
-    Shift
+    Comparison, // number -> bool, no vectors
+    Equality,   // any -> bool, no vectors
+    Shift       // by one u32
   } rule;
 };
 using Rule = Signature::Rule;
@@ -207,13 +207,20 @@ private:
     return value;
   }
   Type type(const Node &node) const {
-    if (node.atom == "u32")
-      return Type::U32;
-    if (node.atom == "i32")
-      return Type::I32;
-    if (node.atom == "f32")
-      return Type::F32;
-    fail(node.offset, "expected u32, i32 or f32");
+    static const std::map<std::string_view, Element> elements{
+        {"f32", Element::F32},
+        {"f16", Element::F16},
+        {"i32", Element::I32},
+        {"u32", Element::U32}};
+    const auto found = elements.find(node.atom.substr(0, 3));
+    const auto suffix = node.atom.substr(std::min<size_t>(node.atom.size(), 3));
+    if (found == elements.end() ||
+        (!suffix.empty() && suffix != "x2" && suffix != "x4"))
+      fail(node.offset,
+           "expected f32, f16, i32, u32 or a vector such as f32x4");
+    return {found->second, uint8_t(suffix.empty()   ? 1
+                                   : suffix == "x2" ? 2
+                                                    : 4)};
   }
   void declare(const Node &name, Binding binding) {
     if (!scope.emplace(identifier(name), binding).second)
@@ -267,6 +274,8 @@ private:
                 {Binding::Kind::Parameter, kernel.parameters.size()});
         kernel.parameters.push_back(
             {std::string(item.items[1].atom), type(item.items[2])});
+        if (kernel.parameters.back().type.width > 1)
+          fail(item.items[2].offset, "a parameter is a single number");
       } else if (kind == "shared")
         array(item, Space::Shared);
       else
@@ -300,22 +309,15 @@ private:
   Expression typed(const Node &node, Type type) {
     auto value = expression(node);
     if (value.type != type)
-      fail(node.offset, std::string("expected ") + name(type) + ", found " +
-                            name(value.type));
+      fail(node.offset,
+           "expected " + name(type) + ", found " + name(value.type));
     return value;
   }
-  static const char *name(Type type) {
-    switch (type) {
-    case Type::Bool:
-      return "bool";
-    case Type::I32:
-      return "i32";
-    case Type::U32:
-      return "u32";
-    case Type::F32:
-      return "f32";
-    }
-    return "";
+  static std::string name(Type type) {
+    static constexpr const char *elements[] = {"bool", "i32", "u32", "f32",
+                                               "f16"};
+    return elements[size_t(type.element)] +
+           (type.width > 1 ? "x" + std::to_string(type.width) : "");
   }
   Expression expression(const Node &node, bool effects = false) {
     if (++depth > 200)
@@ -343,7 +345,8 @@ private:
     const auto &items = node.items;
     if (op.empty())
       fail(node.offset, "expected an operation");
-    if (op == "u32" || op == "i32" || op == "f32" || op == "bool") {
+    if (op == "u32" || op == "i32" || op == "f32" || op == "f16" ||
+        op == "bool") {
       size(node, 2);
       if (op == "u32")
         return literal(Type::U32, number<uint32_t>(items[1], "a u32 value"));
@@ -353,6 +356,9 @@ private:
       if (op == "f32")
         return literal(Type::F32, number<uint32_t>(
                                       items[1], "binary32 bits as 0x...", 16));
+      if (op == "f16")
+        return literal(Type::F16, number<uint16_t>(
+                                      items[1], "binary16 bits as 0x...", 16));
       if (items[1].atom != "true" && items[1].atom != "false")
         fail(items[1].offset, "expected true or false");
       return literal(Type::Bool, items[1].atom == "true");
@@ -391,7 +397,7 @@ private:
                         Type::U32};
       const auto &array = arrayOperand(items[1], result);
       if ((array.space != Space::Output && array.space != Space::Shared) ||
-          array.type == Type::F32)
+          (array.type != Type::I32 && array.type != Type::U32))
         fail(items[1].offset,
              "atomics need an i32 or u32 output or shared array");
       result.type = array.type;
@@ -412,9 +418,34 @@ private:
       size(node, 3);
       const auto to = type(items[1]);
       auto value = expression(items[2]);
-      if (op == "bits" && value.type == Type::Bool)
-        fail(items[2].offset, "bits expects a 32-bit value");
+      const auto from = value.type;
+      if (op == "bits" ? from == Type::Bool || from.bytes() != to.bytes()
+                       : from.width != to.width)
+        fail(items[2].offset, name(from) + " and " + name(to) + " differ in " +
+                                  (op == "bits" ? "size" : "width"));
       return {op == "bits" ? Op::Bits : Op::Convert, to, 0, 0, {value}};
+    }
+    if (op == "vector") {
+      if (items.size() < 2)
+        fail(node.offset, "vector expects a type");
+      const auto to = type(items[1]);
+      if (to.width == 1)
+        fail(items[1].offset, "expected a vector type");
+      if (items.size() != 3 && items.size() != to.width + 2u)
+        fail(node.offset, "vector expects one component or all of them");
+      Expression result{Op::Vector, to};
+      for (size_t i = 2; i < items.size(); ++i)
+        result.operands.push_back(typed(items[i], {to.element}));
+      return result;
+    }
+    if (op == "component") {
+      size(node, 3);
+      auto value = expression(items[1]);
+      const auto index = number<uint32_t>(items[2], "a component");
+      if (index >= value.type.width || value.type.width == 1)
+        fail(items[2].offset,
+             name(value.type) + " has no component " + std::to_string(index));
+      return {Op::Component, {value.type.element}, index, 0, {value}};
     }
     if (op == "subgroup_broadcast" || op == "subgroup_shuffle") {
       size(node, 3);
@@ -450,28 +481,29 @@ private:
     for (size_t i = 2; i < items.size(); ++i)
       result.operands.push_back(
           typed(items[i], signature.rule == Rule::Shift ? Type::U32 : operand));
-    const bool integer = operand == Type::I32 || operand == Type::U32;
     bool ok = operand != Type::Bool;
     switch (signature.rule) {
     case Rule::Same:
+      break;
     case Rule::Comparison:
+      ok = ok && operand.width == 1;
       break;
     case Rule::Float:
-      ok = operand == Type::F32;
+      ok = operand.isFloat();
       break;
     case Rule::Integer:
     case Rule::Shift:
-      ok = integer;
+      ok = operand.isInteger();
       break;
     case Rule::Bitwise:
-      ok = operand != Type::F32;
+      ok = !operand.isFloat();
       break;
     case Rule::Equality:
-      ok = true;
+      ok = operand.width == 1;
       break;
     }
     if (signature.op == Op::Absolute || signature.op == Op::Negate)
-      ok = operand == Type::F32 || operand == Type::I32;
+      ok = operand.isFloat() || operand.element == Element::I32;
     if (!ok)
       fail(items[1].offset,
            std::string(op) + " is not defined for " + name(operand));

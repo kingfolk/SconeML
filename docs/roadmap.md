@@ -234,9 +234,19 @@ See [device tensors](device-tensors.md#commands).
 
 See [fast matmul](fast-matmul.md).
 
+## M30: Vectors and half precision in kernels
+
+1. [x] Add f16 and vectors of two or four numbers to the kernel form, with the
+   same bits on the interpreter and Metal.
+2. [x] Write them in OCaml: `f16x4 input`, `vec4`, `v.x`, `1.5h`, and views of
+   buffers with another element type.
+3. [x] Compare every f16 value, and random kernels over all types, between the
+   backends; find and avoid the compiler errors that this showed.
+
+See [compute kernels](kernels.md#vectors-and-half-precision).
+
 ## Further milestones
 
-- M30: Half precision and vector types in compute kernels.
 - M31: Reductions by maximum and minimum, slices, concatenation, indexing and
   several results per program, up to a small Transformer in OCaml.
 - M32: Automatic differentiation of tensor programs.

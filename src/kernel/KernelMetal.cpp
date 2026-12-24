@@ -16,23 +16,29 @@ inline float k_flush(float x) {
                                                            : bits);
 }
 // The Metal compiler divides before it tests a condition and then assumes that
-// the divisor was valid, so the division itself never gets an invalid one.
+// the divisor was valid. So the division never gets an invalid one, and masks
+// instead of conditions correct its result.
 inline uint k_div(uint a, uint b) {
-  const uint d = b == 0u ? 1u : b;
-  return b == 0u ? 0u : a / d;
+  const uint zero = uint(b == 0u);
+  return a / (b | zero) & (zero - 1u);
 }
-inline uint k_rem(uint a, uint b) {
-  const uint d = b == 0u ? 1u : b;
-  return a % d;
+inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
+inline int k_divisor(int b) { // 1 in place of 0 and -1
+  const uint one = uint(b == 0 || b == -1);
+  return k_int(k_uint(b) & (one - 1u) | one);
 }
 inline int k_div(int a, int b) {
-  const int d = b == 0 || b == -1 ? 1 : b;
-  return b == 0 ? 0 : b == -1 ? k_int(0u - k_uint(a)) : a / d;
+  const uint zero = uint(b == 0), minus = uint(b == -1);
+  const uint result = k_uint(a / k_divisor(b));
+  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
 }
+inline int k_rem(int a, int b) { return a % k_divisor(b); }
 inline int k_abs(int a) { return a < 0 ? k_int(0u - k_uint(a)) : a; }
-inline int k_rem(int a, int b) {
-  const int d = b == 0 || b == -1 ? 1 : b;
-  return a % d;
+// Values beyond the half range become infinite in the conversion too, but the
+// Metal compiler drops a conversion to half and back where an integer parameter
+// was converted to float before. The comparison keeps it.
+inline half k_to_half(float x) {
+  return fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x);
 }
 template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
 template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
@@ -46,6 +52,67 @@ inline uint k_to_uint(float x) {
   return !(x > 0.0f) ? 0u : x >= 4294967296.0f ? 0xffffffffu : uint(x);
 }
 )";
+// Vectors, component by component.
+constexpr char Vectors[] = R"(
+template <int N> inline vec<int, N> k_int(vec<uint, N> x) {
+  return as_type<vec<int, N>>(x);
+}
+template <int N> inline vec<uint, N> k_uint(vec<int, N> x) {
+  return as_type<vec<uint, N>>(x);
+}
+template <typename T, int N> inline vec<T, N> k_div(vec<T, N> a, vec<T, N> b) {
+  for (int i = 0; i < N; ++i)
+    a[i] = k_div(a[i], b[i]);
+  return a;
+}
+template <typename T, int N> inline vec<T, N> k_rem(vec<T, N> a, vec<T, N> b) {
+  for (int i = 0; i < N; ++i)
+    a[i] = k_rem(a[i], b[i]);
+  return a;
+}
+template <int N> inline vec<int, N> k_abs(vec<int, N> a) {
+  return select(a, k_int(0u - k_uint(a)), a < 0);
+}
+template <typename T, int N> inline vec<T, N> k_min(vec<T, N> a, vec<T, N> b) {
+  return select(a, b, b < a);
+}
+template <typename T, int N> inline vec<T, N> k_max(vec<T, N> a, vec<T, N> b) {
+  return select(a, b, a < b);
+}
+template <int N> inline vec<half, N> k_to_half(vec<float, N> x) {
+  return select(vec<half, N>(x), vec<half, N>(copysign(vec<float, N>(INFINITY), x)),
+                fabs(x) >= 65520.0f);
+}
+template <int N> inline vec<int, N> k_to_int(vec<float, N> x) {
+  vec<int, N> result;
+  for (int i = 0; i < N; ++i)
+    result[i] = k_to_int(x[i]);
+  return result;
+}
+template <int N> inline vec<uint, N> k_to_uint(vec<float, N> x) {
+  vec<uint, N> result;
+  for (int i = 0; i < N; ++i)
+    result[i] = k_to_uint(x[i]);
+  return result;
+}
+)";
+// Every f16 value but zero is a normal f32 value.
+constexpr char Elementary[] = R"(
+#define K_ELEMENTARY(name)                                                     \
+  inline float k_##name(float x) { return elementary_##name(k_flush(x)); }     \
+  inline half k_##name(half x) {                                               \
+    return half(elementary_##name(float(x)));                                  \
+  }                                                                            \
+  template <typename T, int N> inline vec<T, N> k_##name(vec<T, N> x) {        \
+    for (int i = 0; i < N; ++i)                                                \
+      x[i] = k_##name(x[i]);                                                   \
+    return x;                                                                  \
+  }
+K_ELEMENTARY(sqrt)
+K_ELEMENTARY(exp)
+K_ELEMENTARY(log)
+K_ELEMENTARY(tanh)
+)";
 constexpr char Checked[] = R"(
 template <typename P> inline auto k_load(P p, uint n, uint i)
     -> remove_cv_t<remove_reference_t<decltype(p[0])>> {
@@ -58,18 +125,11 @@ inline void k_store(P p, uint n, uint i, T value) {
     p[i] = value;
 }
 )";
-const char *name(Type type) {
-  switch (type) {
-  case Type::Bool:
-    return "bool";
-  case Type::I32:
-    return "int";
-  case Type::U32:
-    return "uint";
-  case Type::F32:
-    return "float";
-  }
-  return "";
+std::string name(Type type) {
+  static constexpr const char *elements[] = {"bool", "int", "uint", "float",
+                                             "half"};
+  return elements[size_t(type.element)] +
+         (type.width > 1 ? std::to_string(type.width) : "");
 }
 class Exporter {
 public:
@@ -81,6 +141,7 @@ public:
     std::string out = "#include <metal_stdlib>\nusing namespace metal;\n"
                       "#pragma STDC FP_CONTRACT OFF\n";
     out += Support;
+    out += Vectors;
     if (checked)
       out += Checked;
     if (elementary)
@@ -88,7 +149,7 @@ public:
                          "as_type<uint>(x); }\ninline float "
                          "elementary_float(uint x) { return as_type<float>(x); "
                          "}\n") +
-             tensor::ElementaryF32Source + "\n";
+             tensor::ElementaryF32Source + Elementary;
     // Buffers, then one block of buffer lengths followed by parameter bits.
     out += "kernel void compute_kernel(\n";
     const auto buffers = kernel.bufferCount();
@@ -197,7 +258,7 @@ private:
   static std::string arrayName(size_t i) { return "a" + std::to_string(i); }
   static std::string variableName(size_t i) { return "v" + std::to_string(i); }
   std::string declaration(size_t i) const {
-    return std::string(name(kernel.arrays[i].type)) + " " + arrayName(i) + "[" +
+    return name(kernel.arrays[i].type) + " " + arrayName(i) + "[" +
            std::to_string(kernel.arrays[i].count) + "]";
   }
   std::string length(size_t array) const {
@@ -205,15 +266,17 @@ private:
     return count ? std::to_string(count) + "u"
                  : "arguments[" + std::to_string(array) + "]";
   }
+  // The value of a number with the given bits.
   static std::string cast(Type to, const std::string &bits) {
     if (to == Type::U32)
       return bits;
-    return std::string("as_type<") + name(to) + ">(" + bits + ")";
+    return "as_type<" + name(to) + ">(" +
+           (to == Type::F16 ? "ushort(" + bits + ")" : bits) + ")";
   }
   // Signed arithmetic wraps, so it is computed on the unsigned bits.
   std::string wrap(const Expression &e, const char *symbol) {
     const auto a = value(e.operands[0]), b = value(e.operands[1]);
-    if (e.type != Type::I32)
+    if (e.type.element != Element::I32)
       return "(" + a + symbol + b + ")";
     return "k_int(k_uint(" + a + ")" + symbol + "k_uint(" + b + "))";
   }
@@ -226,9 +289,9 @@ private:
       result += (i ? ", " : "") + value(e.operands[i]);
     return result + ")";
   }
-  std::string flushed(const char *function, const Expression &e) {
+  std::string elementaryCall(const char *function, const Expression &e) {
     elementary = true;
-    return std::string(function) + "(k_flush(" + value(e.operands[0]) + "))";
+    return call(function, e);
   }
   std::string axis(const char *base, uint32_t axis) {
     return std::string(base) + "." + "xyz"[axis];
@@ -279,11 +342,11 @@ private:
     case Op::Multiply:
       return wrap(e, " * ");
     case Op::Divide:
-      return e.type == Type::F32 ? infix(e, " / ") : call("k_div", e);
+      return e.type.isFloat() ? infix(e, " / ") : call("k_div", e);
     case Op::Remainder:
       return call("k_rem", e);
     case Op::Negate:
-      return e.type == Type::F32
+      return e.type.isFloat()
                  ? "(-" + value(e.operands[0]) + ")"
                  : "k_int(0u - k_uint(" + value(e.operands[0]) + "))";
     case Op::Minimum:
@@ -301,8 +364,9 @@ private:
     case Op::ShiftLeft: {
       const auto a = value(e.operands[0]),
                  shift = " << (" + value(e.operands[1]) + " & 31u)";
-      return e.type == Type::I32 ? "k_int(k_uint(" + a + ")" + shift + ")"
-                                 : "(" + a + shift + ")";
+      return e.type.element == Element::I32
+                 ? "k_int(k_uint(" + a + ")" + shift + ")"
+                 : "(" + a + shift + ")";
     }
     case Op::ShiftRight:
       return "(" + value(e.operands[0]) + " >> (" + value(e.operands[1]) +
@@ -321,29 +385,36 @@ private:
     case Op::Convert: {
       const auto from = e.operands[0].type;
       const auto a = value(e.operands[0]);
+      const bool toI32 = e.type.element == Element::I32;
       if (from == e.type)
         return a;
-      if (from == Type::F32)
-        return (e.type == Type::I32 ? "k_to_int(" : "k_to_uint(") + a + ")";
-      if (from == Type::Bool || e.type == Type::F32)
-        return std::string(name(e.type)) + "(" + a + ")";
-      return cast(e.type, from == Type::I32 ? "k_uint(" + a + ")" : a);
+      if (from.isFloat() && e.type.isInteger())
+        return (toI32 ? "k_to_int(" : "k_to_uint(") +
+               name({Element::F32, from.width}) + "(" + a + "))";
+      if (from.isInteger() && e.type.isInteger())
+        return (toI32 ? "k_int(" : "k_uint(") + a + ")";
+      if (from.isFloat() && e.type.element == Element::F16)
+        return "k_to_half(" + a + ")";
+      return name(e.type) + "(" + a + ")";
     }
+    case Op::Vector:
+      return call(name(e.type).c_str(), e);
+    case Op::Component:
+      return value(e.operands[0]) + "." + "xyzw"[e.literal];
     case Op::Bits:
-      return std::string("as_type<") + name(e.type) + ">(" +
-             value(e.operands[0]) + ")";
+      return "as_type<" + name(e.type) + ">(" + value(e.operands[0]) + ")";
     case Op::FusedMultiplyAdd:
       return call("fma", e);
     case Op::SquareRoot:
-      return flushed("elementary_sqrt", e);
+      return elementaryCall("k_sqrt", e);
     case Op::Exponential:
-      return flushed("elementary_exp", e);
+      return elementaryCall("k_exp", e);
     case Op::Logarithm:
-      return flushed("elementary_log", e);
+      return elementaryCall("k_log", e);
     case Op::HyperbolicTangent:
-      return flushed("elementary_tanh", e);
+      return elementaryCall("k_tanh", e);
     case Op::Absolute:
-      return call(e.type == Type::F32 ? "fabs" : "k_abs", e);
+      return call(e.type.isFloat() ? "fabs" : "k_abs", e);
     case Op::Floor:
       return call("floor", e);
     case Op::SubgroupSum:
@@ -383,7 +454,7 @@ private:
                                : "atomic_fetch_max_explicit";
     const std::string index = target + "_index";
     line(indent, "const uint " + index + " = " + value(e.operands[0]) + ";");
-    line(indent, std::string(name(e.type)) + " " + target + " = 0;");
+    line(indent, name(e.type) + " " + target + " = 0;");
     const auto operation =
         target + " = " + function + "((" +
         (array.space == Space::Shared ? "threadgroup" : "device") + " atomic_" +
@@ -409,8 +480,8 @@ private:
           atomic(target, s.values[0], indent);
         else
           line(indent, (variable.isMutable ? "" : "const ") +
-                           std::string(name(variable.type)) + " " + target +
-                           " = " + value(s.values[0]) + ";");
+                           name(variable.type) + " " + target + " = " +
+                           value(s.values[0]) + ";");
         break;
       }
       case Kind::Set:

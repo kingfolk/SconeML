@@ -426,18 +426,18 @@ CAMLprim value scone_session_execute(value v, value input) {
 }
 
 /* Compute kernels. Sizes and parameter bits are nonnegative OCaml integers. */
-CAMLprim value scone_buffer_create(value count) {
-  CAMLparam1(count);
+CAMLprim value scone_buffer_create(value size) {
+  CAMLparam1(size);
   CAMLlocal1(out);
-  if (Long_val(count) < 0 || (uint64_t)Long_val(count) > UINT32_MAX)
+  if (Long_val(size) < 0)
     caml_invalid_argument("invalid buffer size");
-  size_t n = (size_t)Long_val(count);
+  size_t n = (size_t)Long_val(size);
   /* The collector sees the device memory, so unused buffers are reclaimed. */
-  out = caml_alloc_custom_mem(&buffer_ops, sizeof(void *), 4 * n + 1024);
+  out = caml_alloc_custom_mem(&buffer_ops, sizeof(void *), n + 1024);
   OWNER(out) = NULL;
   sconeml_buffer *raw = NULL;
   sconeml_error e;
-  sconeml_status s = sconeml_buffer_create(n, &raw, &e);
+  sconeml_status s = sconeml_buffer_create_bytes(n, &raw, &e);
   OWNER(out) = raw;
   check(s, &e);
   CAMLreturn(out);
@@ -453,12 +453,13 @@ static size_t offset(value v) {
     caml_invalid_argument("negative buffer offset");
   return (size_t)Long_val(v);
 }
+/* Offsets are in bytes; data is a bigarray of any element type. */
 CAMLprim value scone_buffer_write(value v, value at, value data) {
   CAMLparam3(v, at, data);
   sconeml_error e;
-  sconeml_status s = sconeml_buffer_write(
+  sconeml_status s = sconeml_buffer_write_bytes(
       owner(v, &buffer_ops), offset(at), Caml_ba_data_val(data),
-      (size_t)Caml_ba_array_val(data)->dim[0], &e);
+      caml_ba_byte_size(Caml_ba_array_val(data)), &e);
   check(s, &e);
   CAMLreturn(Val_unit);
 }
@@ -466,12 +467,12 @@ CAMLprim value scone_buffer_read(value v, value at, value data) {
   CAMLparam3(v, at, data);
   sconeml_error e;
   const sconeml_buffer *buffer = owner(v, &buffer_ops);
-  uint32_t *bits = Caml_ba_data_val(data);
+  void *bytes = Caml_ba_data_val(data);
   const size_t from = offset(at),
-               count = (size_t)Caml_ba_array_val(data)->dim[0];
+               size = caml_ba_byte_size(Caml_ba_array_val(data));
   /* May wait for the device. Both owners stay alive and in place. */
   caml_enter_blocking_section();
-  sconeml_status s = sconeml_buffer_read(buffer, from, bits, count, &e);
+  sconeml_status s = sconeml_buffer_read_bytes(buffer, from, bytes, size, &e);
   caml_leave_blocking_section();
   check(s, &e);
   CAMLreturn(Val_unit);

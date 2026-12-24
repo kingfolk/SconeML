@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -22,8 +23,9 @@ void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
   for (size_t i = 0; i < buffers; ++i) {
     const auto *buffer = launch.buffers[i];
     require(buffer, "kernel buffer is missing");
-    require(buffer->size() % 4 == 0 &&
-                buffer->size() / 4 <= std::numeric_limits<uint32_t>::max(),
+    const auto bytes = kernel.arrays[i].type.bytes();
+    require(buffer->size() % bytes == 0 &&
+                buffer->size() / bytes <= std::numeric_limits<uint32_t>::max(),
             "kernel buffer must hold whole elements, at most 2^32 - 1");
     if (kernel.arrays[i].space == Space::Output)
       for (size_t j = 0; j < buffers; ++j)
@@ -42,6 +44,7 @@ void validateKernelLaunch(const Kernel &kernel, const KernelLaunch &launch) {
     }
 }
 namespace {
+// The bits of each thread's value, one component after another.
 using Lanes = std::vector<uint32_t>;
 using Mask = std::vector<uint8_t>;
 constexpr uint32_t Nobody = std::numeric_limits<uint32_t>::max();
@@ -72,7 +75,7 @@ struct Cell {
   Access read, write, atomic;
 };
 struct Memory {
-  uint32_t *data = nullptr;
+  std::byte *data = nullptr;
   size_t count = 0;
   std::vector<uint32_t> storage; // shared, or private lane-major
   std::vector<Cell> cells;
@@ -80,6 +83,15 @@ struct Memory {
 };
 float number(uint32_t bits) { return std::bit_cast<float>(bits); }
 uint32_t bits(float value) { return std::bit_cast<uint32_t>(value); }
+uint32_t halfBits(double value) {
+  return std::bit_cast<uint16_t>(static_cast<_Float16>(value));
+}
+// An f16 or f32 value, exactly.
+float real(Element element, uint32_t bits) {
+  return element == Element::F16
+             ? float(std::bit_cast<_Float16>(uint16_t(bits)))
+             : number(bits);
+}
 uint32_t elementary(Op op, uint32_t x) {
   using namespace tensor::elementary;
   if ((x & 0x7fffffffu) < 0x00800000u)
@@ -96,17 +108,23 @@ uint32_t elementary(Op op, uint32_t x) {
     return bits(elementary_tanh(v));
   }
 }
-uint32_t convert(Type from, Type to, uint32_t x) {
+uint32_t convert(Element from, Element to, uint32_t x) {
   if (from == to)
     return x;
-  if (from == Type::Bool)
-    return to == Type::F32 ? bits(float(x)) : x;
-  if (from == Type::U32)
-    return to == Type::F32 ? bits(float(x)) : x;
-  if (from == Type::I32)
-    return to == Type::F32 ? bits(float(int32_t(x))) : x;
-  const float v = number(x);
-  if (to == Type::U32)
+  if (to == Element::F16) {
+    const double value = from == Element::I32   ? double(int32_t(x))
+                         : from == Element::F32 ? double(number(x))
+                                                : double(x);
+    return halfBits(value);
+  }
+  if (to == Element::F32)
+    return from == Element::F16   ? bits(real(from, x))
+           : from == Element::I32 ? bits(float(int32_t(x)))
+                                  : bits(float(x));
+  if (from != Element::F32 && from != Element::F16)
+    return x;
+  const float v = real(from, x);
+  if (to == Element::U32)
     return !(v > 0) ? 0 : v >= 0x1p32f ? 0xffffffffu : uint32_t(v);
   if (v != v)
     return 0;
@@ -114,24 +132,86 @@ uint32_t convert(Type from, Type to, uint32_t x) {
          : v <= -0x1p31f ? 0x80000000u
                          : uint32_t(int32_t(v));
 }
-template <class T> bool less(Type type, T a, T b) {
-  if (type == Type::F32)
-    return number(a) < number(b);
-  return type == Type::I32 ? int32_t(a) < int32_t(b) : a < b;
+bool less(Element element, uint32_t a, uint32_t b) {
+  switch (element) {
+  case Element::F32:
+  case Element::F16:
+    return real(element, a) < real(element, b);
+  case Element::I32:
+    return int32_t(a) < int32_t(b);
+  default:
+    return a < b;
+  }
 }
-uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
-  const auto operand = e.operands[0].type;
-  const bool f32 = operand == Type::F32, i32 = operand == Type::I32;
+// The f32 result of exact operands, or for f16 the f64 result, which rounds to
+// f16 as the exact one does.
+uint32_t applyFloat(const Expression &e, Element element, uint32_t a,
+                    uint32_t b, uint32_t c) {
+  const bool half = element == Element::F16;
+  const uint32_t sign = half ? 0x8000u : 0x80000000u;
+  const float x = real(element, a), y = real(element, b), z = real(element, c);
+  const double dx = x, dy = y;
   switch (e.op) {
   case Op::Add:
-    return f32 ? bits(number(a) + number(b)) : a + b;
+    return half ? halfBits(dx + dy) : bits(x + y);
   case Op::Subtract:
-    return f32 ? bits(number(a) - number(b)) : a - b;
+    return half ? halfBits(dx - dy) : bits(x - y);
   case Op::Multiply:
-    return f32 ? bits(number(a) * number(b)) : a * b;
+    return half ? halfBits(dx * dy) : bits(x * y);
   case Op::Divide:
-    if (f32)
-      return bits(number(a) / number(b));
+    return half ? halfBits(dx / dy) : bits(x / y);
+  case Op::FusedMultiplyAdd:
+    return half ? halfBits(std::fma(dx, dy, double(z)))
+                : bits(std::fma(x, y, z));
+  case Op::Negate:
+    return a ^ sign;
+  case Op::Absolute:
+    return a & (sign - 1);
+  case Op::Floor:
+    return half ? halfBits(std::floor(x)) : bits(std::floor(x));
+  case Op::LessEqual:
+    return x <= y;
+  case Op::Equal:
+    return x == y;
+  case Op::NotEqual:
+    return x != y;
+  case Op::SquareRoot:
+  case Op::Exponential:
+  case Op::Logarithm:
+  case Op::HyperbolicTangent: {
+    const auto result = elementary(e.op, bits(x));
+    return half ? halfBits(number(result)) : result;
+  }
+  default:
+    throw std::logic_error("unexpected kernel operation");
+  }
+}
+// One component of an operation on the operands' components.
+uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
+  const auto element = e.operands[0].type.element;
+  const bool i32 = element == Element::I32;
+  switch (e.op) {
+  case Op::Minimum:
+    return less(element, b, a) ? b : a;
+  case Op::Maximum:
+    return less(element, a, b) ? b : a;
+  case Op::Less:
+    return less(element, a, b);
+  case Op::Convert:
+    return convert(element, e.type.element, a);
+  default:
+    break;
+  }
+  if (e.operands[0].type.isFloat())
+    return applyFloat(e, element, a, b, c);
+  switch (e.op) {
+  case Op::Add:
+    return a + b;
+  case Op::Subtract:
+    return a - b;
+  case Op::Multiply:
+    return a * b;
+  case Op::Divide:
     if (!b)
       return 0;
     if (i32)
@@ -142,11 +222,9 @@ uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
       return 0;
     return i32 ? uint32_t(int32_t(a) % int32_t(b)) : a % b;
   case Op::Negate:
-    return f32 ? a ^ 0x80000000u : 0u - a;
-  case Op::Minimum:
-    return less(operand, b, a) ? b : a;
-  case Op::Maximum:
-    return less(operand, a, b) ? b : a;
+    return 0u - a;
+  case Op::Absolute:
+    return int32_t(a) < 0 ? 0u - a : a;
   case Op::And:
     return a & b;
   case Op::Or:
@@ -154,34 +232,17 @@ uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
   case Op::Xor:
     return a ^ b;
   case Op::Not:
-    return operand == Type::Bool ? !a : ~a;
+    return element == Element::Bool ? !a : ~a;
   case Op::ShiftLeft:
     return a << (b & 31);
   case Op::ShiftRight:
     return i32 ? uint32_t(int32_t(a) >> (b & 31)) : a >> (b & 31);
-  case Op::Less:
-    return less(operand, a, b);
   case Op::LessEqual:
-    return f32 ? number(a) <= number(b) : !less(operand, b, a);
+    return !less(element, b, a);
   case Op::Equal:
-    return f32 ? number(a) == number(b) : a == b;
+    return a == b;
   case Op::NotEqual:
-    return f32 ? number(a) != number(b) : a != b;
-  case Op::Convert:
-    return convert(operand, e.type, a);
-  case Op::Bits:
-    return a;
-  case Op::FusedMultiplyAdd:
-    return bits(std::fma(number(a), number(b), number(c)));
-  case Op::SquareRoot:
-  case Op::Exponential:
-  case Op::Logarithm:
-  case Op::HyperbolicTangent:
-    return elementary(e.op, a);
-  case Op::Absolute:
-    return f32 ? a & 0x7fffffffu : int32_t(a) < 0 ? 0u - a : a;
-  case Op::Floor:
-    return bits(std::floor(number(a)));
+    return a != b;
   default:
     throw std::logic_error("unexpected kernel operation");
   }
@@ -192,23 +253,23 @@ public:
   Group(const Kernel &kernel, const KernelLaunch &launch)
       : kernel(kernel), launch(launch), threads(kernel.groupThreads()),
         lanes(kernel.subgroup ? kernel.subgroup : 32),
-        variables(kernel.variables.size(), Lanes(threads)),
         memory(kernel.arrays.size()) {
+    for (const auto &variable : kernel.variables)
+      variables.emplace_back(size_t(threads) * variable.type.width);
     for (size_t i = 0; i < memory.size(); ++i) {
       auto &m = memory[i];
       const auto &array = kernel.arrays[i];
       if (i < launch.buffers.size()) {
         const auto contents = launch.buffers[i]->contents();
-        m.data = reinterpret_cast<uint32_t *>(contents.data());
-        m.count = contents.size() / 4;
+        m.data = contents.data();
+        m.count = contents.size() / array.type.bytes();
         if (array.space == Space::Output)
           m.cells.resize(m.count);
       } else {
         m.count = array.count;
-        m.storage.resize(array.space == Space::Private
-                             ? size_t(array.count) * threads
-                             : array.count);
-        m.data = m.storage.data();
+        const size_t copies = array.space == Space::Private ? threads : 1;
+        m.storage.resize((copies * m.count * array.type.bytes() + 3) / 4);
+        m.data = std::as_writable_bytes(std::span(m.storage)).data();
       }
     }
   }
@@ -283,18 +344,37 @@ private:
         .add(groupIndex, now, t);
     return true;
   }
-  uint32_t &cell(size_t array, uint32_t index, uint32_t t) {
+  std::byte *address(size_t array, uint32_t index, uint32_t t) {
     auto &m = memory[array];
-    return kernel.arrays[array].space == Space::Private
-               ? m.data[size_t(t) * m.count + index]
-               : m.data[index];
+    const auto &info = kernel.arrays[array];
+    const size_t copy = info.space == Space::Private ? t * m.count : 0;
+    return m.data + (copy + index) * info.type.bytes();
+  }
+  uint32_t read(size_t array, uint32_t index, uint32_t t, size_t component) {
+    const auto size = kernel.arrays[array].type.componentBytes();
+    uint32_t value = 0; // little-endian
+    std::memcpy(&value, address(array, index, t) + component * size, size);
+    return value;
+  }
+  void write(size_t array, uint32_t index, uint32_t t, size_t component,
+             uint32_t value) {
+    const auto size = kernel.arrays[array].type.componentBytes();
+    std::memcpy(address(array, index, t) + component * size, &value, size);
   }
   Lanes evaluate(const Expression &e, const Mask &mask) {
-    Lanes result(threads);
+    const size_t width = e.type.width;
+    Lanes result(threads * width);
     auto fill = [&](auto f) {
       for (uint32_t t = 0; t < threads; ++t)
         if (mask[t])
           result[t] = f(t);
+    };
+    // Per component, with the offset of its values.
+    auto fillComponents = [&](auto f) {
+      for (size_t c = 0; c < width; ++c)
+        for (uint32_t t = 0; t < threads; ++t)
+          if (mask[t])
+            result[c * threads + t] = f(t, c * threads);
     };
     switch (e.op) {
     case Op::Literal:
@@ -303,7 +383,10 @@ private:
     case Op::Variable:
       return variables[e.reference];
     case Op::Parameter:
-      fill([&](auto) { return launch.parameters[e.reference]; });
+      fill([&](auto) {
+        const auto bits = launch.parameters[e.reference];
+        return e.type == Type::F16 ? uint16_t(bits) : bits;
+      });
       return result;
     case Op::Length:
       fill([&](auto) { return uint32_t(memory[e.reference].count); });
@@ -354,7 +437,22 @@ private:
       }
       const auto a = evaluate(e.operands[1], yes),
                  b = evaluate(e.operands[2], no);
-      fill([&](auto t) { return yes[t] ? a[t] : b[t]; });
+      fillComponents(
+          [&](auto t, auto at) { return yes[t] ? a[at + t] : b[at + t]; });
+      return result;
+    }
+    case Op::Vector:
+      for (size_t i = 0; i < e.operands.size(); ++i) {
+        const auto component = evaluate(e.operands[i], mask);
+        for (size_t c = i; c < (e.operands.size() == 1 ? width : i + 1); ++c)
+          std::copy(component.begin(), component.end(),
+                    result.begin() + c * threads);
+      }
+      return result;
+    case Op::Component: {
+      const auto vector = evaluate(e.operands[0], mask);
+      std::copy_n(vector.begin() + e.literal * threads, threads,
+                  result.begin());
       return result;
     }
     default:
@@ -364,45 +462,71 @@ private:
     for (size_t i = 0; i < e.operands.size(); ++i)
       x[i] = evaluate(e.operands[i], mask);
     for (size_t i = e.operands.size(); i < 3; ++i)
-      x[i].resize(threads);
+      x[i].resize(threads * width);
     if (e.op == Op::Load)
-      fill([&](auto t) {
-        return access(e.reference, x[0][t], t, Kind::Read)
-                   ? cell(e.reference, x[0][t], t)
-                   : 0u;
-      });
+      for (uint32_t t = 0; t < threads; ++t) {
+        if (mask[t] && access(e.reference, x[0][t], t, Kind::Read))
+          for (size_t c = 0; c < width; ++c)
+            result[c * threads + t] = read(e.reference, x[0][t], t, c);
+      }
     else if (e.op >= Op::AtomicAdd && e.op <= Op::AtomicMaximum)
       fill([&](auto t) {
         if (!access(e.reference, x[0][t], t, Kind::Atomic))
           return 0u;
-        auto &target = cell(e.reference, x[0][t], t);
-        const auto old = target, v = x[1][t];
-        const auto type = kernel.arrays[e.reference].type;
-        target = e.op == Op::AtomicAdd       ? old + v
-                 : e.op == Op::AtomicMinimum ? (less(type, v, old) ? v : old)
-                                             : (less(type, old, v) ? v : old);
+        const auto old = read(e.reference, x[0][t], t, 0), v = x[1][t];
+        const auto element = e.type.element;
+        write(e.reference, x[0][t], t, 0,
+              e.op == Op::AtomicAdd       ? old + v
+              : e.op == Op::AtomicMinimum ? (less(element, v, old) ? v : old)
+                                          : (less(element, old, v) ? v : old));
         return old;
       });
     else if (e.op >= Op::SubgroupSum)
-      subgroups(e, x, mask, result);
-    else
-      fill([&](auto t) { return apply(e, x[0][t], x[1][t], x[2][t]); });
+      for (size_t c = 0; c < width; ++c)
+        subgroups(e, x, mask, c * threads, result);
+    else if (e.op == Op::Bits)
+      reinterpret(e, x[0], result);
+    else {
+      // A vector shifts by one count.
+      const bool shift = e.op == Op::ShiftLeft || e.op == Op::ShiftRight;
+      fillComponents([&](auto t, auto at) {
+        return apply(e, x[0][at + t], x[1][shift ? t : at + t], x[2][at + t]);
+      });
+    }
     return result;
   }
+  void reinterpret(const Expression &e, const Lanes &value, Lanes &result) {
+    const auto from = e.operands[0].type, to = e.type;
+    for (uint32_t t = 0; t < threads; ++t) {
+      std::array<std::byte, 16> bytes{};
+      for (size_t c = 0; c < from.width; ++c)
+        std::memcpy(bytes.data() + c * from.componentBytes(),
+                    &value[c * threads + t], from.componentBytes());
+      for (size_t c = 0; c < to.width; ++c)
+        std::memcpy(&result[c * threads + t],
+                    bytes.data() + c * to.componentBytes(),
+                    to.componentBytes());
+    }
+  }
+  // Of the component whose values start at `at`.
   void subgroups(const Expression &e, const std::array<Lanes, 3> &x,
-                 const Mask &mask, Lanes &result) {
+                 const Mask &mask, size_t at, Lanes &result) {
+    const auto element = e.type.element;
     const auto combine = [&](uint32_t a, uint32_t b) {
       switch (e.op) {
       case Op::SubgroupMinimum:
-        return less(e.type, b, a) ? b : a;
+        return less(element, b, a) ? b : a;
       case Op::SubgroupMaximum:
-        return less(e.type, a, b) ? b : a;
+        return less(element, a, b) ? b : a;
       case Op::SubgroupAny:
         return a | b;
       case Op::SubgroupAll:
         return a & b;
       default:
-        return e.type == Type::F32 ? bits(number(a) + number(b)) : a + b;
+        return element == Element::F32 ? bits(number(a) + number(b))
+               : element == Element::F16
+                   ? halfBits(double(real(element, a)) + real(element, b))
+                   : a + b;
       }
     };
     for (uint32_t first = 0; first < threads; first += lanes) {
@@ -412,8 +536,8 @@ private:
       for (uint32_t t = first; t < end; ++t)
         if (mask[t]) {
           if (e.op == Op::SubgroupPrefixSum)
-            result[t] = total; // zero for the first lane
-          total = any ? combine(total, x[0][t]) : x[0][t];
+            result[at + t] = total; // zero for the first lane
+          total = any ? combine(total, x[0][at + t]) : x[0][at + t];
           any = true;
         }
       for (uint32_t t = first; t < end; ++t)
@@ -422,9 +546,9 @@ private:
             const auto lane = std::min(x[1][t], lanes - 1);
             if (first + lane >= end || !mask[first + lane])
               fail(t, "subgroup value of an inactive lane");
-            result[t] = x[0][first + lane];
+            result[at + t] = x[0][at + first + lane];
           } else if (e.op != Op::SubgroupPrefixSum)
-            result[t] = total;
+            result[at + t] = total;
         }
     }
   }
@@ -437,9 +561,9 @@ private:
            "loop limit exceeded");
   }
   void assign(size_t variable, const Lanes &value, const Mask &mask) {
-    for (uint32_t t = 0; t < threads; ++t)
-      if (mask[t])
-        variables[variable][t] = value[t];
+    for (size_t i = 0; i < value.size(); ++i)
+      if (mask[i % threads])
+        variables[variable][i] = value[i];
   }
   void execute(const std::vector<Statement> &list, const Mask &mask) {
     for (const auto &s : list)
@@ -456,14 +580,18 @@ private:
     case Kind::Array:
       for (uint32_t t = 0; t < threads; ++t)
         if (mask[t])
-          std::fill_n(&cell(s.reference, 0, t), memory[s.reference].count, 0);
+          std::fill_n(address(s.reference, 0, t),
+                      memory[s.reference].count *
+                          kernel.arrays[s.reference].type.bytes(),
+                      std::byte{});
       break;
     case Kind::Store: {
       const auto index = evaluate(s.values[0], mask),
                  value = evaluate(s.values[1], mask);
       for (uint32_t t = 0; t < threads; ++t)
         if (mask[t] && access(s.reference, index[t], t, Group::Kind::Write))
-          cell(s.reference, index[t], t) = value[t];
+          for (size_t c = 0; c < value.size() / threads; ++c)
+            write(s.reference, index[t], t, c, value[c * threads + t]);
       break;
     }
     case Kind::If: {

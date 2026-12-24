@@ -120,6 +120,35 @@ let scale (type a h) (element : (a,h) C.element) (factor : h) =
     let i = global_id.x in
     y.(i) <- x.(i) * [%host C.number element factor]]
 
+(* Vectors and half precision. *)
+let%cube sum4 (v : f32x4) = (v.x + v.y) + (v.z + v.w)
+let%kernel dots (a : f32x4 input) (b : f32x4 input) (y : f32 output) =
+  let i = global_id.x in
+  y.(i) <- sum4 (a.(i) * b.(i))
+let%kernel narrow (x : f32 input) (y : f16 output) =
+  y.(global_id.x) <- to_f16 x.(global_id.x)
+let%kernel halves (x : f16 input) (y : f16 output) (z : f16x2 output) (scale : f16) =
+  let i = local_index in
+  let v = scale * x.(i) + 0.5h in
+  y.(i) <- v;
+  z.(i) <- vec2 (sqrt v) (fma v v (-1.0h))
+let%kernel vectors (y : i32x4 output) (z : f32x2 output) =
+  let cells = shared i32x4 2 and mine = local u32x2 2 in
+  let v = vec4 1l (-2l) 3l (-4l) in
+  if local_index = 0 then begin cells.(0) <- v; cells.(1) <- v * splat4 10l end;
+  barrier ();
+  let total = ref (splat4 0l) in
+  for i = 0 to 1 do total := !total + cells.(i) done;
+  mine.(0) <- vec2 7 9;
+  if local_index = 0 then begin
+    y.(0) <- !total;
+    y.(1) <- (v asr 1) lxor (v lsr 30);
+    y.(2) <- to_i32x4 (vec4 1.5 (-2.5) 1e10 0.) + bits_i32x4 (splat4 1.0);
+    y.(3) <- (if v.x < v.y then v else (let w = abs v in w + to_i32x4 (splat4 mine.(0).y)));
+    z.(0) <- max (to_f32x2 (vec2 1.5h 2.5h)) (splat2 2.);
+    z.(1) <- [%host C.number (C.X2 C.F32) [|0.25;-8.|]]
+  end
+
 let u32s values = B.of_array C.U32 values
 let f32s values = B.of_array C.F32 values
 let () =
@@ -186,6 +215,56 @@ let () =
     let y = B.create C.F32 1 in
     C.launch kernel ~groups:(1,1,1) (f32s [|5.|]) y;
     require (B.to_array C.F32 y = [|2.5|]) "f32 instance");
+  each (scale (C.X2 C.F16) [|0.5;-2.|]) (fun kernel ->
+    let y = B.create (C.X2 C.F16) 1 in
+    C.launch kernel ~groups:(1,1,1) (B.of_array (C.X2 C.F16) [|[|5.;3.|]|]) y;
+    require (B.to_array (C.X2 C.F16) y = [|[|2.5;-6.|]|]) "vector instance");
+
+  each dots ~group:(8,1,1) (fun kernel ->
+    let a = Array.init 32 float and b = Array.init 32 (fun i -> float (i mod 5)) in
+    let x = f32s a and y = B.create C.F32 8 in
+    let vectors = B.view (C.X4 C.F32) x in
+    require (B.length vectors = 8 && (B.read (C.X4 C.F32) ~offset:7 vectors) = [|Array.sub a 28 4|]) "view";
+    C.launch kernel ~groups:(1,1,1) vectors (B.of_array (C.X4 C.F32) (Array.init 8 (fun i -> Array.sub b (4*i) 4))) y;
+    require (B.to_array C.F32 y = Array.init 8 (fun i ->
+      Array.fold_left (+.) 0. (Array.init 4 (fun c -> a.(4*i+c) *. b.(4*i+c))))) "dot products");
+  each halves ~group:(3,1,1) (fun kernel ->
+    let y = B.create C.F16 3 and z = B.create (C.X2 C.F16) 3 in
+    C.launch kernel ~groups:(1,1,1) (B.of_array C.F16 [|1.;7.;127.|]) y z 0.5;
+    require (B.to_array C.F16 y = [|1.;4.;64.|]) "f16 arithmetic";
+    require (B.to_array (C.X2 C.F16) z = [|[|1.;0.|];[|2.;15.|];[|8.;4096.|]|]) "f16 vectors");
+  each vectors ~group:(2,1,1) (fun kernel ->
+    let y = B.create (C.X4 C.I32) 4 and z = B.create (C.X2 C.F32) 2 in
+    C.launch kernel ~groups:(1,1,1) y z;
+    let one = Int32.bits_of_float 1. in
+    let expected = [|[|11l;-22l;33l;-44l|];[|0l;-4l;1l;-3l|];
+      [|Int32.add one 1l;Int32.sub one 2l;Int32.add one Int32.max_int;one|];[|10l;11l;12l;13l|]|] in
+    require (B.to_array (C.X4 C.I32) y = expected) "vector operations";
+    require (B.to_array (C.X2 C.F32) z = [|[|2.;2.5|];[|0.25;-8.|]|]) "vector conversions");
+  (* Host values become f16 like the device converts them, and back exactly. *)
+  let bits = Array.init 0x10000 Fun.id in
+  let all = B.view C.F16 (u32s (Array.init 0x8000 (fun i -> bits.(2*i) lor (bits.(2*i+1) lsl 16)))) in
+  let values = B.to_array C.F16 all in
+  require (values.(1) = 0x1p-24 && values.(0x7bff) = 65504. && values.(0xfc00) = neg_infinity) "f16 values";
+  let back = B.create C.F16 0x10000 in
+  B.write C.F16 back values;
+  Array.iteri (fun i pair -> List.iter (fun (i,b) ->
+      require (if Float.is_nan values.(i) then b land 0x7fff = 0x7e00 else b = i) "f16 round trip")
+    [2*i,pair land 0xffff;2*i+1,pair lsr 16]) (B.to_array C.U32 (B.view C.U32 back));
+  let samples = Array.init 4096 (fun i ->
+    let v = Float.ldexp (float (4096 + i*7 mod 4096)) (i mod 34 - 38) in
+    Int32.float_of_bits (Int32.bits_of_float (if i land 1 = 0 then v else -.v))) in
+  each narrow ~group:(64,1,1) (fun kernel ->
+    let y = B.create C.F16 4096 in
+    C.launch kernel ~groups:(64,1,1) (f32s samples) y;
+    require (B.to_array C.F16 y = B.to_array C.F16 (B.of_array C.F16 samples)) "f16 rounding");
+  (* Rounded once: by way of f32 this would be a tie, which gives 1. *)
+  require (B.to_array C.F16 (B.of_array C.F16 [|1. +. 0x1p-11 +. 0x1p-40;1. +. 0x1p-11;65519.9;65520.|])
+    = [|1. +. 0x1p-10;1.;65504.;infinity|]) "f16 rounding of a double";
+  reports "whole elements" (fun () -> B.view (C.X4 C.F32) (f32s [|1.;2.|]));
+  reports "are numbers" (fun () -> B.create (C.X2 (C.X2 C.F32)) 1);
+  reports "are numbers" (fun () -> C.splat2 (C.bool true));
+  reports "number of components" (fun () -> B.of_array (C.X4 C.F32) [|[|1.|]|]);
 
   (* Specialization is visible in the program: no loop, one term per coefficient. *)
   let text = C.text (evaluate ~coefficients:[|1.;2.;3.|]) in
@@ -217,11 +296,15 @@ let () =
     C.compile ~backend:Scone.CPU uneven);
   let%kernel remainder (y : f32 output) = y.(0) <- 1. mod 2. in
   reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+7)) (fun () -> C.compile ~backend:Scone.CPU remainder);
+  let%kernel ordered (y : f32x2 output) = y.(0) <- (if y.(0) < y.(1) then y.(0) else y.(1)) in
+  reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+9)) (fun () -> C.compile ~backend:Scone.CPU ordered);
+  let%kernel integers (y : i32 output) = y.(0) <- sqrt y.(0) in
+  reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+11)) (fun () -> C.compile ~backend:Scone.CPU integers);
   let%kernel race (y : u32 output) =
     let i = local_index in
     y.(i / 2) <- i in
   let kernel = C.compile ~backend:Scone.CPU ~group:(4,1,1) race in
-  reports (Printf.sprintf "kernel_contracts.ml:%d:5: thread (1,0,0) of group (0,0,0): data race on y[0]" (line+11))
+  reports (Printf.sprintf "kernel_contracts.ml:%d:5: thread (1,0,0) of group (0,0,0): data race on y[0]" (line+15))
     (fun () -> C.launch kernel ~groups:(1,1,1) (B.create C.U32 4));
   Printf.printf "Kernel syntax, specialization, results and diagnostics passed; Metal=%b\n"
     (List.length backends = 2)

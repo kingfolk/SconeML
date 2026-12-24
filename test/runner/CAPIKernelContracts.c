@@ -49,6 +49,49 @@ static void run(uint32_t backend) {
   sconeml_buffer_release(y);
   sconeml_kernel_release(kernel);
 }
+/* Elements that are not 32 bits wide. */
+static void elements(uint32_t backend) {
+  static const char *const text =
+      "(kernel half (group 3 1 1) (input x f16) (output y f16x2)"
+      " (output z f32x4) (parameter k f16) (let i (local_index))"
+      " (let v (vector f16x2 (load x i) k)) (store y i (add v v))"
+      " (store z i (vector f32x4 (convert f32 (load x i)))))";
+  const uint16_t x[3] = {0x3c00, 0x4000, 0xc200};   /* 1, 2, -3 */
+  const uint32_t k = 0x3800, groups[3] = {1, 1, 1}; /* 0.5 */
+  uint16_t y[6];
+  float z[12];
+  sconeml_error e;
+  sconeml_kernel *kernel;
+  sconeml_buffer *bound[3];
+  size_t count;
+  assert(!sconeml_kernel_create(text, backend, 1, &kernel, &e));
+  assert(!sconeml_buffer_create_bytes(sizeof x, &bound[0], &e) &&
+         !sconeml_buffer_create_bytes(sizeof y, &bound[1], &e) &&
+         !sconeml_buffer_create_bytes(sizeof z, &bound[2], &e));
+  assert(!sconeml_buffer_count(bound[0], &count, &e) && count == 1);
+  assert(!sconeml_buffer_write_bytes(bound[0], 0, x, 2, &e) &&
+         !sconeml_buffer_write_bytes(bound[0], 2, x + 1, 4, &e));
+  assert(!sconeml_kernel_launch(kernel, bound, 3, &k, 1, groups, &e));
+  assert(!sconeml_buffer_read_bytes(bound[1], 0, y, sizeof y, &e) &&
+         !sconeml_buffer_read_bytes(bound[2], 0, z, sizeof z, &e));
+  assert(y[0] == 0x4000 && y[1] == 0x3c00 && y[4] == 0xc600 && y[5] == 0x3c00);
+  for (int i = 0; i < 12; ++i)
+    assert(z[i] == (i < 4 ? 1 : i < 8 ? 2 : -3));
+  assert(sconeml_buffer_read_bytes(bound[0], 5, y, 2, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(sconeml_buffer_write_bytes(NULL, 0, x, 2, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(sconeml_buffer_write_bytes(bound[0], 0, NULL, 2, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(sconeml_buffer_create_bytes(4, NULL, &e) == SCONEML_INVALID_ARGUMENT);
+  /* The buffer of y has no whole number of f32x4 elements. */
+  sconeml_buffer *const wrong[3] = {bound[0], bound[2], bound[1]};
+  assert(sconeml_kernel_launch(kernel, wrong, 3, &k, 1, groups, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  for (int i = 0; i < 3; ++i)
+    sconeml_buffer_release(bound[i]);
+  sconeml_kernel_release(kernel);
+}
 /* Two groupings of one computation. */
 static void tuning(uint32_t backend) {
   static const char *const names[] = {"one", "many"};
@@ -115,9 +158,11 @@ int main(int argc, char **argv) {
   sconeml_kernel *kernel = (sconeml_kernel *)&e;
   assert(metal || !strict);
   run(SCONEML_CPU);
+  elements(SCONEML_CPU);
   tuning(SCONEML_CPU);
   if (metal) {
     run(SCONEML_METAL);
+    elements(SCONEML_METAL);
     tuning(SCONEML_METAL);
   }
   assert(sconeml_kernel_create("(kernel k (group 1 1 1) (let a b))",

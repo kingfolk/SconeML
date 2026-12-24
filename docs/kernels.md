@@ -28,12 +28,13 @@ input or an i32 index are OCaml type errors at the source line.
 
 | Syntax | Meaning |
 | --- | --- |
-| `(x : f32 input)`, `(y : f32 output)`, `(a : f32)` | device buffer to read, to read and write, and a number; elements are `f32`, `i32`, `u32` |
-| `1`, `1l`, `1.0`, `true` | `u32`, `i32`, `f32`, `bool`; there are no implicit conversions |
+| `(x : f32 input)`, `(y : f32 output)`, `(a : f32)` | device buffer to read, to read and write, and a number; see the element types below |
+| `1`, `1l`, `1.0`, `1.0h`, `true` | `u32`, `i32`, `f32`, `f16`, `bool`; there are no implicit conversions |
 | `+ - * / mod`, comparisons, `&&`, <code>&#124;&#124;</code>, `not` | the same operators for every number type; `+.` and its relatives require f32 |
 | `land lor lxor lnot lsl lsr asr` | bits of i32 and u32 |
 | `min max abs fma floor sqrt exp log tanh` | `exp`, `log` and `tanh` are the [M24 functions](elementary-functions.md) |
-| `to_f32 to_i32 to_u32`, `bits_f32 bits_i32 bits_u32` | value conversion, and the same 32 bits as another type |
+| `to_f32 e`, `to_i32x4 e`, `bits_u32 e`, ... | value conversion to any element type, and the same bits as another type of that size |
+| `vec2 a b`, `vec4 a b c d`, `splat2 a`, `splat4 a`, `v.x` to `v.w` | vectors from numbers, or from one number for all components, and a component |
 | `x.(i)`, `x.(i) <- e`, `Array.length x` | array access with u32 indices |
 | `let r = ref e in`, `!r`, `r := e` | a variable per thread |
 | `let s = shared f32 64 in`, `let t = local f32 8 in` | an array per group, and one per thread |
@@ -46,6 +47,31 @@ input or an i32 index are OCaml type errors at the source line.
 `let%cube` defines a function over kernel values that kernels can call. It is
 expanded at each call. A body that ends in an `if` between two unit calls needs
 a `: unit` annotation.
+
+## Vectors and half precision
+
+Elements are the numbers `f32`, `f16`, `i32`, `u32` and the vectors `f32x2`,
+`f32x4`, `f16x2`, ... of two or four of them. A thread that handles four values at
+once needs fewer loads, bounds checks and threads:
+
+```ocaml
+let%kernel scale_rows (x : f16x4 input) (factor : f16 input) (y : f16x4 output) (columns : u32) =
+  let i = global_id.x in
+  y.(i) <- splat4 factor.(i / columns) * x.(i) + splat4 0.5h
+
+let run kernel (x : C.f16 C.Buffer.t) factor (y : C.f16 C.Buffer.t) ~columns =
+  let vectors = C.Buffer.view C.(X4 F16) in
+  C.launch kernel ~groups:(C.groups_for kernel ~threads:(C.Buffer.length x / 4,1,1))
+    (vectors x) factor (vectors y) (columns / 4)
+```
+
+- Operators and functions work on each component. Comparisons, conditions, atomics
+  and kernel parameters take single numbers. All components shift by one u32.
+- `Buffer.view` gives the same memory another element type without a copy. `v.z`
+  of a vector of two is an OCaml type error.
+- f16 results are rounded once from the exact result, and subnormals are kept;
+  `exp log tanh` round the f32 result. Host values are OCaml floats. Values from
+  65520 on become infinite.
 
 ## Specialization
 
@@ -84,8 +110,8 @@ be written or generated without the PPX.
   `min_int / -1` wraps. Shift counts are taken modulo 32. Conversions from f32
   round toward zero and saturate, and NaN gives 0. `min a b` is
   `if b < a then b else a`.
-- **f32.** `+ - * / sqrt fma` are correctly rounded and never contracted. The
-  device may flush subnormal operands and results.
+- **f32 and f16.** `+ - * / sqrt fma` are correctly rounded and never contracted.
+  The device may flush subnormal f32 operands and results.
 - **Bounds.** A load outside an array gives 0 and a store there does nothing.
   The check is omitted where the index provably stays inside, such as
   `s.(local_index)`. `compile ~checked:false` removes all checks; an index
@@ -135,7 +161,9 @@ KERNEL    (kernel NAME (group X Y Z) [(subgroup N)] BUFFER* {PARAMETER | SHARED}
 STATEMENT (let NAME E)  (var NAME E)  (set NAME E)  (array NAME T COUNT)
           (store ARRAY INDEX E)  (if E (then S*) [(else S*)])
           (for NAME FIRST LAST S*)  (while (test S* E) S*)  (barrier)  (storage_barrier)
-E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (bool true)
+T         f32 f16 i32 u32, and with x2 or x4 a vector: f16x4
+E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (f16 0xBITS)  (bool true)
+          (vector T E...)  (component E N)
           (load ARRAY INDEX)  (length ARRAY)  (select E E E)  (convert T E)  (bits T E)
           add sub mul div rem neg abs min max fma floor sqrt exp log tanh
           and or xor not shl shr lt le eq ne
@@ -146,7 +174,8 @@ LET ONLY  (atomic_add ARRAY INDEX E) atomic_min atomic_max
 ```
 
 A `;@ ` comment names the source position of the statements after it. A kernel has
-at most 16 buffers, 64 parameters and 1024 threads per group.
+at most 16 buffers, 64 parameters and 1024 threads per group. `vector` takes every
+component or one for all.
 
 C clients use `sconeml_kernel_create`, `sconeml_kernel_launch` and the
 `sconeml_buffer_*` functions of [ABI 1](c-api.md). In C++,
@@ -159,14 +188,16 @@ and `src/kernel/KernelRuntime.h` the two backends.
 | --- | --- |
 | `#[cube]` functions that build IR when called | `let%cube` |
 | `#[cube(launch)]` with a typed launch function | `let%kernel`, `compile`, `launch` |
+| `Line` and `f16` | `f32x4` and the other vectors, `f16` |
 | `Array`, `SharedMemory`, scalar arguments | `input`/`output`, `shared`, parameters |
 | `#[comptime]` arguments and `#[unroll]` | labelled parameters, `for%comptime`, `if%comptime` |
 | `CUBE_POS`, `UNIT_POS`, `ABSOLUTE_POS`, `CUBE_COUNT` | `group_id`, `local_index`, `global_id`, `group_count` |
 | plane operations | `subgroup_*` |
 | checked and unchecked launches | `~checked` |
 
-CubeCL also has vector types (`Line`), more element types and more backends. A
-further backend here needs an exporter for the text form and has the interpreter
+CubeCL also has more element types and more backends, and chooses the length of a
+`Line` when it compiles a kernel; here a kernel over `[%host element]` does. A further
+backend here needs an exporter for the text form and has the interpreter
 as its reference.
 
 ## Measurements
@@ -182,6 +213,15 @@ observations, not thresholds.
 | sums of 4096 groups of 256, SIMD-group sums | 0.31 ms | 0.26 ms |
 | `matmul` 512x512, 16x16 tiles | 1.03 ms | 1.00 ms |
 | `matmul` 1024x1024, 16x16 tiles | 6.30 ms | 5.38 ms |
+
+With vectors and f16, from [another run](benchmarks/m30-m1.csv). `x4` threads load and
+compute four values at once:
+
+| Kernel | f32 | f32x4 | f16 | f16x4 |
+| --- | ---: | ---: | ---: | ---: |
+| `y <- 0.5 x + y`, 2^20 numbers | 0.45 ms | 0.45 ms | 0.25 ms | 0.26 ms |
+| matmul 512x512, 8x8 threads per group | 1.06 ms | 1.13 ms | | 0.46 ms |
+| matmul 1024x1024, 8x8 threads per group | 6.08 ms | 4.33 ms | | 2.34 ms |
 
 The built-in exact `matmul` of tensor programs spends 5.5 ms on the GPU at
 1024x1024. About 0.2 ms of every launch is submission and waiting, which explains

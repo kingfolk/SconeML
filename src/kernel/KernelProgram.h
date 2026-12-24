@@ -9,7 +9,24 @@ namespace sconeml::kernel {
 // A compute kernel over explicit threads, groups and address spaces. Programs
 // come only from parseKernel, which checks names, types, scopes and barrier
 // placement. docs/kernels.md defines the text form and the semantics.
-enum class Type : uint8_t { Bool, I32, U32, F32 };
+enum class Element : uint8_t { Bool, I32, U32, F32, F16 };
+// One value, or a vector of 2 or 4 numbers.
+struct Type {
+  Element element;
+  uint8_t width = 1;
+  bool operator==(const Type &) const = default;
+  bool isFloat() const {
+    return element == Element::F32 || element == Element::F16;
+  }
+  bool isInteger() const {
+    return element == Element::I32 || element == Element::U32;
+  }
+  size_t componentBytes() const { return element == Element::F16 ? 2 : 4; }
+  size_t bytes() const { return componentBytes() * width; }
+  static const Type Bool, I32, U32, F32, F16;
+};
+inline constexpr Type Type::Bool{Element::Bool}, Type::I32{Element::I32},
+    Type::U32{Element::U32}, Type::F32{Element::F32}, Type::F16{Element::F16};
 enum class Space : uint8_t {
   Input,  // read-only device buffer
   Output, // read-write device buffer
@@ -63,8 +80,10 @@ enum class Op : uint8_t {
   Equal,
   NotEqual,
   Select,
-  Convert, // value conversion to the expression type
-  Bits,    // reinterpretation as the expression type
+  Convert,   // value conversion to the expression type
+  Bits,      // reinterpretation as the expression type
+  Vector,    // of one operand per component, or of the same one in all
+  Component, // number `literal` of a vector
   FusedMultiplyAdd,
   SquareRoot,
   Exponential,
@@ -88,7 +107,7 @@ enum class Op : uint8_t {
 struct Expression {
   Op op;
   Type type;
-  uint32_t literal = 0; // value bits, or an axis
+  uint32_t literal = 0; // value bits, an axis or a component
   size_t reference = 0; // variable, parameter or array index
   std::vector<Expression> operands{};
 };
