@@ -41,6 +41,8 @@ f32 arithmetic.
 A [small Transformer](docs/movement-and-results.md#the-transformer-example) in
 OCaml generates text on the device. [Gradients](docs/gradients.md) of tensor
 programs train it there.
+[Model files](docs/model-files.md) in the safetensors format hold weights and training
+states; an example generates text with the published weights of GPT-2.
 
 ## Earlier language experiments
 

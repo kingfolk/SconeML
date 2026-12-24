@@ -65,6 +65,7 @@ most recently used ones (M33), so only the first update pays for compiling.
 example](movement-and-results.md#the-transformer-example): the mean cross-entropy
 of the next tokens, its gradients and the Adam optimizer are one program. The
 weights and the means of the optimizer stay on the device from update to update.
+`Training.save` and `Training.resume` keep them in a [file](model-files.md).
 
 `training_contracts` trains a model of two layers to repeat texts of 8 random
 tokens. After 150 updates of 16 texts each the loss is below 0.05, and the

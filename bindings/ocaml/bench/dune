@@ -4,6 +4,6 @@
  (libraries scone unix)
  (preprocess (pps ppx_scone)))
 (executables
- (names transformer_bench training_bench)
- (modules transformer_bench training_bench)
- (libraries scone transformer training unix))
+ (names transformer_bench training_bench gpt2_bench)
+ (modules transformer_bench training_bench gpt2_bench)
+ (libraries scone transformer training gpt2 unix))

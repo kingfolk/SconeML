@@ -304,6 +304,16 @@ See [kernel verification](kernel-verification.md).
 
 See [element types](element-types.md).
 
+## M35: Model files and GPT-2
+
+1. [x] Read and write safetensors files from OCaml, without trusting them.
+2. [x] Save the state of training and resume it with the same bits.
+3. [x] Generate text with the published weights of GPT-2 small, in f32 and f16, with its
+   tokens.
+4. [x] Compare scores and text with independent loops in double precision.
+
+See [model files](model-files.md).
+
 ## Further milestones
 
 - Combine maps with the reductions that read them, and maps with several results.

@@ -254,6 +254,12 @@ let dtype (t : 'a tensor) = match t.type_ with 0 -> Dtype I32 | 1 -> Dtype F32 |
 let bits t = Array.init (elements t.dimensions) (load t.type_ t.data)
 let values_f32 (t : f32 tensor) = Array.init (elements t.dimensions) (fun i -> Int32.float_of_bits (get32 t.data (4 * i)))
 let values_f16 (t : f16 tensor) = Array.init (elements t.dimensions) (fun i -> of_half_bits (get16 t.data (2 * i)))
+let tensor_bytes (t : 'a tensor) = t.data
+let tensor_of_bytes dtype ~shape data : 'a tensor =
+  let type_ = dtype_code dtype in
+  if Array1.dim data <> element_bytes type_ * elements shape then
+    invalid_arg "tensor storage size does not match shape";
+  { dimensions = Array.copy shape; type_; data }
 let any_tensor (t : 'a tensor) : any tensor = { dimensions = t.dimensions; type_ = t.type_; data = t.data }
 let mismatch code dtype =
   if code <> dtype_code dtype then
