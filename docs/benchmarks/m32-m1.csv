@@ -1,0 +1,10 @@
+round,backend,kernel,compile_ms,ms_per_update
+1,resident,auto,1773.2,70.77
+1,optimized,auto,1588.1,52.65
+1,optimized,fast,1628.9,29.63
+2,resident,auto,1361.9,70.73
+2,optimized,auto,1443.0,52.54
+2,optimized,fast,1447.2,29.35
+3,resident,auto,1487.0,71.10
+3,optimized,auto,1448.0,52.97
+3,optimized,fast,1427.9,30.18

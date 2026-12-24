@@ -368,6 +368,19 @@ sconeml_status sconeml_builder_broadcast(sconeml_builder *b, size_t a,
     return v.broadcast(a, std::span(shape, rank));
   });
 }
+sconeml_status sconeml_builder_gradients(sconeml_builder *b, size_t scalar,
+                                         const size_t *wrt, size_t count,
+                                         size_t *out,
+                                         sconeml_error *e) noexcept {
+  if (out)
+    std::fill_n(out, count, SIZE_MAX);
+  return call(e, [&] {
+    require(b && (!count || (wrt && out)),
+            "builder, nodes and output are required");
+    const auto result = b->value.gradients(scalar, {wrt, count});
+    std::copy(result.begin(), result.end(), out);
+  });
+}
 sconeml_status sconeml_builder_shape(const sconeml_builder *b, size_t id,
                                      int64_t *shape, size_t *rank,
                                      sconeml_error *e) noexcept {

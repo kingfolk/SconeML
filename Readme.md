@@ -35,7 +35,8 @@ memory, asynchronously and without host copies.
 keeps the fastest. [Fast matmul](docs/fast-matmul.md) uses the matrix
 instructions of Apple GPUs where results may round differently from the CPU.
 A [small Transformer](docs/movement-and-results.md#the-transformer-example) in
-OCaml generates text on the device.
+OCaml generates text on the device. [Gradients](docs/gradients.md) of tensor
+programs train it there.
 
 ## Earlier language experiments
 
@@ -365,6 +366,7 @@ Unoptimized resident APIs remain the default reference. See
 | Shape changes | `transpose`, `reshape`, mostly without a copy — see [shapes and views](docs/shapes-and-views.md) |
 | Movement and extrema | `slice`, `concat`, `gather`, `range`, `broadcast`, `min`, `max`, and several results — see [movement and results](docs/movement-and-results.md) |
 | Linear algebra | `matmul` with batches, `sum` over one or all axes |
+| Gradients | `grad loss (w, b)` in OCaml and through C — see [gradients](docs/gradients.md) |
 | Interfaces | C++, [C](docs/c-api.md), [OCaml](docs/ocaml-binding.md) and its [`[%scone ...]` syntax](docs/ocaml-ppx.md) |
 | Execution | CPU JIT and Metal, including [reusable sessions](docs/metal-sessions.md) |
 

@@ -575,7 +575,7 @@ add_test(NAME tiled_matmul_observations COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/docs/benchmarks/m10-c-m1.csv)
 
 add_library(SconeMLTensorProgram STATIC src/tensor/TensorProgram.cpp
-  src/tensor/TensorProgramBuilder.cpp
+  src/tensor/TensorProgramBuilder.cpp src/tensor/TensorProgramGradients.cpp
   src/tensor/TensorProgramVerifier.cpp src/tensor/Movement.cpp
   src/tensor/TensorFrontend.cpp src/dialect/LetAlgDialect.cpp)
 add_dependencies(SconeMLTensorProgram LetAlgDialectIncGen)
@@ -724,6 +724,10 @@ add_executable(shape_contracts test/runner/ShapeContracts.cpp)
 target_compile_options(shape_contracts PRIVATE -fexceptions)
 target_link_libraries(shape_contracts PRIVATE SconeMLTensorProgramAPI)
 add_test(NAME shape_contracts COMMAND shape_contracts)
+add_executable(gradient_contracts test/runner/GradientContracts.cpp)
+target_compile_options(gradient_contracts PRIVATE -fexceptions)
+target_link_libraries(gradient_contracts PRIVATE SconeMLTensorProgramAPI)
+add_test(NAME gradient_contracts COMMAND gradient_contracts)
 add_executable(elementary_contracts test/runner/ElementaryContracts.cpp)
 target_compile_options(elementary_contracts PRIVATE -fexceptions)
 target_link_libraries(elementary_contracts PRIVATE SconeMLTensorProgramAPI)

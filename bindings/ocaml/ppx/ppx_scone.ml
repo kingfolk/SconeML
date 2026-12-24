@@ -214,6 +214,21 @@ let translate ~fresh ~builder =
               | _ -> fail ~loc:e.pexp_loc "concat expects a list of tensors, such as [a; b]" in
             in_order ~loc (tensors_of (items list)) (fun values -> operation ~labels fn [B.elist ~loc values])
           | _ -> in_order ~loc (tensors_of values) (operation ~labels fn))
+       | _ when name = "grad" ->
+         (* The derivatives by one name, or by a tuple of names. *)
+         let named e = match e.pexp_desc with
+           | Pexp_ident _ | Pexp_field _ -> translate env e
+           | _ -> fail ~loc:e.pexp_loc "grad expects the names of tensors, such as grad loss (w, b)" in
+         let gradients loss values =
+           located ~loc (plain ~loc "Scone.gradients" [loss;B.pexp_array ~loc values]) in
+         let get array i = plain ~loc "Stdlib.Array.get" [array;B.eint ~loc i] in
+         (match args with
+          | [Nolabel,loss;Nolabel,{pexp_desc=Pexp_tuple values;_}] ->
+            let count = List.length values and result = fresh () in
+            bind ~loc result (gradients (translate env loss) (List.map named values))
+              (B.pexp_tuple ~loc (List.init count (get (ident ~loc result))))
+          | [Nolabel,loss;Nolabel,value] -> get (gradients (translate env loss) [named value]) 0
+          | _ -> fail ~loc "grad expects a loss and a tensor or a tuple of tensors")
        | _ when List.mem_assoc name binary_operators || List.mem_assoc name swapped_operators
              || List.mem_assoc name unary_operators -> fail ~loc ("wrong operands of " ^ name)
        | _ -> applied env e)

@@ -294,6 +294,22 @@ CAMLprim value scone_gather(value v, value a, value indices, value axis) {
   check(s, &e);
   CAMLreturn(Val_long(id));
 }
+CAMLprim value scone_gradients(value v, value scalar, value wrt) {
+  CAMLparam3(v, scalar, wrt);
+  CAMLlocal1(out);
+  size_t count = values(wrt);
+  sconeml_error e;
+  size_t ids[count + 1], results[count + 1];
+  nodes(wrt, ids);
+  sconeml_status s = sconeml_builder_gradients(owner(v, &builder_ops),
+                                               (size_t)Long_val(scalar), ids,
+                                               count, results, &e);
+  check(s, &e);
+  out = caml_alloc(count, 0);
+  for (size_t i = 0; i < count; ++i)
+    Store_field(out, i, Val_long(results[i]));
+  CAMLreturn(out);
+}
 CAMLprim value scone_range(value v, value count) {
   CAMLparam2(v, count);
   size_t id;

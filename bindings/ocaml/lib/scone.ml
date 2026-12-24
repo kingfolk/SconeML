@@ -28,6 +28,7 @@ external slice_raw : builder_owner -> int -> int -> int -> int -> int = "scone_s
 external concat_raw : builder_owner -> int array -> int -> int = "scone_concat"
 external gather_raw : builder_owner -> int -> int -> int -> int = "scone_gather"
 external range_raw : builder_owner -> int -> int = "scone_range"
+external gradients_raw : builder_owner -> int -> int array -> int array = "scone_gradients"
 external shape_raw : builder_owner -> int -> int array = "scone_shape"
 external finish_raw : builder_owner -> int array -> program_owner = "scone_finish"
 external verify_raw : program_owner -> unit = "scone_verify"
@@ -135,6 +136,11 @@ let gather ~axis a indices =
   let axis = position a axis in
   node a.owner (fun raw -> gather_raw raw a.id indices.id axis)
 let range owner count = node owner (fun raw -> range_raw raw count)
+let gradients (loss : f32 expr) (values : f32 expr array) =
+  Array.iter (same loss) values;
+  let owner = loss.owner in
+  with_lock owner.mutex (fun () -> gradients_raw owner.raw loss.id (Array.map (fun a -> a.id) values))
+  |> Array.map (fun id -> { owner; id })
 let finish_all results =
   if results = [||] then invalid_arg "a program needs a result";
   let owner = results.(0).owner in

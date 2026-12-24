@@ -129,6 +129,22 @@ let () =
     (fun () -> ignore (broadcast ~shape:[|3;3|] x)); (fun () -> ignore (finish_all [||]));
     (fun () -> ignore (finish_all [|x;foreign|]))];
   close_builder b; close_builder other;
+  (* Gradients of sum (w * w) + b / 2, also as an operand of the next ones. *)
+  let b = create F32 [|"w",[|3|];"b",[||]|] and other = create F32 [||] in
+  let w = input b 0 and bias = input b 1 and foreign = f32 other 1. in
+  let loss = add (sum (mul w w)) (div bias (f32 b 2.)) in
+  let first = gradients loss [|w;bias;w|] in
+  let second = gradients (sum (mul first.(0) w)) [|w|] in
+  require (gradients loss [||] = [||]) "no gradients";
+  List.iter rejects [
+    (fun () -> ignore (gradients w [|w|])); (fun () -> ignore (gradients loss [|w;foreign|]));
+    (fun () -> ignore (gradients foreign [|w|])); (fun () -> ignore (gradients loss (Array.make 1025 w)))];
+  let p = finish_all (Array.append first second) in
+  close_builder b; close_builder other;
+  let results = execute_all p [|"w",tensor_f32 ~shape:[|3|] [|1.;-2.;0.5|];"b",tensor_f32 ~shape:[||] [|3.|]|] in
+  require (Array.map values_f32 results
+    = [|[|2.;-4.;1.|];[|0.5|];[|2.;-4.;1.|];[|4.;-8.;2.|]|]) "gradients";
+  close_program p;
   (* As many inputs and results as a program takes. *)
   let names = Array.init 1024 (Printf.sprintf "x%d") in
   let p = Kernel.compile I32 (Array.map (fun n -> n,[|1|]) names)

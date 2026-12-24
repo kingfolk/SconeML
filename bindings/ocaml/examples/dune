@@ -3,3 +3,8 @@
  (modules transformer)
  (libraries scone)
  (preprocess (pps ppx_scone)))
+(library
+ (name training)
+ (modules training)
+ (libraries scone transformer)
+ (preprocess (pps ppx_scone)))

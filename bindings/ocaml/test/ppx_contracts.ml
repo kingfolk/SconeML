@@ -199,6 +199,22 @@ let () =
       let a,b = mix ~w:{left=x;right=y} (x,2) (Layers.twice x) in
       a,b,repeated ~times:2 x,repeated ~times:1 x] [|"x",flat|]
     = [|[|2|],[|17.;26.|];[|2|],[|6.;8.|];[|4|],[|5.;6.;5.;6.|];[|2|],[|1.5;2.|]|]) "records, host values and calls";
+  let point = tensor_f32 ~shape:[|1;2|] [|1.;-3.|] in
+  let w = tensor_f32 ~shape:[|2;2|] [|1.;2.;3.;4.|] in
+  require (run [%scone fun x w b ->
+      let y = matmul x w + b in
+      let loss = sum (y*y) in
+      let dw,db = grad loss (w,b) in
+      let size = sum (dw*dw) in
+      loss,dw,db,grad size b,grad (sum (x*x)) w] [|"x",point;"w",w;"b",tensor_f32 ~shape:[||] [|1.|]|]
+    = [|[||],[|130.|];[|2;2|],[|-14.;-18.;42.;54.|];[||],[|-32.|];[||],[|-1280.|];[|2;2|],Array.make 4 0.|])
+    "gradients";
+  require (run [%scone fun x -> let loss = sum (x*x) in grad loss x] [|"x",point|] = [|[|1;2|],[|2.;-6.|]|]) "one gradient";
+  require (run [%scone fun x w -> grad (sum (exp (x*0) * x * x)) (x,w)] [|"x",point;"w",w|]
+    = [|[|1;2|],[|2.;-6.|];[|2;2|],Array.make 4 0.|]) "gradients as results";
+  let%tensor slope ~w x = grad (sum (matmul x w.left)) w.left in
+  require (run [%scone fun x w -> slope ~w:{left=w;right=w} x] [|"x",point;"w",w|]
+    = [|[|2;2|],[|1.;1.;-3.;-3.|]|]) "gradient of a record field";
   (match run [%scone fun x -> normalized ~axis:(-1) x] [|"x",tensor_f32 ~shape:[|1;4|] [|7.;7.;7.;7.|]|] with
    | [|[|1;4|],values|] -> require (values = Array.make 4 0.25) "softmax function"
    | _ -> failwith "softmax shape");

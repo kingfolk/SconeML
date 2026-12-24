@@ -68,6 +68,9 @@ query `sconeml_builder_shape`, and programs with several results:
 `sconeml_session_execute_many` and `sconeml_session_launch_many`. A program takes
 1024 inputs instead of 64. See [movement and results](movement-and-results.md).
 
+M32 adds `sconeml_builder_gradients`, which writes the node IDs of the derivatives
+of one node by several others. See [gradients](gradients.md).
+
 ## Ownership and errors
 
 Builders, programs and results are opaque owning handles. Release each owner

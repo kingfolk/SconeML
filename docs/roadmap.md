@@ -258,7 +258,19 @@ See [compute kernels](kernels.md#vectors-and-half-precision).
 
 See [movement and results](movement-and-results.md).
 
+## M32: Gradients
+
+1. [x] Differentiate tensor programs in the graph, so that all backends compute
+   gradients with the same bits, and gradients have gradients.
+2. [x] Compare them with exact directional derivatives of random graphs over all
+   operations.
+3. [x] Write `grad loss (w, b)` in OCaml, and train the Transformer example with
+   Adam on the device.
+
+See [gradients](gradients.md).
+
 ## Further milestones
 
-- M32: Automatic differentiation of tensor programs.
+- Faster training: fewer dispatches for optimizers, transposed operands of matmul
+  without a copy, and an operation for the gradient of `gather`.
 - Further hardware backends against the M25 kernel form.

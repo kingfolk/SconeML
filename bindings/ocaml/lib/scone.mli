@@ -105,6 +105,15 @@ val gather : axis:int -> 'a expr -> 'a expr -> 'a expr
 (** The numbers from 0 to [count - 1]; at most 2{^24} of them for f32. *)
 val range : 'a builder -> int -> 'a expr
 
+(** [gradients loss values] are the derivatives of [loss], which has one element,
+    with respect to every element of [values]. They are ordinary expressions:
+    other results can use them, and they have gradients as well. [loss] depends
+    on a value only through its expression, so a value that did not take part in
+    computing it has gradient 0. So have comparisons and indices. [minimum] and
+    [maximum] of equal operands follow the first one, and equal extrema of a
+    reduction share the gradient. *)
+val gradients : f32 expr -> f32 expr array -> f32 expr array
+
 val finish : 'a expr -> 'a program
 
 (** A program with several results, which may repeat. Read them with

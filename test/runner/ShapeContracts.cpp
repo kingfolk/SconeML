@@ -4,6 +4,7 @@
 // storage sharing, view fusion and rejected graphs.
 #include "src/tensor/TensorProgramAPI.h"
 #include "src/tensor/TensorProgramSession.h"
+#include "test/runner/GraphInterpreter.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -13,8 +14,8 @@
 #include <numeric>
 #include <random>
 using namespace sconeml::tensor;
+using namespace sconeml::test;
 namespace {
-using Shape = std::vector<int64_t>;
 void require(bool ok, const std::string &message) {
   if (!ok)
     throw std::runtime_error(message);
@@ -26,162 +27,6 @@ template <class F> void rejects(F f, const std::string &message) {
     return;
   }
   throw std::runtime_error("accepted: " + message);
-}
-size_t count(const Shape &s) {
-  return std::accumulate(s.begin(), s.end(), size_t{1}, std::multiplies<>());
-}
-// Reference tensors are addressed only by coordinates.
-template <class T> struct Dense {
-  Shape shape;
-  std::vector<T> values;
-  T &at(const Shape &coordinate) {
-    size_t index = 0;
-    for (size_t i = 0; i < shape.size(); ++i)
-      index = index * shape[i] + coordinate[i];
-    return values.at(index);
-  }
-  // Trailing-axis broadcast read.
-  T read(const Shape &coordinate) {
-    Shape own(coordinate.end() - shape.size(), coordinate.end());
-    for (size_t i = 0; i < own.size(); ++i)
-      if (shape[i] == 1)
-        own[i] = 0;
-    return at(own);
-  }
-};
-void each(const Shape &shape, const std::function<void(const Shape &)> &f) {
-  Shape coordinate(shape.size(), 0);
-  for (size_t i = 0, n = count(shape); i < n; ++i) {
-    f(coordinate);
-    for (size_t axis = shape.size(); axis-- > 0;) {
-      if (++coordinate[axis] < shape[axis])
-        break;
-      coordinate[axis] = 0;
-    }
-  }
-}
-template <class T>
-std::vector<Dense<T>> interpret(const TensorProgram &p,
-                                const std::vector<std::vector<T>> &inputs) {
-  std::vector<Dense<T>> v;
-  for (const auto &n : p.values()) {
-    Dense<T> r{n.shape, std::vector<T>(count(n.shape))};
-    auto arg = [&](size_t i) -> Dense<T> & { return v[n.operands[i]]; };
-    switch (n.op) {
-    case TensorOp::Input:
-      r.values = inputs[n.input];
-      break;
-    case TensorOp::Constant:
-      r.values = {std::bit_cast<T>(n.literal)};
-      break;
-    case TensorOp::Reshape:
-      r.values = arg(0).values;
-      break;
-    case TensorOp::Transpose: {
-      const auto axes = transposeAxes(n);
-      each(n.shape, [&](const Shape &c) {
-        Shape from(c.size());
-        for (size_t i = 0; i < c.size(); ++i)
-          from[axes[i]] = c[i];
-        r.at(c) = arg(0).at(from);
-      });
-      break;
-    }
-    case TensorOp::Sum:
-      each(arg(0).shape, [&](const Shape &c) {
-        Shape to;
-        if (n.axis) {
-          to = c;
-          to.erase(to.begin() + *n.axis);
-        }
-        r.at(to) += arg(0).at(c);
-      });
-      break;
-    case TensorOp::ReduceMinimum:
-    case TensorOp::ReduceMaximum: {
-      const bool maximum = n.op == TensorOp::ReduceMaximum;
-      std::fill(r.values.begin(), r.values.end(), T(maximum ? -1e9 : 1e9));
-      each(arg(0).shape, [&](const Shape &c) {
-        Shape to;
-        if (n.axis) {
-          to = c;
-          to.erase(to.begin() + *n.axis);
-        }
-        auto &best = r.at(to);
-        best = maximum ? std::max(best, arg(0).at(c))
-                       : std::min(best, arg(0).at(c));
-      });
-      break;
-    }
-    case TensorOp::Slice:
-      each(n.shape, [&](const Shape &c) {
-        auto from = c;
-        from[*n.axis] += n.literal;
-        r.at(c) = arg(0).at(from);
-      });
-      break;
-    case TensorOp::Concatenate: {
-      int64_t begin = 0;
-      for (size_t i = 0; i < n.operands.size(); ++i) {
-        each(arg(i).shape, [&](const Shape &c) {
-          auto to = c;
-          to[*n.axis] += begin;
-          r.at(to) = arg(i).at(c);
-        });
-        begin += arg(i).shape[*n.axis];
-      }
-      break;
-    }
-    case TensorOp::Gather: {
-      const auto rank = arg(1).shape.size();
-      each(n.shape, [&](const Shape &c) {
-        const auto begin = c.begin() + *n.axis;
-        const auto index = int64_t(arg(1).at({begin, begin + rank}));
-        Shape from(c.begin(), begin);
-        from.push_back(
-            std::clamp<int64_t>(index, 0, arg(0).shape[*n.axis] - 1));
-        from.insert(from.end(), begin + rank, c.end());
-        r.at(c) = arg(0).at(from);
-      });
-      break;
-    }
-    case TensorOp::Range:
-      std::iota(r.values.begin(), r.values.end(), T(0));
-      break;
-    case TensorOp::Broadcast:
-      each(n.shape, [&](const Shape &c) { r.at(c) = arg(0).read(c); });
-      break;
-    case TensorOp::Matmul:
-      each(n.shape, [&](const Shape &c) {
-        const auto inner = arg(0).shape.back();
-        for (int64_t k = 0; k < inner; ++k) {
-          auto left = c, right = c;
-          left.back() = k;
-          right[c.size() - 2] = k;
-          // Matrix axes match exactly; only batch axes broadcast.
-          r.at(c) += arg(0).read(left) * arg(1).read(right);
-        }
-      });
-      break;
-    default:
-      each(n.shape, [&](const Shape &c) {
-        const T a = arg(0).read(c), b = arg(1).read(c);
-        r.at(c) = n.op == TensorOp::Add        ? a + b
-                  : n.op == TensorOp::Subtract ? a - b
-                  : n.op == TensorOp::Multiply ? a * b
-                  : n.op == TensorOp::Minimum  ? std::min(a, b)
-                  : n.op == TensorOp::Maximum  ? std::max(a, b)
-                  : n.op == TensorOp::Less     ? T(a < b)
-                  : a != 0                     ? b
-                                               : arg(2).read(c);
-      });
-    }
-    v.push_back(std::move(r));
-  }
-  std::vector<Dense<T>> results;
-  for (auto id : p.results())
-    results.push_back(v[id]);
-  return results;
 }
 template <class T>
 using Argument =

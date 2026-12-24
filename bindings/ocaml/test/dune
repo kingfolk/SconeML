@@ -58,3 +58,11 @@
 (rule
  (alias runtest)
  (action (run ./transformer_contracts.exe)))
+
+(executable
+ (name training_contracts)
+ (modules training_contracts)
+ (libraries scone transformer training))
+(rule
+ (alias runtest)
+ (action (run ./training_contracts.exe)))
