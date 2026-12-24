@@ -3,7 +3,7 @@ name: Linux tests
 on:
   pull_request:
   push:
-    branches: [main, claude/m40-linux]
+    branches: [main]
 
 permissions:
   contents: read
