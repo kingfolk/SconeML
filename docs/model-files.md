@@ -72,7 +72,7 @@ total with less load on the machine, and up to 9 s here.
 ## Verification
 
 - `file_contracts` reads bytes written by hand, checks round trips of arbitrary bits, and
-  rejects 40 kinds of damaged headers, every shortened file and random damage.
+  rejects over 30 kinds of wrong headers, every shortened file and random damage.
 - `gpt2_contracts` writes a small random model in the published format and compares the
   tokens with a direct reading of the merge rules, and generated text and scores with plain
   loops in double precision (`gpt2_reference.ml`), for f32 and f16 weights on all kernels.

@@ -1,4 +1,4 @@
 (executable
  (name main)
- (libraries sconeml)
+ (libraries sconeml sconeml.safetensors)
  (preprocess (pps sconeml.ppx)))
