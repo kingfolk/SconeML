@@ -66,9 +66,11 @@ opam exec --set-switch --switch sconeml -- \
 ```
 
 The first command needs LLVM 22 and zstd from Homebrew. It links their static archives
-(`SCONEML_STATIC_LLVM`) and drops unused code: 17 MB in the archive and 80 MB installed,
-against 310 MB for the shared libraries of LLVM and MLIR alone. The library exports only
-the C ABI, so another LLVM in the same process does not meet this one.
+(`SCONEML_STATIC_LLVM`) and drops unused code. The archive has 9 MB with the formula
+`llvm@22`, which GitHub uses. With version 22 of the formula `llvm`, which Homebrew builds
+with profiles and link-time optimization, it has 17 MB, and 80 MB installed. The shared
+libraries of LLVM and MLIR alone take 310 MB. The library exports only the C ABI, so another
+LLVM in the same process does not meet this one.
 
 The second command checks the archive without access to Homebrew and this checkout: which
 libraries it needs, what it exports, the signatures, the command line tool, the C example
