@@ -28,6 +28,7 @@
 // the interpreter reports it on the launch that the solver proposes.
 #include "src/kernel/KernelVerifier.h"
 #include "src/kernel/KernelConditions.h"
+#include "src/kernel/KernelFormulas.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/kernel/KernelTerms.h"
 #include "src/kernel/Solver.h"
@@ -44,7 +45,6 @@ namespace sconeml::kernel {
 namespace {
 using namespace smt;
 using Kind = Statement::Kind;
-using Value = std::vector<Term>;     // per component; numbers as their bits
 using Threads = std::array<Term, 2>; // one term for each of the two threads
 enum class Case : uint8_t { Shared, Device, Foreign };
 using Property = KernelProperty;
@@ -205,9 +205,6 @@ private:
                            : t.symbol(0, largest(type.element)));
     return result;
   }
-  static uint64_t largest(Element element) {
-    return element == Element::F16 ? 0xffff : Terms::WordMax;
-  }
   Term localIndex(size_t k) {
     const auto plane =
         t.add(t.multiply(local[2][k], t.word(kernel.group[1])), local[1][k]);
@@ -290,7 +287,7 @@ private:
     case Op::Component:
       return {evaluate(e.operands[0], k, path)[e.literal]};
     case Op::Bits:
-      return reinterpret(e.operands[0].type, e.type,
+      return reinterpret(t, e.operands[0].type, e.type,
                          evaluate(e.operands[0], k, path));
     default:
       break;
@@ -308,7 +305,7 @@ private:
       Value operands;
       for (const auto &value : x) // a vector shifts by one count
         operands.push_back(value[value.size() == 1 ? 0 : c]);
-      result.push_back(apply(e, operands));
+      result.push_back(applyOperation(t, e, operands));
     }
     return result;
   }
@@ -332,103 +329,6 @@ private:
     }
     return array.space == Space::Input ? result : unknown(e.type);
   }
-  Value reinterpret(Type from, Type to, const Value &x) {
-    if (from.componentBytes() == to.componentBytes())
-      return x;
-    Value result;
-    const auto half = t.word(1 << 16);
-    if (from.componentBytes() == 4)
-      for (auto word : x) {
-        result.push_back(t.remainder(word, half));
-        result.push_back(t.divide(word, half));
-      }
-    else
-      for (size_t i = 0; i < x.size(); i += 2)
-        result.push_back(t.add(t.multiply(x[i + 1], half), x[i]));
-    return result;
-  }
-  // One component. Floating-point results are unknown, but equal operands give
-  // equal results.
-  Term apply(const Expression &e, const Value &x) {
-    const auto from = e.operands[0].type.element, to = e.type.element;
-    const auto opaque = [&] {
-      static constexpr const char *names[] = {"b", "i", "u", "f", "h"};
-      return t.function("f" + std::to_string(int(e.op)) + names[size_t(from)] +
-                            names[size_t(to)],
-                        x, to == Element::Bool ? Sort::Bool : Sort::Word,
-                        largest(to));
-    };
-    if (e.op == Op::Convert) {
-      if (from == Element::Bool && to != Element::F32 && to != Element::F16)
-        return t.choose(x[0], t.word(1), t.word(0));
-      const bool words = from != Element::F32 && from != Element::F16 &&
-                         to != Element::F32 && to != Element::F16;
-      return from == to || words ? x[0] : opaque();
-    }
-    if (from == Element::F32 || from == Element::F16)
-      return opaque();
-    if (from == Element::Bool)
-      switch (e.op) {
-      case Op::Not:
-        return t.negate(x[0]);
-      case Op::Equal:
-        return t.equal(x[0], x[1]);
-      case Op::Xor:
-      case Op::NotEqual:
-        return t.negate(t.equal(x[0], x[1]));
-      default:
-        throw std::logic_error("unexpected operation on bool");
-      }
-    const bool isSigned = from == Element::I32;
-    const auto less = [&](Term a, Term b) {
-      return isSigned ? t.lessSigned(a, b) : t.less(a, b);
-    };
-    const auto zero = t.word(0);
-    switch (e.op) {
-    case Op::Add:
-      return t.add(x[0], x[1]);
-    case Op::Subtract:
-      return t.subtract(x[0], x[1]);
-    case Op::Multiply:
-      return t.multiply(x[0], x[1]);
-    case Op::Divide:
-      return isSigned ? t.divideSigned(x[0], x[1]) : t.divide(x[0], x[1]);
-    case Op::Remainder:
-      return isSigned ? t.remainderSigned(x[0], x[1]) : t.remainder(x[0], x[1]);
-    case Op::Negate:
-      return t.subtract(zero, x[0]);
-    case Op::Absolute:
-      return t.choose(less(x[0], zero), t.subtract(zero, x[0]), x[0]);
-    case Op::Minimum:
-      return t.choose(less(x[1], x[0]), x[1], x[0]);
-    case Op::Maximum:
-      return t.choose(less(x[0], x[1]), x[1], x[0]);
-    case Op::And:
-      return t.bitAnd(x[0], x[1]);
-    case Op::Or:
-      return t.bitOr(x[0], x[1]);
-    case Op::Xor:
-      return t.bitXor(x[0], x[1]);
-    case Op::Not:
-      return t.bitXor(x[0], t.word(0xffffffff));
-    case Op::ShiftLeft:
-      return t.shiftLeft(x[0], x[1]);
-    case Op::ShiftRight:
-      return isSigned ? t.shiftRightSigned(x[0], x[1])
-                      : t.shiftRight(x[0], x[1]);
-    case Op::Less:
-      return less(x[0], x[1]);
-    case Op::LessEqual:
-      return t.negate(less(x[1], x[0]));
-    case Op::Equal:
-      return t.equal(x[0], x[1]);
-    case Op::NotEqual:
-      return t.negate(t.equal(x[0], x[1]));
-    default:
-      throw std::logic_error("unexpected integer operation");
-    }
-  }
-
   // Both threads evaluate an expression and record its accesses.
   const std::vector<std::array<Value, 2>> *variables = nullptr;
   std::array<Value, 2> both(const Expression &e, State &state) {
@@ -552,10 +452,10 @@ private:
         unknowns.push_back(choice.symbol[k]);
         own.push_back(t.word(uint32_t(t[choice.symbol[k]].low)));
       }
-    auto chosen = solve(w.index[k], unknowns, own, element, guess & 1);
+    auto chosen = invert(t, w.index[k], unknowns, own, element, guess & 1);
     if (guess & 2) // an exchange of elements is its own inverse
-      chosen = solve(w.index[k], unknowns, own, t.replace(w.index[k], chosen),
-                     guess & 1);
+      chosen = invert(t, w.index[k], unknowns, own,
+                      t.replace(w.index[k], chosen), guess & 1);
     for (const auto &[symbol, value] : first)
       if (t[symbol].op == TermOp::Symbol)
         chosen[symbol] = value;
@@ -569,56 +469,6 @@ private:
                  t.negate(t.less(t.word(uint32_t(t[symbol].high)), value))));
     return t.both(t.replace(w.facts[k], chosen), t.negate(reaches));
   }
-  // Values of the unknowns for which the index is the element, if it is a sum
-  // of their multiples, of which each exceeds all smaller ones together.
-  // Unknowns that do not matter take their own value or the lowest one.
-  std::map<Term, Term> solve(Term index, const std::vector<Term> &unknowns,
-                             const std::vector<Term> &own, Term element,
-                             bool lowest) {
-    std::map<Term, Term> at; // where all multiples are smallest
-    for (auto u : unknowns)
-      at[u] = t.word(uint32_t(t[u].low));
-    const auto start = t.replace(index, at);
-    struct Multiple {
-      Term unknown;
-      uint32_t factor;
-      bool falls;
-    };
-    std::vector<Multiple> multiples;
-    std::map<Term, Term> result;
-    for (size_t i = 0; i < unknowns.size(); ++i) {
-      const auto u = unknowns[i];
-      auto next = at;
-      next[u] = t.add(at[u], t.word(1));
-      const auto step = t.subtract(t.replace(index, next), start);
-      const auto factor = t[step].op == TermOp::Constant
-                              ? uint32_t(t[step].value)
-                              : uint32_t(0);
-      if (factor)
-        multiples.push_back(
-            {u, factor >> 31 ? 0 - factor : factor, bool(factor >> 31)});
-      else
-        result[u] = lowest ? at[u] : own[i];
-    }
-    for (const auto &m : multiples)
-      if (m.falls)
-        at[m.unknown] = t.word(uint32_t(t[m.unknown].high));
-    std::stable_sort(
-        multiples.begin(), multiples.end(),
-        [](const auto &a, const auto &b) { return a.factor > b.factor; });
-    auto rest = t.subtract(element, t.replace(index, at));
-    for (const auto &m : multiples) {
-      const auto n = t[m.unknown]; // a copy, since new terms move it
-      const auto low = t.word(uint32_t(n.low)), high = t.word(uint32_t(n.high));
-      auto count = t.divide(rest, t.word(m.factor));
-      if (n.high - n.low < Terms::WordMax)
-        count = t.remainder(count, t.word(uint32_t(n.high - n.low + 1)));
-      rest = t.remainder(rest, t.word(m.factor));
-      result[m.unknown] = m.falls ? t.subtract(high, count) : t.add(low, count);
-    }
-    return result;
-  }
-
   // Loops with a condition. Of thread 0 at the start of an iteration, after
   // what the loop does before it tests its condition:
   struct Test {

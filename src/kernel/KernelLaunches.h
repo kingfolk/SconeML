@@ -1,5 +1,6 @@
 #ifndef SCONEML_KERNEL_LAUNCHES_H
 #define SCONEML_KERNEL_LAUNCHES_H
+#include "src/kernel/KernelTerms.h"
 #include "src/kernel/KernelVerifier.h"
 #include <array>
 #include <cstdint>
@@ -56,5 +57,11 @@ struct LaunchVerification {
 LaunchVerification verifyKernelLaunches(const Kernel &, const LaunchFamily &,
                                         uint32_t timeoutMs = 5000,
                                         bool tries = true);
+namespace smt {
+// The exact value for sizes that are integers. What must hold so that there is
+// such a number is added to `exists`.
+Term sizeTerm(Terms &, const SizeExpression &,
+              const std::map<std::string, Term> &sizes, Term &exists);
+} // namespace smt
 } // namespace sconeml::kernel
 #endif

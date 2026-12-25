@@ -163,7 +163,9 @@ KERNEL    (kernel NAME (group X Y Z) [(subgroup N)] BUFFER* {PARAMETER | SHARED 
           (input NAME T)  (output NAME T)  (parameter NAME T)  (shared NAME T COUNT)
 STATEMENT (let NAME E)  (var NAME E)  (set NAME E)  (array NAME T COUNT)
           (store ARRAY INDEX E)  (if E (then S*) [(else S*)])
-          (for NAME FIRST LAST S*)  (while (test S* E) S*)  (barrier)  (storage_barrier)
+          (for NAME FIRST LAST INVARIANT* S*)  (while (test S* E) INVARIANT* S*)
+          (barrier)  (storage_barrier)
+INVARIANT (invariant E)  where E may also have (partial T OUTPUT (E*) E)
 T         f32 f16 i32 u32, and with x2 or x4 a vector: f16x4
 E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (f16 0xBITS)  (bool true)
           (vector T E...)  (component E N)
@@ -179,7 +181,8 @@ LET ONLY  (atomic_add ARRAY INDEX E) atomic_min atomic_max
 A `;@ ` comment names the source position of the statements after it. A kernel has
 at most 30 buffers, 256 parameters and 1024 threads per group. `vector` takes every
 component or one for all. `(load ARRAY INDEX N)`, for an array of numbers and N = 2 or 4,
-loads N neighbours as a vector, each as if by its own load. `lt le eq ne` compare vectors
+loads N neighbours as a vector, each as if by its own load. An
+[`invariant`](kernel-equality.md#all-sizes) helps a proof and changes nothing else. `lt le eq ne` compare vectors
 by component; `select` takes the result to choose components, `component` takes one of it,
 and no other operation accepts it.
 

@@ -73,6 +73,7 @@ with less space than the tool prints:
 | `barrier` | only some threads of a group may reach a barrier | |
 | `requirement` | a requirement is not a condition on launches, or no launch meets it | |
 | `wrong-result` | an element differs from the [specification](#specifications) | `results` |
+| `general-result` | no proof that the results are right for [all sizes](#results-for-all-sizes) | `general` |
 | `unsupported-size` | the kernel rejects a launch of the specification | `supports`, `results` |
 | `signature` | the kernel lacks a buffer or parameter of the specification, or has another one | `results` |
 | `weak-specification` | the specification also accepts a [wrong kernel](#specifications-that-overlook-errors) | |
@@ -108,7 +109,8 @@ matmul](../examples/kernels/matmul.kernel):
   "parameters": {"m": "m", "k": "k", "n": "n"},
   "threads": ["n", "m", 1],
   "sizes": [{"m": [1, 3, 16], "k": [1, 5, 16], "n": [1, 6, 16]}, {"m": 64, "k": 64, "n": 64}],
-  "supports": {"m": [1, 4096], "k": [1, 4096], "n": [1, 4096]}
+  "supports": {"m": [1, 4096], "k": [1, 4096], "n": [1, 4096]},
+  "general": true
 }
 ```
 
@@ -126,6 +128,7 @@ sconeml check examples/kernels/matmul.kernel --spec examples/kernels/matmul.spec
 | `threads` or `groups` | the size of the launch along the three axes; groups are filled up |
 | `sizes` | the cases to prove. A list as a value stands for each of its members, and an object for all combinations, at most 1000 together |
 | `supports` | the least and the greatest value of each size for which the kernel must [accept its launch](#sizes-that-a-kernel-must-support) |
+| `general` | `true` if the results must be [proven for all sizes](#results-for-all-sizes) in `supports` |
 | `tiny` | `exact`, or `ignored` to leave [tiny numbers](kernel-equality.md#tiny-numbers) aside |
 
 Extents, parameters and threads are integers or expressions of the sizes with `+ - * / %` and
@@ -172,8 +175,8 @@ least sizes that the kernel rejects:
 {
   "code": "unsupported-size",
   "verdict": "refuted",
-  "message": "kernel matmul 13:3: the launch does not meet the requirement n <= 64: n = 65",
-  "places": [{"line": 13, "column": 3}],
+  "message": "kernel matmul 14:3: the launch does not meet the requirement n <= 64: n = 65",
+  "places": [{"line": 14, "column": 3}],
   "sizes": {"k": 1, "m": 1, "n": 65}
 }
 ```
@@ -181,9 +184,39 @@ least sizes that the kernel rejects:
 Launches that cannot exist do not count, for example with 2^32 threads.
 
 The four properties without a specification hold for all sizes, but `results` only for those
-in `cases`. So that a kernel cannot be right for the `sizes` alone, ten more from the range are
+in `cases`, unless the specification demands [more](#results-for-all-sizes). So that a kernel cannot be right for the `sizes` alone, ten more from the range are
 proven, and some in which a size is next to a number in the kernel, as in `n = 977`. These have
 `"sampled": true`. They depend on the text of the kernel, so that they cannot be known before.
+
+### Results for all sizes
+
+With `"general": true` the results must be right for every size in `supports`, not just for the
+cases. The property `general` tells whether this is proven. Elementwise maps usually need nothing
+for it. Where a loop computes a result, its author has to say what holds at the start of each
+iteration. In [the matmul](../examples/kernels/matmul.kernel) this is
+
+```text
+(for t (u32 0) (sub k (u32 1))
+  (invariant (eq (bits u32 total) (bits u32 (partial f32 c (row column) t))))
+  ...
+```
+
+`total` has the bits of element `(row, column)` of `c` after `t` of its `k` terms. [What can be
+stated and proven](kernel-equality.md#all-sizes) has limits, for example reductions of f32 numbers
+other than matmuls. An invariant is a claim that is checked. A wrong one costs the proof, and
+nothing else:
+
+```json
+{
+  "code": "general-result",
+  "verdict": "unproven",
+  "message": "cannot show that this invariant holds after an iteration",
+  "places": [{"line": 19, "column": 7}]
+}
+```
+
+A `general-result` is always `unproven`: it says what could not be shown, not that a size is
+wrong. If one of the cases is wrong or open, this proof is not tried.
 
 ### Specifications that overlook errors
 
@@ -245,7 +278,7 @@ names, since anyone could have written this file. It takes as long as the first 
 
 What can still go wrong:
 
-- `results` holds for the sizes in `cases`. A kernel that is wrong for others is accepted if
+- Without `general`, `results` holds for the sizes in `cases`. A kernel that is wrong for others is accepted if
   neither the samples nor the numbers in the kernel lead there. Samples are launches with up to
   about a million elements.
 - A specification may say something else than its author meant. `--mutations` finds only what these

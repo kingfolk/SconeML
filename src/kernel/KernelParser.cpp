@@ -97,6 +97,7 @@ private:
   };
   std::string_view text;
   size_t position = 0, nodes = 0, depth = 0;
+  bool inInvariant = false;
   Kernel kernel;
   using Scope = std::map<std::string, Binding, std::less<>>;
   Scope scope;
@@ -437,6 +438,8 @@ private:
     const auto &items = node.items;
     if (op.empty())
       fail(node.offset, "expected an operation");
+    if (op == "partial")
+      return partial(node);
     if (op == "u32" || op == "i32" || op == "f32" || op == "f16" ||
         op == "bool") {
       size(node, 2);
@@ -658,6 +661,37 @@ private:
     --depth;
     return result;
   }
+  // Those at the beginning of the body of a loop, which it takes away.
+  std::vector<Invariant> invariants(std::span<const Node> &body) {
+    std::vector<Invariant> result;
+    inInvariant = true;
+    for (; !body.empty() && head(body[0]) == "invariant";
+         body = body.subspan(1)) {
+      size(body[0], 2);
+      result.push_back(
+          {typed(body[0].items[1], Type::Bool), place(body[0].offset)});
+    }
+    inInvariant = false;
+    return result;
+  }
+  // (partial TYPE OUTPUT (COORDINATE ...) COUNT)
+  Expression partial(const Node &node) {
+    const auto &items = node.items;
+    if (!inInvariant)
+      fail(node.offset, "partial is only for invariants");
+    size(node, 5);
+    Expression result{Op::Partial, type(items[1])};
+    if (result.type.width > 1)
+      fail(items[1].offset, "a partial result is a single number", Code::Type);
+    if (arrayOperand(items[2], result).space != Space::Output)
+      fail(items[2].offset, "expected an output buffer", Code::Name);
+    if (!items[3].list)
+      fail(items[3].offset, "expected the coordinates in parentheses");
+    for (const auto &coordinate : items[3].items)
+      result.operands.push_back(typed(coordinate, Type::U32));
+    result.operands.push_back(typed(items[4], Type::U32));
+    return result;
+  }
   Statement statement(const Node &node) {
     using Kind = Statement::Kind;
     const auto op = head(node);
@@ -720,7 +754,9 @@ private:
                        {}};
       const auto outer = declared.size();
       result.reference = variable(items[1], Type::U32, false);
-      result.body = statements(all.subspan(4));
+      auto body = all.subspan(4);
+      result.invariants = invariants(body);
+      result.body = statements(body);
       leave(outer);
       return result;
     }
@@ -733,10 +769,12 @@ private:
         fail(items[1].offset, "test expects a condition");
       const auto outer = declared.size();
       Statement result{Kind::While};
+      auto body = all.subspan(2);
+      result.invariants = invariants(body); // without the names of the test
       result.otherwise = statements(test.subspan(1, test.size() - 2));
       result.values.push_back(typed(test.back(), Type::Bool));
       // Names of the test are visible in the body.
-      result.body = statements(all.subspan(2));
+      result.body = statements(body);
       leave(outer);
       return result;
     }

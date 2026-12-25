@@ -1,5 +1,6 @@
 #ifndef SCONEML_TOOLS_KERNEL_SPECIFICATION_H
 #define SCONEML_TOOLS_KERNEL_SPECIFICATION_H
+#include "src/equality/GeneralEquality.h"
 #include "src/equality/KernelEquality.h"
 #include "src/kernel/KernelLaunches.h"
 #include "src/tensor/TensorProgram.h"
@@ -33,6 +34,9 @@ public:
   // The sizes for which a kernel must accept its launch; empty if there is no
   // such statement.
   std::map<std::string, kernel::LaunchFamily::Range> supports;
+  // Whether the results must be right for all sizes that are supported, not
+  // only for the cases.
+  bool general = false;
 
   Case at(const Sizes &) const;
   // Up to `count` other cases of moderate size among those that are supported,
@@ -48,6 +52,8 @@ public:
   std::string mismatch(const kernel::Kernel &) const;
   equality::EqualityCase launch(const kernel::Kernel &, const Case &) const;
   kernel::LaunchFamily family(const kernel::Kernel &) const;
+  // Of all supported sizes. It refers to the programs of the cases.
+  equality::GeneralCase generalCase(const kernel::Kernel &) const;
   // Names of buffers, in the order of the results of the program.
   const std::vector<std::string> &results() const { return outputs; }
 

@@ -18,6 +18,10 @@
   `sconeml check` also tries sizes that are not in the specification, finds [specifications that
   overlook errors](docs/kernel-check.md#specifications-that-overlook-errors), and checks digests
   and certificates, for [kernels that nobody reads](docs/kernel-check.md#kernels-by-someone-else).
+- A specification with `"general": true` demands results that are right [for all
+  sizes](docs/kernel-equality.md#all-sizes), not just for some. Loops of kernels in the text form
+  can state an `invariant` for this, which the solver checks. So far this covers maps, matmuls and
+  i32 reductions.
 - The interpreter names both accesses of a data race.
 
 ## 0.5.0 (2026-12-24)

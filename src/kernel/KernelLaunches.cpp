@@ -35,8 +35,40 @@ int64_t SizeExpression::value(const Sizes &sizes) const {
   return result;
 }
 
-namespace {
 using namespace smt;
+Term smt::sizeTerm(Terms &t, const SizeExpression &e,
+                   const std::map<std::string, Term> &sizes, Term &exists) {
+  const auto op = [&](TermOp o, Term x, Term y) {
+    return t.integerOperation(o, x, y);
+  };
+  if (e.kind == Kind::Number)
+    return t.integer(e.number);
+  if (e.kind == Kind::Size)
+    return sizes.at(e.name);
+  const auto a = sizeTerm(t, e.operands[0], sizes, exists),
+             b = sizeTerm(t, e.operands[1], sizes, exists);
+  switch (e.kind) {
+  case Kind::Add:
+    return op(TermOp::IntegerAdd, a, b);
+  case Kind::Subtract:
+    return op(TermOp::IntegerSubtract, a, b);
+  case Kind::Multiply:
+    return op(TermOp::IntegerMultiply, a, b);
+  default:
+    break;
+  }
+  exists = t.both(exists, op(TermOp::IntegerLess, t.integer(0), b));
+  // Terms divide toward zero.
+  const auto rest = op(TermOp::IntegerRemainder, a, b);
+  const auto below = op(TermOp::IntegerLess, rest, t.integer(0));
+  if (e.kind == Kind::Remainder)
+    return t.choose(below, op(TermOp::IntegerAdd, rest, b), rest);
+  const auto quotient = op(TermOp::IntegerDivide, a, b);
+  return t.choose(below, op(TermOp::IntegerSubtract, quotient, t.integer(1)),
+                  quotient);
+}
+
+namespace {
 class Family {
 public:
   Family(const Kernel &kernel, const LaunchFamily &family, uint32_t timeoutMs)
@@ -88,32 +120,7 @@ private:
     exists =
         t.both(exists, t.negate(op(TermOp::IntegerLess, t.integer(high), x)));
   }
-  Term term(const SizeExpression &e) {
-    if (e.kind == Kind::Number)
-      return t.integer(e.number);
-    if (e.kind == Kind::Size)
-      return sizes.at(e.name);
-    const auto a = term(e.operands[0]), b = term(e.operands[1]);
-    switch (e.kind) {
-    case Kind::Add:
-      return op(TermOp::IntegerAdd, a, b);
-    case Kind::Subtract:
-      return op(TermOp::IntegerSubtract, a, b);
-    case Kind::Multiply:
-      return op(TermOp::IntegerMultiply, a, b);
-    default:
-      break;
-    }
-    exists = t.both(exists, op(TermOp::IntegerLess, t.integer(0), b));
-    // Terms divide toward zero.
-    const auto rest = op(TermOp::IntegerRemainder, a, b);
-    const auto below = op(TermOp::IntegerLess, rest, t.integer(0));
-    if (e.kind == Kind::Remainder)
-      return t.choose(below, op(TermOp::IntegerAdd, rest, b), rest);
-    const auto quotient = op(TermOp::IntegerDivide, a, b);
-    return t.choose(below, op(TermOp::IntegerSubtract, quotient, t.integer(1)),
-                    quotient);
-  }
+  Term term(const SizeExpression &e) { return sizeTerm(t, e, sizes, exists); }
   void declare() {
     exists = t.boolean(true);
     for (const auto &[name, range] : family.sizes)

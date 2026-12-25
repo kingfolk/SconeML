@@ -4,7 +4,8 @@ The four [properties](kernel-verification.md) say that a kernel does nothing und
 its results are right. A kernel that writes nothing has all of them. For the results there is a
 second proof: a launch leaves in the output buffers, bit for bit, what a
 [tensor program](tensor-programs.md) defines, whatever the input buffers contain. It holds for the
-sizes that were asked for, not for others.
+sizes that were asked for, not for others. A third one is about [all sizes](#all-sizes), but
+covers fewer programs.
 
 [`sconeml check --spec`](kernel-check.md#specifications) asks for it on the command line.
 
@@ -60,6 +61,48 @@ A specification can leave this aside. Then the kernel is proven equal for all in
 input, no result and no exact product is such a number except zero. The message of a refutation
 says when this is the only difference.
 
+## All sizes
+
+If a specification has [`"general": true`](kernel-check.md#results-for-all-sizes), the kernel is
+also proven for all sizes that it must support. Here nothing runs. One thread, with symbols for its
+position and for the sizes, stands for all, and one arbitrary iteration for all iterations of a
+loop. z3 has to show that
+
+1. each write to an output stores the element that the program defines there,
+2. each element has a thread, and iterations of `for` loops, that write it.
+
+What a loop leaves in variables is known only from its invariants, which stand at the beginning of
+its body. z3 shows that each holds when the loop begins and, if it holds before an iteration, also
+after it. For a `for` loop this includes the value of the counter after the last one.
+
+```text
+(for i (mul blocks (u32 4)) (sub n (u32 1))
+  (invariant (eq sum (partial i32 y () i)))
+  (set sum (add sum (load x i))))
+```
+
+`(partial T OUTPUT (COORDINATE...) COUNT)` exists only in invariants. It is what the reduction in
+the program gives for this element of an output after its first COUNT terms: i32 for i32 programs,
+and f32 for matmuls, also of f16 matrices. The result must have exactly one reduction. `eq` on f32
+numbers does not mean equal bits: NaN differs from itself, and -0 equals 0. So compare `(bits u32
+...)`.
+
+| Covered | Not covered |
+| --- | --- |
+| elementwise operations, casts, `transpose`, constants, `range` of a constant | f32 and f16 `min` and `max`; `reshape`, `broadcast`, `slice`, `concat`, `gather`, `scatter_add` |
+| `matmul`; `sum`, `min` and `max` of i32 along one axis, or of a vector | those reductions of f32 and f16 |
+| buffers with numbers of the types in the program | vectors, or numbers read as another type |
+| results that a thread computes from inputs | values from shared arrays, subgroups and atomic operations |
+| programs in which only extents depend on sizes | `{n}` in the text of the program |
+
+f32 numbers need `"tiny": "ignored"`. The proof uses the other ones: that the kernel accepts all
+launches, has no race and no outer index, and that its loops end. An index is understood if it is a
+sum of multiples of the strides, as `row * n + column`. Operations on f32 and f16 are unknown
+functions, so that a kernel must use the same ones as the program, in the same order.
+
+Invariants belong to the [text form](kernels.md#text-form-and-c-abi). `let%kernel` in OCaml has no
+syntax for them yet.
+
 ## Built-in kernels
 
 The tests prove these kernels of tensor programs at selected sizes:
@@ -90,3 +133,7 @@ it with ways to compute the same that share no code with it:
 
 In none of 2000 changed kernels a wrong one was proven; 1357 were refuted and 130 stayed open,
 nearly all because the change has no effect that the rules know.
+
+`general_equality_contracts` tests the proof for all sizes with kernels that are wrong at a few
+sizes only, with false or useless invariants, and with random changes of both. Whatever is still
+proven must be right at all sizes that the test tries.
