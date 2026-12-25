@@ -358,6 +358,38 @@ halves = {'program': ('cast(slice(x, axis=0, start=0, stop={n / 2}), f32), '
 answer = specified(HALVES, halves, 3)
 assert answer['properties']['results'] == 'proven', answer
 
+# The greatest number of a row, step by step with comparisons of f32 numbers. A
+# program defines it by integers. A step that is not proven is in the message.
+def greatest(first='(load x (u32 0))', begin=1, step='BETTER'):
+    better = ('(select (lt a b) b (select (lt b a) a'
+              ' (bits f32 (and (bits u32 a) (bits u32 b)))))')
+    return f"""(kernel k (group 1 1 1) (input x f32) (output y f32) (parameter n u32)
+(requires (and (eq (group_count 0) (u32 1)) (eq (group_count 1) (u32 1))))
+(requires (and (eq (group_count 2) (u32 1)) (le (u32 1) (length y))))
+(requires (and (le (u32 1) n) (le n (length x))))
+(var best {first})
+(for i (u32 {begin}) (sub n (u32 1))
+  (let a best) (let b (load x i))
+  (set best (select (or (ne a a) (ne b b)) (f32 0x7fc00000) {step.replace('BETTER', better)})))
+(store y (u32 0) best))"""
+
+
+row = {'program': 'max(x, axis=1)', 'dtype': 'f32', 'tiny': 'ignored',
+       'inputs': {'x': {'shape': [1, 'n']}}, 'outputs': ['y'], 'parameters': {'n': 'n'},
+       'threads': [1, 1, 1], 'sizes': [{'n': [1, 2, 300]}]}
+assert specified(greatest(), row, 0)['accepted']
+# Pi does not count, which no trial finds.
+answer = specified(greatest(step='(select (eq (bits u32 b) (u32 1078530011)) a BETTER)'), row, 3)
+assert verdicts(answer) == ['proven', 'unproven', 'unproven'], answer
+message = answer['diagnostics'][0]['message']
+assert 'whether the kernel gets that of x[0] and x[1] by' in message, message
+assert '(x[1] = 3.141593) then x[0]' in message, message
+# A row that begins with 0 instead of its first number.
+answer = specified(greatest('(f32 0x0)', 0), {**row, 'sizes': [{'n': 200}]}, 3)
+assert verdicts(answer) == ['unproven'], answer
+message = answer['diagnostics'][0]['message']
+assert 'where the row has x[0]' in message, message
+
 # Specifications that are none, whatever the kernel is.
 for message, change in [
         ('needs a program', {'program': 1}), ('unknown JSON field', {'seed': 1}),

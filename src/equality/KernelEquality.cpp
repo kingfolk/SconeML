@@ -1,6 +1,6 @@
 #include "src/equality/KernelEquality.h"
 #include "src/equality/ProgramValues.h"
-#include "src/equality/ValueSolver.h"
+#include "src/equality/ValueProver.h"
 #include "src/kernel/KernelArithmetic.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/tensor/TensorProgramAPI.h"
@@ -265,6 +265,21 @@ private:
     }
     return decide(a, askSolver);
   }
+  auto lookup(const Contents &x) const {
+    return [this, &x](uint32_t array, uint32_t i) {
+      const auto count = c.arguments.size();
+      if (array < count)
+        return x.arguments[array][i];
+      // What a result held before may have other components in the kernel.
+      const auto r = array - count;
+      const auto size = tensor::elementBytes(result(r).dtype),
+                 own = kernel.arrays[c.results[r]].type.componentBytes();
+      const auto &words = x.results[r];
+      return size == own  ? words[i]
+             : size > own ? words[i / 2] >> (i % 2 * 16) & 0xffff
+                          : words[2 * i] | words[2 * i + 1] << 16;
+    };
+  }
   struct Open {
     size_t run, result, index;
   };
@@ -305,20 +320,76 @@ private:
     if (pairs.empty())
       return {};
     // A quick look for a difference saves questions without a proof.
+    size_t at = 0;
+    OpenPart part{pairs[0].a, pairs[0].b};
     if (askSolver && options.timeoutMs &&
         !differs(a, 4, v.tiny() == Tiny::Never)) {
-      const auto proven = proveEqual(v, pairs, options.timeoutMs);
-      const auto first = std::find(proven.begin(), proven.end(), false);
-      if (first == proven.end())
+      std::vector<std::optional<OpenPart>> rest;
+      try {
+        rest = proveInSteps(v, pairs, trials(v.tiny() == Tiny::Never),
+                            options.timeoutMs);
+      } catch (const std::length_error &) {
+        return "the launch is too large for a proof";
+      }
+      const auto first = std::find_if(rest.begin(), rest.end(),
+                                      [](const auto &x) { return bool(x); });
+      if (first == rest.end())
         return {};
-      const auto at = size_t(first - proven.begin());
-      std::swap(pairs[0], pairs[at]);
-      std::swap(remaining[0], remaining[at]);
+      at = size_t(first - rest.begin());
+      part = **first;
     }
-    const auto text = [&](ValueId x) { return v.text(x, names(), 3); };
-    return "cannot show that " + name(remaining[0].result, remaining[0].index) +
-           " is " + text(pairs[0].a) + ", since the kernel computes " +
-           text(pairs[0].b);
+    const auto element = name(remaining[at].result, remaining[at].index);
+    if (part.kind != OpenPart::Kind::Any) {
+      const bool greatest = part.kind == OpenPart::Kind::Greatest;
+      const auto row = "cannot show that " + element + " is the " +
+                       (greatest ? "greatest" : "least") +
+                       " number of a row, since ";
+      if (part.of.empty())
+        return row + "the kernel takes " + v.text(part.b, names(), 5) +
+               " where the row has " + v.text(part.a, names(), 5);
+      std::string of = v.text(part.of[0], names(), 2);
+      if (part.of.size() > 1)
+        of += " and " + v.text(part.of[1], names(), 2);
+      return row + "it is open whether the kernel gets that of " + of + " by " +
+             v.text(part.b, names(), 5) +
+             "; NaN is beyond all numbers, and -0 is below 0";
+    }
+    // Deep enough to show a difference.
+    std::array<std::string, 2> text;
+    for (size_t depth = 3; depth < 9 && text[0] == text[1]; ++depth) {
+      const std::array deeper{v.text(part.a, names(), depth),
+                              v.text(part.b, names(), depth)};
+      if (depth > 3 && deeper[0].size() + deeper[1].size() > 2000)
+        break;
+      text = deeper;
+    }
+    return part.a == pairs[at].a && part.b == pairs[at].b
+               ? "cannot show that " + element + " is " + text[0] +
+                     ", since the kernel computes " + text[1]
+               : "cannot show that " + element +
+                     " is right: where the program has " + text[0] +
+                     ", the kernel computes " + text[1];
+  }
+  // With more numbers that programs treat in another way.
+  Trials trials(bool ordinary) {
+    return [this, ordinary](size_t trial) -> Trial {
+      auto x = std::make_shared<Contents>(contents(trial, ordinary));
+      for (size_t i = 0; i < c.arguments.size() && trial % 3; ++i)
+        if (const auto type = program.argumentType(i); type != TensorDType::I32)
+          for (auto &word : x->arguments[i])
+            if (const auto any = uint32_t(random()); any % 8 == 0) {
+              static constexpr std::array<uint32_t, 5> Special{
+                  0x7fc00000, 0x7f800000, 0xff800000, 0, 0x80000000};
+              const auto bits = Special[any / 8 % Special.size()];
+              word = type == TensorDType::F32
+                         ? bits
+                         : arithmetic::halfBits(
+                               double(arithmetic::real(Element::F32, bits)));
+            }
+      return [this, x](uint32_t array, uint32_t i) {
+        return lookup(*x)(array, i);
+      };
+    };
   }
   std::function<std::string(uint32_t, uint32_t)> names() const {
     return [this](uint32_t array, uint32_t i) {
@@ -501,21 +572,6 @@ private:
   };
   static bool canEvaluate(const Attempt &a) {
     return !a.expected.empty() && !a.actual.empty();
-  }
-  auto lookup(const Contents &x) const {
-    return [this, &x](uint32_t array, uint32_t i) {
-      const auto count = c.arguments.size();
-      if (array < count)
-        return x.arguments[array][i];
-      // What a result held before may have other components in the kernel.
-      const auto r = array - count;
-      const auto size = tensor::elementBytes(result(r).dtype),
-                 own = kernel.arrays[c.results[r]].type.componentBytes();
-      const auto &words = x.results[r];
-      return size == own  ? words[i]
-             : size > own ? words[i / 2] >> (i % 2 * 16) & 0xffff
-                          : words[2 * i] | words[2 * i + 1] << 16;
-    };
   }
   std::optional<Found> differs(const Attempt &a, size_t trials, bool ordinary) {
     if (!canEvaluate(a))

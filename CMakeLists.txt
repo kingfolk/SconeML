@@ -822,13 +822,13 @@ target_link_libraries(kernel_values_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_values_contracts COMMAND kernel_values_contracts)
 # Kernels against tensor programs.
 add_library(SconeMLEquality STATIC src/equality/ProgramValues.cpp
-  src/equality/ValueSolver.cpp src/equality/GeneralEquality.cpp src/equality/KernelEquality.cpp)
+  src/equality/ValueSolver.cpp src/equality/ValueProver.cpp src/equality/GeneralEquality.cpp src/equality/KernelEquality.cpp)
 target_compile_options(SconeMLEquality PRIVATE -fexceptions)
 target_link_libraries(SconeMLEquality PUBLIC SconeMLTensorProgramAPI SconeMLKernel)
 add_executable(equality_contracts test/runner/EqualityContracts.cpp)
 target_compile_options(equality_contracts PRIVATE -fexceptions)
 target_link_libraries(equality_contracts PRIVATE SconeMLEquality)
-foreach(mode known programs builtin mutations)
+foreach(mode known rows programs builtin mutations)
   add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
 endforeach()
 add_executable(general_equality_contracts test/runner/GeneralEqualityContracts.cpp

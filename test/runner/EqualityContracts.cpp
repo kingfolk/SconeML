@@ -1,10 +1,12 @@
 // Kernels against tensor programs. `programs` compares the definitions of the
 // operations that proofs use with the CPU backend on random programs. `builtin`
 // proves that the kernels of tensor programs compute them, at some sizes.
-// `mutations` changes them, and nothing wrong may be proven.
+// `mutations` changes them, and nothing wrong may be proven. `rows` does the
+// same with steps to the greatest or least number of a row.
 #include "src/equality/KernelEquality.h"
 #include "src/equality/ProgramValues.h"
-#include "src/equality/ValueSolver.h"
+#include "src/equality/ValueProver.h"
+#include "src/kernel/KernelArithmetic.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/MatmulGPU.h"
@@ -31,6 +33,7 @@
 using namespace sconeml;
 using namespace sconeml::tensor;
 using kernel::Element;
+using kernel::Op;
 using kernel::Tiny;
 using kernel::ValueId;
 using kernel::Values;
@@ -752,7 +755,6 @@ void mutations(size_t count, uint32_t seed) {
 
 // What the solver must and must not find equal.
 void pairs() {
-  using kernel::Op;
   Values v(Tiny::Exact);
   const auto F32 = Element::F32, U32 = Element::U32, I32 = Element::I32;
   const auto x = v.input(0, 0, F32), y = v.input(0, 1, F32),
@@ -770,7 +772,7 @@ void pairs() {
   const auto flushed = v.flush(x), sum = v.add(F32, x, y);
   const auto isNaN =
       v.less(U32, word(0x7f800000), op(Op::And, U32, x, word(0x7fffffff)));
-  const std::vector<Pair> known{
+  std::vector<Pair> known{
       {"two inputs", v.apply(Op::Exponential, F32, F32, x),
        v.apply(Op::Exponential, F32, F32, y), F32, false},
       {"two functions", v.apply(Op::Exponential, F32, F32, x),
@@ -807,6 +809,23 @@ void pairs() {
       {"a wrong remainder", op(Op::Remainder, I32, n, word(8)),
        op(Op::And, U32, n, word(7)), U32, false},
   };
+  // An f16 number as f32, for each kind of number.
+  const auto half = v.input(2, 0, Element::F16);
+  for (uint32_t bits :
+       {0u,      0x8000u, 1u,      2u,      3u,      0x8005u, 0x00ffu, 0x0100u,
+        0x01ffu, 0x0200u, 0x03ffu, 0x83ffu, 0x0400u, 0x8401u, 0x3c00u, 0x3555u,
+        0xc500u, 0x7bffu, 0xfbffu, 0x7c00u, 0xfc00u, 0x7c01u, 0x7e00u, 0xffffu})
+    for (uint32_t change : {0u, 0x2000u}) {
+      const auto isThis =
+          v.apply(Op::Equal, U32, Element::Bool, half, word(bits));
+      const auto wide = v.convert(Element::F16, F32, word(bits));
+      const bool isNaN = (bits & 0x7fff) > 0x7c00;
+      known.push_back(
+          {"an f16 number as f32",
+           v.select(isThis, v.convert(Element::F16, F32, half), x),
+           v.select(isThis, op(Op::Xor, U32, wide, word(change)), x), F32,
+           isNaN || !change});
+    }
   std::vector<equality::ValuePair> questions;
   for (const auto &k : known)
     questions.push_back({k.a, k.b, k.element});
@@ -814,6 +833,272 @@ void pairs() {
   for (size_t i = 0; i < known.size(); ++i)
     require(proven[i] == known[i].equal,
             std::string("the solver is wrong about ") + known[i].name);
+}
+// Rows whose greatest or least number is computed in steps, which are written
+// in many ways. What is proven must hold for random numbers, and every right
+// way must be proven.
+class Rows {
+public:
+  explicit Rows(uint32_t seed)
+      : random(seed), v(seed % 2 ? Tiny::Exact : Tiny::Never),
+        type(pick(4) ? Element::F32 : Element::F16), maximum(pick(2)) {}
+  // Whether the pair was proven, and whether it should be.
+  std::pair<bool, bool> check() {
+    const auto size = 1 + pick(pick(2) ? 4 : 40);
+    std::vector<ValueId> program, row;
+    const bool products = type == Element::F32 && !pick(4);
+    for (uint32_t i = 0; i < size; ++i) {
+      auto x = v.input(0, i, type);
+      if (products)
+        x = v.apply(Op::Multiply, type, type, x, v.input(1, i, type));
+      program.push_back(x), row.push_back(x);
+    }
+    ValueId key = 0;
+    for (auto x : program) {
+      const auto own = equality::orderKey(v, type, x, maximum);
+      key = key ? v.apply(maximum ? Op::Maximum : Op::Minimum, Element::I32,
+                          Element::I32, key, own)
+                : own;
+    }
+    way = {pick(4), pick(5), pick(3), pick(2), 0, uint32_t(random())};
+    if (pick(2)) // one mistake
+      way.mistake = 1 + pick(8);
+    // Kernels flush what may be subnormal, unless this is their mistake.
+    const auto flush = [&](ValueId x) {
+      return type == Element::F16 || way.mistake == 7 ? x : v.flush(x);
+    };
+    for (auto &x : row)
+      x = flush(x);
+    if (way.mistake == 8 && size > 1)
+      row.erase(row.begin() + pick(size));
+    ValueId result = row[0];
+    if (pick(2)) // from the number that never counts
+      result = step(constant(way.mistake == 6 ? 0
+                             : maximum        ? Low
+                                              : High),
+                    result);
+    if (pick(3))
+      for (size_t i = 1; i < row.size(); ++i)
+        result = pick(2) && !way.mistake ? step(row[i], result)
+                                         : step(result, row[i]);
+    else { // as a tree
+      row[0] = result;
+      while (row.size() > 1) {
+        std::vector<ValueId> next;
+        for (size_t i = 0; i < row.size(); i += 2)
+          next.push_back(i + 1 < row.size() ? step(row[i], row[i + 1])
+                                            : row[i]);
+        row = std::move(next);
+      }
+      result = row[0];
+    }
+    equality::ValuePair pair{equality::fromOrderKey(v, type, key, maximum),
+                             result, type};
+    // Something that both do with it.
+    const auto use = pick(4);
+    const auto both = [&](auto f) { pair.a = f(pair.a), pair.b = f(pair.b); };
+    if (use == 1)
+      both([&](ValueId x) {
+        return v.apply(Op::Add, type, type, x, v.input(1, 50, type));
+      });
+    else if (use == 2) { // which tells NaNs apart
+      both([&](ValueId x) {
+        return v.apply(Op::Xor, Element::U32, Element::U32, x, v.constant(5));
+      });
+      pair.element = Element::U32;
+    }
+    // Long searches are only for what may be right.
+    const bool differs = !isSame(pair, 40);
+    const auto open = equality::proveInSteps(v, {pair}, trials(random()),
+                                             differs ? 300 : 3000);
+    const bool proven = !open[0];
+    if (!proven)
+      last = *open[0];
+    require(!proven || (!differs && isSame(pair, way.mistake ? 4000 : 400)),
+            "a proof is wrong for a row of " + std::to_string(size) +
+                " with mistake " + std::to_string(way.mistake));
+    return {proven, !way.mistake && use != 2};
+  }
+
+  // For a failure.
+  std::string text() const {
+    std::string result = type == Element::F16 ? "f16" : "f32";
+    for (auto x : {way.nan, way.order, way.tie, way.joined})
+      result += " " + std::to_string(x);
+    const auto names = [](uint32_t array, uint32_t i) {
+      return (array ? "y" : "x") + std::to_string(i);
+    };
+    return result + (maximum ? ", greatest: " : ", least: ") +
+           v.text(last.a, names) + " and " + v.text(last.b, names, 5);
+  }
+
+private:
+  static constexpr uint32_t Sign = 0x80000000, High = 0x7f800000,
+                            Low = 0xff800000;
+  std::mt19937 random;
+  Values v;
+  const Element type;
+  const bool maximum;
+  struct Way {
+    uint32_t nan, order, tie, joined, mistake, any;
+  } way{};
+  equality::OpenPart last{};
+  uint32_t pick(uint32_t n) { return uint32_t(random() % n); }
+  ValueId constant(uint32_t f32) {
+    return v.convert(Element::F32, type, v.constant(f32));
+  }
+  ValueId u32(Op op, ValueId a, ValueId b) {
+    return v.apply(op, Element::U32, Element::U32, a, b);
+  }
+  ValueId is(Op op, Element e, ValueId a, ValueId b) {
+    return v.apply(op, e, Element::Bool, a, b);
+  }
+  ValueId no(ValueId x) {
+    return v.apply(Op::Not, Element::Bool, Element::Bool, x);
+  }
+  ValueId isNaN(ValueId x) {
+    const bool half = type == Element::F16;
+    // The solver does not know what conversions make of bits.
+    const auto wide = v.convert(type, Element::F32, x);
+    const auto size = u32(Op::And, wide, v.constant(0x7fffffff));
+    switch (way.nan) {
+    case 0:
+      return is(Op::NotEqual, type, x, x);
+    case 1:
+      return no(is(Op::Equal, type, x, x));
+    case 2:
+      return is(Op::Less, Element::U32, v.constant(High), size);
+    default:
+      return half ? is(Op::NotEqual, type, x, x)
+                  : no(is(Op::LessEqual, Element::I32, size, v.constant(High)));
+    }
+  }
+  // Whether y is the better number, and the same for equal ones.
+  ValueId better(ValueId x, ValueId y) {
+    if (!maximum)
+      std::swap(x, y);
+    return is(Op::Less, type, x, y);
+  }
+  ValueId step(ValueId x, ValueId y) {
+    auto nan = constant(0x7fc00000);
+    const auto choose = [&](ValueId c, ValueId a, ValueId b) {
+      return v.select(c, a, b);
+    };
+    const bool least = maximum != (way.mistake == 1);
+    // Of equal numbers, those with different signs are zeros.
+    const auto negative = [&](ValueId z) {
+      const auto wide = v.convert(type, Element::F32, z);
+      return is(Op::Less, Element::I32, wide, v.constant(0));
+    };
+    auto tie = way.mistake == 2 ? x
+               : way.tie ? u32(least ? Op::And : Op::Or, x, y)
+                         : choose(negative(x), least ? y : x, least ? x : y);
+    ValueId r;
+    switch (way.order) {
+    case 0:
+      r = choose(better(x, y), y, choose(better(y, x), x, tie));
+      break;
+    case 1:
+      r = choose(better(y, x), x, choose(better(x, y), y, tie));
+      break;
+    case 2:
+      r = choose(is(Op::Equal, type, x, y), tie, choose(better(x, y), y, x));
+      break;
+    case 3:
+      r = choose(no(is(Op::Equal, type, x, y)), choose(better(y, x), x, y),
+                 tie);
+      break;
+    default:
+      r = choose(is(Op::LessEqual, type, maximum ? y : x, maximum ? x : y),
+                 choose(better(y, x), x, tie), y);
+      if (!maximum)
+        r = choose(better(x, y), y, choose(better(y, x), x, tie));
+    }
+    if (way.mistake == 3) { // one number does not count
+      static constexpr std::array<uint32_t, 5> Lost{0x40400000, 0x3f800000,
+                                                    High, 0, Low};
+      r = choose(is(Op::Equal, Element::U32, y, constant(Lost[way.any % 5])), x,
+                 r);
+    }
+    if (way.mistake == 4)
+      return choose(isNaN(way.any % 2 ? x : y), nan, r);
+    if (way.mistake == 5)
+      nan = constant(High);
+    // A NaN may also be passed on.
+    return way.joined ? choose(v.apply(Op::Or, Element::Bool, Element::Bool,
+                                       isNaN(x), isNaN(y)),
+                               nan, r)
+                      : choose(isNaN(x), way.tie == 1 && !way.mistake ? x : nan,
+                               choose(isNaN(y), nan, r));
+  }
+  uint32_t number(std::mt19937 &random) const {
+    static constexpr std::array<uint32_t, 15> Special{
+        0,          Sign,       High,       Low,        0x7fc00000,
+        0xffc00001, 0x7f800001, 0x3f800000, 0xbf800000, 0x40400000,
+        0x00800000, 1,          0x807fffff, 0x7f7fffff, 0xff7fffff};
+    const auto any = uint32_t(random());
+    const auto bits = any % 4 ? Special[any / 4 % Special.size()]
+                              : 0x3f000000 + any % 0x02000000 + (any & Sign);
+    return type == Element::F32 ? bits
+           : any % 4            ? kernel::arithmetic::halfBits(
+                                      double(kernel::arithmetic::real(Element::F32, bits)))
+                                : any >> 8 & 0xffff;
+  }
+  // Rarely any NaN, or rows are nothing else.
+  equality::Trial trial(uint32_t seed) const {
+    auto numbers = std::make_shared<std::vector<uint32_t>>();
+    std::mt19937 own(seed);
+    const auto few = own() % 3;
+    for (int i = 0; i < 128; ++i) {
+      auto x = number(own);
+      while (few && isNaNBits(x) && own() % 8)
+        x = number(own);
+      if (few == 2 && own() % 4) // a row with equal numbers
+        x = i ? numbers->front() ^ (own() % 2 ? 0 : signOf()) : x;
+      numbers->push_back(x);
+    }
+    return [numbers](uint32_t array, uint32_t i) {
+      return numbers->at(array * 64 + i);
+    };
+  }
+  uint32_t signOf() const { return type == Element::F16 ? 0x8000 : Sign; }
+  bool isNaNBits(uint32_t x) const {
+    return type == Element::F16 ? (x & 0x7fff) > 0x7c00
+                                : (x & 0x7fffffff) > High;
+  }
+  equality::Trials trials(uint32_t seed) const {
+    return [this, seed](size_t i) { return trial(seed + uint32_t(i)); };
+  }
+  bool isSame(const equality::ValuePair &pair, uint32_t count) {
+    const std::array roots{pair.a, pair.b};
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto e = v.evaluate(roots, trial(random()), i % 2);
+      if (v.tiny() == Tiny::Never && !e.ordinary)
+        continue;
+      const auto a = e.bits[pair.a], b = e.bits[pair.b];
+      if (a != b &&
+          (pair.element == Element::U32 || !isNaNBits(a) || !isNaNBits(b)))
+        return false;
+    }
+    return true;
+  }
+};
+void rows(size_t count, uint32_t seed) {
+  std::atomic<size_t> proven = 0, changed = 0;
+  std::mutex mutex;
+  std::string missed;
+  parallel(count, [&](size_t i) {
+    Rows rows(seed + uint32_t(i));
+    const auto [is, should] = rows.check();
+    proven += is, changed += is && !should;
+    if (should && !is) {
+      const std::lock_guard lock(mutex);
+      missed += "\n" + std::to_string(seed + i) + ": " + rows.text();
+    }
+  });
+  std::cout << proven << " of " << count << " rows proven, " << changed
+            << " of them in spite of a change\n";
+  require(missed.empty(), "right rows are not proven, by seed:" + missed);
 }
 // Small kernels that differ in one respect.
 void known() {
@@ -917,6 +1202,8 @@ int main(int argc, char **argv) {
       programs(number(2, 400), uint32_t(number(3, 1)));
     else if (part == "known")
       known();
+    else if (part == "rows") // [COUNT [SEED]]
+      rows(number(2, 120), uint32_t(number(3, 1)));
     else if (part == "builtin") {
       prove(matmuls(false), "matmuls");
       prove(reductions({1, 2, 5, 8, 13, 64, 200, 256}), "reductions");
@@ -928,7 +1215,7 @@ int main(int argc, char **argv) {
       mutations(number(2, 600), uint32_t(number(3, 1)));
     else
       throw std::invalid_argument(
-          "expected known, programs, builtin or mutations");
+          "expected known, rows, programs, builtin or mutations");
     std::cout << "Equality contracts passed: " << part << "\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << "\n";
