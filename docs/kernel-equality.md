@@ -20,21 +20,26 @@ definition of the tensor program is evaluated on the same symbols. Then the two 
    Rules bring them into one form, for example for the [treatment of tiny
    numbers](f32-execution.md), which kernels write with integer operations. Integers may be added
    in any order, floating-point numbers may not.
-2. What still differs goes to the solver z3, if it is small.
+2. What still differs is compared in small steps by the solver z3. Parts of both expressions that
+   agree on some inputs are proven equal, the smallest ones first, and count as one value from
+   then on. For the greatest or least number of a row, z3 proves that each step of the kernel gives
+   that of two numbers, however the step is written, and the rest follows by induction. What is left
+   goes to z3 as a whole, if it is small.
 3. If z3 finds no proof, both expressions are evaluated on many inputs. An input that tells them
    apart is made simpler and run by the interpreter and by the CPU backend. Only if these two
    disagree, the kernel is refuted.
 
 Thus a wrong answer of the search cannot refute a kernel, and a refutation is always a launch
-that anyone can run. If nothing is found, the answer is `unproven`, with both expressions.
+that anyone can run. If nothing is found, the answer is `unproven`, with the smallest parts that
+are [not shown to be equal](kernel-check.md#results-that-are-not-proven).
 
 A matmul of 100x100x100 takes 2 seconds and 0.6 GB, one of 64x64x64 less than half a second. The
 limit is ten million different values in one launch, and twenty million iterations of all threads.
 
 ## What a proof assumes
 
-- An operation gives equal results for equal operands, and `+` and `*` are commutative. Nothing
-  else is assumed of f32 and f16: a device may flush subnormal numbers or not, and its `exp` may
+- An operation gives equal results for equal operands, and `+` and `*` are commutative. An f16
+  number as f32 is the same number. Nothing else is assumed of f32 and f16: a device may flush subnormal numbers or not, and its `exp` may
   be any function, but the same one for the program and the kernel.
 - Operations on constants are carried out at once, with the result that is defined for all
   devices. If a subnormal number takes part, this is left to the device.

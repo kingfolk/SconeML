@@ -100,6 +100,9 @@ public:
   ValueId flushProduct(ValueId, ValueId);
   ValueId flushQuotient(ValueId, ValueId);
 
+  // The operation of a value on other operands.
+  ValueId rebuild(ValueId, std::array<ValueId, 3> operands);
+
   // Equal IDs for integers that are the same sum, product or extremum in
   // another order.
   std::vector<ValueId> canonical(std::span<const ValueId>);
@@ -141,7 +144,6 @@ private:
   ValueId integer(Op, Element, ValueId, ValueId);
   ValueId bitwise(Op, Element, ValueId, ValueId);
   ValueId real(Op, Element, ValueId, ValueId, ValueId);
-  ValueId rebuild(ValueId, std::array<ValueId, 3> operands);
   ValueId fused(Element, ValueId, ValueId, ValueId);
   ValueId productMagnitude(ValueId product, ValueId, ValueId);
   bool isTinyQuotient(ValueId condition, ValueId quotient);

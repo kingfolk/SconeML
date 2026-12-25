@@ -36,11 +36,27 @@ struct Question {
     return result;
   }
 };
+ValueNode leafNode(const Values &values, const ValueLeaf &leaf) {
+  const auto &n = values[leaf.value];
+  const bool isHalf = n.op == ValueOp::Convert
+                          ? n.to == Element::F16
+                          : n.op == ValueOp::Input && n.element == Element::F16;
+  const auto element = isCondition(values, leaf.value) ? Element::Bool
+                       : isHalf                        ? Element::F16
+                                                       : Element::F32;
+  ValueNode result{ValueOp::Input, element, element};
+  result.normal = leaf.normal, result.positive = n.positive;
+  return result;
+}
 // Nothing if it is too large.
 std::optional<Question> extract(const Values &values, const ValuePair &pair) {
   Question q;
   q.element = pair.element;
   std::unordered_map<ValueId, uint32_t> position{{0, 0}};
+  for (const auto &leaf : pair.leaves) {
+    q.nodes.push_back(leafNode(values, leaf));
+    position[leaf.value] = uint32_t(q.nodes.size());
+  }
   for (auto root : {pair.a, pair.b}) {
     // Operands come first.
     std::vector<ValueId> open{root};
@@ -136,6 +152,25 @@ private:
       x = t.choose(t.equal(x, t.word(Sign)), t.word(0), x);
     return x;
   }
+  // An f16 number as f32, which is exact. The bits of a NaN are open.
+  Term widened(const ValueNode &n, Term x) {
+    const auto size = masked(x, 0x7fff);
+    const auto shifted = [&](uint32_t by) {
+      return t.shiftLeft(size, t.word(by));
+    };
+    // A subnormal number begins with the highest bit that is set.
+    auto result = t.word(0);
+    for (uint32_t bit = 0; bit < 10; ++bit)
+      result = t.choose(t.less(size, t.word(1u << bit)), result,
+                        t.bitOr(t.word((103 + bit) << 23),
+                                t.bitAnd(shifted(23 - bit), t.word(0x7fffff))));
+    result = t.choose(t.less(size, t.word(0x400)), result,
+                      t.add(shifted(13), t.word(112u << 23)));
+    result = t.choose(t.equal(size, t.word(0x7c00)), t.word(Infinity), result);
+    result = t.bitOr(result, t.shiftLeft(masked(x, 0x8000), t.word(16)));
+    return t.choose(isHalfNaN(x),
+                    t.bitOr(t.word(0x7fc00000), unknown(n, "nan")), result);
+  }
   Term unknown(const ValueNode &n, const char *name) {
     std::vector<Term> operands;
     auto invalid = t.boolean(false);
@@ -183,11 +218,11 @@ private:
     switch (n.op) {
     case ValueOp::Constant:
       return t.word(n.literal);
-    case ValueOp::Input: {
-      const auto x =
-          t.symbol(0, n.element == Element::F16 ? 0xffff : 0xffffffff);
-      return isReal && n.normal ? flushed(x) : x;
-    }
+    case ValueOp::Input:
+      if (n.element == Element::Bool)
+        return boolean(t.condition());
+      return result(
+          n, t.symbol(0, n.element == Element::F16 ? 0xffff : 0xffffffff));
     case ValueOp::Unknown:
       return t.symbol();
     case ValueOp::Add:
@@ -236,7 +271,9 @@ private:
     case ValueOp::Select:
       return t.choose(holds(a), b, c);
     case ValueOp::Convert:
-      return unknown(n, "convert");
+      return n.element == Element::F16 && n.to == Element::F32
+                 ? widened(n, a)
+                 : unknown(n, "convert");
     case ValueOp::FusedMultiplyAdd:
       return unknown(n, "fma");
     case ValueOp::SquareRoot:
@@ -266,17 +303,43 @@ private:
   }
 };
 } // namespace
+bool isCondition(const Values &values, ValueId v, int depth) {
+  const auto &n = values[v];
+  switch (n.op) {
+  case ValueOp::Constant:
+    return n.literal <= 1;
+  case ValueOp::Less:
+  case ValueOp::LessEqual:
+  case ValueOp::Equal:
+    return true;
+  case ValueOp::And:
+  case ValueOp::Or:
+  case ValueOp::Xor:
+    return depth && isCondition(values, n.operands[0], depth - 1) &&
+           isCondition(values, n.operands[1], depth - 1);
+  default:
+    return false;
+  }
+}
 std::vector<bool> proveEqual(const Values &values,
                              std::span<const ValuePair> pairs,
-                             uint32_t timeoutMs) {
+                             uint32_t timeoutMs, KnownPairs *known) {
   std::vector<Question> questions;
-  std::map<std::vector<uint32_t>, size_t> known;
+  std::map<std::vector<uint32_t>, size_t> asked;
   std::vector<std::optional<size_t>> of(pairs.size());
+  std::vector<bool> result(pairs.size());
   for (size_t i = 0; i < pairs.size(); ++i)
     if (auto q = extract(values, pairs[i])) {
-      const auto [found, isNew] = known.try_emplace(q->key(), questions.size());
+      auto key = q->key();
+      if (known)
+        if (const auto answer = known->find(key); answer != known->end()) {
+          result[i] = answer->second;
+          continue;
+        }
+      const auto [found, isNew] =
+          asked.try_emplace(std::move(key), questions.size());
       if (isNew && questions.size() == MaxQuestions) {
-        known.erase(found);
+        asked.erase(found);
         continue;
       }
       if (isNew)
@@ -306,9 +369,38 @@ std::vector<bool> proveEqual(const Values &values,
   for (const auto &error : errors)
     if (error)
       std::rethrow_exception(error);
-  std::vector<bool> result;
-  for (const auto &question : of)
-    result.push_back(question && proven[*question]);
+  if (known)
+    for (const auto &[key, question] : asked)
+      known->emplace(key, proven[question]);
+  for (size_t i = 0; i < of.size(); ++i)
+    if (of[i])
+      result[i] = proven[*of[i]];
+  return result;
+}
+std::optional<std::vector<ValueLeaf>>
+commonParts(const Values &values, ValueId a, ValueId b, size_t limit) {
+  // Operands have smaller IDs than their users, so from the largest one down a
+  // value is met after everything that uses it.
+  std::map<ValueId, uint8_t> open; // whether a, b or both depend on it
+  open[a] |= 1, open[b] |= 2;
+  std::vector<ValueLeaf> result;
+  for (size_t visited = 0; !open.empty(); ++visited) {
+    if (visited == limit)
+      return {};
+    const auto [v, users] = *std::prev(open.end());
+    open.erase(std::prev(open.end()));
+    const auto &n = values[v];
+    if (n.op == ValueOp::Constant)
+      continue;
+    if (users == 3)
+      result.push_back({v, n.normal});
+    else if (n.op == ValueOp::Input || n.op == ValueOp::Unknown)
+      return {};
+    else
+      for (auto operand : n.operands)
+        if (operand)
+          open[operand] |= users;
+  }
   return result;
 }
 } // namespace sconeml::equality

@@ -599,6 +599,17 @@ ValueId Values::integer(Op op, Element element, ValueId a, ValueId b) {
   case Op::Maximum:
     if (isConstant(a))
       std::swap(a, b);
+    if (isConstant(b)) {
+      const bool isSigned = element == Element::I32,
+                 minimum = op == Op::Minimum;
+      const auto c = nodes[b].literal;
+      const uint32_t least = isSigned ? Sign : 0,
+                     greatest = isSigned ? Magnitude : 0xffffffff;
+      if (c == (minimum ? greatest : least))
+        return a;
+      if (c == (minimum ? least : greatest))
+        return b;
+    }
     if (const auto c = int32_t(nodes[b].literal);
         isConstant(b) && element == Element::I32 &&
         (op == Op::Minimum
@@ -892,7 +903,6 @@ std::vector<ValueId> Values::canonical(std::span<const ValueId> roots) {
     result.push_back(image[root]);
   return result;
 }
-// The same operation on other operands.
 ValueId Values::rebuild(ValueId v, std::array<ValueId, 3> x) {
   const auto n = nodes[v];
   if (x == n.operands)

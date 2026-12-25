@@ -92,8 +92,11 @@ all results were right.
 - The first kernel for `maxima` was not wrong as far as 45 launches can tell, but it was not proven
   either. It compared f32 numbers, and later versions tested for NaN with `v = v`. The solver did not
   find that these are the same as the operations on bits in the program. The message did not help: it
-  shortens both expressions, and what was left of them was equal. The agent then tried many
+  shortened both expressions, and what was left of them was equal. The agent then tried many
   variants. **A kernel that is not accepted may be right**, and this is where agents lose time.
+  Since then the solver [goes in small steps](kernel-equality.md): it proves this first kernel at all
+  of its sizes. Otherwise the message names [the step that is
+  open](kernel-check.md#results-that-are-not-proven). The task was not repeated with an agent.
 
 These agents were not kept from other files by the system, as a command of `benchmark.py` would be on
 macOS. They were told to stay in their folders, the solutions were taken away, and none of their

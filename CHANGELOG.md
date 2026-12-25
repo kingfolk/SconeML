@@ -14,6 +14,9 @@
   program](docs/kernel-equality.md) bit for bit at given sizes, for all contents of its buffers, or
   shows inputs for which an element is wrong. The tests prove it for the built-in matmuls,
   reductions and maps.
+- Results are proven [in small steps](docs/kernel-equality.md), so that kernels can find the greatest
+  or least number of a long row in their own way. A message about a result that is not proven names
+  [the smallest part that is open](docs/kernel-check.md#results-that-are-not-proven).
 - Specifications can state the sizes that a kernel [must support](docs/kernel-check.md#sizes-that-a-kernel-must-support).
   `sconeml check` also tries sizes that are not in the specification, finds [specifications that
   overlook errors](docs/kernel-check.md#specifications-that-overlook-errors), and checks digests

@@ -264,30 +264,16 @@ private:
     } while (row.size() > 1);
     return isInteger ? row[0] : narrow(type, row[0]);
   }
-  // Numbers order as integers do if those with a sign have their other bits
-  // inverted. This puts -0 below +0. A NaN is beyond all others, so that it
-  // remains.
   ValueId extremum(TensorDType type, bool maximum, Elements row) {
     const auto op = maximum ? Op::Maximum : Op::Minimum;
-    const auto extreme = word(maximum ? Greatest : Lowest);
+    const bool isInteger = type == TensorDType::I32;
     ValueId result = 0;
     for (auto x : row) {
-      if (type != TensorDType::I32) {
-        const auto wide = widen(type, x), flushed = v.flush(wide);
-        const auto order = v.select(u32(Op::Less, flushed, word(Sign)), flushed,
-                                    u32(Op::Xor, flushed, word(Magnitude)));
-        const auto isNaN =
-            u32(Op::Less, word(Infinity), u32(Op::And, wide, word(Magnitude)));
-        x = v.select(isNaN, extreme, order);
-      }
+      if (!isInteger)
+        x = orderKey(v, element(type), x, maximum);
       result = result ? v.apply(op, Element::I32, Element::I32, result, x) : x;
     }
-    if (type == TensorDType::I32)
-      return result;
-    const auto number = v.select(u32(Op::Less, result, word(Sign)), result,
-                                 u32(Op::Xor, result, word(Magnitude)));
-    return narrow(type,
-                  v.select(u32(Op::Equal, result, extreme), word(NaN), number));
+    return isInteger ? result : fromOrderKey(v, element(type), result, maximum);
   }
 
   // Movement. An index truncates toward zero and is clamped to the axis.
@@ -439,5 +425,32 @@ std::vector<Elements> programValues(const tensor::TensorProgram &program,
   if (!fits)
     throw std::invalid_argument("the values do not fit the arguments");
   return Evaluator(program, values, arguments).run();
+}
+// Numbers order as integers do if those with a sign have their other bits
+// inverted. This puts -0 below +0. A NaN is beyond all others, so that it
+// remains.
+static ValueId invertedIfNegative(kernel::Values &v, ValueId x) {
+  const auto isPositive =
+      v.apply(Op::Less, Element::U32, Element::Bool, x, v.constant(Sign));
+  return v.select(
+      isPositive, x,
+      v.apply(Op::Xor, Element::U32, Element::U32, x, v.constant(Magnitude)));
+}
+ValueId orderKey(kernel::Values &v, Element element, ValueId x, bool maximum) {
+  const auto wide = v.convert(element, Element::F32, x);
+  const auto isNaN =
+      v.apply(Op::Less, Element::U32, Element::Bool, v.constant(Infinity),
+              v.apply(Op::And, Element::U32, Element::U32, wide,
+                      v.constant(Magnitude)));
+  return v.select(isNaN, v.constant(maximum ? Greatest : Lowest),
+                  invertedIfNegative(v, v.flush(wide)));
+}
+ValueId fromOrderKey(kernel::Values &v, Element element, ValueId key,
+                     bool maximum) {
+  const auto isNaN = v.apply(Op::Equal, Element::U32, Element::Bool, key,
+                             v.constant(maximum ? Greatest : Lowest));
+  return v.convert(
+      Element::F32, element,
+      v.select(isNaN, v.constant(NaN), invertedIfNegative(v, key)));
 }
 } // namespace sconeml::equality

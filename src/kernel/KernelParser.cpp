@@ -444,7 +444,8 @@ private:
         op == "bool") {
       size(node, 2);
       if (op == "u32")
-        return literal(Type::U32, number<uint32_t>(items[1], "a u32 value"));
+        return literal(Type::U32,
+                       number<uint32_t>(items[1], "a decimal u32 number"));
       if (op == "i32")
         return literal(Type::I32,
                        uint32_t(number<int32_t>(items[1], "an i32 value")));

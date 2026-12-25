@@ -125,7 +125,7 @@ sconeml check examples/kernels/matmul.kernel --spec examples/kernels/matmul.spec
 | `inputs` | the inputs of the program, which are input buffers of the kernel with the same names, their shapes and, if it is another, their `dtype` |
 | `outputs` | the output buffers for the results of the program, in their order, as names or with the shape as here |
 | `parameters` | the values of the parameters of the kernel |
-| `threads` or `groups` | the size of the launch along the three axes; groups are filled up |
+| `threads` or `groups` | the size of the launch along the three axes; groups are filled up. This does [not limit](#launches-that-a-kernel-accepts) the launches that the kernel accepts |
 | `sizes` | the cases to prove. A list as a value stands for each of its members, and an object for all combinations, at most 1000 together |
 | `supports` | the least and the greatest value of each size for which the kernel must [accept its launch](#sizes-that-a-kernel-must-support) |
 | `general` | `true` if the results must be [proven for all sizes](#results-for-all-sizes) in `supports` |
@@ -160,9 +160,39 @@ fails, here for a loop that ends one step too early:
 }
 ```
 
-If it is `unproven`, the message has both expressions that could not be shown to be equal, or the
-place where the contents of a buffer decide which element is used. After four such cases the
-solver is not asked about further ones.
+If it is `unproven`, the message says [what is open](#results-that-are-not-proven). After four such
+cases the solver is not asked about further ones.
+
+### Results that are not proven
+
+An `unproven` result may be right: neither a proof nor an input with a wrong element was found. The
+message names the smallest part that is open. For a kernel that finds the greatest number of a row,
+but forgets that 0 is above -0:
+
+```text
+cannot show that out[0] is the greatest number of a row, since it is open whether the kernel gets
+that of x[0] and x[1] by (if (not (x[0] = x[0]) or not (x[1] = x[1])) then 0x7fc00000 else
+(if (x[0] < x[1]) then x[1] else x[0])); NaN is beyond all numbers, and -0 is below 0
+```
+
+Here `x[1]` is the element 1 of the input. Other messages have the form "where the program has A, the
+kernel computes B", with parts that agreed on all inputs that were tried. Look for numbers for which
+they differ. If there are none, write B more like A, or in smaller steps. Two other messages have
+other causes:
+
+- "cannot follow the kernel" comes with the place where the contents of a buffer decide which element
+  is used, or how often a loop runs. A `select` between two loaded values avoids this.
+- "the launch is too large for a proof" asks for smaller `sizes`.
+
+### Launches that a kernel accepts
+
+The [properties](#diagnostics) must hold for all launches that the kernel accepts, and not only for
+those of the specification. If threads along an axis write the same elements, there is a `race` with
+two groups along it. A kernel for one row of groups therefore begins with
+
+```text
+(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+```
 
 ### Sizes that a kernel must support
 

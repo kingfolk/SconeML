@@ -19,5 +19,12 @@ struct UnsupportedProgram : std::runtime_error {
 std::vector<std::vector<kernel::ValueId>>
 programValues(const tensor::TensorProgram &, kernel::Values &,
               std::span<const std::vector<kernel::ValueId>> arguments);
+
+// The greatest or least f32 or f16 number of a reduction has the greatest or
+// least key, which is an I32. A NaN has a key beyond all others.
+kernel::ValueId orderKey(kernel::Values &, kernel::Element, kernel::ValueId,
+                         bool maximum);
+kernel::ValueId fromOrderKey(kernel::Values &, kernel::Element,
+                             kernel::ValueId key, bool maximum);
 } // namespace sconeml::equality
 #endif
