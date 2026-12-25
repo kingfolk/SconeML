@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -183,6 +184,8 @@ struct KernelError : std::invalid_argument {
   std::string message;
 };
 Kernel parseKernel(std::string_view text);
+// The literals of this type in the statements, by their bits.
+std::set<uint32_t> literalsOf(const Kernel &, Element);
 
 struct KernelMetalSource {
   std::string source, entrypoint;

@@ -27,6 +27,7 @@
 // contents, but an error that the solver finds may not exist. It counts only if
 // the interpreter reports it on the launch that the solver proposes.
 #include "src/kernel/KernelVerifier.h"
+#include "src/kernel/KernelConditions.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/kernel/KernelTerms.h"
 #include "src/kernel/Solver.h"
@@ -1042,76 +1043,6 @@ private:
   }
 };
 
-// The condition of a launch, in exact arithmetic.
-class Condition {
-public:
-  Condition(Terms &t, const Launch &launch) : t(t), launch(launch) {}
-  Term term(const Expression &e) {
-    const bool isSigned = e.type == Type::I32;
-    switch (e.op) {
-    case Op::Literal:
-      return e.type == Type::Bool ? t.boolean(e.literal)
-                                  : t.toInteger(t.word(e.literal), isSigned);
-    case Op::Parameter:
-      return t.toInteger(launch.parameters[e.reference], isSigned);
-    case Op::Length:
-      return t.toInteger(launch.lengths[e.reference]);
-    case Op::GroupCount:
-      return t.toInteger(launch.groups[e.literal]);
-    default:
-      break;
-    }
-    const auto a = term(e.operands[0]);
-    const auto b = e.operands.size() > 1 ? term(e.operands[1]) : a;
-    const auto less = [&](Term x, Term y) {
-      return t.integerOperation(TermOp::IntegerLess, x, y);
-    };
-    const auto zero = [&] { return t.integer(0); };
-    switch (e.op) {
-    case Op::Add:
-      return t.integerOperation(TermOp::IntegerAdd, a, b);
-    case Op::Subtract:
-      return t.integerOperation(TermOp::IntegerSubtract, a, b);
-    case Op::Multiply:
-      return t.integerOperation(TermOp::IntegerMultiply, a, b);
-    case Op::Divide:
-      return t.integerOperation(TermOp::IntegerDivide, a, b);
-    case Op::Remainder:
-      return t.integerOperation(TermOp::IntegerRemainder, a, b);
-    case Op::Negate:
-      return t.integerOperation(TermOp::IntegerSubtract, zero(), a);
-    case Op::Absolute:
-      return t.choose(less(a, zero()),
-                      t.integerOperation(TermOp::IntegerSubtract, zero(), a),
-                      a);
-    case Op::Minimum:
-      return t.choose(less(b, a), b, a);
-    case Op::Maximum:
-      return t.choose(less(a, b), b, a);
-    case Op::Less:
-      return less(a, b);
-    case Op::LessEqual:
-      return t.negate(less(b, a));
-    case Op::Equal:
-      return t.equal(a, b);
-    case Op::NotEqual:
-      return t.negate(t.equal(a, b));
-    case Op::And:
-      return t.both(a, b);
-    case Op::Or:
-      return t.either(a, b);
-    case Op::Not:
-      return t.negate(a);
-    default:
-      throw std::logic_error("unexpected operation in a requirement");
-    }
-  }
-
-private:
-  Terms &t;
-  const Launch &launch;
-};
-
 class Verifier {
 public:
   Verifier(const Kernel &kernel, uint32_t timeoutMs)
@@ -1120,7 +1051,7 @@ public:
     KernelVerification result;
     declareLaunch();
     if (!kernel.requirements.empty() &&
-        isImpossible(t.both(sizes, requirements)))
+        isImpossible(t, t.both(sizes, requirements), timeoutMs))
       throw KernelError(KernelError::Code::Requirement,
                         kernel.requirements[0].place,
                         "no launch meets the requirements");
@@ -1214,9 +1145,16 @@ private:
           t.symbol(0, p.type == Type::F16 ? 0xffff : Terms::WordMax));
     launch.laneCount =
         kernel.subgroup ? t.word(kernel.subgroup) : t.symbol(1, 128);
+    LaunchIntegers integers;
+    for (size_t axis = 0; axis < 3; ++axis)
+      integers.groups[axis] = t.toInteger(launch.groups[axis]);
+    for (auto length : launch.lengths)
+      integers.lengths.push_back(t.toInteger(length));
+    for (size_t i = 0; i < kernel.parameters.size(); ++i)
+      integers.parameters.push_back(t.toInteger(
+          launch.parameters[i], kernel.parameters[i].type == Type::I32));
     for (const auto &r : kernel.requirements)
-      requirements =
-          t.both(requirements, Condition(t, launch).term(r.condition));
+      requirements = t.both(requirements, condition(t, r.condition, integers));
   }
 
   // Runs f(0) to f(n - 1) on a few threads.
@@ -1245,28 +1183,6 @@ private:
       thread.join();
     if (error)
       std::rethrow_exception(error);
-  }
-  static std::vector<std::string> answers(const std::string &output) {
-    std::vector<std::string> result;
-    for (size_t at = 0; at < output.size();) {
-      const auto end = std::min(output.find('\n', at), output.size());
-      const auto line = output.substr(at, end - at);
-      if (line == "sat" || line == "unsat" || line == "unknown" ||
-          line == "timeout")
-        result.push_back(line);
-      else if (line.starts_with("(error"))
-        throw std::runtime_error("kernel verification: the solver reports " +
-                                 line);
-      at = end + 1;
-    }
-    return result;
-  }
-  bool isImpossible(Term fact) {
-    const Script script(t, Encoding::Linear, std::array{fact});
-    const auto results = answers(solve(
-        script.text() + "(assert " + script.name(fact) + ")\n(check-sat)\n",
-        timeoutMs));
-    return !results.empty() && results[0] == "unsat";
   }
   // Returns the obligations that remain.
   std::vector<size_t> proveLinear() {

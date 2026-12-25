@@ -744,6 +744,8 @@ add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
 # Runs the solver z3.
 add_test(NAME sconeml_check_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CheckCommandChecks.py --cli $<TARGET_FILE:sconeml>)
+add_test(NAME sconeml_specification_lock_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/SpecificationLockChecks.py --cli $<TARGET_FILE:sconeml>)
 target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)
 target_include_directories(SconeMLTensorProgramAPI PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
@@ -759,7 +761,8 @@ else()
 endif()
 add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
   src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp
-  src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
+  src/kernel/KernelTerms.cpp src/kernel/KernelConditions.cpp src/kernel/KernelVerifier.cpp
+  src/kernel/KernelLaunches.cpp src/kernel/KernelMutation.cpp
   src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
 target_compile_options(SconeMLKernel PRIVATE -fexceptions)
 target_link_libraries(SconeMLKernel PUBLIC SconeMLRuntime)
@@ -801,6 +804,10 @@ endforeach()
 foreach(part 0 1 2 3)
   add_test(NAME map_kernel_proof_contracts_${part} COMMAND map_kernel_contracts proofs ${part} 4)
 endforeach()
+add_executable(kernel_launches_contracts test/runner/KernelLaunchesContracts.cpp)
+target_compile_options(kernel_launches_contracts PRIVATE -fexceptions)
+target_link_libraries(kernel_launches_contracts PRIVATE SconeMLKernel)
+add_test(NAME kernel_launches_contracts COMMAND kernel_launches_contracts)
 add_executable(kernel_values_contracts test/runner/KernelValuesContracts.cpp)
 target_compile_options(kernel_values_contracts PRIVATE -fexceptions)
 target_link_libraries(kernel_values_contracts PRIVATE SconeMLKernel)
@@ -834,7 +841,8 @@ add_test(NAME self_test_contracts COMMAND self_test_contracts)
 
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
 add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp
-  src/tools/KernelCheck.cpp src/tools/KernelSpecification.cpp src/tools/ToolInput.cpp)
+  src/tools/KernelCheck.cpp src/tools/KernelSpecification.cpp src/tools/KernelMutants.cpp
+  src/tools/ToolInput.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLEquality

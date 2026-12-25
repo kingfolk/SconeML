@@ -3,10 +3,13 @@
 #include "src/kernel/KernelRuntime.h"
 #include "src/kernel/KernelVerifier.h"
 #include "src/tensor/TensorProgramAPI.h"
+#include "src/tools/KernelMutants.h"
 #include "src/tools/KernelSpecification.h"
 #include "src/tools/ToolInput.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/SHA256.h"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -21,30 +24,33 @@ using namespace kernel;
 using llvm::json::Array;
 using llvm::json::Object;
 constexpr const char *Usage =
-    "usage: sconeml check KERNEL [--spec JSON] [--timeout MS]\n"
-    "       sconeml check KERNEL --launch JSON\n"
-    "\n"
-    "Proves for all launches of a kernel in its text form that it has no data\n"
-    "race, no index outside its arrays, no read of undefined shared memory "
-    "and\n"
-    "no endless loop. This runs the program z3. KERNEL and JSON are files, or "
-    "-\n"
-    "for the standard input. The result is one JSON object: whether the "
-    "kernel\n"
-    "is \"accepted\", the verdict for each of the \"properties\", and\n"
-    "\"diagnostics\" with a code, a message and places. An error has the\n"
-    "\"launch\" on which it occurs.\n"
-    "\n"
-    "--spec JSON    also proves that the kernel computes the results of a "
-    "tensor\n"
-    "               program for all contents of its buffers, at some sizes\n"
-    "--launch JSON  proves nothing, but runs the kernel on this launch, "
-    "checks\n"
-    "               it, and prints the contents of its output buffers\n"
-    "--timeout MS   limits each question to the solver, 5000 by default\n"
-    "\n"
-    "Exit status: 0 accepted, 3 not accepted, 2 wrong arguments, 1 no answer,\n"
-    "for example without z3. Only 0 and 3 print JSON.\n";
+    R"(usage: sconeml check KERNEL [--spec JSON] [OPTIONS]
+       sconeml check KERNEL --launch JSON
+
+Proves for all launches of a kernel in its text form that it has no data
+race, no index outside its arrays, no read of undefined shared memory and
+no endless loop. This runs the program z3. KERNEL and JSON are files, or -
+for the standard input. The result is one JSON object: whether the kernel
+is "accepted", the verdict for each of the "properties", and
+"diagnostics" with a code, a message and places. An error has the
+"launch" on which it occurs.
+
+--spec JSON         also proves that the kernel computes the results of a
+                    tensor program for all contents of its buffers, at some
+                    sizes, and accepts all sizes that it must support
+--spec-digest HEX   accepts nothing if the specification has another SHA-256
+                    digest
+--mutations N       also makes up to N small changes to the kernel, and
+                    accepts nothing if the specification overlooks an error
+--certificate JSON  an earlier answer, which must be about the same files, and
+                    proves again all that it claims
+--timeout MS        limits each question to the solver, 5000 by default
+--launch JSON       proves nothing, but runs the kernel on this launch, checks
+                    it, and prints the contents of its output buffers
+
+Exit status: 0 accepted, 3 not accepted, 2 wrong arguments, 1 no answer,
+for example without z3. Only 0 and 3 print JSON.
+)";
 
 // Names that other programs may rely on.
 const char *name(KernelError::Code code) {
@@ -121,33 +127,16 @@ llvm::json::Value elementJSON(Type type, std::span<const uint32_t> bits) {
     a.push_back(component(type.element, b));
   return a;
 }
-uint32_t parseComponent(Element element, const llvm::json::Value &v) {
-  if (element == Element::F32 || element == Element::F16) {
-    const auto text = v.getAsString();
-    if (!text)
-      bad("floating-point values must be explicit hex strings");
-    return parseFloatBits(*text, element == Element::F16 ? 4 : 8);
-  }
-  const auto n = v.getAsInteger();
-  if (element == Element::I32) {
-    if (!n || *n < INT32_MIN || *n > INT32_MAX)
-      bad("i32 values require signed 32-bit integers");
-    return uint32_t(int32_t(*n));
-  }
-  if (!n || *n < 0 || *n > UINT32_MAX)
-    bad("u32 values require unsigned 32-bit integers");
-  return uint32_t(*n);
-}
 std::vector<uint32_t> parseElement(Type type, const llvm::json::Value &v) {
   if (type.width == 1)
-    return {parseComponent(type.element, v)};
+    return {parseNumber(type.element, v)};
   const auto *a = v.getAsArray();
   if (!a || a->size() != type.width)
     bad("a vector requires a list of " + std::to_string(type.width) +
         " values");
   std::vector<uint32_t> result;
   for (const auto &x : *a)
-    result.push_back(parseComponent(type.element, x));
+    result.push_back(parseNumber(type.element, x));
   return result;
 }
 
@@ -201,7 +190,7 @@ Launch parseLaunch(const Kernel &kernel, const std::string &text) {
   if (!groups || groups->size() != 3)
     bad("groups must be a list of three numbers");
   for (size_t axis = 0; axis < 3; ++axis)
-    launch.groups[axis] = parseComponent(Element::U32, (*groups)[axis]);
+    launch.groups[axis] = parseNumber(Element::U32, (*groups)[axis]);
   static const Object None;
   const auto entries = [&](const char *field) -> const Object & {
     const auto *value = root->get(field);
@@ -215,7 +204,7 @@ Launch parseLaunch(const Kernel &kernel, const std::string &text) {
     const auto *value = parameters.get(p.name);
     if (!value)
       bad("the launch has no parameter " + p.name);
-    launch.parameters.push_back(parseComponent(p.type.element, *value));
+    launch.parameters.push_back(parseNumber(p.type.element, *value));
   }
   if (parameters.size() != kernel.parameters.size())
     bad("the launch has parameters that the kernel does not have");
@@ -234,7 +223,7 @@ Launch parseLaunch(const Kernel &kernel, const std::string &text) {
     if (!size && !list)
       bad("buffer " + array.name + " needs a length");
     const auto length =
-        size ? parseComponent(Element::U32, *size) : uint32_t(list->size());
+        size ? parseNumber(Element::U32, *size) : uint32_t(list->size());
     if (list && list->size() != length)
       bad("buffer " + array.name + " has another length than its values");
     total += uint64_t(length) * array.type.bytes();
@@ -336,95 +325,85 @@ bool run(const Kernel &kernel, const Launch &launch, Object &output) {
   output["diagnostics"] = std::move(diagnostics);
   return passed;
 }
-// What keeps the kernel from being launched as the specification says.
-std::string mismatch(const Kernel &kernel, const KernelSpecification &s) {
-  std::set<std::string> buffers;
-  const auto look = [&](const std::string &name, Space space) -> std::string {
-    const auto *kind = space == Space::Input ? "input " : "output ";
-    for (size_t i = 0; i < kernel.bufferCount(); ++i)
-      if (kernel.arrays[i].name == name && kernel.arrays[i].space == space)
-        return buffers.insert(name).second
-                   ? ""
-                   : std::string("the specification repeats the ") + kind +
-                         name;
-    return std::string("the kernel has no ") + kind + name;
-  };
-  for (const auto &name : s.inputs)
-    if (auto problem = look(name, Space::Input); !problem.empty())
-      return problem;
-  for (const auto &name : s.outputs)
-    if (auto problem = look(name, Space::Output); !problem.empty())
-      return problem;
-  for (size_t i = 0; i < kernel.bufferCount(); ++i)
-    if (!buffers.contains(kernel.arrays[i].name))
-      return "the specification has no buffer " + kernel.arrays[i].name;
-  const auto &given = s.cases.front().parameters;
-  for (const auto &p : kernel.parameters)
-    if (!given.contains(p.name))
-      return "the specification has no parameter " + p.name;
-  for (const auto &[name, _] : given)
-    if (std::none_of(kernel.parameters.begin(), kernel.parameters.end(),
-                     [&](const auto &p) { return p.name == name; }))
-      return "the kernel has no parameter " + name;
-  return {};
+// Everything that a proof is about.
+struct Question {
+  const std::string &text;
+  const Kernel &kernel;
+  const KernelSpecification *specification;
+  std::string specificationText;
+  std::optional<llvm::json::Value> certificate;
+  std::string lock; // the digest that the specification must have, or empty
+  size_t mutations;
+  uint32_t timeoutMs;
+};
+std::string digest(const std::string &text) {
+  llvm::SHA256 hash;
+  hash.update(text);
+  return llvm::toHex(hash.final(), true);
 }
-equality::EqualityCase caseOf(const Kernel &kernel,
-                              const KernelSpecification &s,
-                              const KernelSpecification::Case &c) {
-  equality::EqualityCase result{c.program};
-  for (size_t axis = 0; axis < 3; ++axis)
-    result.groups[axis] =
-        uint32_t(s.countsThreads ? (c.extent[axis] + kernel.group[axis] - 1) /
-                                       kernel.group[axis]
-                                 : c.extent[axis]);
-  for (const auto &p : kernel.parameters)
-    result.parameters.push_back(
-        parseComponent(p.type.element, c.parameters.at(p.name)));
-  const auto buffer = [&](const std::string &name) {
-    size_t i = 0;
-    while (kernel.arrays[i].name != name)
-      ++i;
-    return i;
-  };
-  for (const auto &argument : c.program.arguments())
-    result.arguments.push_back(buffer(argument.name));
-  for (const auto &name : s.outputs)
-    result.results.push_back(buffer(name));
-  return result;
+Object sizesJSON(const KernelSpecification::Sizes &sizes) {
+  Object o;
+  for (const auto &[name, value] : sizes)
+    o[name] = value;
+  return o;
+}
+Object refutation(const char *code, std::string message) {
+  return Object{{"code", code},
+                {"verdict", "refuted"},
+                {"message", llvm::json::fixUTF8(message)},
+                {"places", Array{}}};
+}
+// Adds the element that is wrong and the launch.
+void addDifference(Object &o, const Kernel &kernel,
+                   const KernelSpecification &s,
+                   const KernelSpecification::Case &c,
+                   const equality::EqualityResult::Difference &d) {
+  const auto &value = c.program.values()[c.program.results()[d.result]];
+  const auto type = value.dtype == tensor::TensorDType::F32   ? Element::F32
+                    : value.dtype == tensor::TensorDType::F16 ? Element::F16
+                                                              : Element::I32;
+  Array position;
+  auto rest = int64_t(d.index);
+  auto stride = int64_t(tensor::tensorProgramElements(value.shape));
+  for (auto extent : value.shape) {
+    stride /= extent;
+    position.push_back(rest / stride);
+    rest %= stride;
+  }
+  o["element"] = Object{{"buffer", s.results()[d.result]},
+                        {"index", int64_t(d.index)},
+                        {"position", std::move(position)},
+                        {"expected", component(type, d.expected)},
+                        {"actual", component(type, d.actual)}};
+  o["launch"] = launchJSON(kernel, d.launch);
 }
 // Adds the verdict of each case, and one diagnostic of each kind.
-Verdict proveResults(const Kernel &kernel, const KernelSpecification &s,
-                     uint32_t timeoutMs, Object &output, Array &diagnostics) {
-  if (auto problem = mismatch(kernel, s); !problem.empty()) {
-    diagnostics.push_back(Object{{"code", "signature"},
-                                 {"verdict", "refuted"},
-                                 {"message", std::move(problem)},
-                                 {"places", Array{}}});
-    return Verdict::Refuted;
-  }
+Verdict proveCases(const Question &q,
+                   const std::vector<KernelSpecification::Case> &all,
+                   Object &output, Array &diagnostics) {
+  const auto &s = *q.specification;
   // A kernel of which much stays open would keep the solver busy for long.
   constexpr size_t MaxOpen = 4;
   Array cases;
-  Verdict all = Verdict::Proven;
+  Verdict verdict = Verdict::Proven;
   std::set<std::pair<std::string, Verdict>> known;
   size_t open = 0;
-  for (const auto &c : s.cases) {
-    const auto launch = caseOf(kernel, s, c);
+  for (const auto &c : all) {
     const auto result = equality::verifyKernelResult(
-        kernel, launch,
-        {.timeoutMs = open < MaxOpen ? timeoutMs : 0,
+        q.kernel, s.launch(q.kernel, c),
+        {.timeoutMs = open < MaxOpen ? q.timeoutMs : 0,
          .ignoreTiny = s.ignoreTiny});
-    Object sizes;
-    for (const auto &[name, value] : c.sizes)
-      sizes[name] = value;
-    cases.push_back(
-        Object{{"sizes", Object(sizes)}, {"verdict", name(result.verdict)}});
+    Object entry{{"sizes", sizesJSON(c.sizes)},
+                 {"verdict", name(result.verdict)}};
+    if (c.sampled)
+      entry["sampled"] = true;
+    cases.push_back(std::move(entry));
     if (result.verdict == Verdict::Proven)
       continue;
     const bool refuted = result.verdict == Verdict::Refuted;
     open += !refuted;
-    if (all != Verdict::Refuted)
-      all = result.verdict;
+    if (verdict != Verdict::Refuted)
+      verdict = result.verdict;
     const auto *code =
         refuted && !result.difference ? "unsupported-size" : "wrong-result";
     if (!known.emplace(code, result.verdict).second)
@@ -433,42 +412,164 @@ Verdict proveResults(const Kernel &kernel, const KernelSpecification &s,
              {"verdict", name(result.verdict)},
              {"message", llvm::json::fixUTF8(result.message)},
              {"places", placesJSON(result.places)},
-             {"sizes", std::move(sizes)}};
-    if (const auto &d = result.difference) {
-      const auto &value = c.program.values()[c.program.results()[d->result]];
-      const auto type = value.dtype == tensor::TensorDType::F32 ? Element::F32
-                        : value.dtype == tensor::TensorDType::F16
-                            ? Element::F16
-                            : Element::I32;
-      Array position;
-      auto rest = int64_t(d->index);
-      auto stride = int64_t(tensor::tensorProgramElements(value.shape));
-      for (auto extent : value.shape) {
-        stride /= extent;
-        position.push_back(rest / stride);
-        rest %= stride;
-      }
-      o["element"] = Object{{"buffer", s.outputs[d->result]},
-                            {"index", int64_t(d->index)},
-                            {"position", std::move(position)},
-                            {"expected", component(type, d->expected)},
-                            {"actual", component(type, d->actual)}};
-      o["launch"] = launchJSON(kernel, d->launch);
-    }
+             {"sizes", sizesJSON(c.sizes)}};
+    if (result.difference)
+      addDifference(o, q.kernel, s, c, *result.difference);
     diagnostics.push_back(std::move(o));
   }
   output["cases"] = std::move(cases);
-  return all;
+  return verdict;
 }
-bool prove(const Kernel &kernel, uint32_t timeoutMs,
-           const KernelSpecification *specification, Object &output) {
-  const auto result = verifyKernel(kernel, timeoutMs);
-  output["accepted"] = result.proven();
+Verdict proveSupport(const Question &q, Array &diagnostics) {
+  const auto result = verifyKernelLaunches(
+      q.kernel, q.specification->family(q.kernel), q.timeoutMs);
+  if (result.verdict != Verdict::Proven) {
+    Object o{{"code", "unsupported-size"},
+             {"verdict", name(result.verdict)},
+             {"message", llvm::json::fixUTF8(result.message)},
+             {"places", placesJSON(result.places)}};
+    if (result.verdict == Verdict::Refuted)
+      o["sizes"] = sizesJSON(result.sizes);
+    diagnostics.push_back(std::move(o));
+  }
+  return result.verdict;
+}
+// What a certificate, an earlier answer to the same question, does not fit.
+std::string objection(const Question &q) {
+  const auto *o = q.certificate->getAsObject();
+  const auto *digests = o ? o->getObject("digests") : nullptr;
+  if (!digests || !o->getObject("properties"))
+    return "this is not an answer of sconeml check";
+  if (o->getBoolean("accepted") != true)
+    return "the certificate does not say that the kernel is accepted";
+  if (digests->getString("kernel") != llvm::StringRef(digest(q.text)))
+    return "the certificate is about another kernel";
+  const auto specification = digests->getString("specification");
+  if (specification.has_value() != bool(q.specification))
+    return q.specification ? "the certificate has no specification"
+                           : "the certificate has a specification";
+  if (specification &&
+      *specification != llvm::StringRef(digest(q.specificationText)))
+    return "the certificate is about another specification";
+  return {};
+}
+// The cases of the certificate that are not among these.
+void addClaims(const Question &q,
+               std::vector<KernelSpecification::Case> &cases) {
+  const auto *claims = q.certificate->getAsObject()->getArray("cases");
+  if (!claims)
+    return;
+  std::set<KernelSpecification::Sizes> known;
+  for (const auto &c : cases)
+    known.insert(c.sizes);
+  for (const auto &claim : *claims) {
+    const auto *o = claim.getAsObject();
+    const auto *sizes = o ? o->getObject("sizes") : nullptr;
+    KernelSpecification::Sizes at;
+    if (sizes)
+      for (const auto &entry : *sizes)
+        if (const auto n = entry.second.getAsInteger())
+          at[entry.first.str()] = *n;
+    if (!sizes || at.size() != sizes->size())
+      bad("a case of the certificate has no sizes");
+    if (!known.insert(at).second)
+      continue;
+    cases.push_back(q.specification->at(at));
+    cases.back().sampled = true;
+  }
+}
+void checkSpecification(const Question &q, bool &accepted, Object &output,
+                        Array &diagnostics) {
+  auto &properties = *output.getObject("properties");
+  const auto &s = *q.specification;
+  if (auto problem = s.mismatch(q.kernel); !problem.empty()) {
+    diagnostics.push_back(refutation("signature", problem));
+    properties["results"] = name(Verdict::Refuted);
+    accepted = false;
+    return;
+  }
+  auto supported = Verdict::Proven;
+  if (!s.supports.empty()) {
+    supported = proveSupport(q, diagnostics);
+    properties["supports"] = name(supported);
+    accepted &= supported == Verdict::Proven;
+  }
+  // Which other sizes are tried depends on the kernel, so that it cannot treat
+  // them in a special way.
+  llvm::SHA256 hash;
+  hash.update(q.text);
+  hash.update(llvm::StringRef("\0", 1));
+  hash.update(q.specificationText);
+  std::array<uint32_t, 3> seeds;
+  const auto bytes = hash.final();
+  std::memcpy(seeds.data(), bytes.data(), sizeof seeds);
+  auto cases = s.cases;
+  auto literals = literalsOf(q.kernel, Element::U32);
+  literals.merge(literalsOf(q.kernel, Element::I32));
+  if (supported != Verdict::Refuted)
+    for (auto &c : s.sample(seeds[0], 10, literals))
+      cases.push_back(std::move(c));
+  const auto own = cases.size();
+  if (q.certificate)
+    addClaims(q, cases);
+  const auto verdict = proveCases(q, cases, output, diagnostics);
+  properties["results"] = name(verdict);
+  accepted &= verdict == Verdict::Proven;
+
+  auto count = q.mutations;
+  if (!count && q.certificate)
+    if (const auto *claimed =
+            q.certificate->getAsObject()->getObject("mutations"))
+      count = size_t(std::clamp<int64_t>(
+          claimed->getInteger("tried").value_or(0), 0, 10000));
+  if (!count || !accepted)
+    return;
+  // More cases in a certificate do not make a specification better.
+  cases.erase(cases.begin() + std::ptrdiff_t(own), cases.end());
+  const auto report =
+      tryMutants(q.text, s, cases, {seeds[1], seeds[2]}, count, q.timeoutMs);
+  output["mutations"] = Object{{"tried", int64_t(report.tried)},
+                               {"rejected", int64_t(report.rejected)},
+                               {"equal", int64_t(report.equal)},
+                               {"weak", int64_t(report.weak.size())}};
+  accepted = report.weak.empty();
+  constexpr size_t MaxShown = 3;
+  for (size_t i = 0; i < std::min(MaxShown, report.weak.size()); ++i) {
+    const auto &w = report.weak[i];
+    auto o = refutation("weak-specification",
+                        "the specification accepts a wrong kernel, in which " +
+                            w.mutation.change + ": " + w.result.message);
+    o["places"] = Array{placeJSON(w.mutation.place)};
+    o["sizes"] = sizesJSON(w.wrong.sizes);
+    o["mutant"] = llvm::json::fixUTF8(w.mutation.text);
+    addDifference(o, w.kernel, s, w.wrong, *w.result.difference);
+    diagnostics.push_back(std::move(o));
+  }
+}
+bool prove(const Question &q, Object &output) {
+  Array diagnostics;
+  Object digests{{"kernel", digest(q.text)}};
+  if (q.specification)
+    digests["specification"] = digest(q.specificationText);
+  output["digests"] = std::move(digests);
+  // Proofs about something else would only confuse.
+  if (!q.lock.empty() && q.lock != digest(q.specificationText))
+    diagnostics.push_back(
+        refutation("changed-specification",
+                   "the specification does not have the digest " + q.lock));
+  if (q.certificate)
+    if (auto problem = objection(q); !problem.empty())
+      diagnostics.push_back(refutation("certificate", problem));
+  if (!diagnostics.empty()) {
+    output["accepted"] = false;
+    output["diagnostics"] = std::move(diagnostics);
+    return false;
+  }
+  const auto result = verifyKernel(q.kernel, q.timeoutMs);
   output["properties"] = Object{{"races", name(result.races)},
                                 {"bounds", name(result.bounds)},
                                 {"reads", name(result.reads)},
                                 {"loops", name(result.loops)}};
-  Array diagnostics;
   for (const auto &finding : result.findings) {
     const auto [code, open] = name(finding.property);
     Object o{{"code", code},
@@ -479,25 +580,22 @@ bool prove(const Kernel &kernel, uint32_t timeoutMs,
     if (const auto &r = finding.refutation) {
       o["thread"] = numbers(r->thread);
       o["group"] = numbers(r->group);
-      o["launch"] = launchJSON(kernel, r->launch);
+      o["launch"] = launchJSON(q.kernel, r->launch);
     }
     diagnostics.push_back(std::move(o));
   }
-  if (specification) {
-    const auto verdict =
-        proveResults(kernel, *specification, timeoutMs, output, diagnostics);
-    (*output.getObject("properties"))["results"] = name(verdict);
-    output["accepted"] = result.proven() && verdict == Verdict::Proven;
-  }
+  bool accepted = result.proven();
+  if (q.specification)
+    checkSpecification(q, accepted, output, diagnostics);
+  output["accepted"] = accepted;
   output["diagnostics"] = std::move(diagnostics);
-  return *output.getBoolean("accepted");
+  return accepted;
 }
 } // namespace
 
 int kernelCheck(std::span<char *const> arguments, llvm::raw_ostream &out) {
-  std::string kernelPath, launchPath, specificationPath;
-  uint32_t timeoutMs = 5000;
-  std::set<std::string_view> seen;
+  std::map<std::string_view, std::string> options;
+  std::string kernelPath;
   for (size_t i = 0; i < arguments.size(); ++i) {
     const std::string_view arg = arguments[i];
     if (arg == "--help") {
@@ -510,50 +608,80 @@ int kernelCheck(std::span<char *const> arguments, llvm::raw_ostream &out) {
       kernelPath = arg;
       continue;
     }
-    if (!seen.insert(arg).second)
+    if (options.contains(arg))
       bad("duplicate option: " + std::string(arg));
-    if (arg != "--timeout" && arg != "--launch" && arg != "--spec")
+    static const std::set<std::string_view> Known{
+        "--spec",    "--spec-digest", "--mutations",
+        "--timeout", "--certificate", "--launch"};
+    if (!Known.contains(arg))
       bad("unknown option: " + std::string(arg));
     if (++i == arguments.size())
       bad("missing value for " + std::string(arg));
-    const std::string_view value = arguments[i];
-    if (arg == "--launch") {
-      launchPath = value;
-      continue;
-    }
-    if (arg == "--spec") {
-      specificationPath = value;
-      continue;
-    }
-    const auto *end = value.data() + value.size();
-    const auto r = std::from_chars(value.data(), end, timeoutMs);
-    if (r.ec != std::errc{} || r.ptr != end || !timeoutMs)
-      bad("--timeout takes a number of milliseconds");
+    options[arg] = arguments[i];
   }
+  const auto given = [&](std::string_view option) {
+    return options.contains(option);
+  };
+  const auto number = [&](std::string_view option, uint32_t otherwise,
+                          const char *what) {
+    if (!given(option))
+      return otherwise;
+    const auto &text = options[option];
+    const auto *end = text.data() + text.size();
+    uint32_t value = 0;
+    const auto r = std::from_chars(text.data(), end, value);
+    if (r.ec != std::errc{} || r.ptr != end || !value)
+      bad(std::string(option) + " takes a number of " + what);
+    return value;
+  };
+  const auto timeoutMs = number("--timeout", 5000, "milliseconds");
+  const auto mutations = number("--mutations", 0, "changes");
   if (kernelPath.empty())
     bad("a kernel is required (use --help)");
-  if (kernelPath == "-" && (launchPath == "-" || specificationPath == "-"))
+  size_t inputs = kernelPath == "-";
+  for (const auto *option : {"--spec", "--certificate", "--launch"})
+    inputs += given(option) && options[option] == "-";
+  if (inputs > 1)
     bad("only one file can be the standard input");
-  if (seen.contains("--launch") && seen.size() > 1)
-    bad("--timeout and --spec are for proofs, and --launch proves nothing");
+  if (given("--launch") && options.size() > 1)
+    bad("the other options are for proofs, and --launch proves nothing");
+  if (!given("--spec") && (given("--spec-digest") || given("--mutations")))
+    bad("--spec-digest and --mutations need a --spec");
+  const auto lock =
+      given("--spec-digest") ? options["--spec-digest"] : std::string{};
+  if (given("--spec-digest") &&
+      (lock.size() != 64 ||
+       lock.find_first_not_of("0123456789abcdef") != std::string::npos))
+    bad("--spec-digest takes a SHA-256 digest of 64 lowercase hex digits");
   const auto text = readFile(kernelPath, size_t(2) << 20);
-  // Its errors come first, whatever the kernel is.
+  // Errors of the specification come first, whatever the kernel is.
+  std::string specificationText;
   std::optional<KernelSpecification> specification;
-  if (!specificationPath.empty())
-    specification.emplace(readFile(specificationPath, size_t(1) << 20));
+  if (given("--spec")) {
+    specificationText = readFile(options["--spec"], size_t(1) << 20);
+    specification.emplace(specificationText);
+  }
+  std::optional<llvm::json::Value> certificate;
+  if (given("--certificate"))
+    certificate =
+        parseJSON(readFile(options["--certificate"], size_t(1) << 24));
+  const bool isLaunch = given("--launch");
   Object output{{"version", tensor::TensorProgramVersion}};
   bool ok = false;
   try {
     const auto kernel = parseKernel(text);
     output["kernel"] = kernel.name;
-    ok = launchPath.empty()
-             ? prove(kernel, timeoutMs,
-                     specification ? &*specification : nullptr, output)
-             : run(kernel,
-                   parseLaunch(kernel, readFile(launchPath, size_t(1) << 28)),
-                   output);
+    ok = isLaunch
+             ? run(kernel,
+                   parseLaunch(kernel,
+                               readFile(options["--launch"], size_t(1) << 28)),
+                   output)
+             : prove({text, kernel, specification ? &*specification : nullptr,
+                      specificationText, std::move(certificate), lock,
+                      mutations, timeoutMs},
+                     output);
   } catch (const KernelError &e) {
-    output[launchPath.empty() ? "accepted" : "passed"] = false;
+    output[isLaunch ? "passed" : "accepted"] = false;
     output["diagnostics"] =
         Array{Object{{"code", name(e.code)},
                      {"message", llvm::json::fixUTF8(e.message)},

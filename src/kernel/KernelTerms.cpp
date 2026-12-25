@@ -742,9 +742,16 @@ std::string Script::linear(Term t) {
     return product(n.operands[0], n.operands[1]);
   case TermOp::IntegerDivide:
   case TermOp::IntegerRemainder: {
+    const bool divide = n.op == TermOp::IntegerDivide;
+    if (byConstant && !negative(n.operands[1]) && negative(n.operands[0])) {
+      // div and mod round down, and these toward zero.
+      const auto *op = divide ? "div" : "mod";
+      return apply("ite",
+                   {apply("<=", {"0", x(0)}), apply(op, {x(0), x(1)}),
+                    apply("-", {apply(op, {apply("-", {x(0)}), x(1)})})});
+    }
     if (negative(n.operands[0]) || negative(n.operands[1]))
       return unknown("", "");
-    const bool divide = n.op == TermOp::IntegerDivide;
     if (byConstant)
       return apply(divide ? "div" : "mod", {x(0), x(1)});
     return (divide ? "" : "r") + quotient(n.operands[0], n.operands[1]);

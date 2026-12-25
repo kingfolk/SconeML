@@ -489,3 +489,19 @@ See [checking kernels](../kernel-check.md).
 A first version of the rules held for devices that flush, or for those that do not, but not for
 both: `-(-x)` is not `x` if the device flushes `x`. Tests on random expressions found this. See
 [kernels and tensor programs](../kernel-equality.md).
+
+## M51: Kernels that nobody reads
+
+1. [x] State the sizes that a kernel must support, and prove that it accepts them all or name the
+   least one that it rejects.
+2. [x] Prove results also at sizes that depend on the text of the kernel, and next to the numbers
+   in it.
+3. [x] Change an accepted kernel in small ways, and call the specification weak if it accepts a
+   change that is wrong elsewhere.
+4. [x] Hold a specification in place by its digest, and let every answer be a certificate that
+   others can prove again.
+
+The tests are attempts to cheat: kernels that exclude sizes, that are right only for the sizes of
+the specification or for some contents, that do nothing, and specifications and certificates that
+were changed. One attempt worked at first: more sizes in a false certificate made a weak
+specification look strong. See [kernels by someone else](../kernel-check.md#kernels-by-someone-else).

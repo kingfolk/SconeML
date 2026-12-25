@@ -78,6 +78,7 @@ public:
           kernel.arrays[buffer].space != space)
         throw std::invalid_argument("the buffers do not fit the program");
     };
+    findLiterals();
     lengths.resize(count);
     for (size_t i = 0; i < c.arguments.size(); ++i)
       if (const auto buffer = c.arguments[i]) {
@@ -320,6 +321,18 @@ private:
 
   // Inputs that tell wrong results from right ones.
   std::mt19937 random{1};
+  // Numbers in the kernel, which its conditions may compare with inputs.
+  std::vector<uint32_t> integers, floats, halves;
+  void findLiterals() {
+    for (auto element : {Element::I32, Element::U32})
+      for (auto x : literalsOf(kernel, element))
+        integers.insert(integers.end(), {x, x - 1, x + 1});
+    const auto own = [&](Element element) {
+      const auto found = literalsOf(kernel, element);
+      return std::vector<uint32_t>(found.begin(), found.end());
+    };
+    floats = own(Element::F32), halves = own(Element::F16);
+  }
   uint32_t number(TensorDType type, size_t trial, size_t position,
                   bool ordinary) {
     // Either sign.
@@ -352,7 +365,12 @@ private:
       [[fallthrough]];
     case 3: {
       const auto pick = [&](const auto &list) {
-        const auto bits = list[(any >> 8) % list.size()];
+        const auto &own = type == TensorDType::I32   ? integers
+                          : type == TensorDType::F16 ? halves
+                                                     : floats;
+        const auto bits = own.empty() || any >> 30 & 1
+                              ? list[(any >> 8) % list.size()]
+                              : own[(any >> 8) % own.size()];
         const bool isTiny = type == TensorDType::F32 && bits & 0x7fffffff &&
                             !(bits & 0x7f800000);
         return ordinary && isTiny ? 0u : bits;
@@ -548,16 +566,18 @@ private:
     for (size_t part = None; part; part = part == None ? 64 : part / 4)
       for (size_t i = 0; i < c.arguments.size(); ++i) {
         const auto size = found.contents.arguments[i].size();
-        for (size_t begin = 0; begin < size; begin += std::min(part, size)) {
+        for (size_t begin = 0; begin < size && evaluations;
+             begin += std::min(part, size)) {
           for (auto simple : {0u, one(i)}) {
-            auto x = found.contents;
-            auto &words = x.arguments[i];
+            const auto &old = found.contents.arguments[i];
             const auto end = std::min(size, begin + std::min(part, size));
             const auto isDone = [&](uint32_t w) {
               return w == 0 || w == simple;
             };
-            if (std::all_of(words.begin() + begin, words.begin() + end, isDone))
+            if (std::all_of(old.begin() + begin, old.begin() + end, isDone))
               break;
+            auto x = found.contents;
+            auto &words = x.arguments[i];
             std::fill(words.begin() + begin, words.begin() + end, simple);
             if (isWrong(x)) {
               found.contents = std::move(x);
@@ -571,7 +591,13 @@ private:
     if (auto found = differs(a, MaxTrials, options.ignoreTiny)) {
       const auto first = found->contents;
       simplify(a, *found);
-      for (const auto &x : {found->contents, first})
+      // What the outputs held before rarely matters, except in this element.
+      auto cleared = found->contents;
+      for (auto &words : cleared.results)
+        std::fill(words.begin(), words.end(), 0u);
+      cleared.results[found->result][found->index] =
+          first.results[found->result][found->index];
+      for (const auto &x : {cleared, found->contents, first})
         if (auto difference = confirm(x))
           return difference;
     }
