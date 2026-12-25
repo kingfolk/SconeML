@@ -63,9 +63,45 @@ the program stops if it could. On Linux nothing prevents this.
    documents.
 
 The exit status is 1 if an accepted kernel is wrong. In the results, `checks` counts the calls of the
-tool, `kernels` the different kernels that were checked, `codes` has all
-[diagnostics](kernel-check.md#diagnostics) that the agent got, and `wrong` the first difference.
+tool with the specification of the task, `trials` those with others that the agent made up, `kernels`
+the different kernels that were checked, `codes` has all [diagnostics](kernel-check.md#diagnostics)
+that the agent got, and `wrong` the first difference.
+
+## Results
+
+On 2026-12-25 Claude Opus 5.6 did each task once, as a subagent of Claude Code with a shell
+([data](benchmarks/m53-agents.csv), [kernels](../test/agents/answers)).
+
+| | Tasks |
+| --- | --- |
+| accepted | 20 of 20 |
+| accepted, but wrong | 0 |
+| accepted by the first check | 10 |
+| by the second | 9 |
+| by the fifth, after 37 trials with other specifications | 1, `maxima` |
+
+19 tasks took 15 to 26 seconds each, and `maxima` 169. The accepted kernels ran on 596 launches in
+the benchmark and on 2980 more with other random numbers, on the interpreter and on an Apple M1, and
+all results were right.
+
+- Eight of the nine second checks were for launches with several groups along an axis that the
+  specification does not use. Threads there write the same elements. The diagnostic `race` was
+  enough to add the requirement; one kernel also lacked a requirement on lengths. The ninth was for a
+  hexadecimal `u32` number, which the text form does not have.
+- Every invariant was right in the first version. The documents show the one for a matmul.
+- The first kernel for `maxima` was not wrong as far as 45 launches can tell, but it was not proven
+  either. It compared f32 numbers, and later versions tested for NaN with `v = v`. The solver did not
+  find that these are the same as the operations on bits in the program. The message did not help: it
+  shortens both expressions, and what was left of them was equal. The agent then tried many
+  variants. **A kernel that is not accepted may be right**, and this is where agents lose time.
+
+These agents were not kept from other files by the system, as a command of `benchmark.py` would be on
+macOS. They were told to stay in their folders, the solutions were taken away, and none of their
+142 shell commands names another folder. One run for each task with one model says little about how
+often agents succeed. The tasks are short, and all but `maxima` were easy for this one.
+
+## How the judge is tested
 
 This judge is tested without a model, by commands that copy the solutions or cheat. All 195 kernels
 that differ from a solution in one operation or number were judged too: the comparison finds 156 of
-them wrong. Four were accepted, and these are right.
+them wrong. Four were accepted, and it finds no error in these.

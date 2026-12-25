@@ -1,0 +1,11 @@
+(kernel polynomial (group 64 1 1)
+(input x f32)
+(output out f32)
+(requires (eq (length x) (length out)))
+(requires (eq (global_count 1) (u32 1)))
+(requires (eq (global_count 2) (u32 1)))
+(let i (global_id 0))
+(if (lt i (length out)) (then
+(let v (load x i))
+(store out i
+  (sub (mul (add (mul v (f32 0x40000000)) (f32 0x3f800000)) v) (f32 0x40400000))))))

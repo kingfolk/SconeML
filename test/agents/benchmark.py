@@ -58,8 +58,8 @@ if sys.argv[1:2] == ["check"] and "--spec" in sys.argv:
     entry = {{"time": time.time(), "status": result.returncode}}
     try:
         answer = json.loads(result.stdout)
-        entry["kernel"] = answer["digests"]["kernel"]
         entry["codes"] = sorted({{d["code"] for d in answer["diagnostics"]}})
+        entry.update(answer["digests"]) # not if the kernel has a wrong syntax
     except (ValueError, KeyError):
         pass
     with open(here / "checks.jsonl", "a") as file:
@@ -119,12 +119,15 @@ def run_agent(folder, options):
     return time.monotonic() - start, stopped
 
 
+def specification(name):
+    return hashlib.sha256((HERE / 'tasks' / f'{name}.json').read_bytes()).hexdigest()
+
+
 def judge(kernel, name, cli, mutations=0, text=None):
     """The answer of the tool for a kernel in a file, or for `text` if the kernel is `-`."""
     spec = HERE / 'tasks' / f'{name}.json'
-    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
     result = subprocess.run(
-        [cli, 'check', str(kernel), '--spec', str(spec), '--spec-digest', digest,
+        [cli, 'check', str(kernel), '--spec', str(spec), '--spec-digest', specification(name),
          *(['--mutations', str(mutations)] if mutations else [])],
         input=text, capture_output=True, text=True)
     if result.returncode not in (0, 3):
@@ -231,12 +234,16 @@ def attempt(name, options, library):
     folder = options.folder / name
     prepare(folder, name, options)
     seconds, stopped = run_agent(folder, options)
-    result = {'task': name, 'accepted': False, 'wrong': None, 'checks': 0, 'kernels': 0,
+    result = {'task': name, 'accepted': False, 'wrong': None, 'checks': 0, 'trials': 0, 'kernels': 0,
               'seconds': round(seconds), 'stopped': stopped, 'codes': []}
     log = folder / 'checks.jsonl'
     if log.exists():
         checks = [json.loads(line) for line in log.read_text().splitlines()]
-        result['checks'] = len(checks)
+        # Agents also try kernels with specifications of their own.
+        digest = specification(name)
+        trials = [c for c in checks if c.get('specification', digest) != digest]
+        result['checks'] = len(checks) - len(trials)
+        result['trials'] = len(trials)
         result['kernels'] = len({c['kernel'] for c in checks if 'kernel' in c})
         result['codes'] = sorted({code for c in checks for code in c.get('codes', ())})
     answer = folder / 'answer.kernel'

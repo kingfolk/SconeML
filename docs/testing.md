@@ -292,7 +292,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `kernel_values_contracts`, `kernel_symbolic_contracts` | the interpreter on symbols: its rules on random expressions, and random kernels, against runs on numbers |
 | `sconeml_specification_lock_contracts`, `kernel_launches_contracts` | [what keeps kernels from cheating](kernel-check.md#kernels-by-someone-else): fewer sizes, special sizes, other specifications and false certificates; random conditions of launches against trying all sizes |
 | `general_equality_*`, `sconeml_general_proof_contracts` | [proofs for all sizes](kernel-equality.md#all-sizes): kernels that are wrong for a few sizes, false invariants, and random changes, of which no wrong one may be proven |
-| `agent_benchmark_contracts` | the [tasks for agents](agents.md): each can be solved, cheating does not help, and changed kernels that are accepted give right results |
+| `agent_benchmark_contracts` | the [tasks for agents](agents.md): each can be solved, kernels that agents wrote stay accepted, cheating does not help, and changed kernels that are accepted give right results |
 | `equality_*` | [proofs of results](kernel-equality.md): known verdicts, tensor programs against the CPU backend, the built-in kernels, and random changes of them, of which no wrong one may be proven |
 | `c_api_*` | the [C library](c-api.md), also from several threads |
 | `sconeml_cli_contracts` | the [command line tool](tensor-program-cli.md) |
@@ -388,7 +388,8 @@ released. LLVM itself is not instrumented, which on macOS needs an option for it
 ASAN_OPTIONS=detect_container_overflow=0 ctest --test-dir build-asan --output-on-failure
 ```
 
-Machine code from the CPU backend and shaders are not instrumented either. On macOS,
+Machine code from the CPU backend and shaders are not instrumented either.
+`agent_benchmark_contracts` is left out, since Python cannot load such a library. On macOS,
 `sconeml_cli_contracts` takes far more than ten minutes: it starts a process per call, and the
 shader cache of the system is slow with this memory allocator.
 

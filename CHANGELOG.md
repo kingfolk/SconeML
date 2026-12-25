@@ -24,7 +24,7 @@
   i32 reductions.
 - Twenty [tasks for agents](docs/agents.md) that write kernels without people, and a program that runs
   any agent on them. It judges their kernels by the proofs, and the proofs by results that SconeML does
-  not compute.
+  not compute. [One agent](docs/agents.md#results) solved all of them, and no accepted kernel is wrong.
 - The interpreter names both accesses of a data race.
 
 ## 0.5.0 (2026-12-24)
