@@ -758,7 +758,8 @@ else()
   set(SCONEML_KERNEL_METAL src/kernel/KernelMetalStub.cpp)
 endif()
 add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
-  src/kernel/KernelInterpreter.cpp src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
+  src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp
+  src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
   src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
 target_compile_options(SconeMLKernel PRIVATE -fexceptions)
 target_link_libraries(SconeMLKernel PUBLIC SconeMLRuntime)
@@ -799,9 +800,25 @@ endforeach()
 foreach(part 0 1 2 3)
   add_test(NAME map_kernel_proof_contracts_${part} COMMAND map_kernel_contracts proofs ${part} 4)
 endforeach()
+add_executable(kernel_values_contracts test/runner/KernelValuesContracts.cpp)
+target_compile_options(kernel_values_contracts PRIVATE -fexceptions)
+target_link_libraries(kernel_values_contracts PRIVATE SconeMLKernel)
+add_test(NAME kernel_values_contracts COMMAND kernel_values_contracts)
+# Kernels against tensor programs.
+add_library(SconeMLEquality STATIC src/equality/ProgramValues.cpp
+  src/equality/ValueSolver.cpp src/equality/KernelEquality.cpp)
+target_compile_options(SconeMLEquality PRIVATE -fexceptions)
+target_link_libraries(SconeMLEquality PUBLIC SconeMLTensorProgramAPI SconeMLKernel)
+add_executable(equality_contracts test/runner/EqualityContracts.cpp)
+target_compile_options(equality_contracts PRIVATE -fexceptions)
+target_link_libraries(equality_contracts PRIVATE SconeMLEquality)
+foreach(mode programs matmuls maps)
+  add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
+endforeach()
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
-  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelMetalStub.cpp
+  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp
+  src/kernel/KernelValues.cpp src/kernel/KernelMetalStub.cpp
   src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
 target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
 add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
