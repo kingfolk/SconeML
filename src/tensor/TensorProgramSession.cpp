@@ -2,10 +2,46 @@
 #include "src/tensor/MatmulTuning.h"
 #include "src/tensor/TensorProgramExecutionInternal.h"
 #include "src/tensor/TensorProgramResidentMetal.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <set>
 #include <type_traits>
 namespace sconeml::tensor {
+namespace {
+// Everything but the times.
+std::vector<TensorProgramStepProfile>
+describeSteps(const TensorProgramResidentPlan &plan) {
+  const auto &nodes = plan.program().values();
+  std::vector<TensorProgramStepProfile> result;
+  for (const auto &step : plan.steps()) {
+    std::set<size_t> results{step.value};
+    results.insert(step.moreOutputs.begin(), step.moreOutputs.end());
+    auto values = results;
+    for (const auto &fusion : plan.fusions())
+      if (results.contains(fusion.value))
+        values.insert(fusion.members.begin(), fusion.members.end());
+    TensorProgramStepProfile entry;
+    entry.value = step.value;
+    entry.values.assign(values.begin(), values.end());
+    const auto maps = std::count_if(values.begin(), values.end(), [&](auto id) {
+      return elementwiseOperation(nodes[id].op).has_value();
+    });
+    entry.operation = tensorOpName(nodes[step.value].op);
+    if (step.kind == ResidentTensorStep::Kind::Zero)
+      entry.operation = "zero";
+    else if (elementwiseOperation(nodes[step.value].op) && maps > 1)
+      entry.operation = "map";
+    for (auto id : values)
+      if (const auto &label = nodes[id].label;
+          label && std::find(entry.labels.begin(), entry.labels.end(),
+                             *label) == entry.labels.end())
+        entry.labels.push_back(*label);
+    result.push_back(std::move(entry));
+  }
+  return result;
+}
+} // namespace
 struct TensorProgramMetalSession::Impl {
   std::shared_ptr<const TensorProgramResidentPlan> plan;
   std::unique_ptr<detail::ResidentMetalExecutor> native;
@@ -119,6 +155,25 @@ void TensorProgramMetalSession::launch(
     return impl->native->launch(inputs, outputs, stats);
   detail::validateResidentTensorBuffers(*impl->plan, inputs, outputs);
   detail::storeUncomputedResults(*impl->plan, inputs, outputs);
+}
+TensorProgramProfile TensorProgramMetalSession::profile(
+    std::span<runtime::DeviceBuffer *const> inputs,
+    std::span<runtime::DeviceBuffer *const> outputs, size_t runs) const {
+  if (!runs)
+    throw std::invalid_argument("a profile requires at least one run");
+  if (!impl)
+    throw std::logic_error("moved-from Metal session");
+  TensorProgramProfile result;
+  if (!impl->native) {
+    launch(inputs, outputs);
+    return result;
+  }
+  const auto times = impl->native->profile(inputs, outputs, runs);
+  result.runMs = times.run;
+  result.steps = describeSteps(*impl->plan);
+  for (size_t i = 0; i < result.steps.size(); ++i)
+    result.steps[i].gpuMs = times.steps[i];
+  return result;
 }
 TensorProgramMetalSession
 compileTensorProgramMetal(const TensorProgram &p,

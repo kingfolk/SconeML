@@ -43,6 +43,7 @@ struct TensorProgramBuilder::Differentiation {
   std::vector<bool> active; // depends on a requested node
   std::vector<std::optional<size_t>> gradient;
   std::map<std::pair<int32_t, TensorDType>, size_t> constants;
+  std::shared_ptr<const std::string> label; // of the caller
 
   // A number of the type of the node.
   size_t constant(int32_t value, size_t like) {
@@ -154,6 +155,10 @@ struct TensorProgramBuilder::Differentiation {
     // Copies, because every new node may move the others.
     const auto n = b.nodes[id];
     const auto g = *gradient[id];
+    if (n.label)
+      b.label(*n.label + " (gradient)");
+    else
+      b.currentLabel = label;
     auto operand = [&](size_t i) { return n.operands[i]; };
     auto choose = [&](size_t condition, size_t yes, size_t no) {
       add(yes, [&] { return b.select(condition, g, constant(0, g)); });
@@ -261,11 +266,13 @@ TensorProgramBuilder::gradients(size_t scalar, std::span<const size_t> wrt) {
     if (dtype(id) == TensorDType::I32)
       throw std::invalid_argument("i32 values have no gradients");
   const auto before = nodes.size();
+  const auto label = currentLabel;
   try {
     Differentiation d{*this,
                       std::vector<bool>(scalar + 1),
                       std::vector<std::optional<size_t>>(scalar + 1),
-                      {}};
+                      {},
+                      label};
     for (auto id : wrt)
       if (id <= scalar)
         d.active[id] = true;
@@ -276,6 +283,7 @@ TensorProgramBuilder::gradients(size_t scalar, std::span<const size_t> wrt) {
     d.gradient[scalar] = d.repeated(d.constant(1, scalar), shape(scalar));
     for (size_t id = scalar + 1; id-- > 0;)
       d.visit(id);
+    currentLabel = label;
     std::vector<size_t> result;
     for (auto id : wrt)
       result.push_back(id <= scalar && d.gradient[id] ? *d.gradient[id]
@@ -283,6 +291,7 @@ TensorProgramBuilder::gradients(size_t scalar, std::span<const size_t> wrt) {
     return result;
   } catch (...) {
     nodes.resize(before);
+    currentLabel = label;
     throw;
   }
 }

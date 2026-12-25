@@ -3,6 +3,7 @@
 #include "src/tensor/ScalarProgram.h"
 #include "src/tensor/TensorFrontend.h"
 #include <cstdint>
+#include <memory>
 #include <optional>
 namespace sconeml::tensor {
 // Elementwise semantics are defined with ScalarOp. Values are part of the C
@@ -37,6 +38,8 @@ enum class TensorOp {
   ScatterAdd,
   Cast
 };
+// The name in TensorProgram::dump and in profiles, such as "matmul".
+const char *tensorOpName(TensorOp);
 // The element operation of a broadcasting map; empty for all other nodes.
 std::optional<ScalarOp> elementwiseOperation(TensorOp);
 // The combination of a reduction; empty for all other nodes.
@@ -57,6 +60,8 @@ struct TensorValue {
   // otherwise.
   uint32_t literal = 0;
   size_t input = 0;
+  // Where the node comes from, for profiles; may be null.
+  std::shared_ptr<const std::string> label = {};
 };
 class TensorProgram {
 public:
@@ -122,6 +127,10 @@ public:
   explicit TensorProgramBuilder(std::span<const ShapedTensorArgumentSpec>,
                                 TensorDType = TensorDType::F32);
   size_t input(size_t signatureIndex) const;
+  // Labels the nodes created from now on, or none if it is empty. Profiles name
+  // the labels of each step. A gradient has the label of the node that it goes
+  // through, with " (gradient)" added.
+  void label(std::string);
   // I32 accepts all bits (two's-complement). F32 requires finite binary32 bits
   // already normalized to signed FTZ: signed zero is preserved; subnormals,
   // infinities and NaNs are rejected. F16 takes finite binary16 bits. Decimal
@@ -186,6 +195,7 @@ private:
   TensorDType type;
   std::vector<ShapedTensorArgumentSpec> inputs;
   std::vector<TensorValue> nodes;
+  std::shared_ptr<const std::string> currentLabel;
 };
 inline constexpr size_t MaxProgramInputs = 1024, MaxProgramNodes = 16384,
                         MaxProgramResults = 1024;

@@ -838,6 +838,10 @@ add_executable(tensor_program_session_contracts test/runner/TensorProgramSession
 target_compile_options(tensor_program_session_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_session_contracts PRIVATE SconeMLTensorProgramResident)
 add_test(NAME tensor_program_session_contracts COMMAND tensor_program_session_contracts)
+add_executable(profile_contracts test/runner/ProfileContracts.cpp)
+target_compile_options(profile_contracts PRIVATE -fexceptions)
+target_link_libraries(profile_contracts PRIVATE SconeMLTensorProgramResident)
+add_test(NAME profile_contracts COMMAND profile_contracts)
 add_executable(tensor_program_session_stub_contracts test/runner/TensorProgramSessionContracts.cpp
   src/tensor/TensorProgramSession.cpp src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
   src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp src/runtime/MetalContextStub.cpp

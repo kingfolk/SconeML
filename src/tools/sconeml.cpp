@@ -1,4 +1,4 @@
-#include "src/tensor/TensorProgramAPI.h"
+#include "src/tensor/TensorProgramSession.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -232,6 +232,42 @@ llvm::json::Object explain(const TensorProgram &p,
   o["fusions"] = std::move(fusions);
   return o;
 }
+// The device time of each step of the plan that --explain describes.
+llvm::json::Object profileJSON(const TensorProgram &p,
+                               TensorProgramRunOptions options,
+                               std::span<const std::span<const std::byte>> in) {
+  std::vector<std::unique_ptr<sconeml::runtime::DeviceBuffer>> storage;
+  auto buffer = [&](size_t bytes) {
+    storage.push_back(std::make_unique<sconeml::runtime::DeviceBuffer>(bytes));
+    return storage.back().get();
+  };
+  std::vector<sconeml::runtime::DeviceBuffer *> inputs, outputs;
+  for (auto bytes : in) {
+    inputs.push_back(buffer(bytes.size()));
+    inputs.back()->write(0, bytes);
+  }
+  for (auto id : p.results()) {
+    const auto &n = p.values()[id];
+    outputs.push_back(
+        buffer(tensorProgramElements(n.shape) * elementBytes(n.dtype)));
+  }
+  const auto profile =
+      compileTensorProgramMetal(p, options).profile(inputs, outputs);
+  llvm::json::Array steps;
+  for (const auto &step : profile.steps) {
+    llvm::json::Array values;
+    for (auto id : step.values)
+      values.push_back(int64_t(id));
+    steps.push_back(
+        llvm::json::Object{{"operation", step.operation},
+                           {"dtype", typeName(p.values()[step.value].dtype)},
+                           {"shape", shapeJSON(p.values()[step.value].shape)},
+                           {"values", std::move(values)},
+                           {"gpuMs", step.gpuMs}});
+  }
+  return llvm::json::Object{{"runGpuMs", profile.runMs},
+                            {"steps", std::move(steps)}};
+}
 } // namespace
 // The tool lives in libsconeml, so that a package holds LLVM only once. This
 // entry is not part of the C ABI.
@@ -250,7 +286,7 @@ int sconeml_command_line(int argc, char **argv) {
     }
     std::string programPath, inputPath, dumpPath,
         backend = "cpu", kernel = "auto", optimization = "both";
-    bool inspect = false, optFlag = false;
+    bool inspect = false, optFlag = false, profile = false;
     std::set<std::string> seen;
     for (int i = 1; i < argc; ++i) {
       std::string arg = argv[i];
@@ -260,7 +296,8 @@ int sconeml_command_line(int argc, char **argv) {
                "cpu|metal|resident|optimized] [--kernel "
                "auto|baseline|tiled|blocked|fast] "
                "[--optimizations none|fuse|reuse|both] [--explain] "
-               "[--dump-plan PATH]\nUse --capabilities to inspect device "
+               "[--dump-plan PATH] [--profile]\nUse --capabilities to inspect "
+               "device "
                "availability.\nf32 JSON values use exact 0xXXXXXXXX bit "
                "strings, f16 values 0xXXXX; i32 values use signed "
                "integers.\nAn argument may have a dtype of its own.\n";
@@ -274,6 +311,10 @@ int sconeml_command_line(int argc, char **argv) {
         bad("duplicate option: " + arg);
       if (arg == "--explain") {
         inspect = true;
+        continue;
+      }
+      if (arg == "--profile") {
+        profile = true;
         continue;
       }
       if (arg != "--program" && arg != "--inputs" && arg != "--backend" &&
@@ -331,6 +372,11 @@ int sconeml_command_line(int argc, char **argv) {
       bad("unknown optimizations: " + optimization);
     if (optFlag && options.backend != TensorProgramBackend::MetalOptimized)
       bad("--optimizations requires --backend optimized");
+    if (profile && options.backend != TensorProgramBackend::MetalResident &&
+        options.backend != TensorProgramBackend::MetalOptimized)
+      bad("--profile requires --backend resident or optimized");
+    if (profile && inspect)
+      bad("--profile runs the program, and --explain does not");
     stage = "input";
     auto source = readFile(programPath, 1024 * 1024);
     auto input = decode(readFile(inputPath, 64 * 1024 * 1024));
@@ -402,6 +448,8 @@ int sconeml_command_line(int argc, char **argv) {
     else
       output["results"] = std::move(results);
     output["statistics"] = statsJSON(statistics);
+    if (profile)
+      output["profile"] = profileJSON(p, options, inputs);
     llvm::outs() << llvm::formatv("{0:2}", llvm::json::Value(std::move(output)))
                  << '\n';
     return 0;

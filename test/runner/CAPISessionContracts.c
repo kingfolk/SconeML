@@ -37,6 +37,95 @@ static sconeml_buffer *buffer(const uint32_t *bits, size_t count) {
   ok(sconeml_buffer_write(b, 0, bits, bits ? count : 0, &error));
   return b;
 }
+/* A program without computation needs no device, and its profile has no steps.
+ */
+static void identity_profile(const sconeml_session *session) {
+  int64_t shape[] = {3};
+  sconeml_buffer *a = buffer(NULL, 3);
+  sconeml_device_tensor input = {{"a", shape, 1, 3}, a};
+  sconeml_profile *profile = NULL;
+  sconeml_profile_step step;
+  double ms = 1;
+  size_t steps = 1;
+  ok(sconeml_session_profile(session, &input, 1, 3, &profile, &error));
+  ok(sconeml_profile_get_run(profile, &ms, &steps, &error));
+  assert(ms == 0 && !steps);
+  memset(&step, 99, sizeof(step));
+  bad(sconeml_profile_get_step(profile, 0, &step, &error));
+  assert(!step.operation && !step.node_count);
+  bad(sconeml_profile_get_step(NULL, 0, &step, &error));
+  bad(sconeml_profile_get_step(profile, 0, NULL, &error));
+  bad(sconeml_profile_get_run(NULL, &ms, &steps, &error));
+  ok(sconeml_profile_get_run(profile, NULL, NULL, &error));
+  sconeml_profile_release(profile);
+  bad(sconeml_session_profile(session, &input, 1, 0, &profile, &error));
+  assert(!profile);
+  bad(sconeml_session_profile(session, &input, 0, 1, &profile, &error));
+  bad(sconeml_session_profile(NULL, &input, 1, 1, &profile, &error));
+  bad(sconeml_session_profile(session, &input, 1, 1, NULL, &error));
+  input.buffer = NULL;
+  bad(sconeml_session_profile(session, &input, 1, 1, &profile, &error));
+  sconeml_profile_release(NULL);
+  sconeml_buffer_release(a);
+}
+/* tanh(x w) and its sum, with labels on the first two of three nodes. */
+static void labelled_profile(uint32_t backend) {
+  int64_t shapes[][2] = {{2, 3}, {3, 4}};
+  sconeml_argument specs[] = {{"x", shapes[0], 2, 6}, {"w", shapes[1], 2, 12}};
+  sconeml_builder *b = NULL;
+  sconeml_program *p = NULL;
+  sconeml_session *session = NULL;
+  sconeml_run_options options;
+  size_t product, activation, sum;
+  char label[] = "model.c:1";
+  ok(sconeml_builder_create(SCONEML_F32, specs, 2, &b, &error));
+  ok(sconeml_builder_label(b, label, &error));
+  ok(sconeml_builder_binary(b, SCONEML_MATMUL, 0, 1, &product, &error));
+  label[8] = '2'; /* copied */
+  ok(sconeml_builder_label(b, label, &error));
+  ok(sconeml_builder_unary(b, SCONEML_TANH, product, &activation, &error));
+  ok(sconeml_builder_label(b, NULL, &error));
+  bad(sconeml_builder_label(NULL, label, &error));
+  ok(sconeml_builder_sum(b, activation, 1, 1, &sum, &error));
+  ok(sconeml_builder_finish(b, sum, &p, &error));
+  sconeml_builder_release(b);
+  sconeml_run_options_default(&options);
+  options.backend = backend;
+  ok(sconeml_session_create(p, &options, &session, NULL, &error));
+  sconeml_program_release(p);
+  sconeml_buffer *x = buffer(NULL, 6), *w = buffer(NULL, 12);
+  sconeml_device_tensor inputs[] = {{specs[1], w}, {specs[0], x}};
+  sconeml_profile *profile = NULL;
+  ok(sconeml_session_profile(session, inputs, 2, 2, &profile, &error));
+  sconeml_session_release(session); /* the profile stays */
+  double ms = 0;
+  size_t steps = 0;
+  ok(sconeml_profile_get_run(profile, &ms, &steps, &error));
+  /* The optimized plan computes tanh within the sum. */
+  const int fused = backend == SCONEML_OPTIMIZED;
+  assert(ms > 0 && steps == (fused ? 2u : 3u));
+  sconeml_profile_step step;
+  ok(sconeml_profile_get_step(profile, 0, &step, &error));
+  assert(!strcmp(step.operation, "matmul") && step.dtype == SCONEML_F32);
+  assert(step.rank == 2 && step.shape[0] == 2 && step.shape[1] == 4);
+  assert(step.node_count == 1 && step.nodes[0] == product);
+  assert(step.label_count == 1 && !strcmp(step.labels[0], "model.c:1"));
+  assert(step.gpu_ms > 0);
+  ok(sconeml_profile_get_step(profile, 1, &step, &error));
+  assert(!strcmp(step.operation, fused ? "sum" : "tanh"));
+  assert(step.label_count == 1 && !strcmp(step.labels[0], "model.c:2"));
+  assert(step.rank == (fused ? 1u : 2u) && step.nodes[0] == activation);
+  if (fused)
+    assert(step.node_count == 2 && step.nodes[1] == sum);
+  else {
+    ok(sconeml_profile_get_step(profile, 2, &step, &error));
+    assert(!strcmp(step.operation, "sum") && !step.label_count);
+  }
+  bad(sconeml_profile_get_step(profile, steps, &step, &error));
+  sconeml_profile_release(profile);
+  sconeml_buffer_release(x);
+  sconeml_buffer_release(w);
+}
 /* A program without computation needs no device. */
 static void device_identity(const sconeml_session *session) {
   int64_t shape[] = {3};
@@ -236,6 +325,7 @@ int main(int argc, char **argv) {
   ok(sconeml_result_get_view(r, &view, &error));
   assert(view.count == 3 && view.bits[0] == 0x80000000u &&
          run.buffer_allocations == 0 && run.pipeline_creations == 0);
+  identity_profile(session);
   device_identity(session);
   sconeml_session_release(session);
   session = NULL;
@@ -292,6 +382,7 @@ int main(int argc, char **argv) {
     ok(sconeml_session_create(p, &options, &chained, NULL, &error));
     device_chain(chained, steps);
     several_results(backend);
+    labelled_profile(backend);
     sconeml_session_release(chained);
     input.spec.count = SIZE_MAX;
     memset(&run, 99, sizeof(run));

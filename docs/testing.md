@@ -690,6 +690,11 @@ resource/ownership results across all policies. `optimized_tensor_observations`
 validates the same-run prepared-plan CSV without a latency threshold. See
 [M13 evidence and limitations](m13-acceptance.md).
 
+## M45 step times
+
+`profile_contracts` checks the steps, labels, results and magnitudes of a profile; add
+`--require-metal` to fail without a device. See [step times](step-times.md#verification).
+
 ## M14 public API/CLI and consumer
 
 `tensor_program_api_contracts` covers explicit common backend dispatch, defaults,

@@ -57,6 +57,9 @@ M27 adds `SCONEML_MEASURED` for sessions, `sconeml_tuner_create/next/release` an
 
 M29 adds the kernel `SCONEML_FAST`; see [fast matmul](fast-matmul.md).
 
+M45 adds `sconeml_session_profile`, `sconeml_profile_get_run/get_step/release` and
+`sconeml_builder_label` for the [device time of each step](step-times.md).
+
 M30 adds `sconeml_buffer_create_bytes`, `sconeml_buffer_write_bytes` and
 `sconeml_buffer_read_bytes` for kernels over f16 and vectors.
 

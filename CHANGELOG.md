@@ -5,6 +5,9 @@
 - SconeML builds and runs on Linux, for x86-64 and arm64: programs on the CPU, the
   interpreter and verification of kernels, the C library and the OCaml binding. The GPU
   backend still needs macOS ([building](docs/tensor-program-cli.md#linux)).
+- [Step times](docs/step-times.md) show how long the device takes for each step of a tensor
+  program and which lines of the OCaml source it computes, also for gradients:
+  `Session.profile` in OCaml, `sconeml_session_profile` in C and `--profile` on the command line.
 - The reductions of tensor programs are compute kernels, for which the tests
   [prove](docs/kernel-verification.md#built-in-reductions) that they have no data race and
   no index outside their buffers, whatever the sizes. Results keep their bits. Reductions of

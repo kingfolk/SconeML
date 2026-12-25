@@ -15,6 +15,17 @@ public:
   virtual void launch(std::span<runtime::DeviceBuffer *const>,
                       std::span<runtime::DeviceBuffer *const> outputs,
                       TensorProgramResidentStatistics *) const = 0;
+  // Device milliseconds of ordinary runs and of each step of the plan without
+  // overlap, as medians of `runs` runs. The steps run in one command, whose
+  // times are sampled between them, or without `sample` and on devices that
+  // cannot do so each in a command of its own.
+  struct Times {
+    double run = 0;
+    std::vector<double> steps;
+  };
+  virtual Times profile(std::span<runtime::DeviceBuffer *const>,
+                        std::span<runtime::DeviceBuffer *const> outputs,
+                        size_t runs, bool sample = true) const = 0;
 };
 std::unique_ptr<ResidentMetalExecutor>
 compileResidentTensorMetal(std::shared_ptr<const TensorProgramResidentPlan>,

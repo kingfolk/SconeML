@@ -410,6 +410,50 @@ sconeml_status sconeml_session_launch_many(
     const sconeml_session *, const sconeml_device_tensor *, size_t count,
     sconeml_buffer *const *outputs, size_t result_count,
     sconeml_session_run_statistics *, sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. The device time of each step of a program. Labels the
+ * nodes that the builder creates from now on, such as with a place in the
+ * caller's source; NULL or empty text ends that. A gradient has the label of
+ * the node that it goes through, with " (gradient)" added. */
+sconeml_status sconeml_builder_label(sconeml_builder *, const char *label,
+                                     sconeml_error *) SCONEML_NOEXCEPT;
+typedef struct sconeml_profile sconeml_profile;
+/* Pointers are borrowed until profile_release. */
+typedef struct {
+  /* The operation, such as "matmul", "sum" or "tanh"; "map" for several
+   * elementwise operations; "zero" for the result of an empty sum or product.
+   */
+  const char *operation;
+  /* Of the result, or of the first of several. */
+  uint32_t dtype;
+  size_t rank;
+  const int64_t *shape;
+  /* All nodes that the step computes, ascending. A large reduction takes
+   * several steps with the same nodes. */
+  const size_t *nodes;
+  size_t node_count;
+  /* The different labels of these nodes. */
+  const char *const *labels;
+  size_t label_count;
+  double gpu_ms;
+} sconeml_profile_step;
+/* Runs the program 2 * (runs + 1) times and waits: in turn as session_launch
+ * does and with the steps strictly one after another. Times are medians and
+ * leave out the first round. Measure while the device is otherwise idle.
+ * Results are discarded. A program that needs no device has no steps. */
+sconeml_status sconeml_session_profile(const sconeml_session *,
+                                       const sconeml_device_tensor *,
+                                       size_t count, uint32_t runs,
+                                       sconeml_profile **out,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+/* The device time of an ordinary run, in which steps may overlap, and the
+ * number of steps. Either pointer may be NULL. */
+sconeml_status sconeml_profile_get_run(const sconeml_profile *, double *gpu_ms,
+                                       size_t *step_count,
+                                       sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_profile_get_step(const sconeml_profile *, size_t index,
+                                        sconeml_profile_step *,
+                                        sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_profile_release(sconeml_profile *) SCONEML_NOEXCEPT;
 /* Waits for all submitted work and reports a failure of any since the last
  * call. Buffer reads wait by themselves. */
 sconeml_status sconeml_synchronize(sconeml_error *) SCONEML_NOEXCEPT;

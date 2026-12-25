@@ -27,6 +27,15 @@ struct sconeml_result {
   std::unique_ptr<uint32_t[]> bits;
   size_t count;
 };
+struct sconeml_profile {
+  TensorProgramProfile value;
+  struct Step {
+    TensorDType dtype;
+    std::vector<int64_t> shape;
+    std::vector<const char *> labels;
+  };
+  std::vector<Step> steps;
+};
 struct sconeml_buffer {
   sconeml::runtime::DeviceBuffer value;
 };
@@ -752,6 +761,81 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *buffer,
   });
 }
 void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }
+sconeml_status sconeml_builder_label(sconeml_builder *b, const char *label,
+                                     sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(b, "builder handle is null");
+    b->value.label(label ? label : "");
+  });
+}
+sconeml_status sconeml_session_profile(const sconeml_session *session,
+                                       const sconeml_device_tensor *inputs,
+                                       size_t count, uint32_t runs,
+                                       sconeml_profile **out,
+                                       sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(session && out, "session and profile output are required");
+    const auto &program = session->value.program();
+    const auto &nodes = program.values();
+    std::vector<sconeml::runtime::DeviceBuffer *> bound, results;
+    for (auto index : validateBindings(program, inputs, count))
+      bound.push_back(&inputs[index].buffer->value);
+    std::vector<std::unique_ptr<sconeml::runtime::DeviceBuffer>> storage;
+    for (auto id : program.results()) {
+      storage.push_back(std::make_unique<sconeml::runtime::DeviceBuffer>(
+          tensorProgramElements(nodes[id].shape) *
+          elementBytes(nodes[id].dtype)));
+      results.push_back(storage.back().get());
+    }
+    auto profile = std::make_unique<sconeml_profile>();
+    profile->value = session->value.profile(bound, results, runs);
+    for (const auto &step : profile->value.steps) {
+      const auto &result = nodes[step.value];
+      auto &entry = profile->steps.emplace_back(
+          sconeml_profile::Step{result.dtype, result.shape, {}});
+      for (const auto &label : step.labels)
+        entry.labels.push_back(label.c_str());
+    }
+    *out = profile.release();
+  });
+}
+sconeml_status sconeml_profile_get_run(const sconeml_profile *profile,
+                                       double *ms, size_t *steps,
+                                       sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(profile, "profile handle is null");
+    if (ms)
+      *ms = profile->value.runMs;
+    if (steps)
+      *steps = profile->steps.size();
+  });
+}
+sconeml_status sconeml_profile_get_step(const sconeml_profile *profile,
+                                        size_t index, sconeml_profile_step *out,
+                                        sconeml_error *e) noexcept {
+  if (out)
+    *out = {};
+  return call(e, [&] {
+    require(profile && out, "profile handle or step output is null");
+    require(index < profile->steps.size(), "step index outside the profile");
+    const auto &step = profile->value.steps[index];
+    const auto &more = profile->steps[index];
+    *out = {step.operation.c_str(),
+            static_cast<uint32_t>(more.dtype),
+            more.shape.size(),
+            more.shape.data(),
+            step.values.data(),
+            step.values.size(),
+            more.labels.data(),
+            more.labels.size(),
+            step.gpuMs};
+  });
+}
+void sconeml_profile_release(sconeml_profile *profile) noexcept {
+  delete profile;
+}
 sconeml_status sconeml_session_launch(const sconeml_session *session,
                                       const sconeml_device_tensor *inputs,
                                       size_t count, sconeml_buffer *output,

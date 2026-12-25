@@ -42,7 +42,8 @@ values` adds the [derivatives](gradients.md) of a number to the graph.
 Module `Compute` holds [compute kernels](kernels.md) and device buffers. Module
 `Device` holds [device tensors](device-tensors.md), which sessions and kernels
 share without host copies. Module `Tune` [selects the fastest
-kernel](autotune.md) of several by measuring them.
+kernel](autotune.md) of several by measuring them. `Session.profile` measures the [device
+time of each step](step-times.md) of a program.
 
 ## Example
 

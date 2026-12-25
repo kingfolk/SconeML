@@ -585,6 +585,34 @@ module Session : sig
       contents are lost. *)
   val launch : ?into:'a Device.t -> 'a t -> (string * 'a Device.t) array -> 'a Device.t
 
+  (** One step that a program takes on the device. *)
+  type step = {
+    operation : string;
+        (** Such as ["matmul"], ["sum"] or ["tanh"]; ["map"] for several elementwise
+            operations, and ["zero"] for the result of an empty sum or product. *)
+    dtype : any_dtype;
+    shape : int array;  (** Of the result, or of the first of several. *)
+    sources : string list;
+        (** What the step computes, as positions ["file:line:column"] of the operations
+            in [%scone] and [let%tensor], without repetitions. A gradient names the
+            operation that it goes through and ends in [" (gradient)"]. *)
+    gpu_ms : float;
+  }
+  type profile = {
+    run_ms : float;  (** Device time of an ordinary run, in which steps may overlap. *)
+    steps : step array;  (** In order. A large reduction takes several steps. *)
+  }
+
+  (** Measures the device time of each step. Waits while the program runs [runs]
+      times, 5 by default, and once before, in turn as [launch] does and with the
+      steps strictly one after another. Gives the medians and discards the results.
+      Measure while the device is otherwise idle. *)
+  val profile : ?runs:int -> 'a t -> (string * 'a Device.t) array -> profile
+
+  (** A table with the slowest steps first. Steps of the same operation, shape and
+      source lines, such as those of equal layers, share a row. *)
+  val pp_profile : Format.formatter -> profile -> unit
+
   (** [into] gives distinct memory for each result. *)
   val launch_all : ?into:'a Device.t array -> 'a t -> (string * 'a Device.t) array ->
     'a Device.t array

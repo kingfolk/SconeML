@@ -753,6 +753,71 @@ CAMLprim value scone_session_launch(value v, value inputs, value outputs) {
   check(s, &e);
   CAMLreturn(Val_unit);
 }
+CAMLprim value scone_label(value builder, value text) {
+  CAMLparam2(builder, text);
+  sconeml_error e;
+  check(sconeml_builder_label(owner(builder, &builder_ops), name(text), &e),
+        &e);
+  CAMLreturn(Val_unit);
+}
+/* (run_ms, [|(operation, dtype, shape, labels, gpu_ms)|]) */
+static value profile_steps(const sconeml_profile *profile) {
+  CAMLparam0();
+  CAMLlocal5(out, steps, step, labels, cell);
+  CAMLlocal1(item);
+  double run_ms = 0;
+  size_t count = 0;
+  sconeml_profile_get_run(profile, &run_ms, &count, NULL);
+  steps = count ? caml_alloc(count, 0) : Atom(0);
+  for (size_t i = 0; i < count; ++i) {
+    sconeml_profile_step s;
+    sconeml_profile_get_step(profile, i, &s, NULL);
+    labels = Val_emptylist;
+    for (size_t j = s.label_count; j-- > 0;) {
+      item = caml_copy_string(s.labels[j]);
+      cell = caml_alloc_small(2, 0);
+      Field(cell, 0) = item;
+      Field(cell, 1) = labels;
+      labels = cell;
+    }
+    step = caml_alloc_tuple(5);
+    item = caml_copy_string(s.operation);
+    Store_field(step, 0, item);
+    Store_field(step, 1, Val_int(s.dtype));
+    item = shape_array(s.shape, s.rank);
+    Store_field(step, 2, item);
+    Store_field(step, 3, labels);
+    item = caml_copy_double(s.gpu_ms);
+    Store_field(step, 4, item);
+    Store_field(steps, i, step);
+  }
+  out = caml_alloc_tuple(2);
+  item = caml_copy_double(run_ms);
+  Store_field(out, 0, item);
+  Store_field(out, 1, steps);
+  CAMLreturn(out);
+}
+CAMLprim value scone_session_profile(value v, value inputs, value runs) {
+  CAMLparam3(v, inputs, runs);
+  CAMLlocal1(out);
+  const size_t count = values(inputs);
+  sconeml_device_tensor args[count + 1];
+  int64_t shapes[count + 1][SCONEML_MAX_RANK];
+  for (size_t i = 0; i < count; ++i) {
+    value a = Field(inputs, i);
+    args[i].spec = argument(Field(a, 0), Field(a, 1), shapes[i]);
+    args[i].buffer = owner(Field(a, 2), &buffer_ops);
+  }
+  sconeml_profile *profile = NULL;
+  sconeml_error e;
+  sconeml_status s =
+      sconeml_session_profile(owner(v, &session_ops), args, count,
+                              (uint32_t)Long_val(runs), &profile, &e);
+  check(s, &e);
+  out = profile_steps(profile);
+  sconeml_profile_release(profile);
+  CAMLreturn(out);
+}
 CAMLprim value scone_synchronize(value unit) {
   CAMLparam1(unit);
   sconeml_error e;
