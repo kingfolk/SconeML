@@ -831,4 +831,27 @@ size_t Kernel::bufferCount() const {
   return count;
 }
 Kernel parseKernel(std::string_view text) { return Parser(text).parse(); }
+namespace {
+void addLiterals(const Expression &e, Element element,
+                 std::set<uint32_t> &result) {
+  if (e.op == Op::Literal && e.type.element == element)
+    result.insert(e.literal);
+  for (const auto &operand : e.operands)
+    addLiterals(operand, element, result);
+}
+void addLiterals(const std::vector<Statement> &body, Element element,
+                 std::set<uint32_t> &result) {
+  for (const auto &s : body) {
+    for (const auto &value : s.values)
+      addLiterals(value, element, result);
+    addLiterals(s.body, element, result);
+    addLiterals(s.otherwise, element, result);
+  }
+}
+} // namespace
+std::set<uint32_t> literalsOf(const Kernel &kernel, Element element) {
+  std::set<uint32_t> result;
+  addLiterals(kernel.body, element, result);
+  return result;
+}
 } // namespace sconeml::kernel

@@ -290,6 +290,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `kernel_contracts` | the [kernel language](kernels.md), with random expressions in the interpreter and on Metal |
 | `kernel_verify_*` | the verifier: known verdicts, conditions of launches, and random kernels whose proofs the interpreter must not contradict |
 | `kernel_values_contracts`, `kernel_symbolic_contracts` | the interpreter on symbols: its rules on random expressions, and random kernels, against runs on numbers |
+| `sconeml_specification_lock_contracts`, `kernel_launches_contracts` | [what keeps kernels from cheating](kernel-check.md#kernels-by-someone-else): fewer sizes, special sizes, other specifications and false certificates; random conditions of launches against trying all sizes |
 | `equality_*` | [proofs of results](kernel-equality.md): known verdicts, tensor programs against the CPU backend, the built-in kernels, and random changes of them, of which no wrong one may be proven |
 | `c_api_*` | the [C library](c-api.md), also from several threads |
 | `sconeml_cli_contracts` | the [command line tool](tensor-program-cli.md) |

@@ -15,6 +15,9 @@ sconeml check examples/kernels/scale.kernel
 {
   "accepted": true,
   "diagnostics": [],
+  "digests": {
+    "kernel": "c5a2e9bfb0e82a67415952ef7a140b433314cc3444866cf0478a4f3b821394cf"
+  },
   "kernel": "scale",
   "properties": {
     "bounds": "proven",
@@ -70,8 +73,10 @@ with less space than the tool prints:
 | `barrier` | only some threads of a group may reach a barrier | |
 | `requirement` | a requirement is not a condition on launches, or no launch meets it | |
 | `wrong-result` | an element differs from the [specification](#specifications) | `results` |
-| `unsupported-size` | the kernel rejects a launch of the specification | `results` |
+| `unsupported-size` | the kernel rejects a launch of the specification | `supports`, `results` |
 | `signature` | the kernel lacks a buffer or parameter of the specification, or has another one | `results` |
+| `weak-specification` | the specification also accepts a [wrong kernel](#specifications-that-overlook-errors) | |
+| `changed-specification`, `certificate` | the files are [not the ones](#kernels-by-someone-else) that they should be | |
 
 The `verdict` of the first four is `refuted` if there is a `launch` on which the error occurs,
 and `unproven` if the tool has found neither a proof nor an error. Then the message names the
@@ -99,10 +104,11 @@ matmul](../examples/kernels/matmul.kernel):
     "a": {"shape": ["m", "k"]},
     "b": {"shape": ["k", "n"]}
   },
-  "outputs": ["c"],
+  "outputs": [{"name": "c", "shape": ["m", "n"]}],
   "parameters": {"m": "m", "k": "k", "n": "n"},
   "threads": ["n", "m", 1],
-  "sizes": [{"m": [1, 3, 16], "k": [1, 5, 16], "n": [1, 6, 16]}, {"m": 64, "k": 64, "n": 64}]
+  "sizes": [{"m": [1, 3, 16], "k": [1, 5, 16], "n": [1, 6, 16]}, {"m": 64, "k": 64, "n": 64}],
+  "supports": {"m": [1, 4096], "k": [1, 4096], "n": [1, 4096]}
 }
 ```
 
@@ -115,10 +121,11 @@ sconeml check examples/kernels/matmul.kernel --spec examples/kernels/matmul.spec
 | `program` | the source of a tensor program; `{n / 2}` in it stands for the number |
 | `dtype` | the type of its inputs and constants: `f32`, the default, `f16` or `i32` |
 | `inputs` | the inputs of the program, which are input buffers of the kernel with the same names, their shapes and, if it is another, their `dtype` |
-| `outputs` | the output buffers for the results of the program, in their order |
+| `outputs` | the output buffers for the results of the program, in their order, as names or with the shape as here |
 | `parameters` | the values of the parameters of the kernel |
 | `threads` or `groups` | the size of the launch along the three axes; groups are filled up |
 | `sizes` | the cases to prove. A list as a value stands for each of its members, and an object for all combinations, at most 1000 together |
+| `supports` | the least and the greatest value of each size for which the kernel must [accept its launch](#sizes-that-a-kernel-must-support) |
 | `tiny` | `exact`, or `ignored` to leave [tiny numbers](kernel-equality.md#tiny-numbers) aside |
 
 Extents, parameters and threads are integers or expressions of the sizes with `+ - * / %` and
@@ -154,8 +161,97 @@ If it is `unproven`, the message has both expressions that could not be shown to
 place where the contents of a buffer decide which element is used. After four such cases the
 solver is not asked about further ones.
 
+### Sizes that a kernel must support
+
+A kernel states with `requires` which launches it accepts. One that excludes more than it should
+still has all proofs. `supports` therefore demands that it accepts the launches for all sizes in a
+range, and the property `supports` tells whether this is proven. An `unsupported-size` names the
+least sizes that the kernel rejects:
+
+```json
+{
+  "code": "unsupported-size",
+  "verdict": "refuted",
+  "message": "kernel matmul 13:3: the launch does not meet the requirement n <= 64: n = 65",
+  "places": [{"line": 13, "column": 3}],
+  "sizes": {"k": 1, "m": 1, "n": 65}
+}
+```
+
+Launches that cannot exist do not count, for example with 2^32 threads.
+
+The four properties without a specification hold for all sizes, but `results` only for those
+in `cases`. So that a kernel cannot be right for the `sizes` alone, ten more from the range are
+proven, and some in which a size is next to a number in the kernel, as in `n = 977`. These have
+`"sampled": true`. They depend on the text of the kernel, so that they cannot be known before.
+
+### Specifications that overlook errors
+
+`--mutations 100` asks whether the specification is good enough. If the kernel is accepted, up to
+100 small changes are made to it: another operation, a number plus or minus one, a loop that ends
+earlier, a statement less, or no statements at all. The specification should reject each of them.
+If it accepts one that gives a wrong result for other sizes, the answer is a
+`weak-specification`:
+
+```json
+{
+  "code": "weak-specification",
+  "verdict": "refuted",
+  "message": "the specification accepts a wrong kernel, in which the set is missing: y[0] is 0, but the program gives 1",
+  "places": [{"line": 21, "column": 7}],
+  "sizes": {"n": 5},
+  "element": {"buffer": "y", "index": 0, "position": [], "expected": 1, "actual": 0}
+}
+```
+
+This is from a sum in blocks of four, whose specification has only the sizes 4, 8 and 16. The
+sizes 5, 6 and 7 are missing. The diagnostic also has the changed kernel as `mutant` and a `launch`
+to run it on. `mutations` counts how many changes were `tried`, `rejected`, `weak`, or `equal`: for
+those no difference is known.
+
 A specification that is itself wrong, for example because the program does not fit the shapes, is
 an error with exit status 2, whatever the kernel is.
+
+## Kernels by someone else
+
+If a program writes the kernels and nobody reads them, the specification is what a person
+decides. It must then not be part of what the program may change. Either take it from a place that
+the program cannot write to, such as the main branch,
+
+```sh
+git show origin/main:kernels/matmul.spec.json |
+  sconeml check kernels/matmul.kernel --spec - --mutations 100
+```
+
+or keep its digest there, which `shasum -a 256` prints and each answer has in `digests`:
+
+```sh
+sconeml check kernels/matmul.kernel --spec kernels/matmul.spec.json --spec-digest "$DIGEST"
+```
+
+With another specification the answer is `changed-specification`, and nothing is proven.
+
+Every answer is also a certificate. It has the digests of both files and what is proven about them.
+With `--certificate` anyone can check it again:
+
+```sh
+sconeml check matmul.kernel --spec matmul.spec.json --mutations 100 > matmul.proof.json
+sconeml check matmul.kernel --spec matmul.spec.json --certificate matmul.proof.json
+```
+
+The second command rejects the certificate if one of the files has changed since. Otherwise it
+proves everything again, including the sizes and the number of changes that the certificate
+names, since anyone could have written this file. It takes as long as the first one.
+
+What can still go wrong:
+
+- `results` holds for the sizes in `cases`. A kernel that is wrong for others is accepted if
+  neither the samples nor the numbers in the kernel lead there. Samples are launches with up to
+  about a million elements.
+- A specification may say something else than its author meant. `--mutations` finds only what these
+  changes show.
+- The proofs rely on SconeML, on z3 and on what [equal results](kernel-equality.md#what-a-proof-assumes)
+  assumes.
 
 ## Running one launch
 

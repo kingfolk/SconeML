@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks `sconeml check`: verdicts, codes, places, launches, results and exit status."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -58,6 +59,7 @@ scale = options.examples / 'scale.kernel'
 answer = json.loads(run([str(scale)], 0))
 assert answer == check(scale.read_text(), 0) and answer == {
     'version': answer['version'], 'kernel': 'scale', 'accepted': True,
+    'digests': {'kernel': hashlib.sha256(scale.read_bytes()).hexdigest()},
     'properties': {p: 'proven' for p in PROPERTIES}, 'diagnostics': []}, answer
 
 # Each error has a code, places and a launch, on which it happens again.
@@ -208,11 +210,14 @@ assert 'does not meet the requirement' in run([race, '--launch', str(path)], 2)
 for message, arguments in [
         ('a kernel is required', []), ('one kernel at a time', [race, race]),
         ('unknown option', [race, '--fast']), ('duplicate option', [race] + ['--timeout', '9'] * 2),
-        ('missing value', [race, '--launch']), ('milliseconds', [race, '--timeout', '0']),
+        ('missing value', [race, '--launch']), ('need a --spec', [race, '--mutations', '5']),
+        ('need a --spec', [race, '--spec-digest', '0' * 64]),
+        ('64 lowercase hex', [race, '--spec', race, '--spec-digest', 'AB']),
+        ('number of changes', [race, '--spec', race, '--mutations', '-1']), ('milliseconds', [race, '--timeout', '0']),
         ('milliseconds', [race, '--timeout', '9s']), ('cannot read', [race + '.missing']),
         ('standard input', ['-', '--launch', '-']),
-        ('are for proofs', [race, '--launch', str(path), '--timeout', '9']),
-        ('are for proofs', [race, '--launch', str(path), '--spec', str(path)]),
+        ('proves nothing', [race, '--launch', str(path), '--timeout', '9']),
+        ('proves nothing', [race, '--launch', str(path), '--spec', str(path)]),
         ('standard input', ['-', '--spec', '-'])]:
     assert message in run(arguments, 2), message
 assert 'install z3' in run([race], 1, SCONEML_Z3='/missing/z3')
@@ -236,7 +241,8 @@ assert [case['sizes'] for case in answer['cases']] == [{'n': n} for n in (1, 5, 
 assert set(verdicts(answer)) == {'proven'}, answer
 matmul = (options.examples / 'matmul.kernel').read_text()
 answer = specified(matmul, json.loads((options.examples / 'matmul.spec.json').read_text()), 0)
-assert answer['accepted'] and verdicts(answer) == ['proven'] * 28, answer
+assert answer['accepted'] and len(answer['cases']) > 28 and set(verdicts(answer)) == {'proven'} \
+    and answer['properties']['supports'] == 'proven', answer
 # Devices differ in subnormal numbers, unless the specification leaves them aside.
 exact = json.loads(spec.read_text())
 assert exact.pop('tiny') == 'ignored'
