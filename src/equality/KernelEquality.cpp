@@ -17,7 +17,7 @@ using tensor::TensorDType;
 using Words = std::vector<uint32_t>;
 constexpr size_t None = size_t(-1);
 // Numbers of values that evaluations may compute, and of trials.
-constexpr size_t MaxEvaluated = 400'000'000, MaxTrials = 200;
+constexpr size_t MaxEvaluated = 100'000'000, MaxTrials = 10'000;
 
 Element element(TensorDType type) {
   return type == TensorDType::I32   ? Element::I32
@@ -238,11 +238,7 @@ private:
         for (uint32_t lanes = 1; lanes <= 128; lanes *= 2)
           attempt(lanes);
       }
-    } catch (const KernelDataDependence &e) {
-      a.actual.clear();
-      places = e.details.places;
-      return std::string("cannot follow the kernel: ") + e.what();
-    } catch (const KernelLoopLimit &e) {
+    } catch (const KernelFault &e) { // or an error of another property
       a.actual.clear();
       places = e.details.places;
       return std::string("cannot follow the kernel: ") + e.what();
@@ -324,14 +320,13 @@ private:
   std::mt19937 random{1};
   uint32_t number(TensorDType type, size_t trial, size_t position,
                   bool ordinary) {
-    static constexpr std::array<uint32_t, 22> Floats{
-        0,          0x80000000, 0x3f800000, 0xbf800000, 0x40400000, 0x3f7fffff,
-        0x00800000, 0x80800001, 0x007fffff, 0x00000001, 0x80000001, 0x7f800000,
-        0xff800000, 0x7fc00000, 0x7f7fffff, 0xff7fffff, 0x20000000, 0x9fffffff,
-        0x33800000, 0x4b800001, 0x4effffff, 0xcf000001};
-    static constexpr std::array<uint32_t, 14> Halves{
-        0,      0x8000, 0x3c00, 0xbc00, 1,      0x8001, 0x03ff,
-        0x0400, 0x7c00, 0xfc00, 0x7e00, 0x7bff, 0xfbff, 0x3bff};
+    // Either sign.
+    static constexpr std::array<uint32_t, 16> Floats{
+        0,          0x3f800000, 0x40400000, 0x3f7fffff, 0x00800000, 0x00800001,
+        0x007fffff, 0x00000001, 0x7f800000, 0x7fc00000, 0x7f7fffff, 0x20000000,
+        0x1fffffff, 0x33800000, 0x4b800001, 0x4effffff};
+    static constexpr std::array<uint32_t, 9> Halves{
+        0, 0x3c00, 1, 0x03ff, 0x0400, 0x7c00, 0x7e00, 0x7bff, 0x3bff};
     static constexpr std::array<uint32_t, 10> Integers{
         0,          1,          2,          0xffffffff, 0x7fffffff,
         0x80000000, 0x80000001, 0x01000001, 31,         32};
@@ -341,7 +336,7 @@ private:
              : type == TensorDType::F16 ? arithmetic::halfBits(x)
                                         : arithmetic::bits(float(x));
     };
-    switch (trial % (ordinary ? 2 : 5)) {
+    switch (trial % (ordinary ? 3 : 5)) {
     case 0: // small numbers, all different if they are few
       return trial ? of(double(int(any % 41)) - 20) : of(double(position + 1));
     case 1: // which round
@@ -349,17 +344,21 @@ private:
              : type == TensorDType::F16
                  ? 0x3400 + any % 0x1000 + (any >> 16 & 0x8000)
                  : 0x3e000000 + any % 0x03000000 + (any & 0x80000000);
-    case 2: // rarely something special
+    case 2: // rarely something special, among small numbers or zeros
       if (any % 5)
-        return of(double(int(any / 5 % 9)) - 4);
+        return trial % 2 ? 0 : of(double(int(any / 5 % 9)) - 4);
       [[fallthrough]];
     case 3: {
       const auto pick = [&](const auto &list) {
-        return list[(any >> 8) % list.size()];
+        const auto bits = list[(any >> 8) % list.size()];
+        const bool isTiny = type == TensorDType::F32 && bits & 0x7fffffff &&
+                            !(bits & 0x7f800000);
+        return ordinary && isTiny ? 0u : bits;
       };
+      const auto sign = any & 0x80000000;
       return type == TensorDType::I32   ? pick(Integers)
-             : type == TensorDType::F16 ? pick(Halves)
-                                        : pick(Floats);
+             : type == TensorDType::F16 ? pick(Halves) ^ sign >> 16
+                                        : pick(Floats) ^ sign;
     }
     default: // whose products are tiny or huge
       return type == TensorDType::I32 ? any
@@ -493,8 +492,8 @@ private:
           roots.push_back(a.expected[r][i]);
           roots.push_back(actual[r][i]);
         }
-    trials = std::min(trials,
-                      std::max<size_t>(2, MaxEvaluated / 4 / a.values.size()));
+    trials =
+        std::min(trials, std::max<size_t>(4, MaxEvaluated / a.values.size()));
     for (size_t trial = 0; trial < trials; ++trial) {
       auto x = contents(trial, ordinary);
       const auto e = a.values.evaluate(roots, lookup(x));
@@ -513,8 +512,7 @@ private:
   void simplify(const Attempt &a, Found &found) {
     const std::array roots{a.expected[found.result][found.index],
                            a.actual[0][found.result][found.index]};
-    size_t evaluations =
-        std::min<size_t>(400, MaxEvaluated / 4 / a.values.size());
+    size_t evaluations = std::min<size_t>(400, MaxEvaluated / a.values.size());
     const auto isWrong = [&](const Contents &x) {
       if (!evaluations)
         return false;

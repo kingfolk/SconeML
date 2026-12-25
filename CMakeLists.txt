@@ -812,7 +812,7 @@ target_link_libraries(SconeMLEquality PUBLIC SconeMLTensorProgramAPI SconeMLKern
 add_executable(equality_contracts test/runner/EqualityContracts.cpp)
 target_compile_options(equality_contracts PRIVATE -fexceptions)
 target_link_libraries(equality_contracts PRIVATE SconeMLEquality)
-foreach(mode programs matmuls maps)
+foreach(mode programs builtin mutations)
   add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
 endforeach()
 # Without Metal: host buffers and the interpreter only.

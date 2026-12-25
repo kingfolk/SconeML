@@ -1,7 +1,7 @@
 // Kernels against tensor programs. `programs` compares the definitions of the
-// operations that proofs use with the CPU backend on random programs. `matmuls`
-// and `maps` prove that the kernels of tensor programs compute them, at some
-// sizes.
+// operations that proofs use with the CPU backend on random programs. `builtin`
+// proves that the kernels of tensor programs compute them, at some sizes.
+// `mutations` changes them, and nothing wrong may be proven.
 #include "src/equality/KernelEquality.h"
 #include "src/equality/ProgramValues.h"
 #include "src/kernel/KernelRuntime.h"
@@ -16,11 +16,12 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -333,12 +334,15 @@ void programs(size_t number, uint32_t seed) {
   std::cout << compared << " elements agree\n";
 }
 
-// The kernels of tensor programs.
-struct Launch {
+// A launch of a kernel, and the program that it must compute. The kernel has a
+// buffer for each argument, and one for the result behind them.
+struct Case {
   std::string name, text;
   // The lengths of the buffers, then the parameters.
   std::vector<uint32_t> sizes;
   std::array<uint32_t, 3> groups;
+  TensorProgram program;
+  bool ignoreTiny = false;
 };
 ShapedTensorArgumentSpec argument(const std::string &name,
                                   std::vector<int64_t> shape,
@@ -346,31 +350,15 @@ ShapedTensorArgumentSpec argument(const std::string &name,
   const auto count = tensorProgramElements(shape);
   return {name, count, std::move(shape), {}, type};
 }
-// The kernel has a buffer for each argument, and one for the result behind
-// them.
-equality::EqualityResult verify(const Launch &launch, const TensorProgram &p,
-                                bool ignoreTiny = false) {
-  const auto kernel = kernel::parseKernel(launch.text);
-  const auto count = p.arguments().size();
-  equality::EqualityCase c{p, launch.groups};
-  c.parameters.assign(launch.sizes.begin() + count + 1, launch.sizes.end());
+equality::EqualityCase caseOf(const Case &c) {
+  const auto count = c.program.arguments().size();
+  equality::EqualityCase result{c.program, c.groups};
+  result.parameters.assign(c.sizes.begin() + count + 1, c.sizes.end());
   for (size_t i = 0; i < count; ++i)
-    c.arguments.push_back(i);
-  c.results = {count};
-  return equality::verifyKernelResult(kernel, c, {.ignoreTiny = ignoreTiny});
+    result.arguments.push_back(i);
+  result.results = {count};
+  return result;
 }
-void prove(const Launch &launch, const TensorProgram &p,
-           bool ignoreTiny = false) {
-  const auto start = std::chrono::steady_clock::now();
-  const auto result = verify(launch, p, ignoreTiny);
-  const std::chrono::duration<double> time =
-      std::chrono::steady_clock::now() - start;
-  require(result.verdict == kernel::Verdict::Proven,
-          launch.name + ": " + result.message + "\n" + p.dump() + launch.text);
-  if (time.count() > 2)
-    std::cout << launch.name << " took " << time.count() << " s" << std::endl;
-}
-
 struct MatmulCase {
   std::vector<int64_t> left, right;
   TensorDType leftType = TensorDType::F32, rightType = TensorDType::F32,
@@ -389,78 +377,102 @@ TensorProgram program(const MatmulCase &c) {
                                  b.cast(b.input(1), type)),
                         c.type));
 }
-Launch launch(const MatmulCase &c, const MatmulVariant &variant) {
+Case caseOf(const MatmulCase &c, MatmulKernel kernel) {
   auto plan = makeMatmulPlan(c.left, c.right);
   plan.leftType = c.leftType, plan.rightType = c.rightType;
   plan.outputType = c.type;
-  const auto program = exportMatmulMetal(plan, variant);
-  require(program.shape.has_value(), "a matmul without a kernel form");
-  Launch l{"matmul " + std::to_string(int(variant.kernel)) + " of " +
-               std::to_string(plan.m) + "x" + std::to_string(plan.k) + "x" +
-               std::to_string(plan.n),
-           matmulKernelText(*program.shape),
-           program.arguments,
-           {uint32_t(plan.outputCount), 1, 1}};
-  if (const auto grid = planMatmulGrid(program.variant, plan))
-    l.groups = {uint32_t(grid->launch.groupsX), uint32_t(grid->launch.groupsY),
-                uint32_t(grid->launch.groupsZ)};
-  return l;
+  const auto metal = exportMatmulMetal(plan, MatmulVariant{kernel});
+  require(metal.shape.has_value(), "a matmul without a kernel form");
+  // Blocked omits steps where it finds that no number can be tiny. Without
+  // that, only products of two f16 numbers show this.
+  const bool half =
+      c.leftType == TensorDType::F16 && c.rightType == TensorDType::F16;
+  Case result{"matmul " + std::to_string(int(kernel)) + " of " +
+                  std::to_string(plan.m) + "x" + std::to_string(plan.k) + "x" +
+                  std::to_string(plan.n),
+              matmulKernelText(*metal.shape),
+              metal.arguments,
+              {uint32_t(plan.outputCount), 1, 1},
+              program(c),
+              kernel == MatmulKernel::Blocked && !half};
+  if (const auto grid = planMatmulGrid(metal.variant, plan))
+    result.groups = {uint32_t(grid->launch.groupsX),
+                     uint32_t(grid->launch.groupsY),
+                     uint32_t(grid->launch.groupsZ)};
+  return result;
 }
-void builtinMatmuls(size_t part, size_t parts) {
+std::vector<Case> matmuls(bool small) {
   constexpr auto F32 = TensorDType::F32, F16 = TensorDType::F16;
-  size_t proofs = 0;
-  std::vector<MatmulCase> cases{
-      {{1, 1}, {1, 1}},    {{3, 5}, {5, 2}},       {{17, 33}, {33, 9}},
-      {{4, 40}, {40, 18}}, {{2, 3, 4}, {2, 4, 5}}, {{2, 1, 3, 4}, {3, 4, 2}}};
-  const auto plain = cases;
-  for (const auto &c : plain) {
-    cases.push_back({c.left, c.right, F16, F16, F16});
-    cases.push_back({c.left, c.right, F16, F32, F32});
-    cases.push_back({c.left, c.right, F32, F16, F16});
-  }
-  for (size_t i = part; i < cases.size(); i += parts) {
-    const auto &c = cases[i];
-    const auto p = program(c);
-    for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16})
-      prove(launch(c, {kernel}), p), ++proofs;
-    // This one omits steps where no number can be tiny, but for f16 none are.
-    const bool half = c.leftType == F16 && c.rightType == F16;
-    prove(launch(c, {MatmulKernel::Blocked}), p, !half), ++proofs;
-  }
-  std::cout << proofs << " matmuls are proven\n";
+  std::vector<MatmulCase> shapes{
+      {{1, 1}, {1, 1}}, {{3, 5}, {5, 2}}, {{2, 1, 3, 4}, {3, 4, 2}}};
+  if (!small)
+    shapes.insert(
+        shapes.end(),
+        {{{17, 33}, {33, 9}}, {{4, 40}, {40, 18}}, {{2, 3, 4}, {2, 4, 5}}});
+  std::vector<Case> result;
+  for (const auto &[left, right, _1, _2, _3] : shapes)
+    for (const auto &types : {std::array{F32, F32, F32},
+                              {F16, F16, F16},
+                              {F16, F32, F32},
+                              {F32, F16, F16}})
+      for (auto kernel : {MatmulKernel::Baseline, MatmulKernel::Tiled16,
+                          MatmulKernel::Blocked})
+        result.push_back(
+            caseOf({left, right, types[0], types[1], types[2]}, kernel));
+  return result;
 }
 TensorDType typeOf(MetalElementType type) {
   return type == MetalElementType::F32   ? TensorDType::F32
          : type == MetalElementType::F16 ? TensorDType::F16
                                          : TensorDType::I32;
 }
-// All dispatches, of which the later ones take partial results.
-void proveReduction(const std::vector<int64_t> &shape, int64_t axis,
-                    Reduction kind, MetalElementType type) {
+constexpr std::array MetalTypes{MetalElementType::F32, MetalElementType::F16,
+                                MetalElementType::I32};
+TensorProgram reductionProgram(const std::vector<int64_t> &shape, int64_t axis,
+                               Reduction kind, MetalElementType type) {
   const auto x = argument("x", shape, typeOf(type));
   TensorProgramBuilder b({&x, 1});
-  const auto p =
-      b.build(kind == Reduction::Sum       ? b.sum(b.input(0), axis)
-              : kind == Reduction::Minimum ? b.minimum(b.input(0), axis)
-                                           : b.maximum(b.input(0), axis));
-  const auto metal = exportSumMetal(makeSumPlan(shape, axis, kind), type);
-  const auto name = "reduction " + std::to_string(int(kind)) + " of " +
-                    std::to_string(shape[axis]) + " along " +
-                    std::to_string(axis);
-  if (metal.dispatches.size() == 1) {
-    const auto &d = metal.dispatches[0];
-    prove({name,
-           metal.kernels[d.kernel].text,
-           d.arguments,
-           {uint32_t(d.groups), 1, 1}},
-          p);
-    return;
-  }
+  return b.build(kind == Reduction::Sum       ? b.sum(b.input(0), axis)
+                 : kind == Reduction::Minimum ? b.minimum(b.input(0), axis)
+                                              : b.maximum(b.input(0), axis));
+}
+// Those of one dispatch.
+std::vector<Case> reductions(std::initializer_list<int64_t> lengths) {
+  std::vector<Case> result;
+  for (auto type : MetalTypes)
+    for (auto kind : {Reduction::Sum, Reduction::Minimum, Reduction::Maximum})
+      for (auto length : lengths)
+        for (int64_t axis : {0, 1, 2}) {
+          std::vector<int64_t> shape{2, 1, 3};
+          shape[size_t(axis)] = length;
+          const auto metal =
+              exportSumMetal(makeSumPlan(shape, axis, kind), type);
+          require(metal.dispatches.size() == 1, "a reduction by parts");
+          const auto &d = metal.dispatches[0];
+          result.push_back({"reduction " + std::to_string(int(kind)) + " of " +
+                                std::to_string(length) + " along " +
+                                std::to_string(axis),
+                            metal.kernels[d.kernel].text,
+                            d.arguments,
+                            {uint32_t(d.groups), 1, 1},
+                            reductionProgram(shape, axis, kind, type)});
+        }
+  return result;
+}
+// Several dispatches, of which the later ones add partial sums.
+void proveLongSum(int64_t length, int64_t axis, MetalElementType type) {
+  std::vector<int64_t> shape{2, 1, 3};
+  shape[size_t(axis)] = length;
+  const auto metal =
+      exportSumMetal(makeSumPlan(shape, axis, Reduction::Sum), type);
   Values values(Tiny::Exact);
   std::vector<ValueId> elements;
-  for (size_t i = 0; i < x.elementCount; ++i)
+  for (size_t i = 0; i < tensorProgramElements(shape); ++i)
     elements.push_back(values.input(0, uint32_t(i), element(typeOf(type))));
-  const auto expected = equality::programValues(p, values, {{elements}})[0];
+  auto both = equality::programValues(
+      reductionProgram(shape, axis, Reduction::Sum, type), values,
+      {{elements}})[0];
+  const auto count = both.size();
   for (const auto &d : metal.dispatches) {
     const auto k = kernel::parseKernel(metal.kernels[d.kernel].text);
     const std::array contents{elements, std::vector<ValueId>()};
@@ -469,67 +481,45 @@ void proveReduction(const std::vector<int64_t> &shape, int64_t axis,
         k, {sizes.first(2), sizes.subspan(2), {uint32_t(d.groups), 1, 1}},
         values, {.contents = contents})[1];
   }
-  std::vector<ValueId> both(expected);
   both.insert(both.end(), elements.begin(), elements.end());
   both = values.canonical(both);
-  require(std::equal(both.begin(), both.begin() + expected.size(),
-                     both.begin() + expected.size(), both.end()),
-          name + " is not proven");
+  require(std::equal(both.begin(), both.begin() + count, both.begin() + count,
+                     both.end()),
+          "a sum of " + std::to_string(length) + " is not proven");
 }
-void builtinReductions() {
-  std::vector<std::function<void()>> tasks;
-  for (auto type :
-       {MetalElementType::F32, MetalElementType::F16, MetalElementType::I32})
-    for (auto kind : {Reduction::Sum, Reduction::Minimum, Reduction::Maximum})
-      for (int64_t length : {1, 2, 5, 8, 13, 64, 200, 256, 257, 600})
-        for (int64_t axis : {0, 1, 2}) {
-          // Later dispatches of extrema order partial results anew, and there
-          // is no rule that this gives the integers of before.
-          if (length > 256 && kind != Reduction::Sum)
-            continue;
-          std::vector<int64_t> shape{2, 1, 3};
-          shape[size_t(axis)] = length;
-          tasks.push_back([=] { proveReduction(shape, axis, kind, type); });
-        }
-  parallel(tasks.size(), [&](size_t i) { tasks[i](); });
-  std::cout << tasks.size() << " reductions are proven\n";
-}
-void builtinMaps() {
-  std::vector<std::function<void()>> tasks;
+std::vector<Case> maps() {
+  std::vector<Case> result;
   constexpr std::array Types{TensorDType::F32, TensorDType::F16,
                              TensorDType::I32};
   const auto add = [&](const std::string &name,
                        const std::vector<ShapedTensorArgumentSpec> &signature,
                        auto operation) {
-    tasks.push_back([=] {
-      TensorProgramBuilder b(signature);
-      const auto p = b.build(operation(b));
-      const auto &nodes = p.values();
-      const auto &n = nodes[p.result()];
-      const auto count = tensorProgramElements(n.shape);
-      ShapedMetalProgram metal;
-      if (elementwiseOperation(n.op)) {
-        const bool f32 = p.isHomogeneous(TensorDType::F32);
-        const bool plain = f32 || p.isHomogeneous(TensorDType::I32);
-        auto specs = signature;
-        for (auto &s : specs) {
-          s.shape = detail::programMapShape(s.shape);
-          if (plain)
-            s.dtype = {};
-        }
-        metal = prepareShapedMetal(detail::programMap(n), specs, f32);
-      } else
-        metal = detail::exportMovementMetal(nodes, n);
-      auto map = metal.element.inputs.empty() ? MapKernel{metal.kernel, {}}
-                                              : mapKernel(metal.element, count);
-      if (n.op == TensorOp::Concatenate) {
-        std::vector<size_t> widths;
-        for (const auto &s : signature)
-          widths.push_back(tensorProgramElements(s.shape) / size_t(n.shape[0]));
-        map = concatenationKernel(n.dtype, widths, count);
+    TensorProgramBuilder b(signature);
+    auto p = b.build(operation(b));
+    const auto &n = p.values()[p.result()];
+    const auto count = tensorProgramElements(n.shape);
+    MapKernel map;
+    if (n.op == TensorOp::Concatenate) {
+      std::vector<size_t> widths;
+      for (const auto &s : signature)
+        widths.push_back(tensorProgramElements(s.shape) / size_t(n.shape[0]));
+      map = concatenationKernel(n.dtype, widths, count);
+    } else if (elementwiseOperation(n.op)) {
+      const bool f32 = p.isHomogeneous(TensorDType::F32),
+                 plain = f32 || p.isHomogeneous(TensorDType::I32);
+      auto specs = signature;
+      for (auto &s : specs) {
+        s.shape = detail::programMapShape(s.shape);
+        if (plain)
+          s.dtype = {};
       }
-      prove({name, map.text, map.sizes, {uint32_t(count), 1, 1}}, p);
-    });
+      map = mapKernel(
+          prepareShapedMetal(detail::programMap(n), specs, f32).element, count);
+    } else
+      map =
+          mapKernel(detail::exportMovementMetal(p.values(), n).element, count);
+    result.push_back(
+        {name, map.text, map.sizes, {uint32_t(count), 1, 1}, std::move(p)});
   };
   for (auto type : Types) {
     const std::vector two{argument("x", {2, 3}, type),
@@ -566,8 +556,196 @@ void builtinMaps() {
                                1);
         });
   }
-  parallel(tasks.size(), [&](size_t i) { tasks[i](); });
-  std::cout << tasks.size() << " maps and movements are proven\n";
+  return result;
+}
+void prove(const std::vector<Case> &cases, const std::string &what) {
+  parallel(cases.size(), [&](size_t i) {
+    const auto &c = cases[i];
+    const auto result = equality::verifyKernelResult(
+        kernel::parseKernel(c.text), caseOf(c), {.ignoreTiny = c.ignoreTiny});
+    require(result.verdict == kernel::Verdict::Proven,
+            c.name + ": " + result.message + "\n" + c.program.dump() + c.text);
+  });
+  std::cout << cases.size() << " " << what << " are proven" << std::endl;
+}
+
+// Wrong kernels.
+using Contents = std::vector<Bytes>; // of each buffer
+bool sameElement(TensorDType type, uint32_t a, uint32_t b) {
+  const auto isNaN = [&](uint32_t x) {
+    return type == TensorDType::F32   ? (x & 0x7fffffff) > 0x7f800000
+           : type == TensorDType::F16 ? (x & 0x7fff) > 0x7c00
+                                      : false;
+  };
+  return a == b || (isNaN(a) && isNaN(b));
+}
+// What the kernel and the program leave in the buffer of the result.
+std::array<Bytes, 2> runBoth(const kernel::Kernel &k, const Case &c,
+                             Contents contents) {
+  std::vector<std::unique_ptr<sconeml::runtime::DeviceBuffer>> storage;
+  std::vector<sconeml::runtime::DeviceBuffer *> buffers;
+  for (const auto &x : contents) {
+    storage.push_back(
+        std::make_unique<sconeml::runtime::DeviceBuffer>(x.size()));
+    storage.back()->write(0, x);
+    buffers.push_back(storage.back().get());
+  }
+  const auto e = caseOf(c);
+  runKernelCPU(k, {buffers, e.parameters, c.groups},
+               {.reportRaces = false, .reportUndefined = false});
+  std::vector<std::span<const std::byte>> inputs(contents.begin(),
+                                                 contents.end() - 1);
+  const std::array outputs{std::span<std::byte>(contents.back())};
+  executeTensorProgramBytes(c.program, inputs, outputs);
+  const auto bytes = storage.back()->contents();
+  return {std::vector(bytes.begin(), bytes.end()), contents.back()};
+}
+// The first element that differs on one of many inputs, or -1.
+long differs(const kernel::Kernel &k, const Case &c, uint32_t seed) {
+  std::mt19937 random(seed);
+  const auto &p = c.program;
+  const auto type = p.values()[p.result()].dtype;
+  for (int round = 0; round < 60; ++round) {
+    Contents contents;
+    for (size_t i = 0; i < p.arguments().size(); ++i) {
+      const auto t = p.argumentType(i);
+      auto &x = contents.emplace_back();
+      for (size_t n = p.arguments()[i].elementCount; n; --n) {
+        const uint32_t bits =
+            // Ordinary numbers alone, or any.
+            c.ignoreTiny || round % 3
+                ? (t == TensorDType::I32 ? uint32_t(int32_t(random() % 19) - 9)
+                   : t == TensorDType::F16
+                       ? 0x3c00 + random() % 0x800 + (random() & 0x8000)
+                       : 0x3f800000 + random() % 0x1000000 +
+                             (random() & 0x80000000))
+                : special(t, random);
+        const auto *b = reinterpret_cast<const std::byte *>(&bits);
+        x.insert(x.end(), b, b + elementBytes(t));
+      }
+    }
+    contents.emplace_back(tensorProgramElements(p.values()[p.result()].shape) *
+                              elementBytes(type),
+                          std::byte{0x35});
+    const auto [actual, expected] = runBoth(k, c, contents);
+    for (size_t i = 0; i < actual.size() / elementBytes(type); ++i)
+      if (!sameElement(type, load(actual, type, i), load(expected, type, i)))
+        return long(i);
+  }
+  return -1;
+}
+// Runs the launch of a refutation and compares what it says.
+void replay(const kernel::Kernel &k, const Case &c,
+            const equality::EqualityResult::Difference &d) {
+  Contents contents;
+  for (size_t i = 0; i < k.bufferCount(); ++i)
+    contents.emplace_back(d.launch.lengths[i] * k.arrays[i].type.bytes());
+  for (const auto &x : d.launch.contents) {
+    const auto type = k.arrays[x.buffer].type;
+    std::memcpy(&contents[x.buffer].at(x.index * type.bytes() +
+                                       x.component * type.componentBytes()),
+                &x.bits, type.componentBytes());
+  }
+  const auto e = caseOf(c);
+  require(d.launch.groups == c.groups && d.launch.parameters == e.parameters,
+          "a refutation is about another launch");
+  const auto [actual, expected] = runBoth(k, c, contents);
+  const auto type = c.program.values()[c.program.result()].dtype;
+  require(load(actual, type, d.index) == d.actual &&
+              load(expected, type, d.index) == d.expected &&
+              !sameElement(type, d.actual, d.expected),
+          "a refutation does not show the difference");
+}
+// One change of the kernel, or nothing if it has no such place.
+std::string mutate(std::string text, std::mt19937 &random) {
+  static const std::vector<std::pair<std::string, std::string>> Changes{
+      {"(add ", "(sub "}, {"(sub ", "(add "}, {"(add ", "(mul "},
+      {"(mul ", "(add "}, {"(min ", "(max "}, {"(max ", "(min "},
+      {"(lt ", "(le "},   {"(le ", "(lt "},   {"(and ", "(or "},
+      {"(or ", "(and "},  {"(shl ", "(shr "}, {"(shr ", "(shl "},
+      {"(eq ", "(ne "},   {"(div ", "(mul "}, {"(rem ", "(div "},
+      {"(u32 ", ""},      {"(select ", ""},   {"(set ", ""}};
+  const auto body = text.rfind("(requires ");
+  const auto &[from, to] = Changes[random() % Changes.size()];
+  std::vector<size_t> places;
+  for (auto at = text.find('\n', body == text.npos ? 0 : body);
+       (at = text.find(from, at)) != text.npos; ++at)
+    places.push_back(at);
+  if (places.empty())
+    return {};
+  const auto at = places[random() % places.size()];
+  if (!to.empty())
+    return text.replace(at, from.size(), to);
+  const auto end = [&](size_t at) { // of the expression there
+    size_t depth = 0;
+    do
+      depth += text[at] == '(' ? 1 : text[at] == ')' ? -1 : 0;
+    while (++at < text.size() &&
+           (depth || (text[at] != ' ' && text[at] != ')')));
+    return at;
+  };
+  if (from == "(set ")
+    return text.erase(at, end(at) - at);
+  if (from == "(u32 ") {
+    const auto number = at + from.size(), close = text.find(')', number);
+    const auto old = std::stoul(text.substr(number, close - number));
+    return text.replace(
+        number, close - number,
+        std::to_string(random() % 2 || !old ? old + 1 : old - 1));
+  }
+  // The other choice.
+  const auto a = end(at + from.size()) + 1, b = end(a) + 1, last = end(b);
+  return text.substr(0, a) + text.substr(b, last - b) + " " +
+         text.substr(a, b - 1 - a) + text.substr(last);
+}
+void mutations(size_t count, uint32_t seed) {
+  auto cases = matmuls(true);
+  for (auto &list : {reductions({5, 8, 64}), maps()})
+    cases.insert(cases.end(), list.begin(), list.end());
+  std::atomic<size_t> refuted = 0, rejected = 0, open = 0, equal = 0,
+                      missed = 0;
+  parallel(count, [&](size_t i) {
+    const auto own = seed + uint32_t(i);
+    std::mt19937 random(own);
+    const auto &c = cases[random() % cases.size()];
+    std::string text;
+    std::optional<kernel::Kernel> k;
+    while (!k) {
+      text = mutate(c.text, random);
+      try {
+        if (!text.empty())
+          k = kernel::parseKernel(text);
+      } catch (const kernel::KernelError &) {
+      }
+    }
+    const auto result = equality::verifyKernelResult(
+        *k, caseOf(c), {.timeoutMs = 500, .ignoreTiny = c.ignoreTiny});
+    const auto fail = [&](const std::string &message) {
+      throw std::runtime_error("mutation " + std::to_string(own) + " of " +
+                               c.name + ": " + message + "\n" +
+                               c.program.dump() + text);
+    };
+    if (result.difference) {
+      replay(*k, c, *result.difference);
+      ++refuted;
+    } else if (result.verdict == kernel::Verdict::Refuted)
+      ++rejected;
+    else {
+      long at = -1;
+      try {
+        at = differs(*k, c, own);
+      } catch (const kernel::KernelFault &) {
+        at = -2;
+      }
+      if (result.verdict == kernel::Verdict::Proven && at != -1)
+        fail("proven, but element " + std::to_string(at) + " is wrong");
+      ++(result.verdict == kernel::Verdict::Proven ? equal : open);
+      missed += at >= 0;
+    }
+  });
+  std::cout << refuted << " wrong kernels are refuted, " << rejected
+            << " reject their launch, " << equal << " are still right, and "
+            << open << " stay open" << std::endl;
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -578,13 +756,17 @@ int main(int argc, char **argv) {
     };
     if (part == "programs") // [COUNT [SEED]]
       programs(number(2, 400), uint32_t(number(3, 1)));
-    else if (part == "matmuls")
-      builtinMatmuls(number(2, 0), number(3, 1)); // [PART PARTS]
-    else if (part == "maps") {
-      builtinReductions();
-      builtinMaps();
-    } else
-      throw std::invalid_argument("expected programs, matmuls or maps");
+    else if (part == "builtin") {
+      prove(matmuls(false), "matmuls");
+      prove(reductions({1, 2, 5, 8, 13, 64, 200, 256}), "reductions");
+      prove(maps(), "maps and movements");
+      parallel(18, [](size_t i) {
+        proveLongSum(i / 9 ? 600 : 257, int64_t(i % 3), MetalTypes[i / 3 % 3]);
+      });
+    } else if (part == "mutations") // [COUNT [SEED]]
+      mutations(number(2, 600), uint32_t(number(3, 1)));
+    else
+      throw std::invalid_argument("expected programs, builtin or mutations");
     std::cout << "Equality contracts passed: " << part << "\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << "\n";
