@@ -607,7 +607,7 @@ private:
         [](const auto &a, const auto &b) { return a.factor > b.factor; });
     auto rest = t.subtract(element, t.replace(index, at));
     for (const auto &m : multiples) {
-      const auto &n = t[m.unknown];
+      const auto n = t[m.unknown]; // a copy, since new terms move it
       const auto low = t.word(uint32_t(n.low)), high = t.word(uint32_t(n.high));
       auto count = t.divide(rest, t.word(m.factor));
       if (n.high - n.low < Terms::WordMax)
