@@ -54,6 +54,16 @@ set none. The SHA-256 of the archive is next to it in the release.
 [Verification](kernel-verification.md) of kernels is the only part that needs another
 program, z3.
 
+## Checking the machine
+
+Versions after 0.4.0 can [test themselves](self-test.md) on the GPU at hand:
+
+```sh
+sconeml --self-test
+```
+
+opam puts the tool on the path of the switch; in the folder above it is `bin/sconeml`.
+
 ## Making a package
 
 GitHub makes the packages of [releases](releasing.md). The same scripts work on any Mac with

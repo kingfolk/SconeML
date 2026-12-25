@@ -433,3 +433,15 @@ See [step times](../step-times.md).
    guides what holds today.
 
 See [testing](../testing.md#documents).
+
+## M47: Self-test
+
+1. [x] Let the command line tool check the machine that it runs on, with fixed programs and
+   digests of their results: all backends, all exact matmul kernels, sessions, compute
+   kernels, the error of `Fast` and step times.
+2. [x] Show that it finds errors: sixteen deliberate mistakes in the Metal source, such as
+   missing barriers, contracted or approximate arithmetic and tiny numbers that are kept.
+   Six of them went unnoticed until inputs for them were added. Another last bit in a
+   coefficient of `exp`, which the CPU shares, still does, since it changes no result here.
+
+See [self-test](../self-test.md).

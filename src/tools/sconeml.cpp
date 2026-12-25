@@ -1,4 +1,5 @@
 #include "src/tensor/TensorProgramSession.h"
+#include "src/tools/SelfTest.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -284,6 +285,10 @@ int sconeml_command_line(int argc, char **argv) {
                    << '\n';
       return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
+      stage = "self-test";
+      return sconeml::tools::selfTest(llvm::outs()) ? 0 : 1;
+    }
     std::string programPath, inputPath, dumpPath,
         backend = "cpu", kernel = "auto", optimization = "both";
     bool inspect = false, optFlag = false, profile = false;
@@ -298,7 +303,8 @@ int sconeml_command_line(int argc, char **argv) {
                "[--optimizations none|fuse|reuse|both] [--explain] "
                "[--dump-plan PATH] [--profile]\nUse --capabilities to inspect "
                "device "
-               "availability.\nf32 JSON values use exact 0xXXXXXXXX bit "
+               "availability, and --self-test to check the results of this "
+               "machine.\nf32 JSON values use exact 0xXXXXXXXX bit "
                "strings, f16 values 0xXXXX; i32 values use signed "
                "integers.\nAn argument may have a dtype of its own.\n";
         return 0;

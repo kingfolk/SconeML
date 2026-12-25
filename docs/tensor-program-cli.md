@@ -30,7 +30,8 @@ cmake --build build --parallel 3
 
 `--capabilities` reports device availability for this process, not support for
 every possible program/thread/memory requirement. Each execution checks actual
-limits.
+limits. `--self-test` [checks](self-test.md) that programs give the right results on this
+machine.
 
 ### Linux
 

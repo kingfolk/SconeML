@@ -291,6 +291,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `kernel_verify_*` | the verifier: known verdicts, conditions of launches, and random kernels whose proofs the interpreter must not contradict |
 | `c_api_*` | the [C library](c-api.md), also from several threads |
 | `sconeml_cli_contracts` | the [command line tool](tensor-program-cli.md) |
+| `self_test_contracts` | the [self-test](self-test.md) of the tool finds wrong numbers |
 | `*_stub_contracts` | the code that replaces Metal on other systems; it is built and tested on macOS as well |
 | `runner_contracts`, `*_runner_contracts`, `grouped_spec_contracts` | `tester` itself: wrong tests must fail, with the expected reason |
 | `*_observations` | the data of older measurements in `docs/benchmarks` is complete |
