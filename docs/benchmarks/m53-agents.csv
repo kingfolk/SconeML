@@ -1,0 +1,21 @@
+task,accepted,wrong,checks,trials,seconds,diagnostics,lines,launches
+affine,1,0,2,0,19,race,9,27
+batched,1,0,1,0,20,,22,33
+bias,1,0,2,0,18,race,17,33
+clamp,1,0,2,0,18,race,13,27
+column-maxima,1,0,1,0,16,,16,29
+distance,1,0,2,0,19,outer-index race,13,27
+dot,1,0,1,0,15,,14,27
+gram,1,0,1,0,19,,16,29
+group-sum,1,0,1,0,21,,21,31
+join,1,0,2,0,19,race,17,29
+layer,1,0,1,0,20,,21,31
+matmul,1,0,1,0,18,,19,31
+matmul-half,1,0,2,0,26,syntax,22,31
+maxima,1,0,6,37,169,outer-index syntax wrong-result,26,29
+polynomial,1,0,2,0,18,race,11,27
+rectify,1,0,2,0,15,race,10,27
+row-sums,1,0,1,0,17,,15,29
+squared-errors,1,0,1,0,16,,19,29
+transpose,1,0,2,0,18,race,14,29
+tree-sum,1,0,1,0,24,,23,41

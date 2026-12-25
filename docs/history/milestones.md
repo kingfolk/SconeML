@@ -520,3 +520,15 @@ first version found four ways to prove a wrong kernel: atomic operations on an o
 as writes, an index in an invariant was taken as proven, facts about threads that do not exist
 counted, and a number in the program could depend on the size. Each has a test now. See [all
 sizes](../kernel-equality.md#all-sizes).
+
+## M53: Kernels by agents
+
+1. [x] Write 20 specifications, each with a kernel that shows that it can be met.
+2. [x] Let any command work on them without people, away from the solutions, and note its checks.
+3. [x] Compare accepted kernels with results that SconeML does not compute, on the interpreter and
+   the GPU, and show that this comparison notices errors.
+4. [x] Let an agent do all tasks, and publish what happened.
+
+Claude Opus 5.6 solved all 20 tasks, 19 of them with one or two checks, and no accepted kernel is
+wrong. In the other task the prover did not accept a kernel in which 45 launches found no error, and
+its message did not say what it could not show. See [the results](../agents.md#results).

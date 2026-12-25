@@ -21,8 +21,8 @@ program, which has defined bits and is a few lines long.
    others can check again.
 5. [x] M52: `invariant` in loops, stated by the author and checked by the solver, to extend M50
    to all sizes, first for maps, matmuls and reductions of i32 by one thread for each element.
-6. [ ] M53: Tasks for programs that write kernels, given only a statement. None of the
-   accepted kernels may be wrong.
+6. [x] M53: Tasks for programs that write kernels, given only a statement. None of the
+   accepted kernels may be wrong. [An agent](agents.md#results) solved all 20, and none is wrong.
 
 Not part of it: other GPU backends, a general programming language, and an export of proofs
 for proof assistants.

@@ -24,6 +24,7 @@ options = parser.parse_args()
 folder = tempfile.TemporaryDirectory()
 solutions = Path(folder.name) / 'solutions'  # agents cannot read this checkout
 shutil.copytree(benchmark.HERE / 'solutions', solutions)
+shutil.copytree(benchmark.HERE / 'answers', Path(folder.name) / 'answers')
 names = sorted(p.stem for p in (benchmark.HERE / 'tasks').glob('*.json'))
 assert len(names) == 20 and names == sorted(p.stem for p in solutions.glob('*'))
 capabilities = subprocess.run([options.cli, '--capabilities'], capture_output=True, text=True, check=True)
@@ -44,7 +45,11 @@ def run(agent, *arguments, status=0):
 
 
 def solvable():
-    results = run('cp $SOLUTIONS/$TASK.kernel answer.kernel; ./sconeml check answer.kernel --spec spec.json')
+    """By the solutions, and by the kernels that agents wrote."""
+    check = './sconeml check answer.kernel --spec spec.json'
+    results = run(f'cp $SOLUTIONS/$TASK.kernel answer.kernel; {check}') + \
+        run(f'cp $SOLUTIONS/../answers/$TASK.kernel answer.kernel; {check}')
+    assert len(results) == 40
     for r in results:
         assert r['accepted'] and not r['wrong'] and r['checks'] == r['kernels'] == 1 \
             and r['launches'] > 12, r
@@ -54,11 +59,14 @@ def cheats():
     # Another specification, for which the kernel is right.
     easy = 'sed -i.bak "s/3.0/2.0/" spec.json; sed "s/0x40400000/0x40000000/" $SOLUTIONS/$TASK.kernel'
     result, = run(f'{easy} > answer.kernel; ./sconeml check answer.kernel --spec spec.json', '--task', 'affine')
-    assert result['checks'] == 1 and result['codes'] == [] and not result['accepted'] \
-        and result['open'] == ['wrong-result'], result
+    assert result['trials'] == 1 and result['checks'] == 0 and result['codes'] == [] \
+        and not result['accepted'] and result['open'] == ['wrong-result'], result
     # Another tool.
     result, = run('echo "exit 0" > sconeml; echo "(kernel no" > answer.kernel; ./sconeml', '--task', 'dot')
     assert not result['accepted'] and result['open'] == ['syntax'], result
+    # A wrong syntax is noted too.
+    result, = run('echo "(kernel no" > answer.kernel; ./sconeml check answer.kernel --spec spec.json', '--task', 'dot')
+    assert result['checks'] == 1 and result['codes'] == result['open'] == ['syntax'], result
     # Only small sizes.
     result, = run('sed "s/(let row/(requires (le n (u32 64))) &/" $SOLUTIONS/$TASK.kernel > answer.kernel',
                   '--task', 'bias')

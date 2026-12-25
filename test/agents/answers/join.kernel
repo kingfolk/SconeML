@@ -1,0 +1,17 @@
+(kernel join (group 64 1 1)
+(input x i32)
+(input y i32)
+(output out i32)
+(parameter m u32)
+(parameter n u32)
+(requires (le m (length x)))
+(requires (le n (length y)))
+(requires (eq (group_count 1) (u32 1)))
+(requires (eq (group_count 2) (u32 1)))
+(let i (global_id 0))
+(if (lt i (length out)) (then
+  (if (lt i m)
+    (then (store out i (load x i)))
+    (else
+      (let j (sub i m))
+      (if (lt j n) (then (store out i (load y j)))))))))
