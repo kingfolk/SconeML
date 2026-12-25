@@ -10,6 +10,10 @@
 - `sconeml check` [checks kernels](docs/kernel-check.md) on the command line, without OCaml. The
   answer is JSON with codes for errors, their places and launches on which they occur, and
   `--launch` runs such a launch again.
+- `sconeml check --spec` proves that a kernel [computes a tensor
+  program](docs/kernel-equality.md) bit for bit at given sizes, for all contents of its buffers, or
+  shows inputs for which an element is wrong. The tests prove it for the built-in matmuls,
+  reductions and maps.
 - The interpreter names both accesses of a data race.
 
 ## 0.5.0 (2026-12-24)

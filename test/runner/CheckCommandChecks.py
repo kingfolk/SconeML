@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks `sconeml check`: verdicts, codes, places, launches and exit status."""
+"""Checks `sconeml check`: verdicts, codes, places, launches, results and exit status."""
 import argparse
 import json
 import os
@@ -211,9 +211,162 @@ for message, arguments in [
         ('missing value', [race, '--launch']), ('milliseconds', [race, '--timeout', '0']),
         ('milliseconds', [race, '--timeout', '9s']), ('cannot read', [race + '.missing']),
         ('standard input', ['-', '--launch', '-']),
-        ('is for proofs', [race, '--launch', str(path), '--timeout', '9'])]:
+        ('are for proofs', [race, '--launch', str(path), '--timeout', '9']),
+        ('are for proofs', [race, '--launch', str(path), '--spec', str(path)]),
+        ('standard input', ['-', '--spec', '-'])]:
     assert message in run(arguments, 2), message
 assert 'install z3' in run([race], 1, SCONEML_Z3='/missing/z3')
+
+# Specifications: a kernel computes the results of a tensor program.
+def specified(kernel, specification, status):
+    path = Path(folder.name) / 'spec.json'
+    path.write_text(json.dumps(specification))
+    return check(kernel, status, '--spec', str(path))
+
+
+def verdicts(answer):
+    return [case['verdict'] for case in answer['cases']]
+
+
+spec = options.examples / 'scale.spec.json'
+answer = json.loads(run([str(scale), '--spec', str(spec)], 0))
+assert answer['accepted'] and answer['properties'] == {
+    p: 'proven' for p in (*PROPERTIES, 'results')} and not answer['diagnostics'], answer
+assert [case['sizes'] for case in answer['cases']] == [{'n': n} for n in (1, 5, 64, 100)], answer
+assert set(verdicts(answer)) == {'proven'}, answer
+matmul = (options.examples / 'matmul.kernel').read_text()
+answer = specified(matmul, json.loads((options.examples / 'matmul.spec.json').read_text()), 0)
+assert answer['accepted'] and verdicts(answer) == ['proven'] * 28, answer
+# Devices differ in subnormal numbers, unless the specification leaves them aside.
+exact = json.loads(spec.read_text())
+assert exact.pop('tiny') == 'ignored'
+answer = specified(scale.read_text(), exact, 3)
+error, = answer['diagnostics']
+assert answer['properties']['results'] == 'refuted' and error['code'] == 'wrong-result' \
+    and 'equal if no number is tiny' in error['message'], answer
+# The launch shows the element, and nothing is wrong with it otherwise.
+again = replay(scale.read_text(), error['launch'], 0)
+element = error['element']
+assert again['buffers'][element['buffer']]['values'][element['index']] == element['actual'] \
+    != element['expected'], (error, again)
+
+SUMS = '''(kernel sums (group 1 1 1)
+(input x i32) (output y i32) (parameter rows u32) (parameter columns u32)
+(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+(requires (and (lt (u32 0) columns) (le (mul rows columns) (length x))))
+(requires (and (le (group_count 0) rows) (le rows (length y))))
+(let row (group_id 0))
+(var total (i32 0))
+(for k (u32 0) (sub columns (u32 1))
+  (set total (add total (load x (add (mul row columns) k)))))
+(store y row total))'''
+sums = {'program': 'sum(x, axis=1)', 'dtype': 'i32',
+        'inputs': {'x': {'shape': ['rows', 'columns']}}, 'outputs': ['y'],
+        'parameters': {'rows': 'rows', 'columns': 'columns'}, 'groups': ['rows', 1, 1],
+        'sizes': [{'rows': [1, 3], 'columns': [1, 4, 300]}, {'rows': 2, 'columns': 7}]}
+answer = specified(SUMS, sums, 0)
+assert answer['accepted'] and [case['sizes'] for case in answer['cases']] == [
+    {'rows': r, 'columns': c} for r, c in
+    [(1, 1), (3, 1), (1, 4), (3, 4), (1, 300), (3, 300), (2, 7)]], answer
+# Sums of f32 numbers have an order, which this is not. The first cases have one
+# or two terms, so that only later ones are wrong.
+floats = {**sums, 'dtype': 'f32', 'tiny': 'ignored',
+          'sizes': [{'rows': 2, 'columns': [1, 2, 3, 5]}]}
+in_order = SUMS.replace('i32', 'f32').replace('(f32 0)', '(f32 0x0)')
+answer = specified(in_order, floats, 3)
+assert verdicts(answer) == ['proven', 'proven', 'proven', 'refuted'], answer
+error, = answer['diagnostics']
+assert error['sizes'] == {'rows': 2, 'columns': 5} and not error['places'], error
+again = replay(in_order, error['launch'], 0)
+assert again['buffers']['y']['values'][error['element']['index']] == error['element']['actual']
+# Wrong kernels: a term too few, another row, a result that is not written, and
+# one that depends on what the output held before.
+for old, new, position in [
+        ('(sub columns (u32 1))', '(sub columns (u32 2))', [0]),
+        ('(mul row columns)', '(mul (sub (sub rows (u32 1)) row) columns)', [0]),
+        ('(store y row total)', '(if (lt row (u32 1)) (then (store y row total)))', [1]),
+        ('(var total (i32 0))', '(var total (load y row))', [0])]:
+    assert old in SUMS
+    wrong = SUMS.replace(old, new)
+    answer = specified(wrong, {**sums, 'sizes': [{'rows': 2, 'columns': 4}]}, 3)
+    assert answer['properties']['results'] == 'refuted' and not answer['accepted'], answer
+    error, = [d for d in answer['diagnostics'] if d['code'] == 'wrong-result']
+    assert error['element']['position'] == position, error
+    again = replay(wrong, error['launch'], 0)
+    assert again['buffers']['y']['values'][error['element']['index']] == \
+        error['element']['actual'] != error['element']['expected'], (error, again)
+# A kernel that rejects a launch does not support its sizes, and the other
+# properties do not depend on what a kernel computes.
+answer = specified(SUMS.replace('(lt (u32 0) columns)', '(lt (u32 4) columns)'), sums, 3)
+error, = answer['diagnostics']
+assert error['code'] == 'unsupported-size' and error['sizes'] == {'rows': 1, 'columns': 1} \
+    and 'launch' not in error and verdicts(answer) == ['refuted'] * 4 + ['proven'] * 3, answer
+assert answer['properties'] == {**{p: 'proven' for p in PROPERTIES}, 'results': 'refuted'}, answer
+# Buffers and parameters have the names of the specification.
+for change, message in [
+        ({'inputs': {'z': {'shape': ['rows', 'columns']}}, 'program': 'sum(z, axis=1)'},
+         'the kernel has no input z'),
+        ({'outputs': ['x']}, 'the kernel has no output x'),
+        ({'parameters': {'rows': 'rows'}}, 'the specification has no parameter columns'),
+        ({'parameters': {**sums['parameters'], 'n': 1}}, 'the kernel has no parameter n')]:
+    answer = specified(SUMS, {**sums, **change}, 3)
+    error, = answer['diagnostics']
+    assert error['code'] == 'signature' and error['message'] == message, answer
+    assert answer['properties']['results'] == 'refuted' and 'cases' not in answer, answer
+# An index that depends on contents stays open, with its place. A difference is
+# found all the same.
+PICK = '''(kernel pick (group 1 1 1)
+(input x i32) (input i i32) (output y i32)
+(let k (convert u32 (load i (group_id 0))))
+(store y (group_id 0) (load x (min k (sub (length x) (u32 1))))))'''
+FIRST = 'slice(x, axis=0, start=0, stop=2)'
+pick = {'program': FIRST, 'dtype': 'i32', 'inputs': {'x': {'shape': ['n']}, 'i': {'shape': [2]}},
+        'outputs': ['y'], 'groups': [2, 1, 1], 'sizes': [{'n': 4}]}
+answer = specified(PICK, {**pick, 'program': FIRST + ' + i * 0'}, 3)
+assert answer['properties']['results'] == 'refuted', answer
+zeros = PICK.replace('(load x (min k (sub (length x) (u32 1))))',
+                     '(mul (i32 0) (load x (min k (sub (length x) (u32 1)))))')
+answer = specified(zeros, {**pick, 'program': 'i * 0 + ' + FIRST + ' * 0'}, 3)
+error, = [d for d in answer['diagnostics'] if d['code'] == 'wrong-result']
+assert answer['properties']['results'] == error['verdict'] == 'unproven' and lines(error) == [4] \
+    and 'depends on the contents of a buffer' in error['message'], answer
+# Several results, types of their own, and extents in the program.
+HALVES = '''(kernel halves (group 1 1 1)
+(input x f16) (output first f32) (output rest f16) (parameter n u32)
+(requires (eq (group_count 0) n))
+(let i (global_id 0))
+(if (lt i (length first)) (then (store first i (convert f32 (load x i))))
+ (else (store rest (sub i (length first)) (load x i)))))'''
+halves = {'program': ('cast(slice(x, axis=0, start=0, stop={n / 2}), f32), '
+                      'slice(x, axis=0, start={n / 2}, stop={n})'), 'dtype': 'f16',
+          'inputs': {'x': {'shape': ['n'], 'dtype': 'f16'}}, 'outputs': ['first', 'rest'],
+          'parameters': {'n': 'n'}, 'threads': ['n', 1, 1], 'sizes': [{'n': [2, 7]}]}
+answer = specified(HALVES, halves, 3)
+assert answer['properties']['results'] == 'proven', answer
+
+# Specifications that are none, whatever the kernel is.
+for message, change in [
+        ('needs a program', {'program': 1}), ('unknown JSON field', {'seed': 1}),
+        ('dtype must be', {'dtype': 'f64'}), ('tiny must be', {'tiny': True}),
+        ('inputs must be', {'inputs': []}), ('needs a shape', {'inputs': {'x': {}}}),
+        ('outputs must be', {'outputs': []}), ('1 results, but', {'outputs': ['y', 'z']}),
+        ('either threads or groups', {'threads': [1, 1, 1]}),
+        ('list of three numbers', {'groups': ['rows']}), ('1 to 2^32 - 1', {'groups': [0, 1, 1]}),
+        ('list of objects', {'sizes': []}), ('natural number', {'sizes': [{'rows': -1}]}),
+        ('at most 1000 cases', {'sizes': [{'rows': list(range(40)), 'columns': [1] * 40}]}),
+        ('no size columns', {'sizes': [{'rows': 1}]}),
+        ('nothing depends on the size n', {'sizes': [{'rows': 1, 'columns': 1, 'n': 1}]}),
+        ('division by 0', {'groups': ['rows / (rows - rows)', 1, 1]}),
+        ('is not closed', {'groups': ['(rows', 1, 1]}), ("unexpected ')'", {'groups': ['rows)', 1, 1]}),
+        ('is missing', {'groups': ['rows +', 1, 1]}), ('no number: 3x', {'groups': ['3x', 1, 1]}),
+        ('too large', {'groups': ['9223372036854775807 * 2', 1, 1]}),
+        ('an integer or an expression', {'parameters': {'rows': 1.5}}),
+        ('in the program is not closed', {'program': 'sum(x, axis={1)'}),
+        ('axis', {'program': 'sum(x, axis=2)'})]:
+    path = Path(folder.name) / 'spec.json'
+    path.write_text(json.dumps({**sums, **change}))
+    problem = run(['-', '--spec', str(path)], 2, SUMS)
+    assert message in problem, (message, problem)
 
 # The loop that a program follows: read the answer, mend the kernel, ask again.
 answer = json.loads(run([race], 3))
@@ -221,4 +374,4 @@ error, = [d for d in answer['diagnostics'] if d['code'] == 'race']
 source = Path(race).read_text().splitlines()
 source.insert(error['places'][0]['line'] - 1, '  (barrier)')
 assert check('\n'.join(source), 0)['accepted']
-print('Check command: verdicts, codes, places, launches and exit status passed')
+print('Check command: verdicts, codes, places, launches, results and exit status passed')

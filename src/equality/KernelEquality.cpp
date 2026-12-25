@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <random>
 namespace sconeml::equality {
@@ -291,7 +292,8 @@ private:
     if (pairs.empty())
       return {};
     // A quick look for a difference saves questions without a proof.
-    if (askSolver && !differs(a, 4, v.tiny() == Tiny::Never)) {
+    if (askSolver && options.timeoutMs &&
+        !differs(a, 4, v.tiny() == Tiny::Never)) {
       const auto proven = proveEqual(v, pairs, options.timeoutMs);
       const auto first = std::find(proven.begin(), proven.end(), false);
       if (first == proven.end())

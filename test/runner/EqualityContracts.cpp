@@ -4,6 +4,7 @@
 // `mutations` changes them, and nothing wrong may be proven.
 #include "src/equality/KernelEquality.h"
 #include "src/equality/ProgramValues.h"
+#include "src/equality/ValueSolver.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/tensor/GPURunner.h"
 #include "src/tensor/MatmulGPU.h"
@@ -18,6 +19,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -747,6 +749,163 @@ void mutations(size_t count, uint32_t seed) {
             << " reject their launch, " << equal << " are still right, and "
             << open << " stay open" << std::endl;
 }
+
+// What the solver must and must not find equal.
+void pairs() {
+  using kernel::Op;
+  Values v(Tiny::Exact);
+  const auto F32 = Element::F32, U32 = Element::U32, I32 = Element::I32;
+  const auto x = v.input(0, 0, F32), y = v.input(0, 1, F32),
+             n = v.input(1, 0, U32), m = v.input(1, 1, U32);
+  const auto op = [&](Op o, Element e, ValueId a, ValueId b = 0) {
+    return v.apply(o, e, e, a, b);
+  };
+  const auto word = [&](uint32_t bits) { return v.constant(bits); };
+  struct Pair {
+    const char *name;
+    ValueId a, b;
+    Element element;
+    bool equal;
+  };
+  const auto flushed = v.flush(x), sum = v.add(F32, x, y);
+  const auto isNaN =
+      v.less(U32, word(0x7f800000), op(Op::And, U32, x, word(0x7fffffff)));
+  const std::vector<Pair> known{
+      {"two inputs", v.apply(Op::Exponential, F32, F32, x),
+       v.apply(Op::Exponential, F32, F32, y), F32, false},
+      {"two functions", v.apply(Op::Exponential, F32, F32, x),
+       v.apply(Op::Logarithm, F32, F32, x), F32, false},
+      {"swapped operands", op(Op::Divide, F32, x, y), op(Op::Divide, F32, y, x),
+       F32, false},
+      {"zeros of either sign", flushed, v.positive(x), F32, false},
+      {"zeros that a comparison does not tell apart", v.less(F32, flushed, y),
+       v.less(F32, v.positive(x), y), U32, true},
+      {"a device that does not flush", v.less(F32, x, word(0)),
+       v.less(F32, flushed, word(0)), U32, false},
+      {"a device that flushes", v.less(F32, x, word(0)),
+       op(Op::And, U32, v.less(U32, word(0x80000000), x),
+          v.less(U32, x, word(0xff800001))),
+       U32, false},
+      {"numbers with a sign", v.less(I32, n, m), v.less(U32, n, m), U32, false},
+      {"a sum that no device flushes twice", v.flush(sum),
+       v.select(v.less(U32, op(Op::And, U32, sum, word(0x7fffffff)),
+                       word(0x00800000)),
+                op(Op::And, U32, sum, word(0x80000000)), sum),
+       F32, true},
+      {"NaNs", v.select(isNaN, word(0xffc00001), word(0)),
+       v.select(isNaN, word(0x7fc00000), word(0)), F32, true},
+      {"NaNs as integers", v.select(isNaN, word(0xffc00001), word(0)),
+       v.select(isNaN, word(0x7fc00000), word(0)), U32, false},
+      {"a NaN and a number", v.select(isNaN, word(0x7fc00000), word(0)),
+       word(0), F32, false},
+      {"distribution", op(Op::Multiply, U32, n, op(Op::Add, U32, m, word(3))),
+       op(Op::Add, U32, op(Op::Multiply, U32, n, m),
+          op(Op::Multiply, U32, n, word(3))),
+       U32, true},
+      {"a remainder", op(Op::Remainder, U32, n, word(8)),
+       op(Op::And, U32, n, word(7)), U32, true},
+      {"a wrong remainder", op(Op::Remainder, I32, n, word(8)),
+       op(Op::And, U32, n, word(7)), U32, false},
+  };
+  std::vector<equality::ValuePair> questions;
+  for (const auto &k : known)
+    questions.push_back({k.a, k.b, k.element});
+  const auto proven = equality::proveEqual(v, questions, 20000);
+  for (size_t i = 0; i < known.size(); ++i)
+    require(proven[i] == known[i].equal,
+            std::string("the solver is wrong about ") + known[i].name);
+}
+// Small kernels that differ in one respect.
+void known() {
+  pairs();
+  using kernel::Verdict;
+  const auto x = argument("x", {4}, TensorDType::I32);
+  const auto check = [&](const std::string &name, Verdict verdict,
+                         const std::string &body, auto operation,
+                         const std::string &group = "4 1 1") {
+    TensorProgramBuilder b({&x, 1});
+    const auto p = b.build(operation(b, b.input(0)));
+    const Case c{name,
+                 "(kernel k (group " + group +
+                     ")\n(input x i32) (output y i32) (shared s i32 4)\n" +
+                     body + ")",
+                 {4, 4},
+                 {1, 1, 1},
+                 p};
+    const auto k = kernel::parseKernel(c.text);
+    const auto result = equality::verifyKernelResult(k, caseOf(c));
+    require(result.verdict == verdict,
+            name + " has another verdict: " + result.message + "\n" + c.text);
+    if (result.difference)
+      replay(k, c, *result.difference);
+  };
+  const auto same = [](auto &, size_t x) { return x; };
+  const auto total = [](auto &b, size_t x) {
+    return b.broadcast(b.sum(x, 0), std::array<int64_t, 1>{4});
+  };
+  const std::string copy = "(store y (local_index) (load x (local_index)))";
+  check("a copy", Verdict::Proven, copy, same);
+  // The interpreter has 32 lanes, but devices may have others.
+  check("a kernel for less than 32 lanes", Verdict::Refuted,
+        "(if (lt (lane_count) (u32 32)) (then " + copy + "))", same);
+  check("a kernel for more than one lane", Verdict::Unproven,
+        "(if (lt (u32 1) (lane_count)) (then " + copy + "))", same);
+  const auto loop = [](const std::string &last) {
+    return "(for i (u32 0) " + last + " (store y i (load x i)))";
+  };
+  check("a loop for all lane counts", Verdict::Proven,
+        loop("(sub (mul (div (u32 128) (lane_count)) (lane_count)) (u32 125))"),
+        same, "1 1 1");
+  check("a loop for less than 64 lanes", Verdict::Unproven,
+        loop("(select (lt (lane_count) (u32 64)) (u32 3) (u32 2))"), same,
+        "1 1 1");
+  // The order of atomic operations is free, but not that of their result.
+  const std::string add =
+      "(let old (atomic_add s (u32 0) (load x (local_index))))";
+  check("an atomic sum", Verdict::Proven,
+        "(if (eq (local_index) (u32 0)) (then (store s (u32 0) (i32 0))))"
+        "(barrier)" +
+            add + "(barrier)(store y (local_index) (load s (u32 0)))",
+        total);
+  check("the old numbers of an atomic sum", Verdict::Unproven,
+        "(if (eq (local_index) (u32 0)) (then (store s (u32 0) (i32 0))))"
+        "(barrier)(let old (atomic_add s (u32 0) (i32 1)))"
+        "(store y (local_index) old)",
+        [](auto &b, size_t x) {
+          return b.binary(TensorOp::Add,
+                          b.binary(TensorOp::Multiply, x,
+                                   b.constantBits(0, TensorDType::I32)),
+                          b.range(4, TensorDType::I32));
+        });
+  check("a second atomic operation after a store", Verdict::Proven,
+        "(if (eq (local_index) (u32 0)) (then (store s (u32 0) (i32 0))))"
+        "(barrier)" +
+            add +
+            "(barrier)"
+            "(if (eq (local_index) (u32 0)) (then (store s (u32 0) (i32 "
+            "-2147483648))))(barrier)"
+            "(let last (atomic_max s (u32 0) (load x (local_index))))(barrier)"
+            "(store y (local_index) (load s (u32 0)))",
+        [](auto &b, size_t x) {
+          return b.broadcast(b.maximum(x, 0), std::array<int64_t, 1>{4});
+        });
+  check("two kinds of atomic operations", Verdict::Unproven,
+        "(if (eq (local_index) (u32 0)) (then (store s (u32 0) (i32 0))))"
+        "(barrier)(let a (atomic_add s (u32 0) (i32 1)))"
+        "(let b (atomic_max s (u32 0) (i32 2)))(barrier)"
+        "(store y (local_index) (add (mul (i32 0) (load x (u32 0))) (i32 4)))"
+        "(if (eq (load s (u32 0)) (i32 9)) (then (store y (local_index) (i32 "
+        "1))))",
+        [](auto &b, size_t x) {
+          return b.binary(TensorOp::Add,
+                          b.binary(TensorOp::Multiply, x,
+                                   b.constantBits(0, TensorDType::I32)),
+                          b.constantBits(4, TensorDType::I32));
+        });
+  // A result may not depend on what its buffer held before.
+  check("an element that is not written", Verdict::Refuted,
+        "(if (lt (u32 0) (local_index)) (then " + copy + "))", same);
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -756,6 +915,8 @@ int main(int argc, char **argv) {
     };
     if (part == "programs") // [COUNT [SEED]]
       programs(number(2, 400), uint32_t(number(3, 1)));
+    else if (part == "known")
+      known();
     else if (part == "builtin") {
       prove(matmuls(false), "matmuls");
       prove(reductions({1, 2, 5, 8, 13, 64, 200, 256}), "reductions");
@@ -766,7 +927,8 @@ int main(int argc, char **argv) {
     } else if (part == "mutations") // [COUNT [SEED]]
       mutations(number(2, 600), uint32_t(number(3, 1)));
     else
-      throw std::invalid_argument("expected programs, builtin or mutations");
+      throw std::invalid_argument(
+          "expected known, programs, builtin or mutations");
     std::cout << "Equality contracts passed: " << part << "\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << "\n";

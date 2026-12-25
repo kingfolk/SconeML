@@ -1,0 +1,10 @@
+{
+  "program": "x * 2.0",
+  "dtype": "f32",
+  "tiny": "ignored",
+  "inputs": {"x": {"shape": ["n"]}},
+  "outputs": ["y"],
+  "parameters": {"a": "0x40000000"},
+  "threads": ["n", 1, 1],
+  "sizes": [{"n": [1, 5, 64, 100]}]
+}

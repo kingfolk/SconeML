@@ -124,7 +124,7 @@ public:
                    size_t depth = 3) const;
 
 private:
-  static constexpr size_t MaxValues = 30'000'000;
+  static constexpr size_t MaxValues = 10'000'000;
   const Tiny assumption;
   std::vector<ValueNode> nodes;
   std::vector<ValueId> table; // by hash, 0 where empty

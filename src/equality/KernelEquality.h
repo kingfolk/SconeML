@@ -20,7 +20,7 @@ struct EqualityCase {
   std::vector<size_t> results{};
 };
 struct EqualityOptions {
-  uint32_t timeoutMs = 5000; // for each question to z3
+  uint32_t timeoutMs = 5000; // for each question to z3; 0 asks none
   // Accepts kernels that are equal unless a tiny number occurs: an f32 number
   // below 2^-126 but not zero, as an input or as the exact value of an
   // operation.

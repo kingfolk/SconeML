@@ -471,3 +471,21 @@ See [verification](../kernel-verification.md).
    `--launch`. The tests do this for every kind of error.
 
 See [checking kernels](../kernel-check.md).
+
+## M50: Kernels that compute a tensor program
+
+1. [x] Let the interpreter run a kernel on symbols instead of numbers, with both branches of a
+   condition that depends on a buffer. Runs of random kernels on numbers agree with it.
+2. [x] Define all operations of tensor programs on these symbols, apart from the backends, and
+   compare the definition with the CPU on random programs.
+3. [x] Decide whether two results are the same: by rules that keep every bit on devices that flush
+   subnormal numbers and on those that do not, by z3, or by an input that shows the difference and
+   that the interpreter and the CPU confirm.
+4. [x] Prove the built-in matmuls, reductions and maps at selected sizes. Change them at random and
+   let no wrong one pass.
+5. [x] Read specifications with `sconeml check --spec`: a program, the form of a launch and the
+   sizes.
+
+A first version of the rules held for devices that flush, or for those that do not, but not for
+both: `-(-x)` is not `x` if the device flushes `x`. Tests on random expressions found this. See
+[kernels and tensor programs](../kernel-equality.md).

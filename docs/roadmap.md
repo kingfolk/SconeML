@@ -14,7 +14,7 @@ program, which has defined bits and is a few lines long.
    endless loop passed all proofs.
 2. [x] M49: `sconeml check` proves kernels on the command line, without OCaml. It answers in
    JSON, with codes for errors, source positions and launches that fail.
-3. [ ] M50: Prove that a kernel gives the same bits as a tensor program, for all values of the
+3. [x] M50: Prove that a kernel gives the same bits as a tensor program, for all values of the
    inputs at given sizes, also for the built-in reductions and matmuls.
 4. [ ] M51: Make cheating useless: fixed statements and sizes that a kernel must accept, a
    check whether a statement is too weak to notice changes of the kernel, and certificates that

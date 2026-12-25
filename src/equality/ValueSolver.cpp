@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <exception>
 #include <map>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <unordered_map>
 namespace sconeml::equality {
@@ -17,7 +20,7 @@ constexpr uint32_t Sign = 0x80000000, Magnitude = 0x7fffffff,
 constexpr size_t MaxNodes = 1500, MaxQuestions = 256;
 
 // A pair and all that it consists of, in an order that depends only on its
-// form. Inputs and unknown values are numbered as they occur.
+// form. Of inputs and unknown values only the position matters.
 struct Question {
   std::vector<ValueNode> nodes; // operands are positions, from 1
   uint32_t a = 0, b = 0;
@@ -38,7 +41,6 @@ std::optional<Question> extract(const Values &values, const ValuePair &pair) {
   Question q;
   q.element = pair.element;
   std::unordered_map<ValueId, uint32_t> position{{0, 0}};
-  uint32_t names = 0;
   for (auto root : {pair.a, pair.b}) {
     // Operands come first.
     std::vector<ValueId> open{root};
@@ -61,7 +63,7 @@ std::optional<Question> extract(const Values &values, const ValuePair &pair) {
       for (auto &operand : n.operands)
         operand = position.at(operand);
       if (n.op == ValueOp::Input || n.op == ValueOp::Unknown)
-        n.literal = names++;
+        n.literal = 0;
       q.nodes.push_back(n);
       if (q.nodes.size() > MaxNodes)
         return {};
