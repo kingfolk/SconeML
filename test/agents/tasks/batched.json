@@ -1,0 +1,12 @@
+{
+  "program": "matmul(a, b)",
+  "dtype": "f32",
+  "tiny": "ignored",
+  "inputs": {"a": {"shape": ["c", "m", "k"]}, "b": {"shape": ["c", "k", "n"]}},
+  "outputs": [{"name": "out", "shape": ["c", "m", "n"]}],
+  "parameters": {"c": "c", "m": "m", "k": "k", "n": "n"},
+  "threads": ["n", "m", "c"],
+  "sizes": [{"c": [1, 3], "m": [1, 4], "k": [1, 5], "n": [1, 6]}],
+  "supports": {"c": [1, 100], "m": [1, 500], "k": [1, 500], "n": [1, 500]},
+  "general": true
+}

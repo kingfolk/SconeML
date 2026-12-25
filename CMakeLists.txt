@@ -748,6 +748,9 @@ add_test(NAME sconeml_specification_lock_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/SpecificationLockChecks.py --cli $<TARGET_FILE:sconeml>)
 add_test(NAME sconeml_general_proof_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/GeneralProofChecks.py --cli $<TARGET_FILE:sconeml>)
+add_test(NAME agent_benchmark_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/AgentBenchmarkChecks.py --cli $<TARGET_FILE:sconeml>
+  --library $<TARGET_FILE:SconeMLCAPI>)
 target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)
 target_include_directories(SconeMLTensorProgramAPI PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})

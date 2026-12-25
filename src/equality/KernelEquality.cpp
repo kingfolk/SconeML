@@ -115,6 +115,10 @@ public:
       r.verdict = Verdict::Proven;
       return r;
     }
+    if (isTooLong) {
+      r.message = exact, r.places = std::move(places);
+      return r;
+    }
     // Without tiny numbers, as an answer or as a hint.
     Attempt ordinary(Tiny::Never);
     const auto rest = compare(ordinary, options.ignoreTiny);
@@ -147,6 +151,7 @@ private:
   std::vector<uint32_t> lengths; // of the buffers in their own elements
   std::string problem;           // with the lengths
   std::vector<Place> places;     // of what is open
+  bool isTooLong = false;        // a loop of the kernel
   struct Attempt {
     explicit Attempt(Tiny tiny) : values(tiny) {}
     Values values;
@@ -160,6 +165,11 @@ private:
     return program.values()[program.results()[r]];
   }
   KernelLaunchSizes sizes() const { return {lengths, c.parameters, c.groups}; }
+  // A step of a loop takes time for each thread of a group. A kernel that needs
+  // more usually counts to a number that wrapped around.
+  size_t steps(size_t ofThreads) const {
+    return ofThreads / kernel.group[0] / kernel.group[1] / kernel.group[2];
+  }
   void setLength(size_t buffer, size_t elements, TensorDType type) {
     const auto &array = kernel.arrays[buffer];
     const auto bytes = elements * tensor::elementBytes(type);
@@ -224,7 +234,8 @@ private:
       a.expected = programValues(program, v, arguments);
       const auto attempt = [&](uint32_t lanes) {
         auto buffers = runKernelSymbolic(
-            kernel, sizes(), v, {.contents = contents, .lanes = lanes});
+            kernel, sizes(), v,
+            {.contents = contents, .lanes = lanes, .steps = steps(20'000'000)});
         auto &actual = a.actual.emplace_back();
         for (size_t r = 0; r < c.results.size(); ++r)
           actual.push_back(
@@ -243,6 +254,7 @@ private:
     } catch (const KernelFault &e) { // or an error of another property
       a.actual.clear();
       places = e.details.places;
+      isTooLong = dynamic_cast<const KernelLoopLimit *>(&e);
       return std::string("cannot follow the kernel: ") + e.what();
     } catch (const UnsupportedProgram &e) {
       a.expected.clear();
@@ -438,9 +450,13 @@ private:
     for (size_t r = 0; r < out.size(); ++r)
       place(c.results[r], out[r]);
     try {
-      runKernelCPU(
-          kernel, {buffers, c.parameters, c.groups},
-          {.reportRaces = false, .reportUndefined = false, .steps = 2'000'000});
+      runKernelCPU(kernel, {buffers, c.parameters, c.groups},
+                   {.reportRaces = false,
+                    .reportUndefined = false,
+                    .steps = steps(20'000'000)});
+    } catch (const KernelLoopLimit &) {
+      isTooLong = true;
+      return {};
     } catch (const KernelFault &) {
       return {}; // of another property
     }
@@ -607,7 +623,7 @@ private:
     for (size_t trial = 0; trial < 10; ++trial) {
       const auto x = contents(trial, options.ignoreTiny);
       if (!options.ignoreTiny || isOrdinary(a, x))
-        if (auto difference = confirm(x))
+        if (auto difference = confirm(x); difference || isTooLong)
           return difference;
     }
     return {};

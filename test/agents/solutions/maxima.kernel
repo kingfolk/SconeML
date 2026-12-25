@@ -1,0 +1,20 @@
+; max(x, axis=1)
+(kernel maxima (group 8 1 1)
+  (input x f32)
+  (output out f32)
+  (parameter m u32) (parameter n u32)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (requires (and (lt (u32 0) n) (and (le (mul m n) (length x)) (le m (length out)))))
+  ; Numbers order as i32 if those with a sign have their other bits inverted. NaN
+  ; is above all of them.
+  (let row (global_id 0))
+  (if (lt row m) (then
+    (var best (i32 -2147483648))
+    (for k (u32 0) (sub n (u32 1))
+      (let v (bits u32 (load x (add (mul row n) k))))
+      (let isNaN (lt (u32 2139095040) (and v (u32 2147483647))))
+      (let order (select (lt v (u32 2147483648)) v (xor v (u32 2147483647))))
+      (set best (max best (select isNaN (i32 2147483647) (bits i32 order)))))
+    (let v (bits u32 best))
+    (let number (select (lt v (u32 2147483648)) v (xor v (u32 2147483647))))
+    (store out row (select (eq best (i32 2147483647)) (f32 0x7fc00000) (bits f32 number))))))

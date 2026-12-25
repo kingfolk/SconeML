@@ -1,0 +1,11 @@
+; transpose(x)
+(kernel transpose (group 8 8 1)
+  (input x f32)
+  (output out f32)
+  (parameter m u32) (parameter n u32)
+  (requires (eq (group_count 2) (u32 1)))
+  (requires (and (le (mul m n) (length x)) (le (mul m n) (length out))))
+  (let row (global_id 1))
+  (let column (global_id 0))
+  (if (and (lt row n) (lt column m)) (then
+    (store out (add (mul row m) column) (load x (add (mul column n) row))))))

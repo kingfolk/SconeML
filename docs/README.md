@@ -46,6 +46,7 @@ New here? Begin with the [tutorial](tutorial.md).
 | [Verification](kernel-verification.md) | proofs without races, outer indices, undefined reads and endless loops, and those of the built-in kernels |
 | [Kernels and tensor programs](kernel-equality.md) | proofs that a kernel computes the bits of a tensor program |
 | [Checking kernels](kernel-check.md) | all these proofs on the command line, with answers in JSON |
+| [Kernels by agents](agents.md) | tasks for programs that write kernels, and how their kernels are judged |
 
 ## Defined results
 

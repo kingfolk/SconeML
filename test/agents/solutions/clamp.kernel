@@ -1,0 +1,9 @@
+; min(max(x, low), high)
+(kernel clamp (group 64 1 1)
+  (input x i32) (input low i32) (input high i32)
+  (output out i32)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (requires (and (le (u32 1) (length low)) (le (u32 1) (length high))))
+  (let i (global_id 0))
+  (if (and (lt i (length x)) (lt i (length out))) (then
+    (store out i (min (max (load x i) (load low (u32 0))) (load high (u32 0)))))))

@@ -1,0 +1,9 @@
+; if 0.0 < x then x else 0.0
+(kernel rectify (group 64 1 1)
+  (input x f32)
+  (output out f32)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (let i (global_id 0))
+  (if (and (lt i (length x)) (lt i (length out))) (then
+    (let v (load x i))
+    (store out i (select (lt (f32 0x00000000) v) v (f32 0x00000000))))))

@@ -1,0 +1,10 @@
+{
+  "program": "sum(x)",
+  "dtype": "i32",
+  "inputs": {"x": {"shape": ["n"]}},
+  "outputs": [{"name": "out", "shape": []}],
+  "parameters": {"n": "n"},
+  "threads": [64, 1, 1],
+  "sizes": [{"n": [1, 2, 63, 64, 65, 300, 1000]}],
+  "supports": {"n": [1, 100000]}
+}

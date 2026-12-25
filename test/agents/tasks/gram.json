@@ -1,0 +1,12 @@
+{
+  "program": "matmul(transpose(a), a)",
+  "dtype": "f32",
+  "tiny": "ignored",
+  "inputs": {"a": {"shape": ["k", "n"]}},
+  "outputs": [{"name": "out", "shape": ["n", "n"]}],
+  "parameters": {"k": "k", "n": "n"},
+  "threads": ["n", "n", 1],
+  "sizes": [{"k": [1, 2, 8], "n": [1, 4, 10]}],
+  "supports": {"k": [1, 2000], "n": [1, 2000]},
+  "general": true
+}
