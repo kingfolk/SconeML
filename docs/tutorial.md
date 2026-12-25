@@ -254,7 +254,7 @@ let () =
 ```
 
 ```text
-kernel count_inside main.ml:90:5: thread (45,0,0) of group (2,0,0): data race on count[0]
+kernel count_inside main.ml:90:5: thread (45,0,0) of group (2,0,0): data race on count[0] with the read at main.ml:90:5
 ```
 
 The kernel is wrong. Two threads can read the same count, add 1 and write the same sum, so

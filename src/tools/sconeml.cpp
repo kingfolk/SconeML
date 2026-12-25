@@ -1,60 +1,20 @@
 #include "src/tensor/TensorProgramSession.h"
+#include "src/tools/KernelCheck.h"
 #include "src/tools/SelfTest.h"
-#include "llvm/Support/Error.h"
+#include "src/tools/ToolInput.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
-#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
-#include <charconv>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <set>
 #include <stdexcept>
 using namespace sconeml::tensor;
+using namespace sconeml::tools;
 namespace {
-[[noreturn]] void bad(const std::string &message) {
-  throw std::invalid_argument(message);
-}
-std::string readFile(const std::string &path, size_t limit) {
-  std::error_code error;
-  auto size = std::filesystem::file_size(path, error);
-  if (error)
-    bad("cannot read " + path + ": " + error.message());
-  if (size > limit)
-    bad("file exceeds supported size: " + path);
-  auto file = llvm::MemoryBuffer::getFile(path);
-  if (!file)
-    bad("cannot read " + path + ": " + file.getError().message());
-  if ((*file)->getBufferSize() > limit)
-    bad("file exceeds supported size: " + path);
-  return (*file)->getBuffer().str();
-}
-void fields(const llvm::json::Object &o,
-            std::initializer_list<std::string> allowed) {
-  std::set<std::string> names(allowed);
-  for (const auto &entry : o)
-    if (!names.contains(entry.first.str()))
-      bad("unknown JSON field: " + entry.first.str());
-}
-// Exact bits of an f32 or f16 value: 0x and all hex digits.
+int hexDigits(TensorDType type) { return type == TensorDType::F16 ? 4 : 8; }
 std::string bits(uint32_t v, TensorDType type) {
-  const int digits = type == TensorDType::F16 ? 4 : 8;
-  std::string s = "0x" + std::string(digits, '0');
-  for (int i = 0; i < digits; ++i)
-    s[digits + 1 - i] = "0123456789abcdef"[(v >> (i * 4)) & 15];
-  return s;
-}
-uint32_t parseBits(llvm::StringRef s, TensorDType type) {
-  if (s.size() != (type == TensorDType::F16 ? 6 : 10) || !s.starts_with("0x"))
-    bad(type == TensorDType::F16
-            ? "f16 values require 0x followed by four hex digits"
-            : "f32 values require 0x followed by eight hex digits");
-  uint32_t v = 0;
-  auto r = std::from_chars(s.data() + 2, s.data() + s.size(), v, 16);
-  if (r.ec != std::errc{} || r.ptr != s.data() + s.size())
-    bad("invalid floating-point bit string");
-  return v;
+  return floatBits(v, hexDigits(type));
 }
 TensorDType parseType(std::optional<llvm::StringRef> name) {
   if (name && *name == "f32")
@@ -76,13 +36,11 @@ struct Input {
   std::vector<std::vector<std::byte>> values;
 };
 Input decode(const std::string &text) {
-  auto value = llvm::json::parse(text);
-  if (!value)
-    bad(llvm::toString(value.takeError()));
-  auto *root = value->getAsObject();
+  auto value = parseJSON(text);
+  auto *root = value.getAsObject();
   if (!root)
     bad("input JSON must be an object");
-  fields(*root, {"dtype", "arguments"});
+  onlyFields(*root, {"dtype", "arguments"});
   const auto dtype = parseType(root->getString("dtype"));
   auto *args = root->getArray("arguments");
   if (!args || args->size() > MaxProgramInputs)
@@ -93,7 +51,7 @@ Input decode(const std::string &text) {
     auto *a = entry.getAsObject();
     if (!a)
       bad("each argument must be an object");
-    fields(*a, {"name", "shape", "values", "dtype"});
+    onlyFields(*a, {"name", "shape", "values", "dtype"});
     const auto type =
         a->get("dtype") ? parseType(a->getString("dtype")) : dtype;
     auto name = a->getString("name");
@@ -124,7 +82,7 @@ Input decode(const std::string &text) {
         auto s = v.getAsString();
         if (!s)
           bad("floating-point values must be explicit hex strings");
-        word = parseBits(*s, type);
+        word = parseFloatBits(*s, hexDigits(type));
       }
       std::memcpy(&storage[i * elementBytes(type)], &word, elementBytes(type));
     }
@@ -287,7 +245,12 @@ int sconeml_command_line(int argc, char **argv) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
       stage = "self-test";
-      return sconeml::tools::selfTest(llvm::outs()) ? 0 : 1;
+      return selfTest(llvm::outs()) ? 0 : 1;
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "check") {
+      stage = "check";
+      return kernelCheck(std::span(argv, size_t(argc)).subspan(2),
+                         llvm::outs());
     }
     std::string programPath, inputPath, dumpPath,
         backend = "cpu", kernel = "auto", optimization = "both";
@@ -301,7 +264,8 @@ int sconeml_command_line(int argc, char **argv) {
                "cpu|metal|resident|optimized] [--kernel "
                "auto|baseline|tiled|blocked|fast] "
                "[--optimizations none|fuse|reuse|both] [--explain] "
-               "[--dump-plan PATH] [--profile]\nUse --capabilities to inspect "
+               "[--dump-plan PATH] [--profile]\n       sconeml check KERNEL "
+               "(see sconeml check --help)\nUse --capabilities to inspect "
                "device "
                "availability, and --self-test to check the results of this "
                "machine.\nf32 JSON values use exact 0xXXXXXXXX bit "

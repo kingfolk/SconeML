@@ -133,7 +133,7 @@ interprets the kernel, one group after another with its threads in lockstep, and
 reports data races, undefined reads and endless loops with the thread and line:
 
 ```text
-kernel race blur.ml:4:5: thread (1,0,0) of group (0,0,0): data race on y[0]
+kernel race blur.ml:4:5: thread (1,0,0) of group (0,0,0): data race on y[0] with the write at blur.ml:4:5
 ```
 
 It is a slow reference for tests. [Verification](kernel-verification.md) excludes
@@ -183,6 +183,7 @@ loads N neighbours as a vector, each as if by its own load. `lt le eq ne` compar
 by component; `select` takes the result to choose components, `component` takes one of it,
 and no other operation accepts it.
 
+`sconeml check` [proves](kernel-check.md) kernels in this form on the command line.
 C clients use `sconeml_kernel_create`, `sconeml_kernel_launch` and the
 `sconeml_buffer_*` functions of [ABI 1](c-api.md). In C++,
 `src/kernel/KernelProgram.h` declares the verified form and its Metal exporter,

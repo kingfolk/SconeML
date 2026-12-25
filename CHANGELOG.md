@@ -7,6 +7,10 @@
   the new fields `reads` and `loops`, and `Compute.proven` sums it up; in C there is
   `sconeml_kernel_verify_properties`. All kernels of tensor programs but `Fast` have these proofs.
 - It finds more races behind a barrier that only some launches pass.
+- `sconeml check` [checks kernels](docs/kernel-check.md) on the command line, without OCaml. The
+  answer is JSON with codes for errors, their places and launches on which they occur, and
+  `--launch` runs such a launch again.
+- The interpreter names both accesses of a data race.
 
 ## 0.5.0 (2026-12-24)
 

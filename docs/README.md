@@ -44,6 +44,7 @@ New here? Begin with the [tutorial](tutorial.md).
 | --- | --- |
 | [Kernels](kernels.md) | the language of `let%kernel`, launches, and the text form |
 | [Verification](kernel-verification.md) | proofs without races, outer indices, undefined reads and endless loops, and those of the built-in kernels |
+| [Checking kernels](kernel-check.md) | the same proofs on the command line, with answers in JSON |
 
 ## Defined results
 

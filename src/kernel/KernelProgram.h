@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,6 +13,15 @@ namespace sconeml::kernel {
 // come only from parseKernel, which checks names, types, scopes and barrier
 // placement. docs/kernels.md defines the text form and the semantics.
 enum class Element : uint8_t { Bool, I32, U32, F32, F16 };
+// Where something is in the text of a kernel.
+struct Place {
+  uint32_t offset = 0, line = 1, column = 1; // the first line and column are 1
+  std::string label{};                       // the latest ;@ label before it
+  std::string text() const {
+    return label.empty() ? std::to_string(line) + ":" + std::to_string(column)
+                         : label;
+  }
+};
 // One value, or a vector of 2 or 4 numbers. Comparisons of vectors give vectors
 // of bool.
 struct Type {
@@ -131,14 +141,13 @@ struct Statement {
   size_t reference = 0;
   std::vector<Expression> values{};
   std::vector<Statement> body{}, otherwise{};
-  // The latest ;@ label before the statement, or its line and column.
-  std::string location{};
+  Place place{};
 };
 // A condition on parameters, buffer lengths and group counts. Its arithmetic is
 // exact: nothing wraps, and differences may be negative.
 struct Requirement {
   Expression condition;
-  std::string location;
+  Place place;
 };
 struct Kernel {
   std::string name;
@@ -156,7 +165,23 @@ struct Kernel {
 // Metal binds 31 buffers, of which one has the lengths and parameters.
 inline constexpr size_t MaxKernelBuffers = 30, MaxKernelParameters = 256,
                         MaxGroupThreads = 1024;
-// Throws std::invalid_argument with a source label or a line and column.
+// Why a text is not a kernel. `what` also names the place.
+struct KernelError : std::invalid_argument {
+  enum class Code : uint8_t {
+    Syntax,
+    Name, // unknown, defined twice, or of something else
+    Type,
+    Limit,       // too large
+    Barrier,     // not reached by all threads of a group
+    Requirement, // not a condition on launches, or never met
+  };
+  KernelError(Code code, Place place, const std::string &message)
+      : std::invalid_argument("kernel " + place.text() + ": " + message),
+        code(code), place(std::move(place)), message(message) {}
+  Code code;
+  Place place;
+  std::string message;
+};
 Kernel parseKernel(std::string_view text);
 
 struct KernelMetalSource {

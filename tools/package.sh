@@ -40,12 +40,13 @@ codesign --force --sign - "$task_stage/lib/libsconeml.1.0.0.dylib" "$task_stage/
 
 task_doc="$task_stage/share/doc/sconeml"
 mkdir -p "$task_stage/lib/pkgconfig" "$task_doc/licenses" "$task_doc/examples/ocaml" \
-  "$task_doc/examples/c" "$task_stage/ocaml"
+  "$task_doc/examples/kernels" "$task_doc/examples/c" "$task_stage/ocaml"
 cp "$task_root/LICENSE" "$task_doc/licenses/SconeML.txt"
 cp "$task_llvm/LICENSE.TXT" "$task_doc/licenses/LLVM.txt"
 cp "$task_zstd/LICENSE" "$task_doc/licenses/zstd.txt"
 cp "$task_root/CHANGELOG.md" "$task_doc/"
 cp "$task_root/examples/c-consumer/"{CMakeLists.txt,main.c} "$task_doc/examples/c/"
+cp "$task_root/examples/kernels/"*.kernel "$task_doc/examples/kernels/"
 cp "$task_root/examples/ocaml-consumer/"{dune,dune-project,main.ml} "$task_doc/examples/ocaml/"
 cp -R "$task_root/bindings/ocaml/"{lib,ppx,files,dune-project} "$task_stage/ocaml/"
 # opam versions sort 0.4.0~dev before 0.4.0.

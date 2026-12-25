@@ -23,18 +23,36 @@ struct KernelLaunchSizes {
 void validateKernelLaunch(const Kernel &, const KernelLaunch &);
 void validateKernelLaunch(const Kernel &, const KernelLaunchSizes &);
 
-// What the interpreter reports, besides std::runtime_error.
-struct KernelRace : std::runtime_error {
-  using std::runtime_error::runtime_error;
+// What the interpreter reports. `what` also names the kernel, the place and the
+// thread.
+struct KernelFault : std::runtime_error {
+  struct Details {
+    std::vector<Place> places; // of the fault, and for a race of the other
+                               // access
+    std::array<uint32_t, 3> thread, group;
+    std::string message;
+  };
+  KernelFault(const std::string &what, Details details)
+      : std::runtime_error(what), details(std::move(details)) {}
+  Details details;
 };
-struct KernelIndexError : std::runtime_error {
-  using std::runtime_error::runtime_error;
+struct KernelRace : KernelFault {
+  using KernelFault::KernelFault;
 };
-struct KernelUndefinedRead : std::runtime_error {
-  using std::runtime_error::runtime_error;
+struct KernelIndexError : KernelFault {
+  using KernelFault::KernelFault;
 };
-struct KernelEndlessLoop : std::runtime_error {
-  using std::runtime_error::runtime_error;
+struct KernelUndefinedRead : KernelFault {
+  using KernelFault::KernelFault;
+};
+struct KernelEndlessLoop : KernelFault {
+  using KernelFault::KernelFault;
+};
+struct KernelLoopLimit : KernelFault {
+  using KernelFault::KernelFault;
+};
+struct KernelInactiveLane : KernelFault {
+  using KernelFault::KernelFault;
 };
 struct InterpreterOptions {
   bool reportRaces = true;     // throws KernelRace
@@ -43,7 +61,8 @@ struct InterpreterOptions {
   bool reportEndless = false;  // throws KernelEndlessLoop for a loop that
                                // returns to an earlier state
   bool reportBounds = false;   // throws KernelIndexError for outer indices
-  size_t steps = 10'000'000;   // of all loops together
+  size_t steps = 10'000'000;   // of all loops together, then throws
+                               // KernelLoopLimit
 };
 // Reference execution on the host, one group after another with its threads in
 // lockstep. It rejects programs whose result depends on the schedule: data

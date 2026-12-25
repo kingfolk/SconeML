@@ -460,3 +460,14 @@ See [self-test](../self-test.md).
    same formula, and races behind a barrier that only some launches pass were not refuted.
 
 See [verification](../kernel-verification.md).
+
+## M49: Checking kernels on the command line
+
+1. [x] Give every error of the parser, the verifier and the interpreter a code and places instead
+   of only a text. A data race names both accesses.
+2. [x] Print all answers of `sconeml check` as JSON, with a status that separates a rejected
+   kernel from a missing solver.
+3. [x] Describe a failing launch completely, with the contents of buffers, and run it again with
+   `--launch`. The tests do this for every kind of error.
+
+See [checking kernels](../kernel-check.md).

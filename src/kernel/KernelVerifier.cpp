@@ -16,11 +16,12 @@
 // one iteration to a later one. Otherwise their iterations are independent.
 //
 // A read of shared memory needs an earlier write of the same element, by the
-// thread itself or, with a barrier in between, by any thread of the group. Which
-// one it was is guessed from the index of the write, whose inverse is easy to
-// find if it is linear. The solver checks the guess, so that a wrong one proves
-// nothing. A loop ends if some number gets smaller in every iteration. The
-// candidates are the distances between what its condition compares.
+// thread itself or, with a barrier in between, by any thread of the group.
+// Which one it was is guessed from the index of the write, whose inverse is
+// easy to find if it is linear. The solver checks the guess, so that a wrong
+// one proves nothing. A loop ends if some number gets smaller in every
+// iteration. The candidates are the distances between what its condition
+// compares.
 //
 // Memory that kernels write holds unknown values. So a proof covers all
 // contents, but an error that the solver finds may not exist. It counts only if
@@ -45,14 +46,14 @@ using Kind = Statement::Kind;
 using Value = std::vector<Term>;     // per component; numbers as their bits
 using Threads = std::array<Term, 2>; // one term for each of the two threads
 enum class Case : uint8_t { Shared, Device, Foreign };
-enum class Property : uint8_t { Bounds, Race, Read, Loop };
+using Property = KernelProperty;
 constexpr size_t Properties = 4;
 constexpr size_t MaxObligations = 20000;
 
 struct Access {
   enum Kind : uint8_t { Read, Write, Atomic } kind;
   size_t id, array;
-  std::string location;
+  const Place *place;
   Threads path, index; // whether and where the thread accesses the array
 };
 // A formula that no launch may satisfy.
@@ -61,6 +62,7 @@ struct Obligation {
   Property property;
   size_t group; // obligations that are tried together first
   std::string text;
+  std::vector<const Place *> places;
   Term replayable = 0; // what helps the interpreter to follow a launch
   // Of a loop, which needs a proof of only one of its obligations: its number,
   // and launches in which it may stand still, for a refutation.
@@ -74,7 +76,7 @@ struct Write {
   };
   size_t array;
   Threads path, index;
-  Threads facts; // what holds for the unknowns in them
+  Threads facts;        // what holds for the unknowns in them
   bool visible = false; // to the other threads of the group, after a barrier
   std::vector<Choice> choices{};
 };
@@ -184,7 +186,7 @@ private:
   size_t repeated = SIZE_MAX;
   bool silent = false; // whether statements run again without obligations
   size_t loops = 0;
-  const std::string *location = nullptr;
+  const Place *place = nullptr;
   // The accesses that the current expression makes, for one thread.
   struct Touched {
     Access::Kind kind;
@@ -439,9 +441,8 @@ private:
     }
     for (size_t i = 0; i < made[0].size(); ++i) {
       const auto &a = made[0][i], &b = made[1][i];
-      record(
-          {a.kind, 0, a.array, *location, {a.path, b.path}, {a.index, b.index}},
-          state, a.follows);
+      record({a.kind, 0, a.array, place, {a.path, b.path}, {a.index, b.index}},
+             state, a.follows);
     }
     return result;
   }
@@ -458,13 +459,20 @@ private:
       whole = b.id;
     const auto inside = t.less(b.index[0], length(b.array));
     if (kind == Case::Foreign)
-      add({t.both(b.path[0], t.negate(inside)), Property::Bounds, whole,
-           describe(b, false)});
+      add({t.both(b.path[0], t.negate(inside)),
+           Property::Bounds,
+           whole,
+           describe(b, false),
+           {b.place}});
     if (space != (kind == Case::Shared ? Space::Shared : Space::Output))
       return;
     if (kind == Case::Shared) {
       if (b.kind != Access::Write && repeated == SIZE_MAX)
-        add({undefined(b, state), Property::Read, whole, describe(b, false)});
+        add({undefined(b, state),
+             Property::Reads,
+             whole,
+             describe(b, false),
+             {b.place}});
       if (b.kind != Access::Read)
         state.writes.push_back({b.array, b.path, b.index, state.facts});
       if (kernel.groupThreads() == 1)
@@ -480,9 +488,11 @@ private:
       const auto inner = t.less(a.index[0], length(a.array));
       add({t.both(t.both(a.path[0], b.path[1]),
                   t.both(t.equal(a.index[0], b.index[1]), inner)),
-           Property::Race, a.kind == Access::Read ? b.id : a.id,
+           Property::Races,
+           a.kind == Access::Read ? b.id : a.id,
            a.id == b.id ? describe(b, true) + " by two threads"
-                        : describe(a, true) + " and " + describe(b, true)});
+                        : describe(a, true) + " and " + describe(b, true),
+           {b.place, a.place}});
     }
   }
   void add(Obligation o) {
@@ -543,8 +553,8 @@ private:
       }
     auto chosen = solve(w.index[k], unknowns, own, element, guess & 1);
     if (guess & 2) // an exchange of elements is its own inverse
-      chosen = solve(w.index[k], unknowns, own,
-                     t.replace(w.index[k], chosen), guess & 1);
+      chosen = solve(w.index[k], unknowns, own, t.replace(w.index[k], chosen),
+                     guess & 1);
     for (const auto &[symbol, value] : first)
       if (t[symbol].op == TermOp::Symbol)
         chosen[symbol] = value;
@@ -558,9 +568,9 @@ private:
                  t.negate(t.less(t.word(uint32_t(t[symbol].high)), value))));
     return t.both(t.replace(w.facts[k], chosen), t.negate(reaches));
   }
-  // Values of the unknowns for which the index is the element, if it is a sum of
-  // their multiples, of which each exceeds all smaller ones together. Unknowns
-  // that do not matter take their own value or the lowest one.
+  // Values of the unknowns for which the index is the element, if it is a sum
+  // of their multiples, of which each exceeds all smaller ones together.
+  // Unknowns that do not matter take their own value or the lowest one.
   std::map<Term, Term> solve(Term index, const std::vector<Term> &unknowns,
                              const std::vector<Term> &own, Term element,
                              bool lowest) {
@@ -608,8 +618,8 @@ private:
     return result;
   }
 
-  // Loops with a condition. Of thread 0 at the start of an iteration, after what
-  // the loop does before it tests its condition:
+  // Loops with a condition. Of thread 0 at the start of an iteration, after
+  // what the loop does before it tests its condition:
   struct Test {
     Term path;
     std::vector<Term> measures; // that may get smaller in every iteration
@@ -673,19 +683,24 @@ private:
     const auto state = [&](Term formula) {
       if (obligations.size() == MaxObligations)
         throw std::length_error("");
-      obligations.push_back({formula, Property::Loop, obligations.size(),
-                             "an endless loop at " + loop.location, 0, number,
+      obligations.push_back({formula,
+                             Property::Loops,
+                             obligations.size(),
+                             "an endless loop at " + loop.place.text(),
+                             {&loop.place},
+                             0,
+                             number,
                              suspects});
     };
     state(twice);
     for (size_t i = 0; i < std::min(first.measures.size(), MaxMeasures); ++i)
-      state(t.both(twice,
-                   t.negate(t.less(next.measures[i], first.measures[i]))));
+      state(
+          t.both(twice, t.negate(t.less(next.measures[i], first.measures[i]))));
   }
   std::string describe(const Access &a, bool race) const {
     static constexpr const char *names[] = {"read", "write", "atomic"};
     return std::string(names[a.kind]) + " of " + kernel.arrays[a.array].name +
-           " at " + a.location +
+           " at " + a.place->text() +
            (race && kind == Case::Foreign ? " in different groups" : "");
   }
 
@@ -698,9 +713,8 @@ private:
   // The same for a condition that is known to hold.
   void know(State &state, const Threads &condition) {
     for (size_t k = 0; k < 2; ++k)
-      state.facts[k] =
-          t.both(state.facts[k],
-                 t.either(t.negate(state.path[k]), condition[k]));
+      state.facts[k] = t.both(state.facts[k],
+                              t.either(t.negate(state.path[k]), condition[k]));
     assume(state, condition);
   }
   bool isBarrier(const Statement &s) const {
@@ -827,7 +841,7 @@ private:
   // same iteration of all loops around it, or there is a barrier between them.
   void execute(const std::vector<Statement> &list, State &state, bool inStep) {
     for (const auto &s : list) {
-      location = &s.location;
+      place = &s.place;
       switch (s.kind) {
       case Kind::Let:
       case Kind::Set:
@@ -838,7 +852,7 @@ private:
       case Kind::Store: {
         const auto index = scalar(s.values[0], state);
         both(s.values[1], state);
-        record({Access::Write, 0, s.reference, s.location, state.path, index},
+        record({Access::Write, 0, s.reference, &s.place, state.path, index},
                state);
         break;
       }
@@ -920,7 +934,7 @@ private:
       if (isFor)
         return;
       execute(s.otherwise, at, cut);
-      location = &s.location;
+      place = &s.place;
       const auto condition = scalar(s.values[0], at);
       assume(at, more ? condition : inverse(condition));
     };
@@ -1022,7 +1036,7 @@ private:
     forgetAll(state, inStep);
     if (!isFor) {
       execute(s.otherwise, state, inStep);
-      location = &s.location;
+      place = &s.place;
       know(state, inverse(scalar(s.values[0], state)));
     }
   }
@@ -1107,9 +1121,9 @@ public:
     declareLaunch();
     if (!kernel.requirements.empty() &&
         isImpossible(t.both(sizes, requirements)))
-      throw std::invalid_argument("kernel " + kernel.name + " " +
-                                  kernel.requirements[0].location +
-                                  ": no launch meets the requirements");
+      throw KernelError(KernelError::Code::Requirement,
+                        kernel.requirements[0].place,
+                        "no launch meets the requirements");
     try {
       for (auto kind : {Case::Shared, Case::Device, Case::Foreign}) {
         // A group of one thread has no races, but may read undefined memory.
@@ -1122,7 +1136,7 @@ public:
         const auto facts = t.both(requirements, threads);
         for (size_t i = begin; i < obligations.size(); ++i) {
           auto &o = obligations[i];
-          o.formula = t.both(o.formula, o.property == Property::Race
+          o.formula = t.both(o.formula, o.property == Property::Races
                                             ? t.both(facts, distinct)
                                             : facts);
           for (auto &suspect : o.suspects)
@@ -1139,7 +1153,7 @@ public:
     std::array<std::vector<std::vector<size_t>>, Properties> questions;
     std::map<size_t, std::vector<size_t>> loops;
     for (auto o : open)
-      if (obligations[o].property == Property::Loop)
+      if (obligations[o].property == Property::Loops)
         loops[obligations[o].loop].push_back(o);
       else
         questions[size_t(obligations[o].property)].push_back({o});
@@ -1149,14 +1163,14 @@ public:
       ++stated[o.loop];
     for (auto &[loop, members] : loops)
       if (members.size() == stated[loop])
-        questions[size_t(Property::Loop)].push_back(std::move(members));
+        questions[size_t(Property::Loops)].push_back(std::move(members));
     const auto answer = [&](Property p, Verdict &verdict, std::string &detail) {
-      decide(questions[size_t(p)], verdict, detail);
+      decide(questions[size_t(p)], p, verdict, detail, result.findings);
     };
-    answer(Property::Race, result.races, result.raceDetail);
+    answer(Property::Races, result.races, result.raceDetail);
     answer(Property::Bounds, result.bounds, result.boundsDetail);
-    answer(Property::Read, result.reads, result.readDetail);
-    answer(Property::Loop, result.loops, result.loopDetail);
+    answer(Property::Reads, result.reads, result.readDetail);
+    answer(Property::Loops, result.loops, result.loopDetail);
     return result;
   }
 
@@ -1312,8 +1326,9 @@ private:
   }
 
   // Each question consists of obligations of which one must be proven.
-  void decide(const std::vector<std::vector<size_t>> &open, Verdict &verdict,
-              std::string &detail) {
+  void decide(const std::vector<std::vector<size_t>> &open, Property property,
+              Verdict &verdict, std::string &detail,
+              std::vector<KernelFinding> &findings) {
     // All terms are made here, in one order, so that results are repeatable.
     const auto limits = limitedLaunches();
     struct Question {
@@ -1324,7 +1339,7 @@ private:
     for (const auto &members : open) {
       auto &q = questionsOf.emplace_back();
       const auto &o = obligations[members[0]];
-      if (o.property != Property::Loop) {
+      if (o.property != Property::Loops) {
         q.all.push_back(t.both(o.formula, sizes));
         for (auto limit : limits)
           q.limited.push_back(t.both(t.both(o.formula, o.replayable), limit));
@@ -1339,7 +1354,7 @@ private:
           q.limited.push_back(t.both(t.both(suspect, o.replayable), limits[i]));
     }
     std::vector<uint8_t> proven(open.size());
-    std::vector<std::string> refutations(open.size());
+    std::vector<std::optional<KernelFinding>> refutations(open.size());
     std::atomic<size_t> refuted = open.size(); // the first in the program
     deadline = std::chrono::steady_clock::now() +
                std::chrono::milliseconds(uint64_t(timeoutMs) * 5);
@@ -1347,23 +1362,29 @@ private:
       if (i > refuted)
         return;
       proven[i] = decideExactly(questionsOf[i].all, questionsOf[i].limited,
-                                obligations[open[i][0]].property,
-                                refutations[i]);
-      if (!refutations[i].empty())
+                                property, refutations[i]);
+      if (refutations[i])
         for (auto known = refuted.load();
              i < known && !refuted.compare_exchange_weak(known, i);) {
         }
     });
     if (refuted < open.size()) {
       verdict = Verdict::Refuted;
-      detail = refutations[refuted];
+      detail = text(*refutations[refuted]);
+      findings.push_back(std::move(*refutations[refuted]));
       return;
     }
     size_t questions = 0;
-    for (size_t i = 0; i < open.size(); ++i)
-      if (!proven[i] && questions++ < 3)
-        detail += (detail.empty() ? "cannot exclude: " : "; ") +
-                  obligations[open[i][0]].text;
+    for (size_t i = 0; i < open.size(); ++i) {
+      if (proven[i])
+        continue;
+      const auto &o = obligations[open[i][0]];
+      if (questions++ < 3)
+        detail += (detail.empty() ? "cannot exclude: " : "; ") + o.text;
+      auto &finding = findings.emplace_back(property, o.text);
+      for (const auto *place : o.places)
+        finding.places.push_back(*place);
+    }
     if (questions > 3)
       detail += "; and " + std::to_string(questions - 3) + " more";
     verdict = questions ? Verdict::Unproven : Verdict::Proven;
@@ -1412,7 +1433,7 @@ private:
   // Returns whether no launch satisfies one of the formulas.
   bool decideExactly(const std::vector<Term> &all,
                      const std::vector<Term> &limited, Property property,
-                     std::string &refutation) {
+                     std::optional<KernelFinding> &refutation) {
     const auto quick = std::max(timeoutMs / 5, 1u);
     const auto late = [&] {
       return std::chrono::steady_clock::now() > deadline;
@@ -1432,13 +1453,13 @@ private:
       undecided = std::move(left);
       return false;
     };
-    const bool isLoop = property == Property::Loop;
+    const bool isLoop = property == Property::Loops;
     for (size_t i = 0; i < limited.size(); ++i) {
       if (late())
         return false;
       if (const auto answer = query(limited[i], quick); answer.sat) {
         refutation = replay(answer, property);
-        if (!refutation.empty())
+        if (refutation)
           return false;
       } else if (i == 0 && !isLoop && impossible(quick))
         return true;
@@ -1446,12 +1467,8 @@ private:
     return impossible(timeoutMs);
   }
 
-  struct Answer {
+  struct Answer : KernelCounterexample {
     bool sat = false, unsat = false;
-    std::array<uint32_t, 3> groups{};
-    std::vector<uint32_t> lengths, parameters;
-    // Of the inputs: array, component, index and bits.
-    std::vector<std::array<uint32_t, 4>> contents;
   };
   std::mutex replayGuard;
   std::chrono::steady_clock::time_point deadline;
@@ -1513,13 +1530,14 @@ private:
       g = values[next++];
     for (const auto &[array, component] : places) {
       result.contents.push_back(
-          {array, component, values[next], values[next + 1]});
+          {array, values[next], component, values[next + 1]});
       next += 2;
     }
     return result;
   }
   // Runs the proposed launch. Returns what the interpreter reports, or nothing.
-  std::string replay(const Answer &x, Property property) {
+  std::optional<KernelFinding> replay(const KernelCounterexample &x,
+                                      Property property) {
     std::lock_guard lock(replayGuard);
     std::vector<std::unique_ptr<runtime::DeviceBuffer>> owned;
     std::vector<runtime::DeviceBuffer *> buffers;
@@ -1529,41 +1547,46 @@ private:
           size_t(x.lengths[i]) * bytes));
       buffers.push_back(owned.back().get());
     }
-    for (const auto &[array, component, index, bits] : x.contents)
+    for (const auto &[array, index, component, bits] : x.contents)
       if (index < x.lengths[array]) {
         const auto type = kernel.arrays[array].type;
         owned[array]->write(
             size_t(index) * type.bytes() + component * type.componentBytes(),
             std::as_bytes(std::span(&bits, 1)).first(type.componentBytes()));
       }
-    std::string message;
     try {
       runKernelCPU(kernel, {buffers, x.parameters, x.groups},
-                   {.reportRaces = property == Property::Race,
-                    .reportUndefined = property == Property::Read,
-                    .reportEndless = property == Property::Loop,
+                   {.reportRaces = property == Property::Races,
+                    .reportUndefined = property == Property::Reads,
+                    .reportEndless = property == Property::Loops,
                     .reportBounds = property == Property::Bounds,
                     .steps = 50000});
-    } catch (const KernelRace &error) {
-      message = error.what();
-    } catch (const KernelIndexError &error) {
-      message = error.what();
-    } catch (const KernelUndefinedRead &error) {
-      message = error.what();
-    } catch (const KernelEndlessLoop &error) {
-      message = error.what();
+    } catch (const KernelLoopLimit &) {
+      // Perhaps the launch is only too long.
+    } catch (const KernelInactiveLane &) {
+      // Another error came first.
+    } catch (const KernelFault &fault) {
+      const auto &d = fault.details;
+      return KernelFinding{property, d.message, d.places,
+                           KernelFinding::Refutation{x, d.thread, d.group}};
     } catch (const std::invalid_argument &error) {
       // The solver and the launch check disagree about the requirements.
       throw std::logic_error(std::string("kernel verification: ") +
                              error.what());
-    } catch (const std::runtime_error &) {
-      // Another error came first, or the loops are too long.
     }
-    if (message.empty())
-      return {};
-    std::string text = message + "; groups (" + std::to_string(x.groups[0]) +
-                       "," + std::to_string(x.groups[1]) + "," +
-                       std::to_string(x.groups[2]) + ")";
+    return {};
+  }
+  // The error and the launch in one line.
+  std::string text(const KernelFinding &finding) const {
+    const auto numbers = [](const std::array<uint32_t, 3> &p) {
+      return "(" + std::to_string(p[0]) + "," + std::to_string(p[1]) + "," +
+             std::to_string(p[2]) + ")";
+    };
+    const auto &[x, thread, group] = *finding.refutation;
+    std::string text = "kernel " + kernel.name + " " +
+                       finding.places[0].text() + ": thread " +
+                       numbers(thread) + " of group " + numbers(group) + ": " +
+                       finding.message + "; groups " + numbers(x.groups);
     for (size_t i = 0; i < kernel.parameters.size(); ++i) {
       const auto &p = kernel.parameters[i];
       if (p.type.isInteger())

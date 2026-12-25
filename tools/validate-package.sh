@@ -60,12 +60,14 @@ mv "$task_package" "$task_folder/moved"
 task_package="$task_folder/moved"
 clean "$task_package/bin/sconeml" --version
 mkdir "$task_folder/tests"
-cp "$task_root/test/runner/"CAPI*.c* "$task_root/test/runner/CLIChecks.py" "$task_folder/tests/"
+cp "$task_root/test/runner/"CAPI*.c* "$task_root/test/runner/"C{LI,heckCommand}Checks.py "$task_folder/tests/"
 cp "$task_package/share/doc/sconeml/examples/c/main.c" "$task_folder/tests/Example.c"
 task_flags=(-O1 "-I$task_package/include" "-L$task_package/lib" -lsconeml "-Wl,-rpath,$task_package/lib")
 clean cc "$task_folder/tests/Example.c" "${task_flags[@]}" -o "$task_folder/tests/Example"
 clean "$task_folder/tests/Example"
 clean python3 "$task_folder/tests/CLIChecks.py" --cli "$task_package/bin/sconeml" ${task_mode:+"$task_mode"}
+clean python3 "$task_folder/tests/CheckCommandChecks.py" --cli "$task_package/bin/sconeml" \
+  --examples "$task_package/share/doc/sconeml/examples/kernels"
 for task_source in "$task_folder/tests/"CAPI*; do
   task_program="${task_source%.*}"
   case "$task_source" in

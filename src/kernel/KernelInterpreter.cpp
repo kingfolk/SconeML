@@ -167,7 +167,7 @@ void validateKernelLaunch(const Kernel &kernel,
     if (!requirements.value(r.condition)) {
       std::string values;
       const auto text = requirements.text(r.condition, values);
-      require(false, "kernel " + kernel.name + " " + r.location +
+      require(false, "kernel " + kernel.name + " " + r.place.text() +
                          ": the launch does not meet the requirement " + text +
                          (values.empty() ? "" : ": " + values));
     }
@@ -181,7 +181,11 @@ constexpr uint32_t Nobody = std::numeric_limits<uint32_t>::max();
 // Which threads touched a cell. Two accesses are ordered if one thread made
 // both, or if both belong to one group and a barrier lies between them.
 struct Access {
+  // The latest thread.
   uint32_t group = Nobody, epoch = 0, lane = 0;
+  // Text offsets of its latest access, of the latest one by another lane, and
+  // of the latest one by another group.
+  uint32_t latest = 0, otherLane = 0, otherGroup = 0;
   bool severalLanes = false, severalGroups = false;
   bool unordered(uint32_t g, uint32_t e, uint32_t l) const {
     if (group == Nobody)
@@ -190,16 +194,37 @@ struct Access {
       return true;
     return epoch == e && (severalLanes || lane != l);
   }
-  void add(uint32_t g, uint32_t e, uint32_t l) {
+  // The offset of an access that is unordered with one of this thread.
+  uint32_t conflict(uint32_t g, uint32_t e, uint32_t l) const {
+    if (group != g || (epoch == e && lane != l))
+      return latest;
+    return epoch == e && severalLanes ? otherLane : otherGroup;
+  }
+  void add(uint32_t g, uint32_t e, uint32_t l, uint32_t offset) {
     if (group != g) {
       severalGroups |= group != Nobody;
-      group = g, epoch = e, lane = l, severalLanes = false;
+      otherGroup = latest;
+      severalLanes = false;
     } else if (epoch != e)
-      epoch = e, lane = l, severalLanes = false;
-    else
-      severalLanes |= lane != l;
+      severalLanes = false;
+    else if (lane != l) {
+      severalLanes = true;
+      otherLane = latest;
+    }
+    group = g, epoch = e, lane = l, latest = offset;
   }
 };
+// The place of the statement at an offset of the text.
+const Place *placeAt(const std::vector<Statement> &list, uint32_t offset) {
+  for (const auto &s : list) {
+    if (s.place.offset == offset)
+      return &s.place;
+    for (const auto *block : {&s.body, &s.otherwise})
+      if (const auto *found = placeAt(*block, offset))
+        return found;
+  }
+  return nullptr;
+}
 struct Cell {
   Access read, write, atomic;
 };
@@ -427,17 +452,22 @@ private:
   // A group barrier orders shared memory, a storage barrier everything.
   uint32_t groupIndex = 0, epoch = 0, storageEpoch = 0;
   size_t steps = 0, writes = 0;
-  const std::string *location = nullptr;
+  const Place *place = nullptr;
 
-  template <class Error = std::runtime_error>
-  [[noreturn]] void fail(uint32_t thread, const std::string &message) const {
+  template <class Error>
+  [[noreturn]] void fail(uint32_t thread, const std::string &message,
+                         const Place *other = nullptr) const {
     const auto local = position(thread);
     auto text = [](const std::array<uint32_t, 3> &p) {
       return "(" + std::to_string(p[0]) + "," + std::to_string(p[1]) + "," +
              std::to_string(p[2]) + ")";
     };
-    throw Error("kernel " + kernel.name + " " + *location + ": thread " +
-                text(local) + " of group " + text(group) + ": " + message);
+    std::vector<Place> places{*place};
+    if (other)
+      places.push_back(*other);
+    throw Error("kernel " + kernel.name + " " + place->text() + ": thread " +
+                    text(local) + " of group " + text(group) + ": " + message,
+                {std::move(places), local, group, message});
   }
   std::array<uint32_t, 3> position(uint32_t thread) const {
     return {thread % kernel.group[0],
@@ -464,13 +494,24 @@ private:
     const auto conflicts = [&](const Access &other) {
       return other.unordered(groupIndex, now, t);
     };
-    if (options.reportRaces &&
-        ((kind != Kind::Write && conflicts(cell.write)) ||
-         (kind != Kind::Read && conflicts(cell.read)) ||
-         (kind != Kind::Atomic && conflicts(cell.atomic)) ||
-         (kind == Kind::Write && conflicts(cell.write))))
-      fail<KernelRace>(t, "data race on " + info.name + "[" +
-                              std::to_string(index) + "]");
+    if (options.reportRaces) {
+      const auto check = [&](const Access &other, const char *what) {
+        if (!conflicts(other))
+          return;
+        const auto *at =
+            placeAt(kernel.body, other.conflict(groupIndex, now, t));
+        fail<KernelRace>(t,
+                         "data race on " + info.name + "[" +
+                             std::to_string(index) + "] with the " + what +
+                             " at " + at->text(),
+                         at);
+      };
+      check(cell.write, "write");
+      if (kind != Kind::Read)
+        check(cell.read, "read");
+      if (kind != Kind::Atomic)
+        check(cell.atomic, "atomic operation");
+    }
     if (info.space == Space::Shared) {
       if (options.reportUndefined && kind != Kind::Write && !m.defined[index])
         fail<KernelUndefinedRead>(t, "read of undefined " + info.name + "[" +
@@ -480,7 +521,7 @@ private:
     (kind == Kind::Read    ? cell.read
      : kind == Kind::Write ? cell.write
                            : cell.atomic)
-        .add(groupIndex, now, t);
+        .add(groupIndex, now, t, place->offset);
     return true;
   }
   std::byte *address(size_t array, uint32_t index, uint32_t t) {
@@ -696,7 +737,7 @@ private:
           if (e.op == Op::SubgroupBroadcast || e.op == Op::SubgroupShuffle) {
             const auto lane = std::min(x[1][t], lanes - 1);
             if (first + lane >= end || !mask[first + lane])
-              fail(t, "subgroup value of an inactive lane");
+              fail<KernelInactiveLane>(t, "subgroup value of an inactive lane");
             result[at + t] = x[0][at + first + lane];
           } else if (e.op != Op::SubgroupPrefixSum)
             result[at + t] = total;
@@ -723,8 +764,9 @@ private:
   }
   void step(const Mask &mask) {
     if (++steps > options.steps)
-      fail(std::find(mask.begin(), mask.end(), 1) - mask.begin(),
-           "loop limit exceeded");
+      fail<KernelLoopLimit>(std::find(mask.begin(), mask.end(), 1) -
+                                mask.begin(),
+                            "loop limit exceeded");
   }
   void assign(size_t variable, const Lanes &value, const Mask &mask) {
     for (size_t i = 0; i < value.size(); ++i)
@@ -737,7 +779,7 @@ private:
   }
   void execute(const Statement &s, const Mask &mask) {
     using Kind = Statement::Kind;
-    location = &s.location;
+    place = &s.place;
     switch (s.kind) {
     case Kind::Let:
     case Kind::Set:
@@ -804,15 +846,15 @@ private:
         if (watched) {
           if (rounds && writes == written && before == active &&
               earlier == variables)
-            fail<KernelEndlessLoop>(
-                std::find(active.begin(), active.end(), 1) - active.begin(),
-                "the loop never ends");
+            fail<KernelEndlessLoop>(std::find(active.begin(), active.end(), 1) -
+                                        active.begin(),
+                                    "the loop never ends");
           if ((rounds & (rounds - 1)) == 0)
             earlier = variables, before = active, written = writes;
           ++rounds;
         }
         execute(s.otherwise, active);
-        location = &s.location;
+        place = &s.place;
         const auto condition = evaluate(s.values[0], active);
         for (uint32_t t = 0; t < threads; ++t)
           active[t] = active[t] && condition[t];
