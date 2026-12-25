@@ -20,6 +20,8 @@
   proofs](docs/kernel-verification.md#built-in-maps) and the same bits. Thus all shaders of
   tensor programs but those of `Fast` come from proven kernels. `gelu` takes 0.8 of the time,
   `scatter_add` 0.85 to 0.95, and on the CPU programs that multiply f32 numbers take 0.83 to 1.
+- `sconeml --self-test` [checks](docs/self-test.md) in half a minute that this machine,
+  with its GPU, gives the right results.
 - The documents have a [tutorial](docs/tutorial.md) and an [index](docs/README.md), and
   describe what holds today; records of early milestones are in a [history](docs/history/README.md).
   Their OCaml examples are complete programs that the tests build and run.

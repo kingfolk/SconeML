@@ -803,11 +803,19 @@ add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/
 target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
 add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
 
+add_library(SconeMLSelfTest STATIC src/tools/SelfTest.cpp)
+target_compile_options(SconeMLSelfTest PRIVATE -fexceptions)
+target_link_libraries(SconeMLSelfTest PUBLIC SconeMLTensorProgramAPI SconeMLKernel)
+add_executable(self_test_contracts test/runner/SelfTestContracts.cpp)
+target_compile_options(self_test_contracts PRIVATE -fexceptions)
+target_link_libraries(self_test_contracts PRIVATE SconeMLSelfTest)
+add_test(NAME self_test_contracts COMMAND self_test_contracts)
+
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
 add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(SconeMLCAPI PRIVATE SconeMLTensorProgramAPI SconeMLKernel)
+target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLTensorProgramAPI SconeMLKernel)
 set_target_properties(SconeMLCAPI PROPERTIES OUTPUT_NAME sconeml SOVERSION 1 VERSION 1.0.0)
 if(SCONEML_STATIC_LLVM)
   # Only the C ABI is visible: another LLVM in the same process stays separate.
