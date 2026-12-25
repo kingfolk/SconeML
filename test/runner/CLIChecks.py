@@ -9,12 +9,12 @@ def command(argv,code=0,message=''):
     if result.returncode!=code or message not in result.stderr:raise RuntimeError(str(argv)+'\n'+result.stdout+result.stderr)
     if code and result.stdout:raise RuntimeError('failure emitted non-JSON stdout: '+result.stdout)
     return result
-assert command(['--version']).stdout.split()==['SconeML','0.5.0-dev']
+assert command(['--version']).stdout.split()==['SconeML','0.5.0']
 assert 'usage:' in command(['--help']).stdout
 available=json.loads(command(['--capabilities']).stdout)['metalAvailable']
 if a.require_metal and not available:raise RuntimeError('real Metal required for CLI acceptance')
 report=command(['--self-test']).stdout.splitlines()
-assert report[0].startswith('SconeML 0.5.0-dev, ') and report[0].endswith(', no GPU that SconeML can use')!=available
+assert report[0].startswith(command(['--version']).stdout.strip()+', ') and report[0].endswith(', no GPU that SconeML can use')!=available
 assert all(line[26:].startswith('ok') for line in report[2:-2]) and len(report[2:-2])==(10 if available else 8)
 assert report[-1].startswith('All ') and ('CPU and the GPU' in report[-1])==available and ('Nothing ran on a GPU' in report[-1])!=available
 command(['--self-test','--explain'],2,'unknown option')

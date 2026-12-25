@@ -1,6 +1,6 @@
 # Roadmap
 
-Version 0.5.0 is in development; the [changelog](../CHANGELOG.md) names what it has so far.
+The [changelog](../CHANGELOG.md) names what each version has.
 Everything planned up to M47 is [done](history/milestones.md). These are ideas for later, not
 promises:
 

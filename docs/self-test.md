@@ -1,15 +1,15 @@
 # Self-test
 
 SconeML promises the same bits on the CPU and on every GPU. Its tests run on an Apple M1 and
-on the machines of GitHub. The command line tool can check any other machine, from the
-version after 0.4.0 on:
+on the machines of GitHub. Since version 0.5.0, the command line tool can check any other
+machine:
 
 ```sh
 sconeml --self-test
 ```
 
 ```text
-SconeML 0.5.0-dev, macOS 15.5, Apple M1
+SconeML 0.5.0, macOS 15.5, Apple M1
 
 elementwise operations    ok
 elementary functions      ok
