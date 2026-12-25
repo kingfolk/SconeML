@@ -78,9 +78,9 @@ public:
     }
     if (op == Op::NotEqual)
       return t.negate(apply(Op::Equal, from, to, x));
-    if ((op == Op::Add || op == Op::Multiply || op == Op::Equal ||
-         op == Op::FusedMultiplyAdd) &&
-        x[0] > x[1])
+    const bool commutes = op == Op::Add || op == Op::Multiply ||
+                          op == Op::Equal || op == Op::FusedMultiplyAdd;
+    if (commutes && x[0] > x[1])
       std::swap(x[0], x[1]);
     // A choice between constants, as comparisons in programs give it.
     for (size_t i = 0; i < x.size(); ++i)
@@ -95,7 +95,20 @@ public:
       }
     if (const auto known = fold(op, from, to, x))
       return *known;
-    return raw(op, from, to, x);
+    const auto result = raw(op, from, to, x);
+    if (commutes && x[0] != x[1])
+      ordered.insert(result);
+    return result;
+  }
+  // The same operation with its first two operands in the other order, if this
+  // gives the same. Terms that are different may be equal, so that their order
+  // here is not enough.
+  std::optional<Term> exchanged(Term x) {
+    if (!ordered.contains(x))
+      return {};
+    auto n = t[x];
+    std::swap(n.operands[0], n.operands[1]);
+    return t.function(n.name, n.operands, n.sort, n.high);
   }
   Term convert(Element from, Element to, Term x) {
     if (from == to)
@@ -120,6 +133,7 @@ public:
 private:
   Terms &t;
   std::set<Term> widened; // f32 numbers that are converted f16 numbers
+  std::set<Term> ordered; // operations that commute
   bool isKnown(Term x) const { return t[x].op == TermOp::Constant; }
   Term raw(Op op, Element from, Element to, const TermList &x) {
     Expression e{op, Type{to}};
@@ -213,13 +227,12 @@ public:
     return {partial(found[0].first, found[0].second, count),
             accumulator(found[0].first)};
   }
-  // The equations of all reductions that occur in a formula, and in turn in
-  // these equations, so many times.
+  // The equations of all reductions and of operations that commute in a
+  // formula, and in turn in these equations, so many times.
   Term equations(Term formula, size_t depth) {
     auto facts = t.boolean(true);
     std::set<Term> seen;
     std::vector<Term> open{formula};
-    std::set<Term> stated;
     for (size_t level = 0; level < depth; ++level) {
       std::vector<Term> found;
       while (!open.empty()) {
@@ -229,9 +242,12 @@ public:
           continue;
         const auto &n = t[at];
         open.insert(open.end(), n.operands.begin(), n.operands.end());
-        if (n.op == TermOp::Function && n.name.starts_with("partial") &&
-            stated.insert(at).second)
+        if (n.op != TermOp::Function)
+          continue;
+        if (n.name.starts_with("partial"))
           found.push_back(at);
+        else if (const auto same = numbers.exchanged(at))
+          facts = t.both(facts, t.equal(at, *same));
       }
       for (auto f : found) {
         const auto n = t[f]; // a copy, since new terms move it
@@ -743,14 +759,11 @@ private:
     if (t[open].op == TermOp::Constant)
       return !t[open].value;
     // Kernels that unroll a loop need several equations of a reduction.
-    for (size_t depth : {2, 10}) {
-      const auto equations = definition->equations(open, depth);
-      if (isImpossible(t, t.both(open, equations), timeoutMs))
-        return true;
-      if (equations == always)
-        return false;
-    }
-    return false;
+    const auto equations = definition->equations(open, 2);
+    if (isImpossible(t, t.both(open, equations), timeoutMs))
+      return true;
+    const auto more = definition->equations(open, 10);
+    return more != equations && isImpossible(t, t.both(open, more), timeoutMs);
   }
 
   // The thread.

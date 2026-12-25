@@ -1,0 +1,10 @@
+; sqrt(x * x + y * y)
+(kernel distance (group 64 1 1)
+  (input x f16) (input y f16)
+  (output out f16)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (let i (global_id 0))
+  (if (and (lt i (length y)) (and (lt i (length x)) (lt i (length out)))) (then
+    (let a (load x i))
+    (let b (load y i))
+    (store out i (sqrt (add (mul a a) (mul b b)))))))

@@ -301,6 +301,14 @@ for old, new, position in [
     again = replay(wrong, error['launch'], 0)
     assert again['buffers']['y']['values'][error['element']['index']] == \
         error['element']['actual'] != error['element']['expected'], (error, again)
+# A loop to a number that wraps around for one column. It ends after 2^31 iterations, too
+# many to follow. The place is in the loop.
+endless = SUMS.replace('(sub columns (u32 1))', '(div (sub columns (u32 3)) (u32 2))').replace(
+    '(set total', '(if (lt k columns) (then (set total').replace('k)))))', 'k)))))))')
+answer = specified(endless, {**sums, 'sizes': [{'rows': 1, 'columns': 1}]}, 3)
+error, = answer['diagnostics']
+assert error['code'] == 'wrong-result' and error['verdict'] == 'unproven' \
+    and 'loop limit' in error['message'] and error['places'] == [{'line': 9, 'column': 3}], answer
 # A kernel that rejects a launch does not support its sizes, and the other
 # properties do not depend on what a kernel computes.
 answer = specified(SUMS.replace('(lt (u32 0) columns)', '(lt (u32 4) columns)'), sums, 3)

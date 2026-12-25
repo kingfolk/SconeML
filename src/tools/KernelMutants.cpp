@@ -35,18 +35,15 @@ public:
   // `rejected`.
   std::optional<std::pair<const Case *, equality::EqualityResult>>
   examine(const Kernel &mutant, bool &rejected) const {
-    std::vector<const Case *> open;
     rejected = true;
+    // One case without a proof is enough. Most of them need no solver.
     for (const auto *c : known) {
-      const auto verdict = compare(mutant, *c, 0).verdict;
-      if (verdict == Verdict::Refuted)
-        return {};
+      auto verdict = compare(mutant, *c, 0).verdict;
       if (verdict == Verdict::Unproven)
-        open.push_back(c);
-    }
-    for (const auto *c : open)
-      if (compare(mutant, *c, timeoutMs).verdict != Verdict::Proven)
+        verdict = compare(mutant, *c, timeoutMs).verdict;
+      if (verdict != Verdict::Proven)
         return {};
+    }
     for (const auto &c : others) {
       auto result = compare(mutant, c, 0);
       if (!result.difference)

@@ -29,7 +29,7 @@ Thus a wrong answer of the search cannot refute a kernel, and a refutation is al
 that anyone can run. If nothing is found, the answer is `unproven`, with both expressions.
 
 A matmul of 100x100x100 takes 2 seconds and 0.6 GB, one of 64x64x64 less than half a second. The
-limit is ten million different values in one launch.
+limit is ten million different values in one launch, and twenty million iterations of all threads.
 
 ## What a proof assumes
 

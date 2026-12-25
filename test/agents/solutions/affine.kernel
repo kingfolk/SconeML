@@ -1,0 +1,8 @@
+; x * 3.0 - 0.5
+(kernel affine (group 64 1 1)
+  (input x f32)
+  (output out f32)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (let i (global_id 0))
+  (if (and (lt i (length x)) (lt i (length out))) (then
+    (store out i (sub (mul (load x i) (f32 0x40400000)) (f32 0x3f000000))))))

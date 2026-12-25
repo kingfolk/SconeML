@@ -22,6 +22,9 @@
   sizes](docs/kernel-equality.md#all-sizes), not just for some. Loops of kernels in the text form
   can state an `invariant` for this, which the solver checks. So far this covers maps, matmuls and
   i32 reductions.
+- Twenty [tasks for agents](docs/agents.md) that write kernels without people, and a program that runs
+  any agent on them. It judges their kernels by the proofs, and the proofs by results that SconeML does
+  not compute.
 - The interpreter names both accesses of a data race.
 
 ## 0.5.0 (2026-12-24)

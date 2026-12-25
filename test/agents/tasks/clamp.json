@@ -1,0 +1,11 @@
+{
+  "program": "min(max(x, low), high)",
+  "dtype": "i32",
+  "inputs": {"x": {"shape": ["n"]}, "low": {"shape": []}, "high": {"shape": []}},
+  "outputs": [{"name": "out", "shape": ["n"]}],
+  "parameters": {},
+  "threads": ["n", 1, 1],
+  "sizes": [{"n": [1, 2, 63, 64, 65, 300]}],
+  "supports": {"n": [1, 1000000]},
+  "general": true
+}

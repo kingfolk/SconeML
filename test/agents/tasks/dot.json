@@ -1,0 +1,11 @@
+{
+  "program": "sum(x * y)",
+  "dtype": "i32",
+  "inputs": {"x": {"shape": ["n"]}, "y": {"shape": ["n"]}},
+  "outputs": [{"name": "out", "shape": []}],
+  "parameters": {"n": "n"},
+  "threads": [1, 1, 1],
+  "sizes": [{"n": [1, 2, 7, 256, 257, 600]}],
+  "supports": {"n": [1, 1000000]},
+  "general": true
+}
