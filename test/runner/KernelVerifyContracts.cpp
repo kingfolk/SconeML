@@ -421,14 +421,16 @@ void known(bool verbose) {
                        "(u32 1)) (barrier) (let r (load s (local_index)))"),
        Proven, Proven},
       {"a transposed tile",
-       kernel("4 3 1",
-              "(shared s u32 12) (store s (add (mul (local_id 0) (u32 3)) "
-              "(local_id 1)) (u32 1)) (barrier) (let r (load s (local_index)))"),
+       kernel(
+           "4 3 1",
+           "(shared s u32 12) (store s (add (mul (local_id 0) (u32 3)) "
+           "(local_id 1)) (u32 1)) (barrier) (let r (load s (local_index)))"),
        Proven, Proven},
       {"a tile that leaves gaps",
-       kernel("4 3 1",
-              "(shared s u32 16) (store s (add (mul (local_id 1) (u32 5)) "
-              "(local_id 0)) (u32 1)) (barrier) (let r (load s (local_index)))"),
+       kernel(
+           "4 3 1",
+           "(shared s u32 16) (store s (add (mul (local_id 1) (u32 5)) "
+           "(local_id 0)) (u32 1)) (barrier) (let r (load s (local_index)))"),
        Proven, Proven, "read of undefined s[4]", Refuted},
       {"elements that each thread wrote in a loop",
        kernel("4 1 1",
@@ -526,9 +528,8 @@ void known(bool verbose) {
        "(eq (lane) (u32 0)) (then (let r (load s (local_index))))))",
        Proven, Proven, "read of undefined s[0]", Refuted},
       // Loops.
-      {"a loop without an end",
-       kernel("4 1 1", "(while (test (bool true)))"), Proven, Proven,
-       "the loop never ends", Proven, Refuted},
+      {"a loop without an end", kernel("4 1 1", "(while (test (bool true)))"),
+       Proven, Proven, "the loop never ends", Proven, Refuted},
       {"a loop that forgets to count",
        kernel("4 1 1", "(parameter n u32) (var i (u32 0)) (while (test (lt i "
                        "n)) (let j (add i (u32 1))))"),
@@ -578,22 +579,24 @@ void known(bool verbose) {
                        "i)) (set i (sub i (u32 1))))"),
        Proven, Proven, "an endless loop", Proven, Unproven},
       {"a merge of two rows",
-       kernel("1 1 1",
-              "(parameter n u32) (parameter m u32) (requires (and (lt n (u32 "
-              "1000)) (lt m (u32 1000))))\n(var i (u32 0)) (var j (u32 0)) "
-              "(while (test (and (lt i n) (lt j m))) (if (lt (load x i) (load x "
-              "j)) (then (set i (add i (u32 1)))) (else (set j (add j (u32 "
-              "1))))))"),
+       kernel(
+           "1 1 1",
+           "(parameter n u32) (parameter m u32) (requires (and (lt n (u32 "
+           "1000)) (lt m (u32 1000))))\n(var i (u32 0)) (var j (u32 0)) "
+           "(while (test (and (lt i n) (lt j m))) (if (lt (load x i) (load x "
+           "j)) (then (set i (add i (u32 1)))) (else (set j (add j (u32 "
+           "1))))))"),
        Proven, Refuted, "is outside x"},
       {"a search that data ends",
        kernel("1 1 1", "(var i (u32 0)) (while (test (lt (u32 0) (load x i))) "
                        "(set i (add i (u32 1))))"),
        Proven, Refuted},
       {"a condition that the loop computes first",
-       kernel("4 1 1",
-              "(parameter n u32) (var i (u32 0)) (while (test (let more (lt i "
-              "n)) (and more (lt (load x (u32 0)) (u32 5)))) (set i (add i (u32 "
-              "1))))"),
+       kernel(
+           "4 1 1",
+           "(parameter n u32) (var i (u32 0)) (while (test (let more (lt i "
+           "n)) (and more (lt (load x (u32 0)) (u32 5)))) (set i (add i (u32 "
+           "1))))"),
        Proven, Refuted},
       {"a loop that waits for other groups",
        kernel("4 1 1", "(var r (u32 0)) (while (test (lt r (u32 9))) (let q "
@@ -619,10 +622,11 @@ void known(bool verbose) {
               "(add i (u32 1))))"),
        Proven, Proven},
       {"an inner loop that undoes the count",
-       kernel("4 1 1",
-              "(parameter n u32) (var i (u32 0)) (while (test (lt i n)) (set i "
-              "(add i (u32 1))) (while (test (lt (u32 0) i)) (set i (sub i (u32 "
-              "1)))))"),
+       kernel(
+           "4 1 1",
+           "(parameter n u32) (var i (u32 0)) (while (test (lt i n)) (set i "
+           "(add i (u32 1))) (while (test (lt (u32 0) i)) (set i (sub i (u32 "
+           "1)))))"),
        Proven, Proven, "the loop never ends", Proven, Refuted},
       {"signed arithmetic",
        kernel("8 1 1",
@@ -661,9 +665,11 @@ void known(bool verbose) {
   });
 }
 
-void run(const Kernel &kernel, std::vector<std::vector<uint32_t>> contents,
-         std::vector<uint32_t> parameters, std::array<uint32_t, 3> groups,
-         InterpreterOptions options = {}) {
+// Returns what the buffers hold afterwards.
+std::vector<std::vector<uint32_t>>
+run(const Kernel &kernel, std::vector<std::vector<uint32_t>> contents,
+    std::vector<uint32_t> parameters, std::array<uint32_t, 3> groups,
+    InterpreterOptions options = {}) {
   std::vector<std::unique_ptr<DeviceBuffer>> owned;
   std::vector<DeviceBuffer *> buffers;
   for (const auto &c : contents) {
@@ -672,6 +678,11 @@ void run(const Kernel &kernel, std::vector<std::vector<uint32_t>> contents,
     buffers.push_back(owned.back().get());
   }
   runKernelCPU(kernel, {buffers, parameters, groups}, options);
+  for (size_t i = 0; i < contents.size(); ++i)
+    if (!contents[i].empty())
+      std::memcpy(contents[i].data(), buffers[i]->contents().data(),
+                  contents[i].size() * 4);
+  return contents;
 }
 void requirements() {
   const auto launch = [](const std::string &condition, uint32_t n, uint32_t m,
@@ -1080,10 +1091,82 @@ void fuzz(uint32_t seed, size_t kernels, bool verbose) {
                 reads[2] && loops[1],
             "random kernels cover too little");
 }
+// One run of a kernel on symbols gives what the interpreter gives for all
+// contents, also where threads race, since both follow one schedule.
+void symbolic(uint32_t seed, size_t kernels) {
+  std::atomic<size_t> compared = 0, unknown = 0, dependent = 0, launches = 0;
+  parallel(kernels, [&](size_t i) {
+    Generator g(seed + uint32_t(i));
+    const auto text = g.kernel();
+    std::optional<Kernel> kernel;
+    try {
+      kernel = parseKernel(text);
+    } catch (const std::invalid_argument &) {
+      return;
+    }
+    const auto small = [&](uint32_t n) { return uint32_t(g.random() % n); };
+    for (int launch = 0; launch < 8; ++launch) {
+      std::vector<uint32_t> lengths;
+      for (int k = 0; k < 3; ++k)
+        lengths.push_back(small(3) ? 8 + small(20) : small(8));
+      const std::vector<uint32_t> parameters{small(12),
+                                             uint32_t(int(small(12)) - 6)};
+      const std::array<uint32_t, 3> groups{1 + small(3), 1 + small(2), 1};
+      Values values(Tiny::Exact);
+      std::vector<std::vector<ValueId>> results;
+      try {
+        results = runKernelSymbolic(*kernel, {lengths, parameters, groups},
+                                    values, {.steps = 2000});
+      } catch (const KernelDataDependence &) {
+        ++dependent;
+        continue;
+      } catch (const KernelLoopLimit &) {
+        continue;
+      } catch (const std::invalid_argument &) {
+        continue;
+      }
+      ++launches;
+      std::vector<ValueId> roots;
+      for (const auto &r : results)
+        roots.insert(roots.end(), r.begin(), r.end());
+      std::vector<uint8_t> isKnown;
+      const auto zero = [](uint32_t, uint32_t) { return 0u; };
+      for (auto root : roots)
+        isKnown.push_back(!values.evaluate(std::array{root}, zero).hasUnknown);
+      for (int round = 0; round < 8; ++round) {
+        std::vector<std::vector<uint32_t>> contents;
+        for (auto length : lengths)
+          for (auto &x : contents.emplace_back(length))
+            x = small(3) ? small(9) : uint32_t(g.random());
+        const auto after =
+            run(*kernel, contents, parameters, groups,
+                {.reportRaces = false, .reportUndefined = false});
+        const auto e = values.evaluate(roots, [&](uint32_t array, uint32_t k) {
+          return contents[array][k];
+        });
+        size_t at = 0;
+        for (size_t k = 0; k < results.size(); ++k)
+          for (size_t n = 0; n < results[k].size(); ++n, ++at) {
+            ++(isKnown[at] ? compared : unknown);
+            require(!isKnown[at] || e.bits[roots[at]] == after[k][n],
+                    "a run on symbols gives another element " +
+                        std::to_string(n) + " of buffer " + std::to_string(k) +
+                        "\n" + text);
+          }
+      }
+    }
+  });
+  std::cout << "Symbolic runs: " << launches << " launches, " << compared
+            << " elements agree, " << unknown << " are unknown, " << dependent
+            << " launches depend on contents\n";
+  require(launches > dependent / 2 && compared > unknown,
+          "symbolic runs cover too little");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
-    // known [verbose] | requirements | fuzz COUNT [SEED [verbose]]
+    // known [verbose] | requirements | fuzz COUNT [SEED [verbose]] |
+    // symbolic COUNT [SEED]
     const std::string part = argc > 1 ? argv[1] : "";
     if (part == "known")
       known(argc > 2);
@@ -1093,8 +1176,12 @@ int main(int argc, char **argv) {
     } else if (part == "fuzz" && argc > 2)
       fuzz(argc > 3 ? uint32_t(std::stoul(argv[3])) : 34, std::stoul(argv[2]),
            argc > 4);
+    else if (part == "symbolic" && argc > 2)
+      symbolic(argc > 3 ? uint32_t(std::stoul(argv[3])) : 1,
+               std::stoul(argv[2]));
     else
-      throw std::invalid_argument("expected known, requirements or fuzz COUNT");
+      throw std::invalid_argument(
+          "expected known, requirements, fuzz COUNT or symbolic COUNT");
     std::cout << "Kernel verification contracts passed: " << part << "\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << "\n";

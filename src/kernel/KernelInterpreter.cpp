@@ -1,5 +1,6 @@
+#include "src/kernel/KernelArithmetic.h"
 #include "src/kernel/KernelRuntime.h"
-#include "src/tensor/ElementaryF32.h"
+#include "src/kernel/KernelValues.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -173,8 +174,21 @@ void validateKernelLaunch(const Kernel &kernel,
     }
 }
 namespace {
-// The bits of each thread's value, one component after another.
-using Lanes = std::vector<uint32_t>;
+using namespace arithmetic;
+// A number as its bits or, if `value` is not 0, one that depends on the
+// contents of buffers.
+struct Symbol {
+  uint32_t bits = 0;
+  ValueId value = 0;
+  Symbol(uint32_t bits = 0) : bits(bits) {}
+  Symbol(const Values &values, ValueId v) {
+    if (values.isConstant(v))
+      bits = values[v].literal;
+    else
+      value = v;
+  }
+  bool operator==(const Symbol &) const = default;
+};
 using Mask = std::vector<uint8_t>;
 constexpr uint32_t Nobody = std::numeric_limits<uint32_t>::max();
 
@@ -234,182 +248,31 @@ struct Memory {
   std::vector<uint32_t> storage; // shared, or private lane-major
   std::vector<Cell> cells;
   std::vector<uint8_t> defined; // shared
+  // For symbols, by component: 0 for the bits in `data`, or Initial for what
+  // was there before the launch.
+  static constexpr ValueId Initial = std::numeric_limits<ValueId>::max();
+  std::vector<ValueId> values;
+  std::vector<uint8_t> atomics; // the operation since the last write, or 0
 };
-float number(uint32_t bits) { return std::bit_cast<float>(bits); }
-uint32_t bits(float value) { return std::bit_cast<uint32_t>(value); }
-uint32_t halfBits(double value) {
-  return std::bit_cast<uint16_t>(static_cast<_Float16>(value));
-}
-// An f16 or f32 value, exactly.
-float real(Element element, uint32_t bits) {
-  return element == Element::F16
-             ? float(std::bit_cast<_Float16>(uint16_t(bits)))
-             : number(bits);
-}
-uint32_t elementary(Op op, uint32_t x) {
-  using namespace tensor::elementary;
-  if ((x & 0x7fffffffu) < 0x00800000u)
-    x &= 0x80000000u;
-  const float v = number(x);
-  switch (op) {
-  case Op::SquareRoot:
-    return bits(elementary_sqrt(v));
-  case Op::Exponential:
-    return bits(elementary_exp(v));
-  case Op::Logarithm:
-    return bits(elementary_log(v));
-  default:
-    return bits(elementary_tanh(v));
-  }
-}
-uint32_t convert(Element from, Element to, uint32_t x) {
-  if (from == to)
-    return x;
-  if (to == Element::F16) {
-    const double value = from == Element::I32   ? double(int32_t(x))
-                         : from == Element::F32 ? double(number(x))
-                                                : double(x);
-    return halfBits(value);
-  }
-  if (to == Element::F32)
-    return from == Element::F16   ? bits(real(from, x))
-           : from == Element::I32 ? bits(float(int32_t(x)))
-                                  : bits(float(x));
-  if (from != Element::F32 && from != Element::F16)
-    return x;
-  const float v = real(from, x);
-  if (to == Element::U32)
-    return !(v > 0) ? 0 : v >= 0x1p32f ? 0xffffffffu : uint32_t(v);
-  if (v != v)
-    return 0;
-  return v >= 0x1p31f    ? 0x7fffffffu
-         : v <= -0x1p31f ? 0x80000000u
-                         : uint32_t(int32_t(v));
-}
-bool less(Element element, uint32_t a, uint32_t b) {
-  switch (element) {
-  case Element::F32:
-  case Element::F16:
-    return real(element, a) < real(element, b);
-  case Element::I32:
-    return int32_t(a) < int32_t(b);
-  default:
-    return a < b;
-  }
-}
-// The f32 result of exact operands, or for f16 the f64 result, which rounds to
-// f16 as the exact one does.
-uint32_t applyFloat(const Expression &e, Element element, uint32_t a,
-                    uint32_t b, uint32_t c) {
-  const bool half = element == Element::F16;
-  const uint32_t sign = half ? 0x8000u : 0x80000000u;
-  const float x = real(element, a), y = real(element, b), z = real(element, c);
-  const double dx = x, dy = y;
-  switch (e.op) {
-  case Op::Add:
-    return half ? halfBits(dx + dy) : bits(x + y);
-  case Op::Subtract:
-    return half ? halfBits(dx - dy) : bits(x - y);
-  case Op::Multiply:
-    return half ? halfBits(dx * dy) : bits(x * y);
-  case Op::Divide:
-    return half ? halfBits(dx / dy) : bits(x / y);
-  case Op::FusedMultiplyAdd:
-    return half ? halfBits(std::fma(dx, dy, double(z)))
-                : bits(std::fma(x, y, z));
-  case Op::Negate:
-    return a ^ sign;
-  case Op::Absolute:
-    return a & (sign - 1);
-  case Op::Floor:
-    return half ? halfBits(std::floor(x)) : bits(std::floor(x));
-  case Op::LessEqual:
-    return x <= y;
-  case Op::Equal:
-    return x == y;
-  case Op::NotEqual:
-    return x != y;
-  case Op::SquareRoot:
-  case Op::Exponential:
-  case Op::Logarithm:
-  case Op::HyperbolicTangent: {
-    const auto result = elementary(e.op, bits(x));
-    return half ? halfBits(number(result)) : result;
-  }
-  default:
-    throw std::logic_error("unexpected kernel operation");
-  }
-}
-// One component of an operation on the operands' components.
-uint32_t apply(const Expression &e, uint32_t a, uint32_t b, uint32_t c) {
-  const auto element = e.operands[0].type.element;
-  const bool i32 = element == Element::I32;
-  switch (e.op) {
-  case Op::Minimum:
-    return less(element, b, a) ? b : a;
-  case Op::Maximum:
-    return less(element, a, b) ? b : a;
-  case Op::Less:
-    return less(element, a, b);
-  case Op::Convert:
-    return convert(element, e.type.element, a);
-  default:
-    break;
-  }
-  if (e.operands[0].type.isFloat())
-    return applyFloat(e, element, a, b, c);
-  switch (e.op) {
-  case Op::Add:
-    return a + b;
-  case Op::Subtract:
-    return a - b;
-  case Op::Multiply:
-    return a * b;
-  case Op::Divide:
-    if (!b)
-      return 0;
-    if (i32)
-      return b == 0xffffffffu ? 0u - a : uint32_t(int32_t(a) / int32_t(b));
-    return a / b;
-  case Op::Remainder:
-    if (!b || (i32 && b == 0xffffffffu))
-      return 0;
-    return i32 ? uint32_t(int32_t(a) % int32_t(b)) : a % b;
-  case Op::Negate:
-    return 0u - a;
-  case Op::Absolute:
-    return int32_t(a) < 0 ? 0u - a : a;
-  case Op::And:
-    return a & b;
-  case Op::Or:
-    return a | b;
-  case Op::Xor:
-    return a ^ b;
-  case Op::Not:
-    return element == Element::Bool ? !a : ~a;
-  case Op::ShiftLeft:
-    return a << (b & 31);
-  case Op::ShiftRight:
-    return i32 ? uint32_t(int32_t(a) >> (b & 31)) : a >> (b & 31);
-  case Op::LessEqual:
-    return !less(element, b, a);
-  case Op::Equal:
-    return a == b;
-  case Op::NotEqual:
-    return a != b;
-  default:
-    throw std::logic_error("unexpected kernel operation");
-  }
-}
+// Executes kernels on numbers of the type Word: on uint32_t, their bits, or on
+// Symbol. Symbols must not decide which statements run or which elements they
+// use, except that a condition of `if` may be one: then both branches run, and
+// what they assign and store depends on it.
+template <class Word> class Group {
+  static constexpr bool Symbolic = std::is_same_v<Word, Symbol>;
+  // The numbers of all threads, one component after another.
+  using Lanes = std::vector<Word>;
 
-class Group {
 public:
   Group(const Kernel &kernel, const KernelLaunch &launch,
-        InterpreterOptions options)
-      : kernel(kernel), launch(launch), options(options),
-        threads(kernel.groupThreads()),
-        lanes(kernel.subgroup ? kernel.subgroup : 32),
-        memory(kernel.arrays.size()) {
+        InterpreterOptions options, Values *values = nullptr,
+        const SymbolicOptions *symbols = nullptr)
+      : kernel(kernel), launch(launch), options(options), values(values),
+        symbols(symbols), threads(kernel.groupThreads()),
+        lanes(kernel.subgroup ? kernel.subgroup
+              : symbols       ? symbols->lanes
+                              : 32),
+        guards(threads), memory(kernel.arrays.size()) {
     for (const auto &variable : kernel.variables)
       variables.emplace_back(size_t(threads) * variable.type.width);
     for (size_t i = 0; i < memory.size(); ++i) {
@@ -421,11 +284,19 @@ public:
         m.count = contents.size() / array.type.bytes();
         if (array.space == Space::Output)
           m.cells.resize(m.count);
+        if (Symbolic) {
+          m.values.assign(m.count * array.type.width, Memory::Initial);
+          m.atomics.resize(m.count);
+        }
       } else {
         m.count = array.count;
         const size_t copies = array.space == Space::Private ? threads : 1;
         m.storage.resize((copies * m.count * array.type.bytes() + 3) / 4);
         m.data = std::as_writable_bytes(std::span(m.storage)).data();
+        if (Symbolic) {
+          m.values.resize(copies * m.count * array.type.width);
+          m.atomics.resize(m.count);
+        }
       }
     }
   }
@@ -437,16 +308,35 @@ public:
       if (kernel.arrays[i].space == Space::Shared) {
         memory[i].cells.assign(memory[i].count, {});
         memory[i].defined.assign(memory[i].count, 0);
+        if (Symbolic) {
+          std::fill(memory[i].values.begin(), memory[i].values.end(),
+                    Memory::Initial);
+          std::fill(memory[i].atomics.begin(), memory[i].atomics.end(), 0);
+        }
       }
     execute(kernel.body, Mask(threads, 1));
+  }
+  // The components of a buffer after the launch.
+  std::vector<ValueId> contents(size_t array) {
+    const auto &m = memory[array];
+    const auto width = kernel.arrays[array].type.width;
+    std::vector<ValueId> result;
+    for (uint32_t i = 0; i < m.count; ++i)
+      for (size_t c = 0; c < width; ++c)
+        result.push_back(value(read(array, i, 0, c)));
+    return result;
   }
 
 private:
   const Kernel &kernel;
   const KernelLaunch &launch;
   const InterpreterOptions options;
-  const uint32_t threads, lanes;
+  Values *const values; // for symbols
+  const SymbolicOptions *const symbols;
+  const uint32_t threads, lanes; // for symbols, 0 lanes if not known
   std::vector<Lanes> variables;
+  // The symbolic condition under which each thread runs, or 0.
+  std::vector<ValueId> guards;
   std::vector<Memory> memory;
   std::array<uint32_t, 3> group{};
   // A group barrier orders shared memory, a storage barrier everything.
@@ -468,6 +358,56 @@ private:
     throw Error("kernel " + kernel.name + " " + place->text() + ": thread " +
                     text(local) + " of group " + text(group) + ": " + message,
                 {std::move(places), local, group, message});
+  }
+  // Symbols.
+  static bool isKnown(const Word &x) {
+    if constexpr (Symbolic)
+      return !x.value;
+    return true;
+  }
+  static uint32_t bitsOf(const Word &x) {
+    if constexpr (Symbolic)
+      return x.bits;
+    else
+      return x;
+  }
+  ValueId value(const Word &x) const {
+    if constexpr (Symbolic)
+      return x.value ? x.value : values->constant(x.bits);
+    throw std::logic_error("no symbols");
+  }
+  Word symbol(ValueId v) const {
+    if constexpr (Symbolic)
+      return Word(*values, v);
+    throw std::logic_error("no symbols");
+  }
+  Word unknown() const { return symbol(values->unknown()); }
+  uint32_t known(const Word &x, uint32_t thread, const char *what) const {
+    if (!isKnown(x))
+      fail<KernelDataDependence>(
+          thread, std::string(what) +
+                      " depends on the contents of a buffer or on subgroups");
+    return bitsOf(x);
+  }
+  ValueId both(ValueId a, ValueId b) const {
+    return a && b ? values->apply(Op::And, Element::Bool, Element::Bool, a, b)
+                  : a + b;
+  }
+  // One component of an operation.
+  Word operate(const Expression &e, const Word &a, const Word &b,
+               const Word &c) const {
+    const auto from = e.operands[0].type.element, to = e.type.element;
+    if constexpr (Symbolic) {
+      // The values decide whether an operation on constants has one result.
+      const bool isReal = e.operands[0].type.isFloat() && e.op != Op::Component;
+      if (isReal || !isKnown(a) || !isKnown(b) || !isKnown(c)) {
+        const auto count = e.operands.size();
+        return symbol(values->apply(e.op, from, to, value(a),
+                                    count > 1 ? value(b) : 0,
+                                    count > 2 ? value(c) : 0));
+      }
+    }
+    return apply(e.op, from, to, bitsOf(a), bitsOf(b), bitsOf(c));
   }
   std::array<uint32_t, 3> position(uint32_t thread) const {
     return {thread % kernel.group[0],
@@ -530,14 +470,45 @@ private:
     const size_t copy = info.space == Space::Private ? t * m.count : 0;
     return m.data + (copy + index) * info.type.bytes();
   }
-  uint32_t read(size_t array, uint32_t index, uint32_t t, size_t component) {
-    const auto size = kernel.arrays[array].type.componentBytes();
+  // What a component of an array holds before the launch or, if the array is
+  // shared, before the group.
+  ValueId initial(size_t array, size_t component) const {
+    if (array >= launch.buffers.size())
+      return values->unknown();
+    const auto &given = symbols->contents;
+    if (array < given.size() && !given[array].empty())
+      return given[array][component];
+    return values->input(uint32_t(array), uint32_t(component),
+                         kernel.arrays[array].type.element);
+  }
+  ValueId &valueAt(size_t array, uint32_t index, uint32_t t, size_t component) {
+    auto &m = memory[array];
+    const auto &info = kernel.arrays[array];
+    const size_t copy = info.space == Space::Private ? t * m.count : 0;
+    return m.values[(copy + index) * info.type.width + component];
+  }
+  Word read(size_t array, uint32_t index, uint32_t t, size_t component) {
+    const auto type = kernel.arrays[array].type;
+    if constexpr (Symbolic)
+      if (auto &v = valueAt(array, index, t, component)) {
+        if (v == Memory::Initial)
+          v = initial(array, index * type.width + component);
+        return symbol(v);
+      }
+    const auto size = type.componentBytes();
     uint32_t value = 0; // little-endian
     std::memcpy(&value, address(array, index, t) + component * size, size);
     return value;
   }
   void write(size_t array, uint32_t index, uint32_t t, size_t component,
-             uint32_t value) {
+             Word next) {
+    if constexpr (Symbolic) {
+      if (guards[t])
+        next = symbol(values->select(guards[t], value(next),
+                                     value(read(array, index, t, component))));
+      valueAt(array, index, t, component) = next.value;
+    }
+    const uint32_t value = bitsOf(next);
     const auto size = kernel.arrays[array].type.componentBytes();
     std::memcpy(address(array, index, t) + component * size, &value, size);
     ++writes;
@@ -591,13 +562,16 @@ private:
       fill([&](auto t) { return t; });
       return result;
     case Op::Lane:
-      fill([&](auto t) { return t % lanes; });
-      return result;
     case Op::LaneCount:
-      fill([&](auto) { return lanes; });
-      return result;
     case Op::SubgroupId:
-      fill([&](auto t) { return t / lanes; });
+      // Devices form subgroups as they like.
+      fill([&](auto t) -> Word {
+        if (Symbolic && (e.op != Op::LaneCount || !lanes))
+          return unknown();
+        return e.op == Op::Lane        ? t % lanes
+               : e.op == Op::LaneCount ? lanes
+                                       : t / lanes;
+      });
       return result;
     case Op::And:
     case Op::Or:
@@ -610,24 +584,27 @@ private:
         const auto a = evaluate(e.operands[1], mask),
                    b = evaluate(e.operands[2], mask);
         fillComponents([&](auto t, auto at) {
-          return first[at + t] ? a[at + t] : b[at + t];
+          return choose(first[at + t], a[at + t], b[at + t]);
         });
         return result;
       }
-      Mask yes(threads), no(threads);
-      for (uint32_t t = 0; t < threads; ++t)
-        (first[t] ? yes : no)[t] = mask[t];
+      const auto [yes, no] = split(first, mask);
       if (e.op != Op::Select) {
         // The second operand decides where the first did not.
         const auto &rest = e.op == Op::And ? yes : no;
         const auto second = evaluate(e.operands[1], rest);
-        fill([&](auto t) { return rest[t] ? second[t] : first[t]; });
+        fill([&](auto t) {
+          return !rest[t]            ? first[t]
+                 : isKnown(first[t]) ? second[t]
+                                     : operate(e, first[t], second[t], 0);
+        });
         return result;
       }
       const auto a = evaluate(e.operands[1], yes),
                  b = evaluate(e.operands[2], no);
-      fillComponents(
-          [&](auto t, auto at) { return yes[t] ? a[at + t] : b[at + t]; });
+      fillComponents([&](auto t, auto at) {
+        return choose(first[t], a[at + t], b[at + t]);
+      });
       return result;
     }
     case Op::Vector:
@@ -656,22 +633,37 @@ private:
       for (uint32_t t = 0; t < threads; ++t) {
         const auto components = kernel.arrays[e.reference].type.width;
         for (size_t c = 0; mask[t] && c < width; c += components)
-          if (const auto at = uint32_t(x[0][t] + c / components);
+          if (const auto at = uint32_t(indexOf(x[0][t], t) + c / components);
               access(e.reference, at, t, Kind::Read))
             for (size_t i = 0; i < components; ++i)
               result[(c + i) * threads + t] = read(e.reference, at, t, i);
       }
     else if (e.op >= Op::AtomicAdd && e.op <= Op::AtomicMaximum)
-      fill([&](auto t) {
-        if (!access(e.reference, x[0][t], t, Kind::Atomic))
+      fill([&](auto t) -> Word {
+        const auto at = indexOf(x[0][t], t);
+        if (!access(e.reference, at, t, Kind::Atomic))
           return 0u;
-        const auto old = read(e.reference, x[0][t], t, 0), v = x[1][t];
+        const auto old = read(e.reference, at, t, 0);
+        const auto op = e.op == Op::AtomicAdd       ? Op::Add
+                        : e.op == Op::AtomicMinimum ? Op::Minimum
+                                                    : Op::Maximum;
         const auto element = e.type.element;
-        write(e.reference, x[0][t], t, 0,
-              e.op == Op::AtomicAdd       ? old + v
-              : e.op == Op::AtomicMinimum ? (less(element, v, old) ? v : old)
-                                          : (less(element, old, v) ? v : old));
-        return old;
+        if constexpr (Symbolic) {
+          // Atomic operations of one kind give one result in every order. The
+          // old numbers and the results of several kinds depend on it.
+          auto &last = memory[e.reference].atomics[at];
+          write(e.reference, at, t, 0,
+                last && last != uint8_t(op)
+                    ? unknown()
+                    : symbol(values->apply(op, element, element, value(old),
+                                           value(x[1][t]))));
+          last = uint8_t(op);
+          return unknown();
+        } else {
+          write(e.reference, at, t, 0,
+                apply(op, element, element, old, x[1][t], 0));
+          return old;
+        }
       });
     else if (e.op >= Op::SubgroupSum)
       for (size_t c = 0; c < width; ++c)
@@ -682,13 +674,54 @@ private:
       // A vector shifts by one count.
       const bool shift = e.op == Op::ShiftLeft || e.op == Op::ShiftRight;
       fillComponents([&](auto t, auto at) {
-        return apply(e, x[0][at + t], x[1][shift ? t : at + t], x[2][at + t]);
+        return operate(e, x[0][at + t], x[1][shift ? t : at + t], x[2][at + t]);
       });
     }
     return result;
   }
+  // Which threads a condition selects; both if it is a symbol.
+  std::pair<Mask, Mask> split(const Lanes &condition, const Mask &mask) const {
+    std::pair<Mask, Mask> result{Mask(threads), Mask(threads)};
+    for (uint32_t t = 0; t < threads; ++t) {
+      const bool isSymbol = !isKnown(condition[t]);
+      result.first[t] = mask[t] && (isSymbol || bitsOf(condition[t]));
+      result.second[t] = mask[t] && (isSymbol || !bitsOf(condition[t]));
+    }
+    return result;
+  }
+  Word choose(const Word &condition, const Word &a, const Word &b) const {
+    if (!isKnown(condition))
+      return symbol(values->select(value(condition), value(a), value(b)));
+    return bitsOf(condition) ? a : b;
+  }
+  uint32_t indexOf(const Word &x, uint32_t thread) const {
+    return known(x, thread, "an index");
+  }
   void reinterpret(const Expression &e, const Lanes &value, Lanes &result) {
     const auto from = e.operands[0].type, to = e.type;
+    if constexpr (Symbolic) {
+      // Halves of words, of which f16 has one and all others have two.
+      const auto bitwise = [&](Op op, const Word &a, uint32_t b) {
+        return values->apply(op, Element::U32, Element::U32, this->value(a),
+                             values->constant(b));
+      };
+      for (size_t c = 0; c < to.width; ++c)
+        for (uint32_t t = 0; t < threads; ++t) {
+          auto &out = result[c * threads + t];
+          if (from.componentBytes() == to.componentBytes())
+            out = value[c * threads + t];
+          else if (to.componentBytes() == 2) {
+            const auto &word = value[c / 2 * threads + t];
+            out = symbol(c % 2 ? bitwise(Op::ShiftRight, word, 16)
+                               : bitwise(Op::And, word, 0xffff));
+          } else
+            out = symbol(values->apply(
+                Op::Or, Element::U32, Element::U32,
+                this->value(value[2 * c * threads + t]),
+                bitwise(Op::ShiftLeft, value[(2 * c + 1) * threads + t], 16)));
+        }
+      return;
+    }
     for (uint32_t t = 0; t < threads; ++t) {
       std::array<std::byte, 16> bytes{};
       for (size_t c = 0; c < from.width; ++c)
@@ -703,6 +736,15 @@ private:
   // Of the component whose values start at `at`.
   void subgroups(const Expression &e, const std::array<Lanes, 3> &x,
                  const Mask &mask, size_t at, Lanes &result) {
+    if constexpr (Symbolic) {
+      for (uint32_t t = 0; t < threads; ++t)
+        if (mask[t])
+          result[at + t] = unknown();
+    } else
+      subgroupBits(e, x, mask, at, result);
+  }
+  void subgroupBits(const Expression &e, const std::array<Lanes, 3> &x,
+                    const Mask &mask, size_t at, Lanes &result) {
     const auto element = e.type.element;
     const auto combine = [&](uint32_t a, uint32_t b) {
       switch (e.op) {
@@ -773,6 +815,17 @@ private:
       if (mask[i % threads])
         variables[variable][i] = value[i];
   }
+  static void collectSet(const std::vector<Statement> &list,
+                         std::vector<size_t> &variables) {
+    for (const auto &s : list) {
+      if (s.kind == Statement::Kind::Set &&
+          std::find(variables.begin(), variables.end(), s.reference) ==
+              variables.end())
+        variables.push_back(s.reference);
+      collectSet(s.body, variables);
+      collectSet(s.otherwise, variables);
+    }
+  }
   void execute(const std::vector<Statement> &list, const Mask &mask) {
     for (const auto &s : list)
       execute(s, mask);
@@ -788,38 +841,84 @@ private:
     case Kind::Array:
       ++writes;
       for (uint32_t t = 0; t < threads; ++t)
-        if (mask[t])
-          std::fill_n(address(s.reference, 0, t),
-                      memory[s.reference].count *
-                          kernel.arrays[s.reference].type.bytes(),
+        if (mask[t]) {
+          const auto count = memory[s.reference].count;
+          const auto type = kernel.arrays[s.reference].type;
+          std::fill_n(address(s.reference, 0, t), count * type.bytes(),
                       std::byte{});
+          if (Symbolic)
+            std::fill_n(&valueAt(s.reference, 0, t, 0), count * type.width, 0);
+        }
       break;
     case Kind::Store: {
       const auto index = evaluate(s.values[0], mask),
                  value = evaluate(s.values[1], mask);
       for (uint32_t t = 0; t < threads; ++t)
-        if (mask[t] && access(s.reference, index[t], t, Group::Kind::Write))
+        if (const auto at = mask[t] ? indexOf(index[t], t) : 0;
+            mask[t] && access(s.reference, at, t, Group::Kind::Write)) {
           for (size_t c = 0; c < value.size() / threads; ++c)
-            write(s.reference, index[t], t, c, value[c * threads + t]);
+            write(s.reference, at, t, c, value[c * threads + t]);
+          if (Symbolic)
+            memory[s.reference].atomics[at] = 0;
+        }
       break;
     }
     case Kind::If: {
       const auto condition = evaluate(s.values[0], mask);
-      Mask yes(threads), no(threads);
-      for (uint32_t t = 0; t < threads; ++t)
-        (condition[t] ? yes : no)[t] = mask[t];
-      if (any(yes))
+      const auto [yes, no] = split(condition, mask);
+      const auto outer = guards;
+      const auto guard = [&](bool negated) {
+        for (uint32_t t = 0; t < threads; ++t)
+          if (!isKnown(condition[t]))
+            guards[t] =
+                both(outer[t],
+                     negated ? values->apply(Op::Not, Element::Bool,
+                                             Element::Bool, value(condition[t]))
+                             : value(condition[t]));
+      };
+      // Both branches start from the same variables, and the condition decides
+      // which of the new ones remain.
+      const bool isSymbolic =
+          Symbolic && !std::all_of(condition.begin(), condition.end(), isKnown);
+      std::vector<size_t> changed;
+      if (isSymbolic)
+        collectSet(s.body, changed), collectSet(s.otherwise, changed);
+      std::vector<Lanes> old, then;
+      for (auto v : changed)
+        old.push_back(variables[v]);
+      if (any(yes)) {
+        guard(false);
         execute(s.body, yes);
-      if (any(no))
+      }
+      const auto each = [&](auto f) {
+        for (size_t k = 0; k < changed.size(); ++k)
+          for (size_t i = 0; i < old[k].size(); ++i)
+            if (const auto t = i % threads; mask[t] && !isKnown(condition[t]))
+              f(variables[changed[k]][i], k, i);
+      };
+      for (auto v : changed)
+        then.push_back(variables[v]);
+      each([&](Word &x, size_t k, size_t i) { x = old[k][i]; });
+      if (any(no)) {
+        guard(true);
         execute(s.otherwise, no);
+      }
+      each([&](Word &x, size_t k, size_t i) {
+        x = choose(condition[i % threads], then[k][i], x);
+      });
+      guards = outer;
       break;
     }
     case Kind::For: {
       const auto last = evaluate(s.values[1], mask);
       auto i = evaluate(s.values[0], mask);
       auto active = mask;
+      const auto bound = [&](const Word &x, uint32_t t) {
+        return known(x, t, "a loop bound");
+      };
       for (uint32_t t = 0; t < threads; ++t)
-        active[t] = active[t] && int32_t(i[t]) <= int32_t(last[t]);
+        active[t] =
+            active[t] && int32_t(bound(i[t], t)) <= int32_t(bound(last[t], t));
       while (any(active)) {
         step(active);
         assign(s.reference, i, active);
@@ -827,7 +926,7 @@ private:
         for (uint32_t t = 0; t < threads; ++t)
           if (active[t]) {
             active[t] = i[t] != last[t];
-            ++i[t];
+            i[t] = bitsOf(i[t]) + 1;
           }
       }
       break;
@@ -857,7 +956,8 @@ private:
         place = &s.place;
         const auto condition = evaluate(s.values[0], active);
         for (uint32_t t = 0; t < threads; ++t)
-          active[t] = active[t] && condition[t];
+          active[t] = active[t] && known(condition[t], t,
+                                         "the number of iterations of a loop");
         if (!any(active))
           break;
         execute(s.body, active);
@@ -872,15 +972,48 @@ private:
     }
   }
 };
+template <class Word>
+void runGroups(Group<Word> &group, const std::array<uint32_t, 3> &count) {
+  uint32_t index = 0;
+  for (uint32_t z = 0; z < count[2]; ++z)
+    for (uint32_t y = 0; y < count[1]; ++y)
+      for (uint32_t x = 0; x < count[0]; ++x)
+        group.run({x, y, z}, index++);
+}
 } // namespace
 void runKernelCPU(const Kernel &kernel, const KernelLaunch &launch,
                   InterpreterOptions options) {
   validateKernelLaunch(kernel, launch);
-  Group group(kernel, launch, options);
-  uint32_t index = 0;
-  for (uint32_t z = 0; z < launch.groups[2]; ++z)
-    for (uint32_t y = 0; y < launch.groups[1]; ++y)
-      for (uint32_t x = 0; x < launch.groups[0]; ++x)
-        group.run({x, y, z}, index++);
+  Group<uint32_t> group(kernel, launch, options);
+  runGroups(group, launch.groups);
+}
+std::vector<std::vector<ValueId>>
+runKernelSymbolic(const Kernel &kernel, const KernelLaunchSizes &sizes,
+                  Values &values, const SymbolicOptions &options) {
+  validateKernelLaunch(kernel, sizes);
+  for (size_t i = 0; i < options.contents.size(); ++i)
+    if (const auto given = options.contents[i].size();
+        given &&
+        (i >= sizes.lengths.size() ||
+         given != sizes.lengths[i] * size_t(kernel.arrays[i].type.width)))
+      throw std::invalid_argument("the contents do not fit the buffers");
+  std::vector<std::unique_ptr<runtime::DeviceBuffer>> storage;
+  std::vector<runtime::DeviceBuffer *> buffers;
+  for (size_t i = 0; i < sizes.lengths.size(); ++i) {
+    storage.push_back(std::make_unique<runtime::DeviceBuffer>(
+        sizes.lengths[i] * kernel.arrays[i].type.bytes()));
+    buffers.push_back(storage.back().get());
+  }
+  const KernelLaunch launch{buffers, sizes.parameters, sizes.groups};
+  Group<Symbol> group(
+      kernel, launch,
+      {.reportRaces = false, .reportUndefined = false, .steps = options.steps},
+      &values, &options);
+  runGroups(group, launch.groups);
+  std::vector<std::vector<ValueId>> result(buffers.size());
+  for (size_t i = 0; i < buffers.size(); ++i)
+    if (kernel.arrays[i].space == Space::Output)
+      result[i] = group.contents(i);
+  return result;
 }
 } // namespace sconeml::kernel

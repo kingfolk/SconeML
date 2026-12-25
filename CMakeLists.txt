@@ -758,7 +758,8 @@ else()
   set(SCONEML_KERNEL_METAL src/kernel/KernelMetalStub.cpp)
 endif()
 add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
-  src/kernel/KernelInterpreter.cpp src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
+  src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp
+  src/kernel/KernelTerms.cpp src/kernel/KernelVerifier.cpp
   src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
 target_compile_options(SconeMLKernel PRIVATE -fexceptions)
 target_link_libraries(SconeMLKernel PUBLIC SconeMLRuntime)
@@ -773,6 +774,7 @@ target_link_libraries(kernel_verify_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_verify_known_contracts COMMAND kernel_verify_contracts known)
 add_test(NAME kernel_verify_requirement_contracts COMMAND kernel_verify_contracts requirements)
 add_test(NAME kernel_verify_random_contracts COMMAND kernel_verify_contracts fuzz 150)
+add_test(NAME kernel_symbolic_contracts COMMAND kernel_verify_contracts symbolic 3000)
 add_executable(sum_kernel_contracts test/runner/SumKernelContracts.cpp)
 target_compile_options(sum_kernel_contracts PRIVATE -fexceptions)
 target_link_libraries(sum_kernel_contracts PRIVATE SconeMLSumGPU)
@@ -799,9 +801,25 @@ endforeach()
 foreach(part 0 1 2 3)
   add_test(NAME map_kernel_proof_contracts_${part} COMMAND map_kernel_contracts proofs ${part} 4)
 endforeach()
+add_executable(kernel_values_contracts test/runner/KernelValuesContracts.cpp)
+target_compile_options(kernel_values_contracts PRIVATE -fexceptions)
+target_link_libraries(kernel_values_contracts PRIVATE SconeMLKernel)
+add_test(NAME kernel_values_contracts COMMAND kernel_values_contracts)
+# Kernels against tensor programs.
+add_library(SconeMLEquality STATIC src/equality/ProgramValues.cpp
+  src/equality/ValueSolver.cpp src/equality/KernelEquality.cpp)
+target_compile_options(SconeMLEquality PRIVATE -fexceptions)
+target_link_libraries(SconeMLEquality PUBLIC SconeMLTensorProgramAPI SconeMLKernel)
+add_executable(equality_contracts test/runner/EqualityContracts.cpp)
+target_compile_options(equality_contracts PRIVATE -fexceptions)
+target_link_libraries(equality_contracts PRIVATE SconeMLEquality)
+foreach(mode known programs builtin mutations)
+  add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
+endforeach()
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
-  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelMetalStub.cpp
+  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp
+  src/kernel/KernelValues.cpp src/kernel/KernelMetalStub.cpp
   src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
 target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
 add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
@@ -816,10 +834,11 @@ add_test(NAME self_test_contracts COMMAND self_test_contracts)
 
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
 add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp
-  src/tools/KernelCheck.cpp src/tools/ToolInput.cpp)
+  src/tools/KernelCheck.cpp src/tools/KernelSpecification.cpp src/tools/ToolInput.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLTensorProgramAPI SconeMLKernel)
+target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLEquality
+  SconeMLTensorProgramAPI SconeMLKernel)
 set_target_properties(SconeMLCAPI PROPERTIES OUTPUT_NAME sconeml SOVERSION 1 VERSION 1.0.0)
 if(SCONEML_STATIC_LLVM)
   # Only the C ABI is visible: another LLVM in the same process stays separate.

@@ -1,6 +1,7 @@
 #ifndef SCONEML_KERNEL_RUNTIME_H
 #define SCONEML_KERNEL_RUNTIME_H
 #include "src/kernel/KernelProgram.h"
+#include "src/kernel/KernelValues.h"
 #include "src/runtime/DeviceBuffer.h"
 #include <memory>
 #include <span>
@@ -54,6 +55,9 @@ struct KernelLoopLimit : KernelFault {
 struct KernelInactiveLane : KernelFault {
   using KernelFault::KernelFault;
 };
+struct KernelDataDependence : KernelFault {
+  using KernelFault::KernelFault;
+};
 struct InterpreterOptions {
   bool reportRaces = true;     // throws KernelRace
   bool reportUndefined = true; // reads of shared memory before any write;
@@ -70,6 +74,25 @@ struct InterpreterOptions {
 // thread that found them. Subgroups have `subgroup` lanes, or 32.
 void runKernelCPU(const Kernel &, const KernelLaunch &,
                   InterpreterOptions = {});
+
+struct SymbolicOptions {
+  // What the buffers hold before the launch, by component. Without an entry, or
+  // with an empty one, a buffer holds Input(buffer, component).
+  std::span<const std::vector<ValueId>> contents{};
+  // The lane count that all threads see, unless the kernel requires one. If it
+  // is 0, the lane count is an unknown value.
+  uint32_t lanes = 0;
+  size_t steps = 10'000'000; // of all loops together
+};
+// What the output buffers hold after a launch, by component, and nothing for
+// inputs. The result holds for all contents and, if verifyKernel proves races
+// and reads, for every schedule. What depends on how a device forms subgroups
+// or orders atomic operations is an unknown value. Throws KernelDataDependence
+// if contents or subgroups decide which elements are used or how often a loop
+// runs, KernelLoopLimit, and std::length_error for too many values.
+std::vector<std::vector<ValueId>>
+runKernelSymbolic(const Kernel &, const KernelLaunchSizes &, Values &,
+                  const SymbolicOptions & = {});
 
 // Compiled for the default Metal device. A launch returns once it is submitted;
 // the host waits when it accesses a buffer of the launch.
