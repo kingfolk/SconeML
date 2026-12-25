@@ -112,6 +112,8 @@ private:
     if (form.items.empty())
       return;
     const auto op = head(form);
+    if (op == "invariant") // says nothing about what the kernel does
+      return;
     const auto count = form.items.size();
     const auto item = [&](size_t i) { return std::string(of(form.items[i])); };
     static const std::vector<std::pair<std::string, std::string>> Others{

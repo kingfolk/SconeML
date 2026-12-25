@@ -454,6 +454,8 @@ private:
     if (e.op == Op::Lane || e.op == Op::LaneCount || e.op == Op::SubgroupId)
       used.insert(e.op);
     switch (e.op) {
+    case Op::Partial:
+      throw std::logic_error("partial is only for invariants");
     case Op::Literal:
       if (e.type == Type::Bool)
         return e.literal ? "true" : "false";

@@ -1,5 +1,6 @@
 ; c = a * b for matrices of m * k and k * n elements, one thread for each
-; element of c. Products are added by ascending t, each sum rounded.
+; element of c. Products are added by ascending t, each sum rounded. The
+; invariant extends the proof to matrices of all sizes.
 (kernel matmul (group 4 4 1)
   (input a f32)
   (input b f32)
@@ -15,6 +16,7 @@
   (if (and (lt row m) (lt column n)) (then
     (var total (f32 0x0))
     (for t (u32 0) (sub k (u32 1))
+      (invariant (eq (bits u32 total) (bits u32 (partial f32 c (row column) t))))
       (let left (load a (add (mul row k) t)))
       (let right (load b (add (mul t n) column)))
       (set total (add total (mul left right))))

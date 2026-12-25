@@ -19,8 +19,8 @@ program, which has defined bits and is a few lines long.
 4. [x] M51: Make cheating useless: fixed statements and sizes that a kernel must accept, a
    check whether a statement is too weak to notice changes of the kernel, and certificates that
    others can check again.
-5. [ ] M52: `invariant` in loops, stated by the author and checked by the solver, to extend M50
-   to all sizes. This is the hardest part and may move to the next version.
+5. [x] M52: `invariant` in loops, stated by the author and checked by the solver, to extend M50
+   to all sizes, first for maps, matmuls and reductions of i32 by one thread for each element.
 6. [ ] M53: Tasks for programs that write kernels, given only a statement. None of the
    accepted kernels may be wrong.
 

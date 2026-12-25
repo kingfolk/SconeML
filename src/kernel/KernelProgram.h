@@ -106,6 +106,10 @@ enum class Op : uint8_t {
   HyperbolicTangent,
   Absolute,
   Floor,
+  // Only in invariants: what the reduction in a specification gives for an
+  // element of the output `reference` after some of its terms. The operands are
+  // the coordinates of the element and the number of terms.
+  Partial,
   // Effects: only the whole value of a Let.
   AtomicAdd,
   AtomicMinimum,
@@ -126,6 +130,10 @@ struct Expression {
   size_t reference = 0; // variable, parameter or array index
   std::vector<Expression> operands{};
 };
+struct Invariant {
+  Expression condition;
+  Place place;
+};
 struct Statement {
   enum class Kind : uint8_t {
     Let,   // reference = value
@@ -143,6 +151,9 @@ struct Statement {
   std::vector<Expression> values{};
   std::vector<Statement> body{}, otherwise{};
   Place place{};
+  // Of loops: what their author states about the start of every iteration, also
+  // of the one that would follow the last. Nothing but proofs looks at it.
+  std::vector<Invariant> invariants{};
 };
 // A condition on parameters, buffer lengths and group counts. Its arithmetic is
 // exact: nothing wraps, and differences may be negative.

@@ -1,4 +1,5 @@
 #include "src/tools/KernelCheck.h"
+#include "src/equality/GeneralEquality.h"
 #include "src/equality/KernelEquality.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/kernel/KernelVerifier.h"
@@ -37,7 +38,7 @@ is "accepted", the verdict for each of the "properties", and
 
 --spec JSON         also proves that the kernel computes the results of a
                     tensor program for all contents of its buffers, at some
-                    sizes, and accepts all sizes that it must support
+                    sizes or at all that it must support
 --spec-digest HEX   accepts nothing if the specification has another SHA-256
                     digest
 --mutations N       also makes up to N small changes to the kernel, and
@@ -434,6 +435,18 @@ Verdict proveSupport(const Question &q, Array &diagnostics) {
   }
   return result.verdict;
 }
+// Whether the results are right for all sizes that are supported.
+Verdict proveGeneral(const Question &q, Array &diagnostics) {
+  const auto result = equality::verifyGeneralResult(
+      q.kernel, q.specification->generalCase(q.kernel), q.timeoutMs);
+  if (result.proven)
+    return Verdict::Proven;
+  diagnostics.push_back(Object{{"code", "general-result"},
+                               {"verdict", name(Verdict::Unproven)},
+                               {"message", llvm::json::fixUTF8(result.message)},
+                               {"places", placesJSON(result.places)}});
+  return Verdict::Unproven;
+}
 // What a certificate, an earlier answer to the same question, does not fit.
 std::string objection(const Question &q) {
   const auto *o = q.certificate->getAsObject();
@@ -515,6 +528,13 @@ void checkSpecification(const Question &q, bool &accepted, Object &output,
   const auto verdict = proveCases(q, cases, output, diagnostics);
   properties["results"] = name(verdict);
   accepted &= verdict == Verdict::Proven;
+  if (s.general) {
+    // This proof assumes all others.
+    const auto all =
+        accepted ? proveGeneral(q, diagnostics) : Verdict::Unproven;
+    properties["general"] = name(all);
+    accepted &= all == Verdict::Proven;
+  }
 
   auto count = q.mutations;
   if (!count && q.certificate)

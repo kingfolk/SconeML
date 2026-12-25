@@ -52,7 +52,11 @@ public:
       if (!result.difference)
         continue;
       // It is wrong, and only the other properties can still reject it.
-      rejected = !kernel::verifyKernel(mutant, timeoutMs).proven();
+      rejected = !kernel::verifyKernel(mutant, timeoutMs).proven() ||
+                 (specification.general &&
+                  !equality::verifyGeneralResult(
+                       mutant, specification.generalCase(mutant), timeoutMs)
+                       .proven);
       if (rejected)
         return {};
       return std::pair{&c, std::move(result)};

@@ -505,3 +505,18 @@ The tests are attempts to cheat: kernels that exclude sizes, that are right only
 the specification or for some contents, that do nothing, and specifications and certificates that
 were changed. One attempt worked at first: more sizes in a false certificate made a weak
 specification look strong. See [kernels by someone else](../kernel-check.md#kernels-by-someone-else).
+
+## M52: Results for all sizes
+
+1. [x] Let loops state an `invariant`, also about what a reduction of the specification gives after
+   some of its terms.
+2. [x] Prove each write and that every element is written, for symbolic sizes, from invariants that
+   the solver checks.
+3. [x] Demand it with `"general": true` in a specification, and say which invariant or write is open.
+4. [x] Let no kernel pass that is wrong for a few sizes, and no false invariant.
+
+The matmul of the examples is proven for all sizes up to 4096 in about a second. A review of the
+first version found four ways to prove a wrong kernel: atomic operations on an output did not count
+as writes, an index in an invariant was taken as proven, facts about threads that do not exist
+counted, and a number in the program could depend on the size. Each has a test now. See [all
+sizes](../kernel-equality.md#all-sizes).

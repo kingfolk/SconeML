@@ -746,6 +746,8 @@ add_test(NAME sconeml_check_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CheckCommandChecks.py --cli $<TARGET_FILE:sconeml>)
 add_test(NAME sconeml_specification_lock_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/SpecificationLockChecks.py --cli $<TARGET_FILE:sconeml>)
+add_test(NAME sconeml_general_proof_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/GeneralProofChecks.py --cli $<TARGET_FILE:sconeml>)
 target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)
 target_include_directories(SconeMLTensorProgramAPI PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
@@ -762,7 +764,7 @@ endif()
 add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
   src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp
   src/kernel/KernelTerms.cpp src/kernel/KernelConditions.cpp src/kernel/KernelVerifier.cpp
-  src/kernel/KernelLaunches.cpp src/kernel/KernelMutation.cpp
+  src/kernel/KernelFormulas.cpp src/kernel/KernelLaunches.cpp src/kernel/KernelMutation.cpp
   src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
 target_compile_options(SconeMLKernel PRIVATE -fexceptions)
 target_link_libraries(SconeMLKernel PUBLIC SconeMLRuntime)
@@ -814,7 +816,7 @@ target_link_libraries(kernel_values_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_values_contracts COMMAND kernel_values_contracts)
 # Kernels against tensor programs.
 add_library(SconeMLEquality STATIC src/equality/ProgramValues.cpp
-  src/equality/ValueSolver.cpp src/equality/KernelEquality.cpp)
+  src/equality/ValueSolver.cpp src/equality/GeneralEquality.cpp src/equality/KernelEquality.cpp)
 target_compile_options(SconeMLEquality PRIVATE -fexceptions)
 target_link_libraries(SconeMLEquality PUBLIC SconeMLTensorProgramAPI SconeMLKernel)
 add_executable(equality_contracts test/runner/EqualityContracts.cpp)
@@ -822,6 +824,13 @@ target_compile_options(equality_contracts PRIVATE -fexceptions)
 target_link_libraries(equality_contracts PRIVATE SconeMLEquality)
 foreach(mode known programs builtin mutations)
   add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
+endforeach()
+add_executable(general_equality_contracts test/runner/GeneralEqualityContracts.cpp
+  src/tools/KernelSpecification.cpp src/tools/ToolInput.cpp)
+target_compile_options(general_equality_contracts PRIVATE -fexceptions)
+target_link_libraries(general_equality_contracts PRIVATE SconeMLEquality)
+foreach(mode known mutations)
+  add_test(NAME general_equality_${mode}_contracts COMMAND general_equality_contracts ${mode})
 endforeach()
 # Without Metal: host buffers and the interpreter only.
 add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp

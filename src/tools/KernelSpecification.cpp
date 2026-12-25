@@ -189,7 +189,7 @@ KernelSpecification::KernelSpecification(const std::string &json) {
   if (!o)
     bad("a specification must be an object");
   onlyFields(*o, {"program", "dtype", "inputs", "outputs", "parameters",
-                  "threads", "groups", "sizes", "supports", "tiny"});
+                  "threads", "groups", "sizes", "supports", "general", "tiny"});
   const auto source = o->getString("program");
   if (!source)
     bad("a specification needs a program");
@@ -299,6 +299,14 @@ KernelSpecification::KernelSpecification(const std::string &json) {
         }))
       bad("the output " + outputs[i] + " has no element for any of the sizes");
   const auto *ranges = o->get("supports");
+  if (const auto *value = o->get("general")) {
+    const auto wanted = value->getAsBoolean();
+    if (!wanted)
+      bad("general must be true or false");
+    general = *wanted;
+  }
+  if (general && !ranges)
+    bad("general needs supports, the sizes that it is about");
   if (!ranges)
     return;
   if (!ranges->getAsObject())
@@ -327,6 +335,20 @@ KernelSpecification::KernelSpecification(const std::string &json) {
         "{\"name\": \"y\", \"shape\": [\"n\"]}");
   // A program that does not fit is an error of the specification.
   sample(0, 20);
+  if (!general)
+    return;
+  // The program is known at the cases only. It is the same at all other sizes
+  // if just the extents of its values depend on them.
+  for (const auto &hole : holes) {
+    std::set<std::string> names;
+    addNames(hole.expression, names);
+    if (!names.empty())
+      bad("general needs a program that names no size, unlike {" + hole.text +
+          "}");
+  }
+  for (const auto &v : cases.front().program.values())
+    if (v.dtype == tensor::TensorDType::F32 && !ignoreTiny)
+      bad("general needs \"tiny\": \"ignored\" for programs with f32 numbers");
 }
 
 KernelSpecification::Case KernelSpecification::at(const Sizes &sizes) const {
@@ -560,6 +582,37 @@ KernelSpecification::family(const kernel::Kernel &kernel) const {
               bytes(program.values()[program.results()[i]].dtype));
   for (const auto &p : kernel.parameters)
     result.parameters.push_back(parameters.at(p.name).expression);
+  return result;
+}
+equality::GeneralCase
+KernelSpecification::generalCase(const kernel::Kernel &kernel) const {
+  equality::GeneralCase result;
+  for (const auto &c : cases)
+    result.programs.push_back(&c.program);
+  result.launches = family(kernel);
+  const auto expressions = [](const std::vector<Number> &shape) {
+    equality::GeneralCase::Shape result;
+    for (const auto &n : shape)
+      result.push_back(n.expression);
+    return result;
+  };
+  for (const auto &argument : cases.front().program.arguments()) {
+    const auto input =
+        std::find_if(inputs.begin(), inputs.end(),
+                     [&](const auto &i) { return i.name == argument.name; });
+    result.argumentShapes.push_back(expressions(input->shape));
+    result.arguments.push_back(buffer(kernel, argument.name));
+  }
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    result.resultShapes.push_back(expressions(shapes[i]));
+    result.results.push_back(buffer(kernel, outputs[i]));
+  }
+  for (const auto &p : kernel.parameters)
+    result.parameters.push_back(
+        p.type.isFloat()
+            ? parseNumber(p.type.element, cases.front().parameters.at(p.name))
+            : 0);
+  result.ignoreTiny = ignoreTiny;
   return result;
 }
 uint32_t parseNumber(kernel::Element element, const Value &v) {
