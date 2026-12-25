@@ -46,6 +46,7 @@ external abi_version : unit -> int = "scone_abi_version"
 external metal_available : unit -> bool = "scone_metal_available"
 external create_raw : int -> (string * int array * int) array -> builder_owner = "scone_create"
 external close_builder_raw : builder_owner -> unit = "scone_close_builder"
+external label_raw : builder_owner -> string -> unit = "scone_label"
 external input_raw : builder_owner -> int -> int = "scone_input"
 external constant_raw : builder_owner -> int -> int32 -> int = "scone_constant"
 external cast_raw : builder_owner -> int -> int -> int = "scone_cast"
@@ -75,7 +76,8 @@ let dtype_code : type a. a dtype -> int = function I32 -> 0 | F32 -> 1 | F16 -> 
 let element_bytes code = if code = 2 then 2 else 4
 let dtype_name code = if code < 0 then "no tensor type" else [|"i32";"f32";"f16"|].(code)
 (* Type parameters describe `code`, except `any`: then only the code tells. *)
-type 'a builder = { raw : builder_owner; code : int; mutex : Mutex.t; inputs : (string * int) array }
+type 'a builder = { raw : builder_owner; code : int; mutex : Mutex.t; inputs : (string * int) array;
+  label : string ref (* of new nodes *) }
 type 'a expr = { owner : 'a builder; id : int }
 type 'a program = { program : program_owner; mutex : Mutex.t; signature : (string * int) array }
 type 'a tensor = { dimensions : int array; type_ : int; data : bytes }
@@ -84,16 +86,26 @@ let with_lock mutex f =
   Fun.protect ~finally:(fun () -> Mutex.unlock mutex) f
 let create_mixed dtype signature =
   let signature = Array.map (fun (name, Dtype t, shape) -> name, Array.copy shape, dtype_code t) signature in
-  { raw = create_raw (dtype_code dtype) signature; code = dtype_code dtype; mutex = Mutex.create ();
+  { raw = create_raw (dtype_code dtype) signature; code = dtype_code dtype; mutex = Mutex.create (); label = ref "";
     inputs = Array.map (fun (name,_,code) -> name,code) signature }
 let create dtype signature =
   create_mixed dtype (Array.map (fun (name,shape) -> name, Dtype dtype, shape) signature)
 let close_builder (b : 'a builder) = with_lock b.mutex (fun () -> close_builder_raw b.raw)
 (* The same graph, whose constants, ranges and inputs have another type. *)
 let retype code (b : 'a builder) : 'b builder =
-  { raw = b.raw; code; mutex = b.mutex; inputs = b.inputs }
+  { b with code }
 let using dtype b = retype (dtype_code dtype) b
-let node (owner : 'a builder) make : 'a expr = with_lock owner.mutex (fun () -> { owner; id = make owner.raw })
+(* The innermost source position, which `Kernel.at` answers. *)
+type _ Effect.t += Position : string Effect.t
+let extend (owner : 'a builder) make =
+  let position = try Effect.perform Position with Effect.Unhandled Position -> "" in
+  with_lock owner.mutex (fun () ->
+    if position <> !(owner.label) then begin
+      label_raw owner.raw position;
+      owner.label := position
+    end;
+    make owner.raw)
+let node (owner : 'a builder) make : 'a expr = { owner; id = extend owner make }
 let input (owner : 'a builder) index =
   let a = node owner (fun raw -> input_raw raw index) in
   if snd owner.inputs.(index) <> owner.code then
@@ -206,8 +218,7 @@ let scatter_add ~axis ~size a indices =
 let range (owner : 'a builder) count = node owner (fun raw -> range_raw raw owner.code count)
 let gradients (loss : 'p floating expr) (values : 'q floating expr array) =
   Array.iter (same loss) values;
-  with_lock loss.owner.mutex (fun () ->
-    gradients_raw loss.owner.raw loss.id (Array.map (fun a -> a.id) values))
+  extend loss.owner (fun raw -> gradients_raw raw loss.id (Array.map (fun a -> a.id) values))
   |> Array.map2 (fun a id -> { owner = a.owner; id }) values
 let finish_owned results : 'a program =
   if results = [||] then invalid_arg "a program needs a result";
@@ -250,7 +261,8 @@ let tensor_i32 ~shape values = tensor_bits I32 ~shape values
 let tensor_f32 ~shape values = make_tensor F32 ~shape values Int32.bits_of_float
 let tensor_f16 ~shape values = make_tensor F16 ~shape values (fun x -> Int32.of_int (half_bits x))
 let shape t = Array.copy t.dimensions
-let dtype (t : 'a tensor) = match t.type_ with 0 -> Dtype I32 | 1 -> Dtype F32 | _ -> Dtype F16
+let any_dtype code = match code with 0 -> Dtype I32 | 1 -> Dtype F32 | _ -> Dtype F16
+let dtype (t : 'a tensor) = any_dtype t.type_
 let bits t = Array.init (elements t.dimensions) (load t.type_ t.data)
 let values_f32 (t : f32 tensor) = Array.init (elements t.dimensions) (fun i -> Int32.float_of_bits (get32 t.data (4 * i)))
 let values_f16 (t : f16 tensor) = Array.init (elements t.dimensions) (fun i -> of_half_bits (get16 t.data (2 * i)))
@@ -300,8 +312,14 @@ module Kernel = struct
   let make names construct = Definition (Array.to_list names, construct)
   let make_all names construct = Results (Array.to_list names, construct)
   let at file line column f =
-    let prefix message = Printf.sprintf "%s:%d:%d: %s" file line column message in
-    try f () with
+    let position = Printf.sprintf "%s:%d:%d" file line column in
+    let prefix message = position ^ ": " ^ message in
+    try Effect.Deep.match_with f () {
+      retc = Fun.id; exnc = raise;
+      effc = fun (type b) (e : b Effect.t) -> match e with
+        | Position -> Some (fun (k : (b, _) Effect.Deep.continuation) -> Effect.Deep.continue k position)
+        | _ -> None }
+    with
     | Error (code,message) -> raise (Error (code,prefix message))
     | Invalid_argument message -> raise (Invalid_argument (prefix message))
   let integer = integer
@@ -894,4 +912,58 @@ module Session = struct
     results
   let launch ?into session inputs =
     single (launch_all ?into:(Option.map (fun t -> [|t|]) into) session inputs)
+  type step = { operation : string; dtype : any_dtype; shape : int array; sources : string list; gpu_ms : float }
+  type profile = { run_ms : float; steps : step array }
+  external profile_raw : session_owner -> (string * int array * Compute.Buffer.owner) array -> int ->
+    float * (string * int * int array * string list * float) array = "scone_session_profile"
+  let profile ?(runs=5) session inputs =
+    if runs < 1 || runs > 1_000_000 then invalid_arg "a profile requires at least one run";
+    check_inputs session.signature
+      (Array.map (fun (name,(t : 'a Device.t)) -> name,t.buffer.code) inputs);
+    let memory (t : 'a Device.t) = t.buffer.memory in
+    let run_ms,steps = with_lock session.lock (fun () ->
+      Compute.Buffer.with_all (List.map (fun (_,t) -> memory t) (Array.to_list inputs)) (fun () ->
+        profile_raw session.handle
+          (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs) runs)) in
+    { run_ms; steps = Array.map (fun (operation,code,shape,sources,gpu_ms) ->
+        { operation; dtype = any_dtype code; shape; sources; gpu_ms }) steps }
+  (* Positions of one file as "name.ml:3,7,9", other labels unchanged. *)
+  let places sources =
+    let split source = match String.split_on_char ':' source with
+      | file :: line :: rest when int_of_string_opt line <> None ->
+        let gradient = " (gradient)" in
+        let suffix = if List.exists (String.ends_with ~suffix:gradient) rest then gradient else "" in
+        (Filename.basename file,suffix),int_of_string line
+      | _ -> (source,""),0 in
+    let positions = List.map split sources in
+    let files = List.fold_left (fun files (file,_) ->
+      if List.mem file files then files else file :: files) [] positions in
+    List.rev_map (fun ((name,suffix) as file) ->
+      let lines = List.filter_map (fun (f,line) -> if f = file && line > 0 then Some line else None) positions in
+      match List.map string_of_int (List.sort_uniq compare lines) with
+      | [] -> name ^ suffix
+      | lines -> name ^ ":" ^ String.concat "," lines ^ suffix) files
+    |> String.concat "  "
+  let pp_profile out profile =
+    let total = Array.fold_left (fun sum step -> sum +. step.gpu_ms) 0. profile.steps in
+    let groups = Hashtbl.create 16 in
+    Array.iter (fun step ->
+      let Dtype t = step.dtype in
+      let shape = dtype_name (dtype_code t) ^
+        "[" ^ String.concat "," (List.map string_of_int (Array.to_list step.shape)) ^ "]" in
+      let key = step.operation,shape,places step.sources in
+      let count,ms = Option.value (Hashtbl.find_opt groups key) ~default:(0,0.) in
+      Hashtbl.replace groups key (count+1,ms+.step.gpu_ms)) profile.steps;
+    let rows = List.sort (fun (a,(_,x)) (b,(_,y)) -> compare (y,a) (x,b))
+      (List.of_seq (Hashtbl.to_seq groups)) in
+    Format.fprintf out "@[<v>%d steps, %.3f ms one by one, %.3f ms in one run"
+      (Array.length profile.steps) total profile.run_ms;
+    let columns = List.fold_left (fun width ((_,shape,_),_) -> Stdlib.max width (String.length shape)) 5 rows in
+    if rows <> [] then
+      Format.fprintf out "@,%9s %6s %6s  %-12s %-*s  %s" "ms" "%" "steps" "operation" columns "shape" "source";
+    List.iter (fun ((operation,shape,places),(count,ms)) ->
+      Format.fprintf out "@,%9.3f %6.1f %6d  %-12s " ms (if total > 0. then 100. *. ms /. total else 0.) count operation;
+      if places = "" then Format.pp_print_string out shape
+      else Format.fprintf out "%-*s  %s" columns shape places) rows;
+    Format.fprintf out "@]"
 end

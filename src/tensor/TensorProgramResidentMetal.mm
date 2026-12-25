@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <stdexcept>
 namespace sconeml::tensor::detail {
@@ -105,12 +106,12 @@ Geometry geometry(const ProgramMetalStage &stage, size_t pass,
           MTLSizeMake(p.output.threadsPerThreadgroup, 1, 1)};
 }
 // Metal aborts if an encoder is released while open, including on unwinding.
-struct ComputeEncoder {
-  __strong id<MTLComputeCommandEncoder> encoder = nil;
-  ComputeEncoder() = default;
-  ComputeEncoder(const ComputeEncoder &) = delete;
-  ComputeEncoder &operator=(const ComputeEncoder &) = delete;
-  ~ComputeEncoder() { end(); }
+template <class T> struct Encoder {
+  __strong T encoder = nil;
+  Encoder() = default;
+  Encoder(const Encoder &) = delete;
+  Encoder &operator=(const Encoder &) = delete;
+  ~Encoder() { end(); }
   void end() {
     [encoder endEncoding];
     encoder = nil;
@@ -310,30 +311,9 @@ public:
     @autoreleasepool {
       measured.metal.prepareMs = metalElapsed(phase);
       phase = MetalClock::now();
-      const auto &graph = plan.program();
       auto physical = takeBuffers();
       std::vector<runtime::BufferUse> uses;
-      Buffers buffers(plan.buffers().size());
-      for (size_t i = 0; i < buffers.size(); ++i) {
-        if (!plan.buffers()[i].needed)
-          continue;
-        const auto *value =
-            i < graph.values().size() ? &graph.values()[i] : nullptr;
-        if (value && value->op == TensorOp::Input) {
-          uses.push_back({inputs[value->input], runtime::Access::Read});
-          buffers[i] = runtime::prepareMetal(uses.back());
-        } else if (plan.isComputedResult(i)) {
-          const auto &ids = plan.resultBuffers();
-          const auto first = std::find(ids.begin(), ids.end(), i) - ids.begin();
-          uses.push_back({outputs[first], runtime::Access::Write});
-          buffers[i] = runtime::prepareMetal(uses.back());
-        } else {
-          const bool fresh = allocate(physical, i, measured.metal);
-          buffers[i] = physical[plan.allocationForBuffers()[i]];
-          if (fresh && value && isKnown(value->op))
-            uploadLeaf(buffers[i], *value, measured);
-        }
-      }
+      const auto buffers = bind(inputs, outputs, physical, uses, measured);
       measured.metal.allocationMs = metalElapsed(phase);
       phase = MetalClock::now();
       measured.metal.commandBuffers = runtime::launchMetal(
@@ -348,9 +328,200 @@ public:
     if (stats)
       *stats = measured;
   }
+  Times profile(std::span<runtime::DeviceBuffer *const> inputs,
+                std::span<runtime::DeviceBuffer *const> outputs, size_t runs,
+                bool sample) const override {
+    validateResidentTensorBuffers(*plan_, inputs, outputs);
+    if (!runs)
+      throw std::invalid_argument("a profile requires at least one run");
+    @autoreleasepool {
+      TensorProgramResidentStatistics unused;
+      auto physical = takeBuffers();
+      std::vector<runtime::BufferUse> uses;
+      const auto buffers = bind(inputs, outputs, physical, uses, unused);
+      // The device milliseconds of one command, after waiting for it.
+      const Timed timed = [&](const Encode &encode) {
+        @autoreleasepool {
+          for (const auto &use : uses)
+            runtime::prepareMetal(use);
+          runtime::DeviceTimer timer;
+          // A launch of unknown cost has a command of its own.
+          runtime::launchMetal(std::make_shared<runtime::LaunchCost>(), 1, uses,
+                               encode);
+          return timer.finish().value();
+        }
+      };
+      runtime::waitForDevice();
+      const auto device = runtime::metalContext().device;
+      const auto samples = sample ? sampleBuffers(device) : nil;
+      MTLTimestamp host[2], ticks[2];
+      [device sampleTimestamps:&host[0] gpuTimestamp:&ticks[0]];
+      std::vector<double> whole;
+      std::vector<std::vector<double>> steps(plan_->steps().size());
+      // The first round only makes memory resident and raises the clock.
+      for (size_t round = 0; round <= runs; ++round) {
+        const auto run = timed([&](id<MTLCommandBuffer> command) {
+          encode(command, buffers, unused);
+        });
+        auto times = sampledSteps(samples, buffers, timed);
+        if (times.empty()) {
+          times = separateSteps(buffers, timed);
+        } else {
+          [device sampleTimestamps:&host[1] gpuTimestamp:&ticks[1]];
+          for (auto &time : times)
+            time *= double(host[1] - host[0]) * 1e-6 / (ticks[1] - ticks[0]);
+        }
+        if (!round)
+          continue;
+        whole.push_back(run);
+        for (size_t i = 0; i < steps.size(); ++i)
+          steps[i].push_back(times[i]);
+      }
+      storeUncomputedResults(*plan_, inputs, outputs);
+      keepBuffers(std::move(physical), unused.metal);
+      Times result{median(whole), {}};
+      for (auto &times : steps)
+        result.steps.push_back(median(times));
+      return result;
+    }
+  }
 
 private:
   using Buffers = std::vector<__strong id<MTLBuffer>>;
+  static double median(std::vector<double> &values) {
+    std::sort(values.begin(), values.end());
+    const auto n = values.size();
+    return (values[(n - 1) / 2] + values[n / 2]) / 2;
+  }
+  using Encode = std::function<void(id<MTLCommandBuffer>)>;
+  using Timed = std::function<double(const Encode &)>;
+  using Samples = NSArray<id<MTLCounterSampleBuffer>> *;
+  // Buffers of 32 KiB, the most that Metal allows, hold two times of 8 bytes
+  // for each step.
+  static constexpr size_t SampledSteps = 2048;
+  // For the times at both ends of each step, or nil if the device cannot sample
+  // them there.
+  Samples sampleBuffers(id<MTLDevice> device) const {
+    if (![device
+            supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
+      return nil;
+    auto descriptor = [MTLCounterSampleBufferDescriptor new];
+    for (id<MTLCounterSet> set in device.counterSets)
+      if ([set.name isEqualToString:MTLCommonCounterSetTimestamp])
+        descriptor.counterSet = set;
+    if (!descriptor.counterSet)
+      return nil;
+    descriptor.storageMode = MTLStorageModeShared;
+    NSMutableArray<id<MTLCounterSampleBuffer>> *samples = [NSMutableArray new];
+    for (size_t i = 0; i < plan_->steps().size(); i += SampledSteps) {
+      descriptor.sampleCount =
+          2 * std::min(SampledSteps, plan_->steps().size() - i);
+      NSError *error = nil;
+      auto buffer = [device newCounterSampleBufferWithDescriptor:descriptor
+                                                           error:&error];
+      if (!buffer)
+        return nil;
+      [samples addObject:buffer];
+    }
+    return samples;
+  }
+  // The device ticks of each step, in one command. Every step has an encoder
+  // and waits for the one before it, so that none overlaps. The device stays
+  // busy, while its clock would drop between commands that the host waits for.
+  // Empty if a time is missing.
+  std::vector<double> sampledSteps(Samples samples, const Buffers &buffers,
+                                   const Timed &timed) const {
+    if (!samples)
+      return {};
+    const auto count = plan_->steps().size();
+    timed([&](id<MTLCommandBuffer> command) {
+      auto fence = [command.device newFence];
+      auto attach = [&](auto attachment, size_t i) {
+        attachment.sampleBuffer = samples[i / SampledSteps];
+        attachment.startOfEncoderSampleIndex = i % SampledSteps * 2;
+        attachment.endOfEncoderSampleIndex = i % SampledSteps * 2 + 1;
+      };
+      for (size_t i = 0; i < count; ++i) {
+        if (plan_->steps()[i].kind == ResidentTensorStep::Kind::Zero) {
+          auto pass = [MTLBlitPassDescriptor blitPassDescriptor];
+          attach(pass.sampleBufferAttachments[0], i);
+          Encoder<id<MTLBlitCommandEncoder>> blit;
+          blit.encoder = [command blitCommandEncoderWithDescriptor:pass];
+          [blit.encoder waitForFence:fence];
+          encodeZero(blit.encoder, i, buffers);
+          [blit.encoder updateFence:fence];
+        } else {
+          auto pass = [MTLComputePassDescriptor computePassDescriptor];
+          attach(pass.sampleBufferAttachments[0], i);
+          Encoder<id<MTLComputeCommandEncoder>> compute;
+          compute.encoder = [command computeCommandEncoderWithDescriptor:pass];
+          [compute.encoder waitForFence:fence];
+          encodeCompute(compute.encoder, i, buffers);
+          [compute.encoder updateFence:fence];
+        }
+      }
+    });
+    std::vector<double> ticks;
+    for (id<MTLCounterSampleBuffer> buffer in samples) {
+      const auto data =
+          [buffer resolveCounterRange:NSMakeRange(0, buffer.sampleCount)];
+      const auto *times =
+          static_cast<const MTLCounterResultTimestamp *>(data.bytes);
+      if (data.length < buffer.sampleCount * sizeof(*times))
+        return {};
+      for (size_t i = 0; i < buffer.sampleCount; i += 2) {
+        const auto begin = times[i].timestamp, end = times[i + 1].timestamp;
+        if (begin == MTLCounterErrorValue || end == MTLCounterErrorValue ||
+            end < begin)
+          return {};
+        ticks.push_back(double(end - begin));
+      }
+    }
+    return ticks;
+  }
+  // The milliseconds of each step in a command of its own.
+  std::vector<double> separateSteps(const Buffers &buffers,
+                                    const Timed &timed) const {
+    std::vector<double> times;
+    TensorProgramResidentStatistics unused;
+    for (size_t i = 0; i < plan_->steps().size(); ++i)
+      times.push_back(timed([&](id<MTLCommandBuffer> command) {
+        Encoder<id<MTLComputeCommandEncoder>> compute;
+        encodeStep(command, compute, i, buffers, unused);
+      }));
+    return times;
+  }
+  // The buffers of a run on the caller's inputs and outputs, and their uses.
+  Buffers bind(std::span<runtime::DeviceBuffer *const> inputs,
+               std::span<runtime::DeviceBuffer *const> outputs,
+               std::vector<__strong id<MTLBuffer>> &physical,
+               std::vector<runtime::BufferUse> &uses,
+               TensorProgramResidentStatistics &measured) const {
+    const auto &plan = *plan_;
+    const auto &graph = plan.program();
+    Buffers buffers(plan.buffers().size());
+    for (size_t i = 0; i < buffers.size(); ++i) {
+      if (!plan.buffers()[i].needed)
+        continue;
+      const auto *value =
+          i < graph.values().size() ? &graph.values()[i] : nullptr;
+      if (value && value->op == TensorOp::Input) {
+        uses.push_back({inputs[value->input], runtime::Access::Read});
+        buffers[i] = runtime::prepareMetal(uses.back());
+      } else if (plan.isComputedResult(i)) {
+        const auto &ids = plan.resultBuffers();
+        const auto first = std::find(ids.begin(), ids.end(), i) - ids.begin();
+        uses.push_back({outputs[first], runtime::Access::Write});
+        buffers[i] = runtime::prepareMetal(uses.back());
+      } else {
+        const bool fresh = allocate(physical, i, measured.metal);
+        buffers[i] = physical[plan.allocationForBuffers()[i]];
+        if (fresh && value && isKnown(value->op))
+          uploadLeaf(buffers[i], *value, measured);
+      }
+    }
+    return buffers;
+  }
   // Fills cover whole words on macOS. Buffers of callers have room for that
   // too.
   static size_t nativeBytes(size_t bytes) { return (bytes + 3) / 4 * 4; }
@@ -367,64 +538,73 @@ private:
   }
   void encode(id<MTLCommandBuffer> command, const Buffers &buffers,
               TensorProgramResidentStatistics &measured) const {
-    const auto &plan = *plan_;
     // Consecutive compute steps share one encoder. Dispatches overlap between
     // the steps that wait, which observe every write of the preceding ones.
     // Metal orders encoders by the buffers they use.
-    ComputeEncoder compute;
-    for (size_t stepIndex = 0; stepIndex < plan.steps().size(); ++stepIndex) {
-      const auto &step = plan.steps()[stepIndex];
-      auto dest = buffers[step.output];
-      if (!dest)
-        throw std::runtime_error("resident output buffer missing");
-      if (step.kind == ResidentTensorStep::Kind::Zero) {
-        compute.end();
-        auto blit = [command blitCommandEncoder];
-        if (!blit)
-          throw std::runtime_error("resident zero encoder creation failed");
-        [blit
-            fillBuffer:dest
-                 range:NSMakeRange(
-                           0, nativeBytes(plan.buffers()[step.output].bytes()))
-                 value:0];
-        [blit endEncoding];
-        ++measured.zeroInitializations;
-        continue;
-      }
-      const auto &stage = plan.shaders().stages[step.value];
-      auto pipeline = pipelines_[@(stepIndex)];
-      if (!compute.encoder)
-        compute.encoder = [command
-            computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-      else if (plan.waits()[stepIndex])
-        [compute.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
-      auto encoder = compute.encoder;
-      if (!encoder)
-        throw std::runtime_error("resident compute encoder creation failed");
-      [encoder setComputePipelineState:pipeline];
-      for (size_t i = 0; i < step.inputs.size(); ++i) {
-        auto input = buffers[step.inputs[i]];
-        if (!input)
-          throw std::runtime_error("resident input buffer missing");
-        [encoder setBuffer:input offset:0 atIndex:i];
-      }
-      auto slot = step.inputs.size();
-      for (auto output : step.outputs()) {
-        if (!buffers[output])
-          throw std::runtime_error("resident output buffer missing");
-        [encoder setBuffer:buffers[output] offset:0 atIndex:slot++];
-      }
-      if (const auto *sum = std::get_if<SumMetalProgram>(&stage)) {
-        const auto &arguments = sum->dispatches[step.sumPass].arguments;
-        [encoder setBytes:arguments.data()
-                   length:arguments.size() * 4
-                  atIndex:slot];
-      }
-      const auto &launch = geometry_[stepIndex];
-      [encoder dispatchThreadgroups:launch.groups
-              threadsPerThreadgroup:launch.threads];
-      ++measured.metal.dispatches;
+    Encoder<id<MTLComputeCommandEncoder>> compute;
+    for (size_t i = 0; i < plan_->steps().size(); ++i)
+      encodeStep(command, compute, i, buffers, measured);
+  }
+  void encodeStep(id<MTLCommandBuffer> command,
+                  Encoder<id<MTLComputeCommandEncoder>> &compute,
+                  size_t stepIndex, const Buffers &buffers,
+                  TensorProgramResidentStatistics &measured) const {
+    if (plan_->steps()[stepIndex].kind == ResidentTensorStep::Kind::Zero) {
+      compute.end();
+      Encoder<id<MTLBlitCommandEncoder>> blit;
+      blit.encoder = [command blitCommandEncoder];
+      encodeZero(blit.encoder, stepIndex, buffers);
+      ++measured.zeroInitializations;
+      return;
     }
+    if (!compute.encoder)
+      compute.encoder = [command
+          computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+    else if (plan_->waits()[stepIndex])
+      [compute.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    encodeCompute(compute.encoder, stepIndex, buffers);
+    ++measured.metal.dispatches;
+  }
+  void encodeZero(id<MTLBlitCommandEncoder> encoder, size_t stepIndex,
+                  const Buffers &buffers) const {
+    if (!encoder)
+      throw std::runtime_error("resident zero encoder creation failed");
+    const auto output = plan_->steps()[stepIndex].output;
+    if (!buffers[output])
+      throw std::runtime_error("resident output buffer missing");
+    [encoder
+        fillBuffer:buffers[output]
+             range:NSMakeRange(0, nativeBytes(plan_->buffers()[output].bytes()))
+             value:0];
+  }
+  void encodeCompute(id<MTLComputeCommandEncoder> encoder, size_t stepIndex,
+                     const Buffers &buffers) const {
+    if (!encoder)
+      throw std::runtime_error("resident compute encoder creation failed");
+    const auto &step = plan_->steps()[stepIndex];
+    [encoder setComputePipelineState:pipelines_[@(stepIndex)]];
+    for (size_t i = 0; i < step.inputs.size(); ++i) {
+      auto input = buffers[step.inputs[i]];
+      if (!input)
+        throw std::runtime_error("resident input buffer missing");
+      [encoder setBuffer:input offset:0 atIndex:i];
+    }
+    auto slot = step.inputs.size();
+    for (auto output : step.outputs()) {
+      if (!buffers[output])
+        throw std::runtime_error("resident output buffer missing");
+      [encoder setBuffer:buffers[output] offset:0 atIndex:slot++];
+    }
+    if (const auto *sum = std::get_if<SumMetalProgram>(
+            &plan_->shaders().stages[step.value])) {
+      const auto &arguments = sum->dispatches[step.sumPass].arguments;
+      [encoder setBytes:arguments.data()
+                 length:arguments.size() * 4
+                atIndex:slot];
+    }
+    const auto &launch = geometry_[stepIndex];
+    [encoder dispatchThreadgroups:launch.groups
+            threadsPerThreadgroup:launch.threads];
   }
 };
 } // namespace

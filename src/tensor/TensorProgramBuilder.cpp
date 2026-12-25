@@ -56,11 +56,17 @@ size_t TensorProgramBuilder::input(size_t index) const {
     throw std::invalid_argument("tensor program input index outside signature");
   return index;
 }
+void TensorProgramBuilder::label(std::string text) {
+  currentLabel = text.empty()
+                     ? nullptr
+                     : std::make_shared<const std::string>(std::move(text));
+}
 size_t TensorProgramBuilder::append(TensorValue n) {
   if (nodes.size() >= MaxProgramNodes)
     throw std::invalid_argument("tensor program node limit exceeded");
   n.shape = detail::inferTensorValueShape(n, nodes, inputs, type);
   tensorProgramElements(n.shape);
+  n.label = currentLabel;
   nodes.push_back(std::move(n));
   return nodes.size() - 1;
 }

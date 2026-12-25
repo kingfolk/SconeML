@@ -100,6 +100,9 @@ checks still occur at execution. `--dump-plan PATH` writes this JSON plan before
 execution (or alongside explain); the plan can remain useful if execution later
 fails. Its destination must have an existing writable parent directory.
 
+`--profile` runs the program and adds the [device time of each step](step-times.md) of that
+plan to the result. It requires the resident or optimized backend.
+
 ## Input/result schema
 
 A source file contains the tensor expression itself, without test-runner

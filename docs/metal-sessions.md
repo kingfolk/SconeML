@@ -8,7 +8,8 @@ compilation once. Repeated synchronous executions bind new host data and reuse
 those resources. The source program and builder can be destroyed after creation.
 
 This guide covers calls on host tensors. [Device tensors](device-tensors.md) feed
-the results of one call to the next without copies or waiting.
+the results of one call to the next without copies or waiting. [Step
+times](step-times.md) show where the device spends the time of a program.
 
 The signature (names, dtype, shapes and counts), backend, matmul kernel,
 optimization policy and device remain fixed for that session. Create another

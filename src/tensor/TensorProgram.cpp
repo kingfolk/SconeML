@@ -466,17 +466,20 @@ prepareTensorProgram(const std::string &source,
     p.error("unexpected trailing syntax");
   return p.builder.build(outputs);
 }
-std::string TensorProgram::dump() const {
-  std::ostringstream s;
+const char *tensorOpName(TensorOp op) {
   constexpr const char *ops[] = {
       "input",  "constant",   "add",         "subtract", "multiply", "matmul",
       "sum",    "divide",     "minimum",     "maximum",  "less",     "equal",
       "select", "transpose",  "reshape",     "sqrt",     "exp",      "log",
       "tanh",   "reduce_min", "reduce_max",  "slice",    "concat",   "gather",
       "range",  "broadcast",  "scatter_add", "cast"};
+  return ops[int(op)];
+}
+std::string TensorProgram::dump() const {
+  std::ostringstream s;
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto &n = nodes[i];
-    s << '%' << i << " = " << ops[int(n.op)] << " : "
+    s << '%' << i << " = " << tensorOpName(n.op) << " : "
       << (n.dtype == TensorDType::F32   ? "f32"
           : n.dtype == TensorDType::F16 ? "f16"
                                         : "i32")

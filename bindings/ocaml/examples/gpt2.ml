@@ -226,12 +226,15 @@ let start (t : t) text =
   let input = Device.any (Device.of_tensor (tensor_i32 ~shape:[|count|] (Array.map Int32.of_int text))) in
   { count = count+1; spare = None;
     tensors = Session.launch_all (t.first count) (Array.append [|"text",input|] t.weights) }
-let next (t : t) state =
+let inputs (t : t) state =
   if state.count >= t.capacity then invalid_arg "the text reached the capacity";
-  let inputs = Array.of_list (List.map2 (fun name tensor -> name,tensor)
+  let state = Array.of_list (List.map2 (fun name tensor -> name,tensor)
     (state_names t.config) (Array.to_list state.tensors)) in
+  Array.append state t.weights
+let next t state =
   { count = state.count+1; spare = Some state.tensors;
-    tensors = Session.launch_all ?into:state.spare t.following (Array.append inputs t.weights) }
+    tensors = Session.launch_all ?into:state.spare t.following (inputs t state) }
+let profile ?runs t state = Session.profile ?runs t.following (inputs t state)
 let tokens state =
   Array.sub (Array.map Int32.to_int (bits (Device.to_tensor state.tensors.(1)))) 0 state.count
 let scores state = values_f32 (Device.to_tensor (Device.typed F32 state.tensors.(2)))

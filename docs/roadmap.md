@@ -407,6 +407,18 @@ since the kernel form has no matrix instructions.
 See [built-in maps](kernel-verification.md#built-in-maps). All shaders of tensor programs but
 those of `Fast` now come from proven kernels.
 
+## M45: Step times
+
+1. [x] Measure the device time of each step of a session, in one command so that the clock of
+   the device stays as in an ordinary run, or in separate commands where the device records no
+   times between steps.
+2. [x] Label the nodes of a graph, in OCaml with the source position of each operation, and
+   carry the labels through fusion and gradients.
+3. [x] Offer the times in C++, C, OCaml with a table by source line, and on the command line.
+   Ordinary runs are as fast as before.
+
+See [step times](step-times.md).
+
 ## Further milestones
 
 - Further hardware backends against the M25 kernel form.

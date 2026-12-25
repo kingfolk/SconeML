@@ -43,6 +43,8 @@ The [compiled Metal session guide](docs/metal-sessions.md) covers reusable
 libraries/pipelines through C++, C ABI and typed OCaml sessions.
 [Device tensors](docs/device-tensors.md) chain sessions and kernels in device
 memory, asynchronously and without host copies.
+[Step times](docs/step-times.md) show how long the device takes for each step of a program,
+with the lines of its source.
 [Measured selection](docs/autotune.md) runs competing kernels on the device and
 keeps the fastest. [Fast matmul](docs/fast-matmul.md) uses the matrix
 instructions of Apple GPUs where results may round differently from the CPU.

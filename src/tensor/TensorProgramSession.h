@@ -10,6 +10,23 @@ namespace sconeml::tensor {
 // are retained between calls up to options().maxRetainedBufferBytes, and
 // discarded on failure.
 // Serialize execute/use/move/destruction. A moved-from session rejects use.
+// What one step of a plan computes, and how long the device takes for it.
+struct TensorProgramStepProfile {
+  // As in TensorProgram::dump, "map" for several elementwise operations, or
+  // "zero" for the result of an empty sum or product.
+  std::string operation;
+  size_t value = 0; // the node that it computes, or the first of several
+  // With the nodes that are fused into it, ascending. Later passes of a large
+  // reduction repeat those of the first.
+  std::vector<size_t> values;
+  // The different labels of these nodes in the same order.
+  std::vector<std::string> labels;
+  double gpuMs = 0;
+};
+struct TensorProgramProfile {
+  double runMs = 0; // of an ordinary run, whose steps may overlap
+  std::vector<TensorProgramStepProfile> steps; // of the plan, in order
+};
 class TensorProgramMetalSession {
 public:
   ~TensorProgramMetalSession();
@@ -58,6 +75,14 @@ public:
   void launch(std::span<runtime::DeviceBuffer *const> inputs,
               std::span<runtime::DeviceBuffer *const> outputs,
               TensorProgramResidentStatistics * = nullptr) const;
+
+  // Measures the device time of every step. Computes like launch, but waits:
+  // `runs` times and once before, in turn as an ordinary run and with the steps
+  // strictly one after another. Gives the medians. Measure while the device is
+  // otherwise idle.
+  TensorProgramProfile profile(std::span<runtime::DeviceBuffer *const> inputs,
+                               std::span<runtime::DeviceBuffer *const> outputs,
+                               size_t runs = 5) const;
 
 private:
   struct Impl;

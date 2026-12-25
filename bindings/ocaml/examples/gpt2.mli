@@ -52,6 +52,9 @@ val start : t -> int array -> state
     of the given state is used again, so it must not be used any more. *)
 val next : t -> state -> state
 
+(** The device time of each step of [next], which leaves the state as it is. *)
+val profile : ?runs:int -> t -> state -> Session.profile
+
 (** All tokens including the chosen one. Waits for the device. *)
 val tokens : state -> int array
 

@@ -29,11 +29,20 @@ with tempfile.TemporaryDirectory(prefix='sconeml-cli-') as tmp:
                 stats=result['statistics'];assert stats['dispatches']==(2 if backend=='optimized' else 3) and stats['commandBuffers']==(3 if backend=='metal' else 1)
                 assert stats['uploadedBytes']==(152 if backend=='metal' else 88) and stats['readbackBytes']==(72 if backend=='metal' else 8)
                 assert (stats['allocatedBytes'] is None)==(backend=='metal')
+        for backend,steps in (('resident',[('matmul',[3]),('add',[4]),('sum',[5])]),('optimized',[('matmul',[3]),('sum',[4,5])])):
+            result=json.loads(command(base+['--backend',backend,'--profile']).stdout);profile=result['profile']
+            assert result['values']==['0x43460000','0x43d80000'] and profile['runGpuMs']>0
+            assert [(s['operation'],s['values']) for s in profile['steps']]==steps and all(s['gpuMs']>0 and s['dtype']=='f32' for s in profile['steps'])
+            assert [s['shape'] for s in profile['steps']]==([[2,4],[2,4],[2]] if backend=='resident' else [[2,4],[2]])
+        assert 'profile' not in json.loads(command(base+['--backend','optimized']).stdout)
     else:
         for backend in ('metal','resident','optimized'):command(base+['--backend',backend],1,'execution')
     command(base+['--backend','nonsense'],2,'unknown backend')
     command(base+['--kernel','tiled'],2,'f32 Metal backend')
     command(base+['--optimizations','none'],2,'requires --backend optimized')
+    command(base+['--profile'],2,'requires --backend resident or optimized')
+    command(base+['--backend','metal','--profile'],2,'requires --backend resident or optimized')
+    command(base+['--backend','optimized','--profile','--explain'],2,'--explain does not')
     command(base+['--backend','cpu','--backend','cpu'],2,'duplicate option')
     command(base+['--unknown'],2,'unknown option')
     command(base+['--dump-plan'],2,'missing value')
