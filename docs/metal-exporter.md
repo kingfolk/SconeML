@@ -21,7 +21,7 @@ The exporter first runs the MLIR verifier and checks the complete supported stru
 
 Supported input consists of exactly one `gpu.module` with one defined `gpu.func` kernel. Its arguments are 1-3 dynamic identity-layout rank-1 i32 input memrefs, one output of the same device type, and an i32 count. Results and workgroup/private memory attributions are unsupported.
 
-The entry block must contain the F2 linear-index envelope: x block ID, block dimension and thread ID, index multiplication/addition, unsigned count-to-index conversion, unsigned less-than comparison, a result-free bounds guard without an else branch, and a void return. Equivalent but differently ordered or optimized envelopes are currently rejected; this is intentionally a small exporter contract.
+The entry block must contain the linear-index envelope of that lowering: x block ID, block dimension and thread ID, index multiplication/addition, unsigned count-to-index conversion, unsigned less-than comparison, a result-free bounds guard without an else branch, and a void return. Equivalent but differently ordered or optimized envelopes are rejected; this is intentionally a small exporter contract.
 
 Inside the guard, the first K operations load each input at `index`, in parameter order, and the last write stores a local scalar result to `output[index]`. Between them, the exporter accepts only i32 integer constants and wrapping add/subtract/multiply. Operands must refer to the loaded element or earlier scalar results. No-wrap promises, captured count values inside scalar computation, other types, arbitrary casts/control flow, extra memory accesses, and incompatible indexing are rejected.
 
@@ -49,27 +49,27 @@ The index is `thread_position_in_grid.x`. A launcher must:
 - Use a one-dimensional grid and uniform one-dimensional threadgroups, padding the last group and relying on the generated bounds guard.
 - Check count, buffer capacities, separate input/output allocations, and the u32 range of padded indices before execution.
 
-MLIR index width is target-dependent. This exporter accepts the validated F2 pattern under the above u32 launch contract; it is not a general index-width lowering. The [Metal runtime](metal-runtime.md) implements these launch and capacity checks.
+MLIR index width is target-dependent. This exporter accepts that validated pattern under the above u32 launch contract; it is not a general index-width lowering. The [Metal runtime](metal-runtime.md) implements these launch and capacity checks.
 
 ## Tests
 
-Exporter cases now run through the [unified data runner](testing.md). The [shared-square case](../test/metal_exporter/shared_square.mlir) contains GPU IR, a complete expected shader, preservation assertions and a device-compilation run in one file. The [integer-bit case](../test/metal_exporter/integer_bits.mlir) similarly checks the complete MSL for negative/extreme constants and all three arithmetic operators.
+Exporter cases run through the [unified data runner](testing.md). The [shared-square case](../test/metal_exporter/shared_square.mlir) contains GPU IR, a complete expected shader, preservation assertions and a device-compilation run in one file. The [integer-bit case](../test/metal_exporter/integer_bits.mlir) similarly checks the complete MSL for negative/extreme constants and all three arithmetic operators.
 
 ```sh
-cmake --build build --target tester tensor_interfaces metal_runtime_checks metal_stub_checks cpu_input_contracts gpu_input_contracts gpu_input_stub_contracts -j3
+cmake --build build --target tester -j3
 ./build/tester --suite test/metal_exporter --no-metal
 ./build/tester --suite test/metal_exporter --run compile --require-metal
 ```
 
 Each negative case contains the actual unsupported IR plus expected stage/op/message. The runner validates before export, applies full golden or FileCheck assertions, and invokes a thin Apple adapter for metal-compile. That adapter compiles the generated source and creates a compute pipeline in memory; it does not maintain its own fixture list or dispatch kernels. No device produces a per-run skip unless strict mode is requested.
 
-SconeMLMetalExporter is still ordinary C++ with no device API calls. The two remaining C++ interface tests check frontend linkage and rejection of malformed in-memory IR; all program-based exporter tests are data files. Both generated shaders compiled and produced pipelines locally during F3 validation.
+SconeMLMetalExporter is ordinary C++ with no device API calls. Two C++ interface tests check frontend linkage and rejection of malformed in-memory IR; all program-based exporter tests are data files.
 
-## Execution status
+## Execution
 
-The public GPU runner now extracts GPU IR, invokes this exporter, and passes the returned source and entrypoint to the one-shot Metal runtime. The recursive expression emitter has been removed. The `tensor-metal` test pipeline checks actual dispatch and numeric results; `metal-compile` continues to check compilation/pipeline creation only. See [runtime integration](metal-runtime.md) for launch geometry, bounds, and device validation commands.
+The public GPU runner extracts GPU IR, invokes this exporter, and passes the returned source and entrypoint to the one-shot Metal runtime. The `tensor-metal` test pipeline checks actual dispatch and numeric results; `metal-compile` checks compilation/pipeline creation only. See [runtime integration](metal-runtime.md) for launch geometry, bounds, and device validation commands.
 
-M2-C cases in `test/multi_input/ir` include a complete three-input expected MSL, ordered loads/SSA checks and rejection of swapped input loads. See [multi-input details](multi-input-tensor-map.md).
+Cases in `test/multi_input/ir` include a complete three-input expected MSL, ordered loads/SSA checks and rejection of swapped input loads. See [multi-input details](multi-input-tensor-map.md).
 
 ## Verified broadcast form
 

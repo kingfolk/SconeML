@@ -94,15 +94,15 @@ built on macOS; this is not a claim of native Linux execution.
 
 ## Comparative performance evidence
 
-[Measurement definitions](sum-performance.md) distinguish frontend, pipeline,
+[Measurement definitions](../sum-performance.md) distinguish frontend, pipeline,
 copy/allocation, encoding, submit/wait, GPU interval and readback. Two separate
 batches each use eleven measured pairs per workload after one warmup for each
 path. The first path alternates each pair. Every sample checks numerical results;
 the summary tool also validates complete paired samples, nonnegative finite
 observations and exact copy/command/dispatch counts.
 
-Raw samples: [batch 1](benchmarks/m6-c-m1.csv),
-[batch 2](benchmarks/m6-c-m1-repeat.csv). These are warm one-shot calls, including
+Raw samples: [batch 1](../benchmarks/m6-c-m1.csv),
+[batch 2](../benchmarks/m6-c-m1-repeat.csv). These are warm one-shot calls, including
 frontend and per-call Metal compilation, not cold compile or cached execution.
 No local build/test ran during collection. External machine load and scheduling
 are uncontrolled; the wide IQRs and difference from M6-A absolute timings expose

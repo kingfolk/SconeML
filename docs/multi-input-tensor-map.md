@@ -1,9 +1,12 @@
 # Two and three input tensor maps
 
-M2-C extends the existing `runTensorCPU` / `runTensorGPU` APIs to 1–3 named,
+> An early interface for one expression over i32 vectors, which still works. New code should use
+> [tensor programs](tensor-programs.md).
+
+`runTensorCPU` / `runTensorGPU` take 1–3 named,
 read-only, contiguous i32 tensors. Every declared input must have the same
 length. One output vector owns independent storage. The source expression
-grammar, wrapping i32 arithmetic, per-call JIT and literal APIs are unchanged.
+grammar, wrapping i32 arithmetic and per-call JIT are those of [one input](external-tensor-input.md).
 
 ```cpp
 #include "src/tensor/CPURunner.h"
@@ -39,9 +42,9 @@ remain alive for the synchronous call and are never modified or freed. GPU
 execution copies input bytes into independent device buffers; aliasing of
 read-only host inputs does not change elementwise semantics.
 
-## Compiler changes
+## In the compiler
 
-`TensorMapOp` now has variadic `inputs` followed by one output. The verifier
+`TensorMapOp` has variadic `inputs` followed by one output. The verifier
 requires 1–3 matching rank-1 i32 inputs/output and one i32 scalar body argument
 per input. Output cannot be an input SSA operand. Repeated read-only input SSA
 operands are allowed. The region remains isolated and supports only local i32
@@ -68,7 +71,7 @@ introduced.
 
 ## Metal signature and runtime
 
-`MetalKernelSource` now includes validated `inputCount` alongside `source` and
+`MetalKernelSource` includes validated `inputCount` alongside `source` and
 `entrypoint`. For K inputs, the binding convention is:
 
 | Slot | Meaning |
@@ -94,7 +97,7 @@ Uniform padded threadgroups, the linear index formula, bounds guard, synchronous
 completion and readback are unchanged. CPU and GPU source output ownership is
 independent of JIT/device resources and input lifetimes after return.
 
-## Tests and local validation
+## Tests
 
 `test/multi_input` contains self-contained source and IR files. Numeric cases
 have explicit independent expected arrays and CPU/GPU comparisons for two-input
@@ -122,15 +125,3 @@ ctest --test-dir build --output-on-failure
 ./build/gpu_input_contracts test/external_input/polynomial.ml test/multi_input/alias.ml \
   test/acceptance_m2/lifetime.ml test/acceptance_m2/overlap.ml
 ```
-
-On Apple M1 with LLVM/MLIR 22.1.8: the complete strict Metal suite passed 329
-runs with zero skips/failures; no-device mode passed 244 runs and explicitly
-skipped 85 device runs. CTest passed 9/9. Direct real-device input alias and
-ownership contracts passed. The non-Apple stub is explicitly tested on macOS,
-which does not constitute a separate Linux platform validation.
-
-M2-D adds the broader generated/reference matrix and direct three-input
-lifetime/overlap contracts; see the [M2 acceptance record](m2-acceptance.md) for
-the final matrix, commands and observed results. The counts above describe the
-M2-C validation baseline. This feature does not add general functions/imports, broadcasting,
-more than three inputs, floating point, reductions, caches or async execution.

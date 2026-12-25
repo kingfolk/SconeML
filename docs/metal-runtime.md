@@ -1,13 +1,13 @@
 # One-shot Metal execution
 
-`runTensorLiteralGPU(source, gpuSource, options)` now runs the complete production path:
+`runTensorLiteralGPU(source, gpuSource, options)` runs the complete production path:
 
 ```text
 source -> shared frontend -> letalg.tensor_map -> GPU kernel IR
        -> Metal exporter -> Metal compilation -> uniform dispatch -> host vector
 ```
 
-The existing source API and optional generated-source output remain available. `MetalLaunchOptions` is an optional third argument. Each call creates its own context, exported source, Metal library, pipeline, buffers and commands, waits for completion, and returns an owning `std::vector<int32_t>`. There is no cache or persistent device state. The former recursive expression emitter is removed.
+`MetalLaunchOptions` is an optional third argument. Each call creates its own context, exported source, Metal library, pipeline, buffers and commands, waits for completion, and returns an owning `std::vector<int32_t>`. There is no cache or persistent device state.
 
 ## Compiler/runtime boundary
 
@@ -15,7 +15,7 @@ The existing source API and optional generated-source output remain available. `
 
 `runMetalKernel` accepts exported source, the returned entrypoint, input/output spans, an element count, and launch options. Input/output capacities must cover the count. Runtime allocation and readback cover only that prefix. Buffers 0 and 1 are separate shared Metal allocations; buffer 2 receives the lengths of both and the element count as unsigned 32-bit words. The function looks up the supplied entrypoint rather than hardcoding its name.
 
-The source frontend still rejects empty tensor literals. At the lower runtime boundary, count zero is a no-op: no device lookup, compilation, zero-length buffer allocation, or dispatch occurs. This behavior is available on the non-Apple stub as well.
+The source frontend rejects empty tensor literals. At the lower runtime boundary, count zero is a no-op: no device lookup, compilation, zero-length buffer allocation, or dispatch occurs. This behavior is available on the non-Apple stub as well.
 
 ## Launch geometry and validation
 
@@ -48,11 +48,7 @@ Data files retain explicit expected results and CPU comparisons for polynomial, 
 
 `metal_runtime_contracts` uses synthetic sizes to cover capacity, device limits and u32 launch boundaries without allocating huge buffers. It also invokes the real runtime with zero count and checks compilation/entrypoint-error propagation when a Metal device is available. These are C++ API contracts rather than a second table of compiler programs.
 
-The broader fixed-seed arithmetic/reference matrix remains subsequent milestone work.
-
-F4 local validation on Apple M1 with LLVM/MLIR 22.1.8: the complete `--require-metal` suite passed 101 runs with zero skips/failures; all four CTest entries passed. Forced `--no-metal` passed 90 runs and explicitly skipped 11 device runs. The stub was also compiled separately with the same launch/empty-runtime contract checks.
-
-## Multiple input buffers (M2-C)
+## Multiple input buffers
 
 The generalized overload receives exported inputCount and a span of read-only
 input spans, plus output/count/options. `validateMetalInputs` requires K=1..3,

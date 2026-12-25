@@ -1,7 +1,7 @@
 # M5-B: Metal fixed-tree sum evidence
 
 This PR adds global/axis i32/f32 Metal reductions to the M5-A semantics.
-See [sum usage and numerical contract](sum-execution.md).
+See [sum usage and numerical contract](../sum-execution.md).
 
 The 61 source/structural runs in `test/sum_gpu/` cover global/row/column loads,
 rank-0 output, i32 wrapping, f32 cancellation/FTZ/NaN/Inf/overflow, both kinds of

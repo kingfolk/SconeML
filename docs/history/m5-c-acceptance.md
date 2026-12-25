@@ -5,7 +5,7 @@ three shaped host arguments. Axis inference uses the complete broadcast map
 shape. CPU and GPU materialize through their corresponding production APIs,
 then execute fixed-tree reduction; the GPU path does not fall back to CPU.
 The synchronous host-owned intermediate stays alive through reduction.
-See [usage and materialization boundaries](sum-execution.md).
+See [usage and materialization boundaries](../sum-execution.md).
 
 `test/map_sum/semantics.ml` contains 16 cases / 32 CPU/Metal runs with independent
 expected map/reduction results: global/axis-0/axis-1, the requested

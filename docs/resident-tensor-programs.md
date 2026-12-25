@@ -1,7 +1,7 @@
 # Resident tensor execution plans
 
 `planTensorProgramResident(program, kernel, maxBufferBytes, maxTotalBytes)`
-prepares an immutable per-call buffer/dependency plan from M11's typed graph.
+prepares an immutable per-call buffer/dependency plan from a [typed graph](tensor-programs.md).
 It reuses the same canonical Metal stage exports. Planning executes no target
 code, creates no native buffers and compiles no Metal pipelines. The execution APIs below consume this plan.
 
@@ -14,7 +14,7 @@ matmul kernel selection remain unchanged; there is no fusion or storage aliasing
 The plan exposes needed buffers, element counts, dispatch/input/output IDs and
 first/last use positions. Computed final results stay live through readback.
 Unused declared inputs do not require device storage/uploads; all declared host
-bindings still undergo M11 shape/name/storage validation. Every nonempty
+bindings still undergo shape/name/storage validation. Every nonempty
 computation executes, including unused let definitions. Buffers have distinct
 owners for the whole synchronous call; lifetime metadata does not itself reuse
 storage.
@@ -29,10 +29,9 @@ without allocating huge buffers; the executor must additionally enforce actual
 device/pipeline thread, buffer and shared-memory bounds.
 
 For x[2,3], w[3,4], b[4] and `sum(matmul(x,w)+b,axis=1)`, planning requests six
-buffers totaling160 bytes and three compute steps. Expected input-only uploads
-are88 bytes and final-only readback8 bytes; these are planning expectations,
-not yet actual execution evidence. M11's measured materialized baseline is
-152 uploaded /72 read-back bytes and three commands/dispatches.
+buffers totaling 160 bytes and three compute steps. Expected input-only uploads
+are 88 bytes and final-only readback 8 bytes. The materialized backend uploads 152 and reads
+back 72 bytes for it, with three commands.
 
 ## Synchronous resident Metal execution
 
@@ -43,7 +42,7 @@ when source/export planning should be retained; native pipelines/buffers remain
 per call. The existing materialized APIs remain available for comparison.
 
 To also retain compiled libraries, pipelines, dispatch geometry and a command
-queue, use the [M19 compiled session API](metal-sessions.md). Sessions
+queue, use the [compiled session API](metal-sessions.md). Sessions
 also keep device buffers between calls; the one-shot path does not.
 
 Every actual pipeline compiles with safe/precise floating options and passes
@@ -71,14 +70,4 @@ upload bytes are a subset of uploadedBytes, not extra. No buffers persist across
 calls; stage compile/allocate/copy/encode/wait/readback observations are separate
 from whole-call external timing. Wait includes GPU work. Counts represent
 requested storage/host copies, not physical bus traffic, driver allocation or
-RSS. Errors clear published call statistics; no rollback of submitted device
-work is claimed. Physical OOM/device fault injection was not performed.
-
-Real Apple M1 direct execution verifies the representative plan: **88 uploaded /
-8 read-back bytes, one command, three compute dispatches, six allocations /
-160 requested bytes**. M11's same program uses152/72 bytes and three commands.
-Other direct cases cover input updates, owning results, both matmul kernels,
-shared fan-out, multi-pass sum, i32 wrapping, direct leaves after strict unused
-computations and zero-filled K=0 producers followed by real consumers. The
-explicit resident-platform stub rejects all required work and supports host
-identities; previous per-operator stub contracts remain independently tested.
+RSS. Errors clear published call statistics; submitted device work is not rolled back.

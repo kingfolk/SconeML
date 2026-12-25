@@ -1,4 +1,4 @@
-# Shapes, transposes and batched matmul (M23)
+# Shapes, transposes and batched matmul
 
 Tensors are dense, row-major and of rank 0 to 8. Two operations rearrange them,
 and `matmul` multiplies batches of matrices.

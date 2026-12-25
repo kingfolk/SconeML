@@ -1,4 +1,4 @@
-# Fast f32 matmul (M29)
+# Fast f32 matmul
 
 By default an f32 matmul on Metal has the same bits as on the CPU. The kernel
 `Fast` gives that up for speed: it uses the SIMD-group matrix instructions of

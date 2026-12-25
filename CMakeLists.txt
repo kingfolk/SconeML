@@ -737,6 +737,8 @@ add_test(NAME elementary_contracts COMMAND elementary_contracts)
 add_test(NAME tensor_program_api_contracts COMMAND tensor_program_api_contracts)
 add_test(NAME version_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/VersionChecks.py)
+add_test(NAME documentation_links
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/DocumentationChecks.py)
 add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CLIChecks.py --cli $<TARGET_FILE:sconeml>)
 target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)

@@ -12,7 +12,7 @@ map and an independent output, with wrapping constants/add/subtract/multiply.
 Both source runners use the shared frontend; the GPU runner uses explicit GPU
 IR, the independent Metal exporter and synchronous uniform dispatch.
 
-Later layout update: [thematic consolidation](test-layout.md) groups the five
+Later layout update: [thematic consolidation](m3-t-acceptance.md#consolidation-validation-november-7-2026) groups the five
 source cases into `source/literal-semantics.ml`, leaving 13 physical files with
 the same 17 logical cases and 46 runs. Counts below record the original F5
 validation.

@@ -14,7 +14,7 @@ pre-round tininess rule with separate binary32 RNE rounding, and every add
 normalizes tiny/zero accumulator values to +0. No FMA/reassociation/fast math.
 This is deliberately distinct from M5's tree reduction; both contracts remain
 available. NaN sign/payload/signaling status is unspecified; non-NaN outputs have
-exact recurrence bits. See [full source/API/numerical contract](matmul-execution.md).
+exact recurrence bits. See [full source/API/numerical contract](../matmul-execution.md).
 
 CPU emits explicit `linalg.fill` and `linalg.generic` with `(i,k)`, `(k,j)`,
 `(i,j)` maps and parallel/parallel/reduction iterators, then lowers through loops
@@ -106,7 +106,7 @@ execution. The benchmark is built by CI with no timing pass/fail thresholds.
 
 ## Real Metal baseline and limitations
 
-[Raw samples](benchmarks/m7-c-m1.csv) contain seven measured CPU/Metal pairs per
+[Raw samples](../benchmarks/m7-c-m1.csv) contain seven measured CPU/Metal pairs per
 geometry after one unreported warmup for each backend. The first backend
 alternates per pair. The timer surrounds the whole synchronous API call, including
 its resource teardown; every sample then checks shape and values against a

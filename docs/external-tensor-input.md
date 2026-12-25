@@ -1,9 +1,12 @@
 # External tensors on CPU and Metal
 
+> An early interface for one expression over i32 vectors, which still works. New code should use
+> [tensor programs](tensor-programs.md).
+
 `runTensorCPU` and `runTensorGPU` execute an elementwise expression over
 caller-provided host data. Both accept one to three named, contiguous, equal-length i32 inputs
-and return a new owning host vector. M2-C extends the original M2-A/B
-single-input path; see [multi-input maps](multi-input-tensor-map.md). The existing literal CPU/GPU APIs remain available.
+and return a new owning host vector. See [several inputs](multi-input-tensor-map.md) for
+more than one.
 
 ```cpp
 #include "src/tensor/CPURunner.h"
@@ -99,7 +102,7 @@ SCF/LLVM lowering sequence and the optimizing JIT helper. Both GPU APIs share
 context setup and map lowering/export/dispatch; only the literal API scans
 alloc/store operations to recover literal data. External GPU execution directly
 passes the caller span to the existing runtime. Production code does
-not import the F5 raw-IR test adapter.
+not import the raw-IR test adapter.
 
 The external runner calls `_mlir_ciface_tensor_expression` with K+1 rank-1
 strided-memref descriptors, using an exact function-pointer signature for K=1/2/3. They describe contiguous host buffers with offset 0
@@ -135,7 +138,7 @@ xs * xs + 1
 `tensor-input-cpu` calls the production public API and checks caller data is
 unchanged. `tensor-input-ir` translates through the shared frontend without
 execution, supporting full structural or FileCheck IR assertions. These are
-separate from the F5 `tensor-cpu-ir`/`tensor-metal-ir` raw-IR adapters and their
+separate from the `tensor-cpu-ir`/`tensor-metal-ir` raw-IR adapters and their
 file-level `tensor-input` field. `tensor-input-metal` calls the production external GPU API, returning numeric
 results and the actually exported/executed MSL. It accepts `threads-per-group`,
 plus numeric, compare, text and success/error assertions.
@@ -159,24 +162,17 @@ cmake --build build --target tester tensor_interfaces metal_runtime_checks metal
 ctest --test-dir build --output-on-failure
 ```
 
-M2-A baseline, before GPU integration: 30 new data runs and CTest 7/7 passed
-on LLVM/MLIR 22.1.8. The suite passed 177 runs with Metal required on Apple M1,
-and 140 runs with 37 skips with Metal disabled. Those baseline counts verified
-the CPU feature and old Metal regressions; M2-B results below additionally
-verify actual external-input GPU execution.
-
 ## External-input GPU execution
 
 Use `runTensorGPU(expression, arguments, &source, {4})` to request four threads
 per group; omit options for the runtime default. The existing input/output/count
 bindings (0/1/2), separate output allocation, uniform padded groups and u32
-launch bounds are unchanged. The original M2-B API added data binding and execution through
-the shared frontend without another scalar compiler or launch algorithm.
+launch bounds are unchanged.
 A nonempty GPU call without a device throws and never invokes the CPU runner.
 The non-Apple stub has the same validated empty behavior and rejects nonempty
-execution. M2-B introduced no new source grammar or cache; M2-C multi-input support is described below.
+execution.
 
-The existing source cases now include GPU runs with explicit results and CPU
+The source cases include GPU runs with explicit results and CPU
 comparisons. `test/external_input/metal` adds mixed wrapping arithmetic at
 lengths 1/4/5/31/32/33/255/256/257/513, explicit widths 1/4/32/256 and automatic
 widths, plus invalid launch widths for empty/nonempty arrays. Expected arrays
@@ -190,16 +186,10 @@ input/device-resource destruction, repeated calls and data-independent MSL.
 `gpu_input_stub_contracts` links the actual stub even on macOS and exercises the
 same public GPU API. These targets do not link the CPU runner/ExecutionEngine.
 
-Local M2-B validation on Apple M1 / LLVM+MLIR 22.1.8: external-input matrix
-90 PASS / 0 SKIP / 0 FAIL; full strict Metal suite 237 PASS / 0 SKIP / 0 FAIL;
-forced no-device suite 172 PASS / 65 SKIP / 0 FAIL. CTest has nine entries.
-Direct API GPU ownership/execution contracts also passed with real Metal access.
-The explicit stub is tested on this Mac, not a separate Linux platform build.
-
-M2-C now generalizes the same APIs to 1-3 inputs. All names must be unique and
+The same functions take 1 to 3 inputs. All names must be unique and
 all lengths must match, including unused arguments and empty arrays. Read-only
 host spans may alias; output remains independent. K=1 shader text/bindings and
 literal convenience behavior are preserved. For K>1 inputs bind at 0..K-1,
 output at K and the sizes at K+1; the exported inputCount is checked by the runtime.
 The original single-input runMetalKernel overload delegates to the generalized
-implementation. See [M2-C details and tests](multi-input-tensor-map.md).
+implementation. See [several inputs](multi-input-tensor-map.md).

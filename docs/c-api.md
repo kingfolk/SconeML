@@ -26,65 +26,35 @@ execution. No unavailable-device or alternate-kernel fallback is introduced.
 A result view exposes dtype, shape and value bits. Calls on host tensors are
 synchronous.
 
-The new C++ `executeTensorProgramF32/I32(program, arguments, options, stats)`
+The C++ `executeTensorProgramF32/I32(program, arguments, options, stats)`
 provides the common dispatch path used by source execution and the C ABI. It
 verifies the graph, options and full binding signature before target planning
 and execution. Resident/optimized plans and native resources remain per call;
 retaining a program does not retain compiled pipelines or device buffers.
 
-M19 adds `sconeml_session_create/execute/compilation_statistics/release` for
-compiled resident/optimized execution. A session retains its own graph snapshot,
-libraries, pipelines and queue after program release. The first run allocates
-device buffers, kept for later runs up to 1 GiB. M20 adds
-`sconeml_session_result_signature` and `sconeml_session_execute_into`, which
-writes caller-owned storage without a result owner. NULL session-creation options select Resident, while the general options
-initializer still selects CPU. See the [session guide](metal-sessions.md) for
-ownership, additive ABI compatibility, counters and examples.
+## Functions
 
-M25 adds device buffers and [compute kernels](kernels.md):
-`sconeml_buffer_create/count/write/read/release` and
-`sconeml_kernel_create/source/launch/release`. Kernels are text in the form that
-guide defines. `c_api_kernel_contracts` covers them.
+`sconeml.h` declares all functions. Those marked "Additive to ABI 1" came after the first
+version of the ABI, whose number alone does not tell whether a library has them.
 
-M26 makes launches asynchronous and adds `sconeml_session_launch`, which binds
-those buffers to a session, with `sconeml_synchronize` and
-`sconeml_memory_get_statistics/trim`. Reads wait for the results they need. The
-[device tensor guide](device-tensors.md) covers order, failures and memory;
-`c_api_session_contracts` covers the calls.
+| Functions `sconeml_...` | Subject |
+| --- | --- |
+| `builder_create`, `builder_constant`, `builder_finish` and the operations `builder_...` | constructing graphs |
+| `builder_reduce`, `_slice`, `_concat`, `_gather`, `_scatter_add`, `_range`, `_broadcast`, `_shape` | [movement and extrema](movement-and-results.md) |
+| `builder_create_typed`, `builder_constant_typed`, `builder_range_typed`, `builder_cast`, `builder_dtype`, `program_import_typed` | [several element types](element-types.md); storage of `SCONEML_F16` is packed |
+| `builder_gradients` | the nodes of the [derivatives](gradients.md) of one node by several others |
+| `builder_finish_many`, `program_import_many`, `program_execute_many` and the other names with `_many` | [several results](movement-and-results.md#several-results) |
+| `run_options_default` | the options of a run: the CPU, unless changed |
+| `session_create`, `session_execute`, `session_execute_into`, `session_compilation_statistics`, `session_release` | [sessions](metal-sessions.md), which compile once; NULL options select Resident |
+| `buffer_create`, `_write`, `_read`, `_release`, also with `_bytes` for f16 and vectors | device memory |
+| `session_launch`, `synchronize`, `memory_get_statistics`, `memory_trim` | [device tensors](device-tensors.md): work without waiting |
+| `kernel_create`, `kernel_source`, `kernel_launch`, `kernel_release` | [compute kernels](kernels.md#text-form-and-c-abi) as text |
+| `kernel_verify` | [proofs](kernel-verification.md); runs the program z3 |
+| `tuner_create`, `tuner_next`, `tuner_release`, `tuning_load`, `tuning_save` | [measured selection](autotune.md) |
+| `session_profile`, `profile_get_run`, `profile_get_step`, `profile_release`, `builder_label` | the [device time of each step](step-times.md) |
 
-M27 adds `SCONEML_MEASURED` for sessions, `sconeml_tuner_create/next/release` and
-`sconeml_tuning_load/save`. See [measured selection](autotune.md).
-
-M29 adds the kernel `SCONEML_FAST`; see [fast matmul](fast-matmul.md).
-
-M45 adds `sconeml_session_profile`, `sconeml_profile_get_run/get_step/release` and
-`sconeml_builder_label` for the [device time of each step](step-times.md).
-
-M30 adds `sconeml_buffer_create_bytes`, `sconeml_buffer_write_bytes` and
-`sconeml_buffer_read_bytes` for kernels over f16 and vectors.
-
-M31 adds `sconeml_builder_reduce/slice/concat/gather/range/broadcast`, the shape
-query `sconeml_builder_shape`, and programs with several results:
-`sconeml_builder_finish_many`, `sconeml_program_import_many`,
-`sconeml_program_result_count`, `sconeml_program_execute_many`,
-`sconeml_session_result_count`, `sconeml_session_result_signature_at`,
-`sconeml_session_execute_many` and `sconeml_session_launch_many`. A program takes
-1024 inputs instead of 64. See [movement and results](movement-and-results.md).
-
-M32 adds `sconeml_builder_gradients`, which writes the node IDs of the derivatives
-of one node by several others. See [gradients](gradients.md).
-
-M33 adds `sconeml_builder_scatter_add`, the reverse of `gather`. See [movement and
-results](movement-and-results.md).
-
-M34 adds `sconeml_kernel_verify`, which runs the program z3. See
-[kernel verification](kernel-verification.md).
-
-M34 adds the dtype `SCONEML_F16`, whose storage is packed, the operation
-`SCONEML_CAST`, and dtypes of single inputs and nodes:
-`sconeml_builder_create_typed`, `sconeml_builder_constant_typed`,
-`sconeml_builder_range_typed`, `sconeml_builder_cast`, `sconeml_builder_dtype` and
-`sconeml_program_import_typed`. See [element types](element-types.md).
+A program has at most 1024 inputs. Of the matmul kernels, `SCONEML_MEASURED` is for sessions
+only.
 
 ## Ownership and errors
 
@@ -137,12 +107,7 @@ Metal backends, alongside CPU. The pure C consumer checks `sum(a+1)=9` after
 releasing the builder and program. CI runs the C contracts and pure C consumer;
 `tools/validate.sh build --require-metal` includes actual device acceptance.
 
-Local acceptance (LLVM/MLIR 22.1.8, Apple M1): all 73 CTest entries and
-1,955 strict source runs passed, with zero source skips/failures. The strict
-validation script passed including all C ABI CPU/Metal backend checks. Both the
-build-tree and installed-header/shared-library pure C consumers returned 9.
-
-The OCaml integration adds `c_api_concurrent_contracts`: independent native
+In `c_api_concurrent_contracts`, independent native
 threads cold-start map, sum and matmul together, then check repeated independent
-results. All CPU operator families now share one native-target initialization
+results. All CPU operator families share one native-target initialization
 guard instead of registering LLVM's target under separate operator-local guards.

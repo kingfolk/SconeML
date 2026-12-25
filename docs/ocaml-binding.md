@@ -22,14 +22,13 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
 The switch creation commands are one-time setup; reuse an existing compatible
-switch instead. Local acceptance uses OCaml 5.5.2 and Dune 3.25.0. The package
-requires OCaml >=5.4, Dune >=3.15 and ppxlib >=0.39; those minimum versions are not separately
-verified by this acceptance. The script sets absolute `SCONEML_INCLUDE_DIR` and
+switch instead. The package requires OCaml >=5.4, Dune >=3.15 and ppxlib >=0.39. CI tests
+the latest OCaml on macOS and 5.4 on Linux. The script sets absolute `SCONEML_INCLUDE_DIR` and
 `SCONEML_LIBRARY_DIR` for Dune's C stubs and linker, builds all binding targets,
 always executes the tests (not just a cached test alias) and checks negative
-compilation cases. The current validator also checks the PPX and installed public
-package from a separate consumer project. CI runs it after C/C++ acceptance. CMake's ordinary build
-continues to work without an OCaml installation.
+compilation cases. It also checks the PPX, the installed public
+package from a separate consumer project, and the OCaml examples in these documents. CMake's
+ordinary build works without an OCaml installation.
 
 For another Dune consumer, install the [package](install.md#ocaml), or depend on `sconeml`
 and configure the include/library directories for the separately built C ABI.
@@ -54,7 +53,17 @@ let program =
   Fun.protect ~finally:(fun () -> close_builder b) (fun () ->
     let x = input b 0 and w = input b 1 and bias = input b 2 in
     finish (sum ~axis:1 (add (matmul x w) bias)))
-(* execute ~backend:Resident program [|"x",x_data; "w",w_data; "b",bias_data|] *)
+let numbers shape = tensor_f32 ~shape
+  (Array.init (Array.fold_left ( * ) 1 shape) (fun i -> float (i + 1)))
+let () =
+  let result = execute ~backend:Resident program
+    [|"x",numbers [|2;3|]; "w",numbers [|3;4|]; "b",numbers [|4|]|] in
+  Array.iter (Printf.printf "%g\n") (values_f32 result)
+```
+
+```text
+198
+432
 ```
 
 `tensor_i32` and `tensor_f32` create owning tensors from host arrays. `tensor_bits`
@@ -103,7 +112,7 @@ OCaml-side misuse (mixed builder owners, closed owners, invalid tensor storage)
 raises `Invalid_argument`. Ordinary OCaml construction calls remain available alongside the
 [restricted PPX](ocaml-ppx.md).
 
-## Acceptance
+## Tests
 
 The binding suite checks independent i32 and f32 values, all explicit Metal
 backends and matmul kernels, input updates, results after close, repeated close,
@@ -112,11 +121,3 @@ signed FTZ and 400 concurrent uses plus concurrent close of one program.
 Separate compiler tests reject integer matmul, mixed dtype addition/input and
 builder/program owner confusion. Physical OOM/finalizer leak instrumentation
 is not claimed.
-
-Local acceptance on Apple M1 with OCaml 5.5.2/Dune 3.25.0 passed the full binding
-suite with required Metal, including all backends/kernels, concurrent operations
-and the four independent compile-time rejection cases.
-
-M19 adds two session-specific compile-time rejection cases (six in total),
-repeated real-device sessions, explicit close/GC and cross-domain session use.
-The installed public-package consumer also exercises `Session`.

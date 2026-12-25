@@ -1,4 +1,4 @@
-# Gradients (M32)
+# Gradients
 
 `grad loss w` gives the derivatives of a number with respect to every element of
 a tensor. It works on the tensor graph: it adds ordinary nodes, so every backend

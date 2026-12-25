@@ -1,6 +1,10 @@
 # Rank-2 f32 matrix multiplication
 
-M7-A adds `runMatmulF32CPU` in `src/tensor/Matmul.h`, using borrowed dense,
+> `runMatmulF32CPU` and `runMatmulF32GPU` are an early interface for one product. New code
+> should use [tensor programs](tensor-programs.md), whose exact products follow the same
+> [numerical profile](#numerical-profile-f32-matmul-korder-ftz).
+
+`runMatmulF32CPU` in `src/tensor/Matmul.h` uses borrowed dense,
 row-major f32 inputs and an owning `ShapedTensorF32Result`.
 
 ```cpp
@@ -38,11 +42,11 @@ the caller's inputs are changed or released.
 
 For each output `(i,j)`, start an f32 accumulator at positive zero and visit
 `k=0..K-1` in ascending order. This is a sequential dot product, distinct from
-M5's 256-item sum tree:
+the 256-item tree of [sums](sum-execution.md):
 
-1. Normalize each input subnormal to signed zero, as in M4.
-2. Multiply normalized inputs with RNE binary32. M4's pre-round multiplication
-   tininess rule applies: an exact product below `2^-126` flushes to signed zero,
+1. Normalize each input subnormal to signed zero.
+2. Multiply normalized inputs with RNE binary32. The pre-round multiplication
+   tininess rule of [f32](f32-execution.md) applies: an exact product below `2^-126` flushes to signed zero,
    even if gradual RNE would have rounded up to minimum normal.
 3. Add the separately rounded product to the accumulator with RNE binary32;
    normalize subnormal results and either signed zero to positive zero.
@@ -66,7 +70,7 @@ event. This bound is relative to normalized inputs, not original subnormals;
 it does not apply across overflow or nonfinite values. Exact recurrence and
 exceptional-value checks remain required; a blanket epsilon is insufficient.
 
-## CPU implementation and initial evidence
+## CPU implementation
 
 The builder emits zero `linalg.fill`, checked rank-2 views of flat borrowed
 buffers, and `linalg.generic` with two parallel iterators and one reduction
@@ -85,11 +89,7 @@ anchors and read-only `--check` also run under `python3 -O`.
 Direct contracts cover overlapping inputs, owned output, changed values with
 unchanged generated code, count/extent overflow and RNE/raw-IR rejection.
 
-M7-A local evidence: Apple M1 / arm64 / macOS 15.5 / LLVM+MLIR 22.1.8,
-Release; CPU source/IR suite 25/25, CTest 30/30, full strict real Metal suite
-1359/1359, zero skips. This CPU layer does not yet claim a matmul Metal path.
-
-## Baseline Metal implementation (M7-B)
+## Baseline Metal implementation
 
 `runMatmulF32GPU` in `src/tensor/MatmulGPU.h` accepts the same source/arguments.
 One thread owns one output and evaluates the same ascending-k recurrence. A
@@ -118,17 +118,10 @@ input overlap, output guards, changed inputs and ownership. CPU/Metal fixtures
 share independent exact expected values and include no-FMA/ascending-order and
 pre-round product tininess anchors, not only cross-backend comparisons.
 
-M7-B local Apple M1 evidence: new CPU/Metal fixtures 38/38; no-Metal 28 pass /
-10 explicit skips; real/stub direct contracts; CTest 32/32 and full strict Metal
-1397/1397 with zero skips. Environment remains the M7-A Release toolchain.
+## Measurements
 
-## Independent acceptance and baseline measurements
-
-[M7 acceptance](m7-acceptance.md) records seeded finite exact-reference cases,
-size/magnitude/FTZ bounds, exceptional values, tail/inner-dimension boundaries,
-full shader expectations, runner mutations and final named-device results.
 `matmul_benchmark --repeats 7` alternates CPU/Metal one-shot calls and checks
 quarter-integer references; `examples/summarize_matmul_benchmark.py` validates
 and summarizes its CSV. Per-call JIT/pipeline setup is included, so this is not
-cached arithmetic-kernel throughput. Raw observations and limitations accompany
-the report; no timing threshold is a correctness gate.
+cached arithmetic-kernel throughput. The [record of M7](history/m7-acceptance.md#real-metal-baseline-and-limitations)
+has numbers from an Apple M1.

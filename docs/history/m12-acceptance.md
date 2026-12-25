@@ -6,7 +6,7 @@ sum scratch stay private on the device; only needed inputs/constants upload,
 and only computed final output is read back. Separate tracked encoders retain
 every operator boundary: no fusion, reassociation, alternate-kernel fallback or
 storage alias reuse is introduced. Existing CPU/materialized GPU APIs remain
-available. See [plan, APIs, ownership and limits](resident-tensor-programs.md).
+available. See [plan, APIs, ownership and limits](../resident-tensor-programs.md).
 
 ## Dependency/resource contract
 
@@ -107,7 +107,7 @@ python3 -O test/reference/generate_m12.py --check
 
 ## Same-run one-shot performance
 
-[Raw M1 CSV](benchmarks/m12-c-m1.csv) has **224 measured rows**: eight shapes x
+[Raw M1 CSV](../benchmarks/m12-c-m1.csv) has **224 measured rows**: eight shapes x
 four modes x seven matched samples, after one checked warmup per mode/shape
 (32 additional calls). Both paths receive the same changed inputs each sample
 and rotate execution order. An independent exact integer quarter-product sum

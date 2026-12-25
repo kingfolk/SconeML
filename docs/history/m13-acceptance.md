@@ -4,7 +4,7 @@ M13 adds explicit bounded adjacent-map fusion and strictly disjoint private
 storage reuse to M12's resident graph. Existing resident APIs stay unoptimized
 by default; Baseline remains the default matmul kernel. The optimized API/plan
 is an explicit choice. No matmul/sum fusion, reassociation, changed float profile
-or alternate-target/kernel fallback is introduced. See [proof rules and APIs](tensor-program-optimizations.md).
+or alternate-target/kernel fallback is introduced. See [proof rules and APIs](../tensor-program-optimizations.md).
 
 ## Legality and ownership
 
@@ -102,7 +102,7 @@ python3 -O test/reference/generate_m13.py --check
 
 ## Matched prepared-plan performance
 
-[Raw M1 CSV](benchmarks/m13-c-m1.csv) contains **224 measured rows**: eight
+[Raw M1 CSV](../benchmarks/m13-c-m1.csv) contains **224 measured rows**: eight
 shapes x none/fuse/reuse/both x seven matched samples, after32 checked warmup
 calls. Every mode receives the same changed inputs each sample and execution
 order rotates. An independent exact integer quarter-product/two-bias row-sum

@@ -1,6 +1,6 @@
 # Matmul execution measurements
 
-M9 measures retained-code execution at eight geometries: square 64/128/256/512,
+`matmul_execution_benchmark` measures retained-code execution at eight geometries: square 64/128/256/512,
 tall 257x31x65, wide 33x129x257, skinny 512x17x3 and boundary 129x257x127
 (M,K,N). CPU and Metal receive identical new inputs per measured sample. Code
 compilation is outside the timers; first execution is a warmup, with seven
@@ -45,12 +45,11 @@ OS/driver caches are warm; no application compiler cache is added. External host
 load is uncontrolled. These are the specified ascending-k/FTZ/no-FMA operations,
 not BLAS or fast-math throughput comparisons.
 
-## M9-A baseline and optimization decision
+## Baseline
 
 [Apple M1 raw baseline](benchmarks/m9-a-m1.csv), 112 measured observations,
-seven per backend/workload, captured after CTest 38/38 and strict real Metal
-1442/1442 with zero skips. Release LLVM/MLIR 22.1.8, CMake 4.4.2, arm64,
-macOS 15.5 / SDK 15.5. No build or test ran during capture.
+seven per backend/workload. Release build with LLVM/MLIR 22.1.8 on macOS 15.5. No build or
+test ran during capture.
 
 | M,K,N | CPU total ms | Metal total ms | Metal allocation ms | Metal GPU interval ms |
 | --- | ---: | ---: | ---: | ---: |
@@ -68,17 +67,15 @@ back only the output and submit one command/dispatch. Allocation is measurable
 but is not the main cost in this sample: small workloads spend substantial
 time in submission/wait, while the square512 workload is mostly GPU execution.
 
-The next bounded change is optional per-object buffer reuse, removing those
-three allocation calls from warm execution. Its success criterion is resource
-reuse with unchanged copies/results and bounded retained storage. A same-run
-fresh/reused comparison must report any speedup, neutral result or regression;
-these data do not justify promising a broad latency gain. Larger-kernel
-optimization such as tiling remains a separate decision after this comparison.
+This led to the optional [reuse of buffers](compiled-matmul.md#optional-device-buffer-reuse),
+which removes these three allocations, and to faster kernels: first the
+[tiled](tiled-matmul.md) one, then the [blocked](blocked-matmul.md) one, which tensor programs
+use today.
 
 ## Optional reuse comparison
 
-[M9 acceptance](m9-acceptance.md) reports a same-run CPU/fresh/reused comparison
-and independent lifetime/numerical evidence. The sweep now rotates all three
+The [record of M9](history/m9-acceptance.md#matched-performance-observations) compares CPU,
+fresh and reused buffers in one run. The sweep rotates all three
 modes with identical changing values. Use `MatmulBufferPolicy::Reuse` explicitly
 to retain three exact-size buffers; the first checked warmup allocates them.
 FreshPerCall remains the default. Warm reuse has zero new buffer creation calls

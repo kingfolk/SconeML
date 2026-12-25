@@ -1,4 +1,4 @@
-# Compute kernels in OCaml (M25)
+# Compute kernels in OCaml
 
 `let%kernel` writes a GPU kernel in ordinary OCaml syntax, with explicit thread
 indices, address spaces, barriers and SIMD-group operations. Tensor programs

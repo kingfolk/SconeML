@@ -1,7 +1,9 @@
 # Explicit 16x16 tiled f32 matmul
 
-M10 introduces a checked 16x16-thread Metal variant of M7's rank-2 row-major
-f32 matmul. Baseline remains available and is the default. The numerical profile
+`Tiled16` is a checked 16x16-thread Metal variant of the rank-2 row-major f32
+[matmul](matmul-execution.md). Tensor programs choose [`Blocked`](blocked-matmul.md) by
+themselves, which is [faster](blocked-matmul.md#measurements) for all but small matrices; the
+functions for a single product use `Baseline` unless told otherwise. The numerical profile
 is still `f32-matmul-korder-ftz`; tiling changes data reuse, not the recurrence.
 This is not a fast-math, SIMD-matrix or FMA profile.
 
@@ -36,26 +38,24 @@ outputs consume only min(16,K-base) real terms, in ascending-k order: no padded
 extra multiply/add steps. The second barrier prevents the next tile's writes
 from racing another lane's reads. Only valid output coordinates store results.
 
-Input signed-FTZ normalization occurs before shared storage. Products retain M4
-pre-round tininess and separate f32 rounding; every addition preserves M7's
+Input signed-FTZ normalization occurs before shared storage. Products retain
+pre-round tininess and separate f32 rounding; every addition preserves the
 positive-zero accumulator normalization. NaN payload/sign remain unspecified.
 
-## M10-A validation and boundary
+## Launch metadata and shader
 
 343 combinations around 1/15/16/17/31/32/33 verify launch metadata. Synthetic
 limits exercise threads, axes, shared/buffer bytes, exact bounds and coordinates
 near UINT32_MAX without fake host spans or allocating large buffers. A full
 hand-authored shader golden at 17x19x23 checks load predicates, both barriers,
-ascending recurrence and guarded stores; expected arithmetic helpers come from
-the pre-existing M7 golden, not production export output.
+ascending recurrence and guarded stores.
 
 On Apple platforms, `matmul_tile_compile --require-metal` compiles the canonical
 shader with safe/precise options, creates a pipeline, checks hardware bounds and
 observes compiled static shared memory. Ordinary runs explicitly skip this test
-without Metal. M10-A compiled the shader without dispatch; M10-B adds the production 2-D
-execution path described below. Compilation evidence alone is not dispatch evidence.
+without Metal.
 
-## Production execution (M10-B)
+## Execution
 
 ```cpp
 auto executable = compileMatmulF32GPU(
@@ -66,7 +66,7 @@ auto result = executable.execute(arguments); // 0 selects fixed 16x16 threads
 The one-shot API accepts the kernel as its final optional argument:
 `runMatmulF32GPU(source, arguments, nullptr, {}, nullptr, MatmulKernel::Tiled16)`.
 Baseline and FreshPerCall remain the defaults. Both fresh/reused policies keep
-M9's ownership, updated-input, copy-count, move and failure/discard contracts.
+the [ownership](compiled-matmul.md), updated-input, copy-count, move and failure/discard contracts.
 Host empty/K=0 identities still work with the explicit stub. A nonempty explicit
 GPU request fails without Metal; an unsupported tile device fails rather than
 silently choosing baseline or CPU.
@@ -88,9 +88,5 @@ partially aliased/rebound input storage, both policies, changed values, exact
 allocation/copy counts, rejection/recovery, moved execution and output guards.
 Expected values use independent bounded integer dots, not CPU execution.
 
-M10-B local evidence: Release build; real Apple M1 direct execution 56 independent
-update/tail/policy/move cases plus one-shot and guarded output; explicit stub and
-strict no-device runner mutations; CTest 46/46; strict real Metal source suite
-1444/1444 with zero skips (145 files / 755 cases). M10-C adds independent
-cross-tile floating acceptance, both-kernel lifetime stress and matched latency
-measurements; see [full acceptance and limitations](m10-acceptance.md).
+The [record of M10](history/m10-acceptance.md#matched-performance-observations) compares the
+speed of `Tiled16` and `Baseline` at that time.

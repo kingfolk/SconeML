@@ -90,7 +90,7 @@ The contract is:
   reachable from it. A result need not be the final node. The existing strict
   evaluation behavior is preserved.
 
-The source parser now only handles grammar, lexical name resolution, decimal
+The source parser only handles grammar, lexical name resolution, decimal
 conversion and the 1 MiB/128 nesting source limits. It constructs through the
 same builder and whole-graph verifier. Those source limits do not apply to graph
 import, which is bounded by its signature and node limits.
@@ -108,14 +108,6 @@ equivalence, snapshot ownership, CPU results and device-free Metal planning.
 Its optional `--require-metal` mode requires actual resident and optimized
 Metal execution. The independent `examples/consumer` also builds and executes
 an i32 graph through the public API. `tools/validate.sh build --require-metal`
-includes the new strict device check alongside the existing regression suite.
+includes the strict device check alongside the existing regression suite.
 
-Local acceptance with LLVM/MLIR 22.1.8 and Apple M1: all 71 CTest entries passed;
-the complete strict source suite passed 1,955 runs with zero skips/failures.
-The full strict validation script also passed existing compiled-matmul, buffer,
-resident, optimized, API and CLI acceptance, and the new builder/import real
-Metal checks. The independent C++ consumer configured, built and executed the
-source and builder paths with the expected scalar result 9.
-
-This is a C++ source API, not a stable binary ABI or an OCaml PPX. See the
-[roadmap](roadmap.md) for the next frontend/runtime boundaries.
+This is a C++ source API, not a stable binary ABI. Other languages use the [C ABI](c-api.md).

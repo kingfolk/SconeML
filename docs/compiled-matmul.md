@@ -1,6 +1,9 @@
 # Reusable f32 matmul compilation
 
-M8 adds explicit compiled objects for M7 rank-2 dense f32 matmul. The numerical
+> An early interface for a single product, which still works. New code should use
+> [sessions](metal-sessions.md) of tensor programs.
+
+Compiled objects keep the code of one rank-2 dense f32 matmul for many calls. The numerical
 profile remains `f32-matmul-korder-ftz`: ascending-k accumulation, separate
 multiplication/addition, signed input/product FTZ and positive-zero accumulator
 normalization. See [the numerical contract](matmul-execution.md). Other map/sum
@@ -83,13 +86,12 @@ leave partial timing observations, reset at entry.
 
 For retained execution `MetalExecutionStats::prepareMs` measures launch planning
 only; compilation is timed separately by callers. For `runMatmulF32GPU` it also
-includes the temporary object's compilation. Existing M7 one-shot APIs, byte
-validation and explicit stub tests remain covered.
+includes the temporary object's compilation.
 
-[Independent M8 acceptance and performance evidence](m8-acceptance.md) separates
+The [record of M8](history/m8-acceptance.md#separated-timing-evidence) measures separately the
 compile time, first execution, repeated execution and one-shot calls.
 
-## Optional device buffer reuse (M9)
+## Optional device buffer reuse
 
 ```cpp
 auto compiled = compileMatmulF32GPU(

@@ -1,7 +1,7 @@
 # M4-A acceptance: typed frontend and CPU execution
 
 This record covers the CPU feature; full M4 additionally requires Metal and
-independent end-to-end numerical acceptance. See [usage/profile](f32-execution.md).
+independent end-to-end numerical acceptance. See [usage/profile](../f32-execution.md).
 
 ## Numerical decision gate
 

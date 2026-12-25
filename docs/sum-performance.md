@@ -49,7 +49,7 @@ successful total. Existing calls need no change.
 - Command-buffer/dispatch counters count successfully completed work. Stage
   medians do not necessarily add to a median total.
 
-## M6-A baseline
+## Baseline with the intermediate on the host
 
 [Raw samples](benchmarks/m6-a-m1.csv) were collected on Apple M1, macOS 15.5,
 arm64, Release, LLVM/MLIR 22.1.8, using seven samples after one warmup.
@@ -69,21 +69,18 @@ Each materialized map/sum call submits two command buffers. For `rows4097`
 The materialized path copies 8,407,044 bytes into shared buffers and 4,196,352
 bytes back to host storage per call. Keeping the intermediate on the device
 would remove one 4,195,328-byte copy in each direction and one command-buffer
-submission. That is a concrete next optimization; kernel fusion requires its
-own evidence and must retain the M4 per-operation and M5 tree semantics.
+submission, which the next section describes.
 
-Validation for M6-A: real Apple M1 strict source suite 1250/1250, zero skips;
-CTest 27/27; real and explicit stub sum ABI/contracts passed. Timings are observations of
-this machine, not a speed guarantee on other devices.
+Timings are observations of this machine, not a speed guarantee on other devices.
 
-## Device-resident composition (M6-B)
+## Device-resident composition
 
 Resident composition is the default; use `--materialized` on the benchmark to
 retain the former host-intermediate path. The API accepts optional final
 `SumGPUExecution::HostMaterialized` after the statistics pointer for the same
 comparison. Timings include one-shot translation and compilation in both modes.
 The baseline path also benefits from the shared sum runtime's private partials;
-M6-A raw samples remain the historical baseline.
+the raw samples above are older.
 
 For a nontrivial nonempty map, residency changes the completed command-buffer
 count from two to one while retaining the map dispatch and every sum dispatch.
@@ -92,13 +89,12 @@ intermediates remain materialized on the GPU; residency is not kernel fusion.
 Source/layout/shape/type/byte checks precede device access in both real and stub
 runtimes. A direct named-input sum and empty identities keep their existing paths.
 
-Real Apple M1 source regressions passed 1250/1250, zero skips; CTest 27/27. Sum contracts
-verify original-input-only uploads, final-output-only readback, a single command
+Sum contracts verify original-input-only uploads, final-output-only readback, a single command
 buffer, retained host-materialized comparison and unchanged owned results.
 Comparative timing evidence follows in the acceptance layer; copy elimination
 does not by itself guarantee a faster whole call on every workload.
 
-## Alternating comparisons and acceptance (M6-C)
+## Alternating comparisons
 
 ```sh
 ./build/sum_benchmark --compare --repeats 11 > build/sum-comparison.csv
@@ -109,6 +105,5 @@ python3 examples/summarize_sum_benchmark.py build/sum-comparison.csv
 pair. It cannot be combined with `--materialized`. The summary validates the
 copy/submission footprint and complete balanced sample pairs before reporting
 whole-call medians, IQRs and GPU intervals. It imposes no performance thresholds.
-[M6 acceptance](m6-acceptance.md) records both raw measurement batches, numerical
-and lifetime coverage, results and limitations. The observed speed difference
-is workload/machine dependent; timing variability remains visible in raw data.
+The [record of M6](history/m6-acceptance.md#comparative-performance-evidence) has two batches of
+measurements. The observed speed difference is workload/machine dependent; timing variability remains visible in raw data.

@@ -1,7 +1,7 @@
 # M5-A: reduction semantics and CPU evidence
 
 Scope: direct rank-1/rank-2 i32/f32 sum on CPU, global or one explicit axis.
-See [usage, fixed-tree contract and size/magnitude-aware error bound](sum-execution.md).
+See [usage, fixed-tree contract and size/magnitude-aware error bound](../sum-execution.md).
 Map composition and real GPU execution belong to the next stack layers.
 
 The 25 self-contained source/structural runs under `test/sum_cpu/` cover global,

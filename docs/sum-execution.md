@@ -1,6 +1,10 @@
 # Sum execution
 
-M5-A adds `runSumI32CPU` / `runSumF32CPU` in `src/tensor/Sum.h`.
+> `runSumI32CPU` and its relatives are an early interface for one sum. New code should use
+> [tensor programs](tensor-programs.md), whose sums follow the same
+> [numerical contract](#numerical-contract).
+
+`runSumI32CPU` / `runSumF32CPU` are declared in `src/tensor/Sum.h`.
 Inputs use the existing borrowed shaped tensor argument types; `SumResult<T>`
 owns values and shape, including explicit rank-0 outputs.
 
@@ -22,7 +26,7 @@ unsupported). Rank-1 axis=0 and global sums produce rank-0 output, represented
 by shape `{}` with exactly one owned value. Axis lists, negative axes, duplicate
 axes, other keywords, nested sums and trailing source are rejected.
 
-M5-C accepts one to three uniquely named inputs and the existing elementwise
+`sum` accepts one to three uniquely named inputs and the existing elementwise
 expression grammar with trailing-axis broadcasting. The map operand is
 validated and its shape inferred before sum-axis/empty/device handling.
 
@@ -85,7 +89,7 @@ including exact integer wrapping and rational binary32 addition/tree anchors.
 
 The IR follows the [MLIR Linalg iterator and identity model](https://mlir.llvm.org/docs/Dialects/Linalg/).
 
-## Metal reduction (M5-B)
+## Metal reduction
 
 `runSumI32GPU` / `runSumF32GPU` in `src/tensor/SumGPU.h` execute the same
 source and fixed tree. Explicit width is either default/zero or 256; other
@@ -125,7 +129,7 @@ computes a map itself, a function of the map replaces the loads of the input.
 
 The runtime uses separate ordinary serial compute encoders in one command
 buffer and tracked buffers, preserving producer/consumer dependencies.
-M6-B uses private storage for intermediate results and shared storage for host
+It uses private storage for intermediate results and shared storage for host
 inputs and the final result.
 A precise-lifetime owner retains all partial buffers until completion; no
 threadgroup barrier is treated as a cross-group barrier. Host/device byte limits,
@@ -140,8 +144,7 @@ The [Metal compute encoder model](https://developer.apple.com/library/archive/do
 provides the serial encoding and threadgroup execution basis; ordinary tracked
 resources are used, not untracked heaps or concurrent encoders.
 
-
-## Map-to-sum composition (M5-C, M6-B)
+## Map-to-sum composition
 
 ```cpp
 std::vector<int32_t> a{1,2,3,4,5,6}, b{10,20,30};
@@ -151,12 +154,12 @@ auto result=sconeml::tensor::runSumI32CPU("sum(a * b, axis=1)",args);
 // map [10,40,90,40,100,180], then result [140,320], shape [2].
 ```
 
-The GPU API accepts the same arguments/source. The existing M4 frontend checks
+The GPU API accepts the same arguments/source. The f32 frontend checks
 all argument names, storage and broadcast shapes, including unused inputs;
 axis validation uses the complete inferred map shape. CPU maps materialize an
-owned host vector through the shaped CPU API. On Metal, the same M4 validated
-map exporter produces a separate kernel. M6-B makes device-resident composition
-the default: map writes a private buffer and sum reads that buffer in subsequent
+owned host vector through the shaped CPU API. On Metal, the same validated
+map exporter produces a separate kernel. By default the composition stays on the
+device: map writes a private buffer and sum reads that buffer in subsequent
 serial compute encoders, all in one command buffer. Intermediate partials also
 use private buffers; only the final output is copied into the owning host result.
 All buffers remain owned until synchronous completion.
@@ -165,23 +168,21 @@ A single direct named-input sum avoids a map invocation. Empty maps still
 validate syntax/literals and every declared argument before returning identities
 without target work. Nonempty requests fail explicitly without a device.
 
-This retains separate map and sum kernels, M4 operation boundaries and the M5
-fixed reduction tree. No arithmetic fusion or persistent session/cache is added.
+This retains separate map and sum kernels, the rounding of each operation and the
+fixed reduction tree.
 An optional final `SumGPUExecution::HostMaterialized` argument retains the former
 host-intermediate path for controlled comparisons. Both modes use the same map
 exporter and sum shader. The optional LLVM/MSL dump and sum IR adapters describe
 the sum stage; inspect the operand separately to examine map lowering.
 
-The float map preserves the M4 signed-FTZ scalar contract. Its results then enter
+The float map preserves the [signed-FTZ contract](f32-execution.md). Its results then enter
 the explicitly distinct fixed-tree sum profile, including positive-zero identity.
 The reduction error bound applies to those mapped/normalized input values;
 map rounding is accounted for by its own per-operation contract/oracle.
 
-## Complete evidence and runnable learning example
+## A runnable example
 
-[M5 acceptance](m5-acceptance.md) records the independent tree/reference model,
-size/magnitude bounds, real three-dispatch execution, full shader expectations,
-negative cases and final environment/results. Build/run `sum_walkthrough` for
+Build and run `sum_walkthrough` for
 the requested `sum(a * b, axis=1)` example; use `--metal`, `--ir`, `--msl` to
 inspect the actual backend, map/reduction IR and sum shader.
 
