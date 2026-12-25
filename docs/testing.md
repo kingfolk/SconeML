@@ -388,7 +388,8 @@ released. LLVM itself is not instrumented, which on macOS needs an option for it
 ASAN_OPTIONS=detect_container_overflow=0 ctest --test-dir build-asan --output-on-failure
 ```
 
-Machine code from the CPU backend and shaders are not instrumented either. On macOS,
+Machine code from the CPU backend and shaders are not instrumented either.
+`agent_benchmark_contracts` is left out, since Python cannot load such a library. On macOS,
 `sconeml_cli_contracts` takes far more than ten minutes: it starts a process per call, and the
 shader cache of the system is slow with this memory allocator.
 
