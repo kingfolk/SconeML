@@ -93,6 +93,9 @@ public:
   Term either(Term, Term);
   Term choose(Term condition, Term, Term); // of any sort
 
+  // The term with other terms in place of some of its symbols.
+  Term replace(Term, const std::map<Term, Term> &symbols);
+
   Term integer(int64_t);
   Term toInteger(Term word, bool isSigned = false);
   Term integerOperation(TermOp, Term, Term);
@@ -103,6 +106,7 @@ private:
   std::vector<TermNode> nodes;
   std::map<Key, Term> known;
   Term make(TermNode);
+  Term rebuild(const TermNode &, const std::vector<Term> &operands);
   bool constant(Term t) const { return nodes[t].op == TermOp::Constant; }
 };
 

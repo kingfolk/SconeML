@@ -188,9 +188,9 @@ void prove(const std::vector<std::string> &texts) {
         try {
           const auto v =
               kernel::verifyKernel(kernel::parseKernel(texts[i]), 20000);
-          if (v.races != kernel::Verdict::Proven ||
-              v.bounds != kernel::Verdict::Proven)
-            problem = v.raceDetail + " " + v.boundsDetail;
+          if (!v.proven())
+            problem = v.raceDetail + " " + v.boundsDetail + " " + v.readDetail +
+                      " " + v.loopDetail;
         } catch (const std::exception &e) {
           problem = e.what();
         }

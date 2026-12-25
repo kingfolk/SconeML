@@ -43,7 +43,7 @@ New here? Begin with the [tutorial](tutorial.md).
 | Guide | Subject |
 | --- | --- |
 | [Kernels](kernels.md) | the language of `let%kernel`, launches, and the text form |
-| [Verification](kernel-verification.md) | proofs without races and outer indices, and those of the built-in kernels |
+| [Verification](kernel-verification.md) | proofs without races, outer indices, undefined reads and endless loops, and those of the built-in kernels |
 
 ## Defined results
 

@@ -779,16 +779,16 @@ module Compute = struct
     cover x gx, cover y gy, cover z gz
   let source kernel = with_lock kernel.guard (fun () -> source_raw kernel.handle)
   type verdict = Proven | Refuted of string | Unproven of string
-  type verification = { races : verdict; bounds : verdict }
-  external verify_raw : owner -> int -> int * string * int * string = "scone_kernel_verify"
+  type verification = { races : verdict; bounds : verdict; reads : verdict; loops : verdict }
+  external verify_raw : owner -> int -> (int * string) Stdlib.Array.t = "scone_kernel_verify"
   let verify ?(timeout=5.) kernel =
     if not (timeout > 0. && timeout <= 1e6) then invalid_arg "verification needs a positive time limit";
     let limit = Stdlib.max 1 (int_of_float (timeout *. 1000.)) in
-    let races, race_detail, bounds, bounds_detail =
-      with_lock kernel.guard (fun () -> verify_raw kernel.handle limit) in
-    let verdict code detail = match code with
-      | 1 -> Proven | 2 -> Refuted detail | _ -> Unproven detail in
-    { races = verdict races race_detail; bounds = verdict bounds bounds_detail }
+    let answers = with_lock kernel.guard (fun () -> verify_raw kernel.handle limit) in
+    let verdict i = match answers.(i) with
+      | 1, _ -> Proven | 2, detail -> Refuted detail | _, detail -> Unproven detail in
+    { races = verdict 0; bounds = verdict 1; reads = verdict 2; loops = verdict 3 }
+  let proven v = v = { races = Proven; bounds = Proven; reads = Proven; loops = Proven }
   let close kernel = with_lock kernel.guard (fun () -> close_raw kernel.handle)
 end
 

@@ -523,6 +523,20 @@ sconeml_status sconeml_kernel_verify(sconeml_kernel *, uint32_t timeout_ms,
                                      uint32_t *bounds,
                                      const char **bounds_detail,
                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* Additive to ABI 1. The same for the first `count` of these properties, of which later
+ * versions may have more: no races, no outer indices, no reads of shared memory that no
+ * thread has written, and no endless loops. */
+#define SCONEML_PROPERTY_RACES 0u
+#define SCONEML_PROPERTY_BOUNDS 1u
+#define SCONEML_PROPERTY_READS 2u
+#define SCONEML_PROPERTY_LOOPS 3u
+#define SCONEML_PROPERTY_COUNT 4u
+sconeml_status sconeml_kernel_verify_properties(sconeml_kernel *,
+                                                uint32_t timeout_ms,
+                                                size_t count,
+                                                uint32_t *verdicts,
+                                                const char **details,
+                                                sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_kernel_release(sconeml_kernel *) SCONEML_NOEXCEPT;
 #ifdef __cplusplus
 }

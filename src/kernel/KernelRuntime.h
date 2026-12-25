@@ -30,9 +30,18 @@ struct KernelRace : std::runtime_error {
 struct KernelIndexError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+struct KernelUndefinedRead : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+struct KernelEndlessLoop : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 struct InterpreterOptions {
   bool reportRaces = true;     // throws KernelRace
-  bool reportUndefined = true; // reads of shared memory before any write
+  bool reportUndefined = true; // reads of shared memory before any write;
+                               // throws KernelUndefinedRead
+  bool reportEndless = false;  // throws KernelEndlessLoop for a loop that
+                               // returns to an earlier state
   bool reportBounds = false;   // throws KernelIndexError for outer indices
   size_t steps = 10'000'000;   // of all loops together
 };

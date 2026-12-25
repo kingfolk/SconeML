@@ -1,13 +1,16 @@
 # Kernel verification
 
 A test runs a compute kernel on one input and one schedule. `Scone.Compute.verify`
-answers two questions for all of them at once:
+answers four questions for all of them at once:
 
 - **races**: can two threads touch the same element of a shared array or a buffer
   without a barrier between them, where one of them writes? The result would
   depend on the schedule. Two atomic operations do not race.
 - **bounds**: can an index lie outside its array? If not, `~checked:false`, which
   removes the bounds checks, behaves the same.
+- **reads**: can a thread read an element of a shared array that no thread of its group has
+  written? Shared arrays start undefined, so the result could be anything.
+- **loops**: can a loop run forever?
 
 ```ocaml
 let%kernel scale (x : f32 input) (y : f32 output) (a : f32) =
@@ -17,7 +20,7 @@ let%kernel scale (x : f32 input) (y : f32 output) (a : f32) =
   y.(i) <- a * x.(i)
 
 let kernel = Scone.Compute.compile ~group:(64,1,1) scale
-let { Scone.Compute.races; bounds } = Scone.Compute.verify kernel
+let { Scone.Compute.races; bounds; reads; loops } = Scone.Compute.verify kernel
 ```
 
 Each answer is one of three:
@@ -28,7 +31,7 @@ Each answer is one of three:
 | `Refuted text` | The interpreter ran a launch that has it. The text names the line, the thread, the element and the sizes. |
 | `Unproven text` | Neither was found. The text names the accesses in question. |
 
-Here both are `Proven`. Without the second requirement `bounds` is refuted by a
+`Scone.Compute.proven` tells whether all answers are `Proven`, as they are here. Without the second requirement `bounds` is refuted by a
 launch with short buffers. Without the first one `races` is refuted, because two
 rows of groups write the same elements:
 
@@ -40,7 +43,7 @@ The tiled matmul of the tests has a race that is hard to find by testing. If the
 launch is at most `columns` wide, `row * columns + column` still wraps for huge
 sizes, and two rows meet in one element: `verify` reports it with `columns =
 2576980377`. The requirement `global_count.y * columns <= Array.length c`
-excludes that, and then both answers are `Proven`.
+excludes that, and then all answers are `Proven`.
 
 ## Requirements
 
@@ -59,6 +62,8 @@ differences may be negative, unlike in the rest of the kernel. A launch without
 groups does nothing and needs no requirement.
 
 ## How it works
+
+### Races and bounds
 
 Only two threads take part in a race, so the verifier follows two arbitrary ones
 through the kernel. The compiler already ensures that all threads of a group pass
@@ -90,12 +95,37 @@ decides it in two steps:
 A proposed launch counts only if the interpreter of the `CPU` backend reports the
 error on it, so `Refuted` is never a false alarm.
 
+### Undefined reads
+
+A read of a shared array needs an earlier write of the same element: by the thread itself,
+or by any thread of the group if a barrier lies between them. The verifier guesses which
+thread, and which iteration of a loop that has ended, wrote the element, and z3 checks the
+guess. It finds the writer if
+
+- the index is a sum of multiples of thread positions and loop counters, such as
+  `local_id.y * 16 + local_id.x`, `63 - local_index` or `local_index * 4 + i`,
+- threads rotate or exchange elements, as in `(local_index + 1) mod 64` or `local_index lxor 1`,
+- the first lane of each subgroup writes, if the kernel requires a subgroup size that divides
+  the group, and otherwise if the element is that of the first subgroup.
+
+Several writes can define an array together, for example in the branches of an `if`.
+
+### Endless loops
+
+`for` always ends. A `while` loop ends if some number gets smaller from each test of its
+condition to the next. The verifier tries the distances between what the condition compares,
+such as `n - i`, their sum, and the variables that the loop changes. So `i := i + 1` ends for
+every `n`, but `i := i + 4` needs a requirement such as `n <= 0xfffffffc`: otherwise `i` can
+wrap and miss `n`. A loop is refuted if the interpreter sees it return to an earlier state.
+
 ## Limits
 
 - What a kernel reads from memory that it writes is unknown to the verifier, as
   are the results of atomic and subgroup operations and of floating-point
   arithmetic. An index that depends on them is usually `Unproven`. A condition
   such as `if i < Array.length y` makes its bounds provable.
+- The writes of an iteration of a `while` loop, or of an earlier iteration of any loop
+  that is still running, do not count for `reads`.
 - Invariants over loops other than the one above are not found. Copy the fact into
   a condition, or index by loop counters.
 - A query stops after `~timeout` seconds, 5 by default, and what is left after five
@@ -105,13 +135,13 @@ error on it, so `Refuted` is never a false alarm.
 A proof assumes that the device and the Metal compiler run the kernel as its text
 says, that equal floating-point operations on equal operands give equal results,
 that the verifier and z3 are correct, and, without bounds checks, that `bounds` is
-proven too. It says nothing about reads of shared memory that no thread has
-written, about loops that do not end, and about numerical results.
+proven too. It says nothing about numerical results.
 
 ## Built-in reductions
 
 The sums, minima and maxima of tensor programs are kernels in the same form, without
-bounds checks. Users cannot call `verify` on them, but the tests do, for all of them:
+bounds checks. Users cannot call `verify` on them, but the tests do, for all of them, and
+all four answers must be `Proven`:
 
 - A reduction takes one of 7071 kernels, whatever its shape: by element type, reduction,
   position of the axis, number of threads and, for short rows, their length. A test
@@ -180,7 +210,8 @@ They do not cover:
 
 ## Use from C and C++
 
-`sconeml_kernel_verify` returns the two answers and their texts; see the
+`sconeml_kernel_verify_properties` returns the answers and their texts, and
+`sconeml_kernel_verify` only those about races and bounds; see the
 [C ABI](c-api.md). In C++, `verifyKernel` is declared in
 `src/kernel/KernelVerifier.h`. In the [text form](kernels.md#text-form-and-c-abi) a
 requirement is `(requires E)` among the parameters.
@@ -193,8 +224,8 @@ program in the variable `SCONEML_Z3`. Nothing is linked against it.
 `kernel_verify_contracts` has three parts, which CTest runs side by side:
 
 - `known`: kernels whose answers are known, among them tree reductions, tiled
-  matmul, missing and wrong barriers, races across iterations, subgroups, atomics
-  and indices that wrap.
+  matmul, missing and wrong barriers, races across iterations, subgroups, atomics,
+  indices that wrap, arrays that are only partly written, and loops that may not end.
 - `requirements`: exact arithmetic, diagnostics and launches that break them.
 - `fuzz COUNT [SEED [verbose]]`: random kernels, half of which are correct but for
   at most one barrier or index. The interpreter runs each of them on 60 random
@@ -205,6 +236,7 @@ variants of them are refuted, and runs them in the interpreter against the docum
 `matmul_kernel_contracts` does the same for the matmuls, against a reference that follows
 the documented profile term by term, and checks that the proofs cover all 32544 kernels.
 
-Nine deliberate errors in the verifier, such as a forgotten loop edge or a sum that
-never wraps, were each found by `known`, and five of them also by `fuzz 150`. These
+Seventeen deliberate errors in the verifier, such as a forgotten loop edge, a sum that
+never wraps or a write that counts without a barrier, were each found by `known`, and seven of
+them also by `fuzz 150`. These
 tests, like those of the C ABI and OCaml, need z3.

@@ -660,24 +660,25 @@ CAMLprim value scone_kernel_source(value v) {
 }
 CAMLprim value scone_kernel_verify(value v, value timeout) {
   CAMLparam2(v, timeout);
-  CAMLlocal3(out, races, bounds);
+  CAMLlocal3(out, answer, detail);
   sconeml_kernel *kernel = owner(v, &kernel_ops);
   const uint32_t limit = (uint32_t)Long_val(timeout);
-  uint32_t race, bound;
-  const char *race_detail, *bounds_detail;
+  uint32_t verdicts[SCONEML_PROPERTY_COUNT];
+  const char *details[SCONEML_PROPERTY_COUNT];
   sconeml_error e;
   caml_enter_blocking_section();
-  sconeml_status s = sconeml_kernel_verify(kernel, limit, &race, &race_detail,
-                                           &bound, &bounds_detail, &e);
+  sconeml_status s = sconeml_kernel_verify_properties(
+      kernel, limit, SCONEML_PROPERTY_COUNT, verdicts, details, &e);
   caml_leave_blocking_section();
   check(s, &e);
-  races = caml_copy_string(race_detail);
-  bounds = caml_copy_string(bounds_detail);
-  out = caml_alloc_tuple(4);
-  Store_field(out, 0, Val_long(race));
-  Store_field(out, 1, races);
-  Store_field(out, 2, Val_long(bound));
-  Store_field(out, 3, bounds);
+  out = caml_alloc_tuple(SCONEML_PROPERTY_COUNT);
+  for (size_t i = 0; i < SCONEML_PROPERTY_COUNT; ++i) {
+    detail = caml_copy_string(details[i]);
+    answer = caml_alloc_tuple(2);
+    Store_field(answer, 0, Val_long(verdicts[i]));
+    Store_field(answer, 1, detail);
+    Store_field(out, i, answer);
+  }
   CAMLreturn(out);
 }
 static uint32_t word(value v) {

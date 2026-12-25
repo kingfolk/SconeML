@@ -15,8 +15,16 @@ struct KernelVerification {
   Verdict races = Verdict::Unproven;
   // No index lies outside its array, so unchecked kernels behave as checked.
   Verdict bounds = Verdict::Unproven;
+  // No thread reads an element of a shared array that no thread has written.
+  Verdict reads = Verdict::Unproven;
+  // Every loop ends.
+  Verdict loops = Verdict::Unproven;
   // The failing launch or the open questions; empty where proven.
-  std::string raceDetail{}, boundsDetail{};
+  std::string raceDetail{}, boundsDetail{}, readDetail{}, loopDetail{};
+  bool proven() const {
+    return races == Verdict::Proven && bounds == Verdict::Proven &&
+           reads == Verdict::Proven && loops == Verdict::Proven;
+  }
 };
 // Considers all inputs, parameters, sizes and schedules at once with the solver
 // z3. The time limit is for one of its queries; what they leave open for five

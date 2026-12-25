@@ -276,15 +276,15 @@ let () = run count_inside
 ```
 
 One correct run proves little, since a race may show itself rarely. `Compute.verify` proves
-that there is none, for all inputs, sizes and orders of the threads, and that no index is
-outside of its array. `requires` states what callers must respect. It needs the program z3
+that there is none, for all inputs, sizes and orders of the threads, that no index is
+outside of its array, that shared memory is written before it is read, and that all loops
+end. `requires` states what callers must respect. It needs the program z3
 (`brew install z3`):
 
 ```ocaml
 let () =
-  match Compute.verify (Compute.compile ~group:(64, 1, 1) count_inside) with
-  | { races = Proven; bounds = Proven } -> print_endline "proven"
-  | _ -> print_endline "not proven"
+  let answers = Compute.verify (Compute.compile ~group:(64, 1, 1) count_inside) in
+  print_endline (if Compute.proven answers then "proven" else "not proven")
 ```
 
 ```text

@@ -154,11 +154,11 @@ void proofs(size_t part, size_t parts) {
     if (i++ % parts != part)
       continue;
     const auto v = kernel::verifyKernel(kernel::parseKernel(text), 20000);
-    if (v.races == kernel::Verdict::Proven &&
-        v.bounds == kernel::Verdict::Proven)
+    if (v.proven())
       ++proven;
     else
-      open += "\n" + name + ": " + v.raceDetail + " " + v.boundsDetail + "\n" +
+      open += "\n" + name + ": " + v.raceDetail + " " + v.boundsDetail + " " +
+              v.readDetail + " " + v.loopDetail + "\n" +
               text;
   }
   require(open.empty(), "not proven:" + open);

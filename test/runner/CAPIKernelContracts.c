@@ -188,6 +188,30 @@ static void verification(void) {
   assert(races == SCONEML_PROVEN && !*race_detail);
   assert(bounds == SCONEML_PROVEN && !*bounds_detail);
   sconeml_kernel_release(kernel);
+  assert(!sconeml_kernel_create(
+      "(kernel k (group 8 1 1) (output y u32) (shared s u32 8)\n"
+      "(let r (load s (local_index))) (while (test (bool true))))",
+      SCONEML_CPU, 1, &kernel, &e));
+  uint32_t verdicts[SCONEML_PROPERTY_COUNT + 1];
+  const char *details[SCONEML_PROPERTY_COUNT + 1];
+  assert(!sconeml_kernel_verify_properties(kernel, 0, SCONEML_PROPERTY_COUNT,
+                                           verdicts, details, &e));
+  assert(verdicts[SCONEML_PROPERTY_RACES] == SCONEML_PROVEN &&
+         verdicts[SCONEML_PROPERTY_BOUNDS] == SCONEML_PROVEN);
+  assert(verdicts[SCONEML_PROPERTY_READS] == SCONEML_REFUTED &&
+         strstr(details[SCONEML_PROPERTY_READS], "read of undefined s[0]"));
+  assert(verdicts[SCONEML_PROPERTY_LOOPS] == SCONEML_REFUTED &&
+         strstr(details[SCONEML_PROPERTY_LOOPS], "the loop never ends"));
+  /* A caller that knows fewer of them, and one that expects more. */
+  verdicts[1] = 9;
+  assert(!sconeml_kernel_verify_properties(kernel, 0, 1, verdicts, details, &e));
+  assert(verdicts[0] == SCONEML_PROVEN && verdicts[1] == 9);
+  assert(sconeml_kernel_verify_properties(kernel, 0, SCONEML_PROPERTY_COUNT + 1,
+                                          verdicts, details, &e) ==
+         SCONEML_INVALID_ARGUMENT);
+  assert(verdicts[SCONEML_PROPERTY_COUNT] == SCONEML_UNPROVEN &&
+         !details[SCONEML_PROPERTY_COUNT]);
+  sconeml_kernel_release(kernel);
 }
 int main(int argc, char **argv) {
   const int strict = argc == 2 && !strcmp(argv[1], "--require-metal");

@@ -242,12 +242,11 @@ void proofs(size_t part, size_t parts) {
     if (i++ % parts != part)
       continue;
     const auto v = kernel::verifyKernel(kernel::parseKernel(text), 20000);
-    if (v.races == kernel::Verdict::Proven &&
-        v.bounds == kernel::Verdict::Proven)
+    if (v.proven())
       ++proven;
     else
       open += "\n" + describe(shapes.at(key)) + ": " + v.raceDetail + " " +
-              v.boundsDetail;
+              v.boundsDetail + " " + v.readDetail + " " + v.loopDetail;
   }
   require(open.empty(), "not proven:" + open);
   std::cout << all.size() << " reduction kernels have " << outlines.size()
