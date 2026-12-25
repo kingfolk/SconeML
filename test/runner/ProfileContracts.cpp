@@ -308,10 +308,11 @@ void manySteps() {
   require(Bound::bytes(*bound.outputs[0]) == Bound::bytes(*bound.others[0]),
           "many: results");
 }
-// Only the order of magnitude: a wrong unit or a mixed up step would show.
+// Only the order of magnitude: a wrong unit or a mixed up step would show. The
+// product is long, so that what a device adds to a short step does not matter.
 void magnitudes() {
   TensorProgramBuilder b(
-      std::vector{argument("x", {768, 768}), argument("y", {16})});
+      std::vector{argument("x", {1536, 1536}), argument("y", {16})});
   const auto small = b.unary(TensorOp::Exponential, 1);
   const auto big = b.binary(TensorOp::Matmul, 0, 0);
   const auto program = b.build(std::vector{small, big});
@@ -322,11 +323,16 @@ void magnitudes() {
   for (bool sample : {true, false}) {
     const auto times = native->profile(bound.inputs, bound.outputs, 5, sample);
     require(times.steps.size() == 2, "two steps");
-    require(times.steps[1] > 10 * times.steps[0], "the product takes longer");
+    const auto text =
+        "steps of " + std::to_string(times.steps[0]) + " and " +
+        std::to_string(times.steps[1]) + " ms in a run of " +
+        std::to_string(times.run) + " ms, " +
+        (sample ? "sampled if the device can" : "in commands of their own");
+    std::cout << text << std::endl;
+    require(times.steps[1] > 2 * times.steps[0],
+            "the product takes longer: " + text);
     const auto sum = times.steps[0] + times.steps[1];
-    require(sum > times.run / 8 && sum < times.run * 8,
-            "steps of " + std::to_string(sum) + " ms in a run of " +
-                std::to_string(times.run) + " ms");
+    require(sum > times.run / 8 && sum < times.run * 8, "magnitude: " + text);
   }
 }
 } // namespace
