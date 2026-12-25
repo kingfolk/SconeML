@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 (in development)
+
+Nothing yet.
+
 ## 0.5.0 (2026-12-24)
 
 - SconeML builds and runs on Linux, for x86-64 and arm64: programs on the CPU, the
