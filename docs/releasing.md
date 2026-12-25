@@ -62,5 +62,5 @@ So does the workflow when it is started by hand. Neither publishes anything.
 
 The number stands in the C++ header, the Dune project, a test, the readme, the install guide
 and the changelog. `tools/version.py check` compares them, and CTest runs it as
-`version_contracts`. Between releases the version is `0.5.0-dev`, in opam `0.5.0~dev`, and the
-install guide names the latest release.
+`version_contracts`. Between releases the version is one such as `0.6.0-dev`, in opam
+`0.6.0~dev`, and the install guide names the latest release.
