@@ -2,7 +2,11 @@
 
 ## 0.6.0 (in development)
 
-Nothing yet.
+- [Verification](docs/kernel-verification.md) also proves that shared memory is written before
+  it is read and that all loops end, or names a launch where this fails. In OCaml its result has
+  the new fields `reads` and `loops`, and `Compute.proven` sums it up; in C there is
+  `sconeml_kernel_verify_properties`. All kernels of tensor programs but `Fast` have these proofs.
+- It finds more races behind a barrier that only some launches pass.
 
 ## 0.5.0 (2026-12-24)
 

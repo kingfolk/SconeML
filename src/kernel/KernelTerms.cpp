@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <bit>
 #include <optional>
+#include <stdexcept>
 namespace sconeml::kernel::smt {
 namespace {
 constexpr uint64_t Word = uint64_t(1) << 32, Half = uint64_t(1) << 31;
@@ -299,6 +300,90 @@ Term Terms::choose(Term c, Term a, Term b) {
                x.sort == Sort::Integer ? x.low | y.low : std::min(x.low, y.low),
                std::max(x.high, y.high),
                std::max(x.bits, y.bits)});
+}
+
+Term Terms::replace(Term root, const std::map<Term, Term> &symbols) {
+  auto done = symbols;
+  std::vector<Term> open{root};
+  while (!open.empty()) {
+    const auto at = open.back();
+    if (done.contains(at)) {
+      open.pop_back();
+      continue;
+    }
+    const auto n = nodes[at]; // a copy, since making terms moves them
+    bool ready = true;
+    for (auto operand : n.operands)
+      if (!done.contains(operand)) {
+        open.push_back(operand);
+        ready = false;
+      }
+    if (!ready)
+      continue;
+    open.pop_back();
+    std::vector<Term> x;
+    for (auto operand : n.operands)
+      x.push_back(done.at(operand));
+    done[at] = x == n.operands ? at : rebuild(n, x);
+  }
+  return done.at(root);
+}
+Term Terms::rebuild(const TermNode &n, const std::vector<Term> &x) {
+  switch (n.op) {
+  case TermOp::Constant:
+  case TermOp::Symbol:
+    break;
+  case TermOp::Function:
+    return function(n.name, x, n.sort, n.high);
+  case TermOp::Add:
+    return add(x[0], x[1]);
+  case TermOp::Subtract:
+    return subtract(x[0], x[1]);
+  case TermOp::Multiply:
+    return multiply(x[0], x[1]);
+  case TermOp::Divide:
+    return divide(x[0], x[1]);
+  case TermOp::Remainder:
+    return remainder(x[0], x[1]);
+  case TermOp::And:
+    return bitAnd(x[0], x[1]);
+  case TermOp::Or:
+    return bitOr(x[0], x[1]);
+  case TermOp::Xor:
+    return bitXor(x[0], x[1]);
+  case TermOp::ShiftLeft:
+    return shiftLeft(x[0], x[1]);
+  case TermOp::ShiftRight:
+    return shiftRight(x[0], x[1]);
+  case TermOp::ShiftRightSigned:
+    return shiftRightSigned(x[0], x[1]);
+  case TermOp::Less:
+    return less(x[0], x[1]);
+  case TermOp::LessSigned:
+    return lessSigned(x[0], x[1]);
+  case TermOp::Equal:
+  case TermOp::IntegerEqual:
+    return equal(x[0], x[1]);
+  case TermOp::Not:
+    return negate(x[0]);
+  case TermOp::Both:
+    return both(x[0], x[1]);
+  case TermOp::Either:
+    return either(x[0], x[1]);
+  case TermOp::If:
+    return choose(x[0], x[1], x[2]);
+  case TermOp::Unsigned:
+  case TermOp::Signed:
+    return toInteger(x[0], n.op == TermOp::Signed);
+  case TermOp::IntegerAdd:
+  case TermOp::IntegerSubtract:
+  case TermOp::IntegerMultiply:
+  case TermOp::IntegerDivide:
+  case TermOp::IntegerRemainder:
+  case TermOp::IntegerLess:
+    return integerOperation(n.op, x[0], x[1]);
+  }
+  throw std::logic_error("a term without operands has none to replace");
 }
 
 // Integers.

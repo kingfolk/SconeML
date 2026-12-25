@@ -1007,5 +1007,34 @@ sconeml_kernel_verify(sconeml_kernel *kernel, uint32_t timeoutMs,
     *boundsDetail = kernel->verification.boundsDetail.c_str();
   });
 }
+sconeml_status
+sconeml_kernel_verify_properties(sconeml_kernel *kernel, uint32_t timeoutMs,
+                                 size_t count, uint32_t *verdicts,
+                                 const char **details,
+                                 sconeml_error *e) noexcept {
+  for (size_t i = 0; i < count; ++i) {
+    if (verdicts)
+      verdicts[i] = SCONEML_UNPROVEN;
+    if (details)
+      details[i] = nullptr;
+  }
+  return call(e, [&] {
+    require(kernel && verdicts && details,
+            "kernel handle or output pointer is null");
+    require(count > 0 && count <= SCONEML_PROPERTY_COUNT,
+            "unknown kernel properties");
+    auto &v = kernel->verification;
+    v = sconeml::kernel::verifyKernel(kernel->program,
+                                      timeoutMs ? timeoutMs : 5000);
+    const sconeml::kernel::Verdict all[] = {v.races, v.bounds, v.reads,
+                                            v.loops};
+    const std::string *texts[] = {&v.raceDetail, &v.boundsDetail, &v.readDetail,
+                                  &v.loopDetail};
+    for (size_t i = 0; i < count; ++i) {
+      verdicts[i] = uint32_t(all[i]);
+      details[i] = texts[i]->c_str();
+    }
+  });
+}
 void sconeml_kernel_release(sconeml_kernel *kernel) noexcept { delete kernel; }
 }

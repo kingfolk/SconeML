@@ -49,7 +49,7 @@ version of the ABI, whose number alone does not tell whether a library has them.
 | `buffer_create`, `_write`, `_read`, `_release`, also with `_bytes` for f16 and vectors | device memory |
 | `session_launch`, `synchronize`, `memory_get_statistics`, `memory_trim` | [device tensors](device-tensors.md): work without waiting |
 | `kernel_create`, `kernel_source`, `kernel_launch`, `kernel_release` | [compute kernels](kernels.md#text-form-and-c-abi) as text |
-| `kernel_verify` | [proofs](kernel-verification.md); runs the program z3 |
+| `kernel_verify_properties`, `kernel_verify` | [proofs](kernel-verification.md); runs the program z3 |
 | `tuner_create`, `tuner_next`, `tuner_release`, `tuning_load`, `tuning_save` | [measured selection](autotune.md) |
 | `session_profile`, `profile_get_run`, `profile_get_step`, `profile_release`, `builder_label` | the [device time of each step](step-times.md) |
 

@@ -445,3 +445,18 @@ See [testing](../testing.md#documents).
    coefficient of `exp`, which the CPU shares, still does, since it changes no result here.
 
 See [self-test](../self-test.md).
+
+## M48: Undefined reads and endless loops
+
+1. [x] Prove that no thread reads shared memory that nobody has written. The verifier guesses
+   the thread and iteration that wrote an element, by inverting the index of the write, and the
+   solver checks the guess.
+2. [x] Prove that loops end, by a number that gets smaller in each iteration. Let the
+   interpreter recognize a loop that returns to an earlier state, so that a refutation is a fact.
+3. [x] Prove both for the kernels behind tensor programs, and check the verifier with 1400 random
+   kernels and ten deliberate errors. Two of these change nothing, and two showed gaps in the
+   tests, which are closed.
+4. [x] Two older weaknesses came up: a race could have been taken for another question with the
+   same formula, and races behind a barrier that only some launches pass were not refuted.
+
+See [verification](../kernel-verification.md).

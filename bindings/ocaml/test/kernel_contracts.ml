@@ -316,13 +316,15 @@ let () =
     Fun.protect ~finally:(fun () -> C.close kernel) (fun () -> C.verify ~timeout:20. kernel) in
   let show = function
     | C.Proven -> "proven" | C.Refuted s -> "refuted: " ^ s | C.Unproven s -> "unproven: " ^ s in
-  let expect what (v : C.verification) races bounds =
+  let expect ?(reads=`Proven) ?(loops=`Proven) what (v : C.verification) races bounds =
     let holds expected verdict = match expected,verdict with
       | `Proven,C.Proven -> true
       | `Refuted part,C.Refuted s | `Unproven part,C.Unproven s -> contains s part
       | _ -> false in
-    require (holds races v.races && holds bounds v.bounds)
-      (Printf.sprintf "%s: races %s; bounds %s" what (show v.races) (show v.bounds)) in
+    require (holds races v.races && holds bounds v.bounds && holds reads v.reads && holds loops v.loops)
+      (Printf.sprintf "%s: races %s; bounds %s; reads %s; loops %s"
+        what (show v.races) (show v.bounds) (show v.reads) (show v.loops));
+    require (C.proven v = List.for_all ((=) `Proven) [races; bounds; reads; loops]) (what ^ ": proven") in
   expect "saxpy" (verify ~group:(8,1,1) saxpy) (`Refuted "data race on y[") (`Refuted "is outside ");
   expect "histogram" (verify ~group:(8,1,1) histogram) `Proven (`Refuted "is outside ");
   expect "control" (verify ~group:(4,1,1) lanes) (`Refuted "data race on y[") (`Refuted "is outside ");

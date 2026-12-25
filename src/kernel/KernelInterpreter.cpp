@@ -426,7 +426,7 @@ private:
   std::array<uint32_t, 3> group{};
   // A group barrier orders shared memory, a storage barrier everything.
   uint32_t groupIndex = 0, epoch = 0, storageEpoch = 0;
-  size_t steps = 0;
+  size_t steps = 0, writes = 0;
   const std::string *location = nullptr;
 
   template <class Error = std::runtime_error>
@@ -473,8 +473,8 @@ private:
                               std::to_string(index) + "]");
     if (info.space == Space::Shared) {
       if (options.reportUndefined && kind != Kind::Write && !m.defined[index])
-        fail(t, "read of undefined " + info.name + "[" + std::to_string(index) +
-                    "]");
+        fail<KernelUndefinedRead>(t, "read of undefined " + info.name + "[" +
+                                         std::to_string(index) + "]");
       m.defined[index] = 1;
     }
     (kind == Kind::Read    ? cell.read
@@ -499,6 +499,7 @@ private:
              uint32_t value) {
     const auto size = kernel.arrays[array].type.componentBytes();
     std::memcpy(address(array, index, t) + component * size, &value, size);
+    ++writes;
   }
   Lanes evaluate(const Expression &e, const Mask &mask) {
     const size_t width = e.type.width;
@@ -702,6 +703,21 @@ private:
         }
     }
   }
+  // Whether other groups cannot influence a loop.
+  bool staysInGroup(const Expression &e) const {
+    return e.op != Op::AtomicAdd && e.op != Op::AtomicMinimum &&
+           e.op != Op::AtomicMaximum &&
+           (e.op != Op::Load ||
+            kernel.arrays[e.reference].space != Space::Output) &&
+           std::all_of(e.operands.begin(), e.operands.end(),
+                       [&](const auto &x) { return staysInGroup(x); });
+  }
+  bool staysInGroup(const Statement &s) const {
+    const auto here = [&](const auto &x) { return staysInGroup(x); };
+    return std::all_of(s.values.begin(), s.values.end(), here) &&
+           std::all_of(s.body.begin(), s.body.end(), here) &&
+           std::all_of(s.otherwise.begin(), s.otherwise.end(), here);
+  }
   static bool any(const Mask &mask) {
     return std::find(mask.begin(), mask.end(), 1) != mask.end();
   }
@@ -728,6 +744,7 @@ private:
       assign(s.reference, evaluate(s.values[0], mask), mask);
       break;
     case Kind::Array:
+      ++writes;
       for (uint32_t t = 0; t < threads; ++t)
         if (mask[t])
           std::fill_n(address(s.reference, 0, t),
@@ -775,8 +792,25 @@ private:
     }
     case Kind::While: {
       auto active = mask;
+      // A loop is endless if its variables return to an earlier state and
+      // nothing was written since. The state that later ones are compared with
+      // is replaced after 1, 2, 4, ... iterations.
+      const bool watched = options.reportEndless && staysInGroup(s);
+      std::vector<Lanes> earlier;
+      Mask before;
+      size_t rounds = 0, written = 0;
       while (true) {
         step(active);
+        if (watched) {
+          if (rounds && writes == written && before == active &&
+              earlier == variables)
+            fail<KernelEndlessLoop>(
+                std::find(active.begin(), active.end(), 1) - active.begin(),
+                "the loop never ends");
+          if ((rounds & (rounds - 1)) == 0)
+            earlier = variables, before = active, written = writes;
+          ++rounds;
+        }
         execute(s.otherwise, active);
         location = &s.location;
         const auto condition = evaluate(s.values[0], active);

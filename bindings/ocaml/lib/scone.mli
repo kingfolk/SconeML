@@ -472,13 +472,18 @@ module Compute : sig
 
   (** [races]: threads never touch an element without a barrier between them if
       one of them writes, unless both accesses are atomic. [bounds]: no index
-      lies outside its array, so that [~checked:false] is safe. *)
-  type verification = { races : verdict; bounds : verdict }
+      lies outside its array, so that [~checked:false] is safe. [reads]: no thread
+      reads an element of a shared array before one is written there. [loops]: every
+      loop ends. *)
+  type verification = { races : verdict; bounds : verdict; reads : verdict; loops : verdict }
 
   (** Considers all inputs, sizes and schedules without running the kernel. Needs
       the program z3, whose queries take at most [timeout] seconds each. See
       docs/kernel-verification.md for what a proof assumes. *)
   val verify : ?timeout:float -> 'launch t -> verification
+
+  (** Whether all answers are [Proven]. *)
+  val proven : verification -> bool
 
   (** The generated Metal source. *)
   val source : 'launch t -> string

@@ -137,7 +137,7 @@ kernel race blur.ml:4:5: thread (1,0,0) of group (0,0,0): data race on y[0]
 ```
 
 It is a slow reference for tests. [Verification](kernel-verification.md) excludes
-races and outer indices for all inputs and sizes instead, given what `requires`
+these errors and outer indices for all inputs and sizes instead, given what `requires`
 states about a launch. The interpreter has 32 lanes unless
 `~subgroup` requires another number; the device decides otherwise, and
 `compile ~subgroup:32` fails if the pipeline has a different width.

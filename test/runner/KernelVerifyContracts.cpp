@@ -59,7 +59,8 @@ struct Case {
   const char *what;
   std::string text;
   Verdict races, bounds;
-  const char *detail = ""; // part of one of the two
+  const char *detail = ""; // part of one of the answers
+  Verdict reads = Proven, loops = Proven;
 };
 std::string kernel(const std::string &group, const std::string &body) {
   return "(kernel k (group " + group + ") (input x u32) (output y u32)\n" +
@@ -250,18 +251,18 @@ void known(bool verbose) {
            "4 1 1",
            "(shared s u32 4) (store s (local_index) (u32 1)) (for i (u32 0) "
            "(u32 3) (let q i)) (let r (load s (sub (u32 3) (local_index))))"),
-       Refuted, Proven, "data race on s["},
+       Refuted, Proven, "data race on s[", Unproven},
       {"an access in a loop and one after it",
        kernel("4 1 1",
               "(shared s u32 4) (for i (u32 0) (u32 3) (store s (local_index) "
               "i)) (let r (load s (sub (u32 3) (local_index))))"),
-       Refuted, Proven, "data race on s["},
+       Refuted, Proven, "data race on s[", Unproven},
       {"an access before a loop and one in it",
        kernel(
            "4 1 1",
            "(shared s u32 4) (store s (local_index) (u32 1)) (for i (u32 0) "
            "(u32 3) (let r (load s (sub (u32 3) (local_index)))) (barrier))"),
-       Refuted, Proven, "data race on s["},
+       Refuted, Proven, "data race on s[", Unproven},
       {"a product that wraps",
        kernel("4 1 1", "(shared s u32 4) (store s (mul (local_index) (u32 "
                        "2147483648)) (u32 1))"),
@@ -344,7 +345,7 @@ void known(bool verbose) {
       {"a race after an undefined read",
        kernel("4 1 1", "(shared s u32 4) (let r (load s (local_index))) "
                        "(barrier) (store s (u32 0) r)"),
-       Refuted, Proven, "data race on s[0]"},
+       Refuted, Proven, "data race on s[0]", Refuted},
       {"an index from shared memory",
        kernel("4 1 1", "(shared s u32 4) (store s (local_index) (local_index)) "
                        "(barrier) (let i (load s (local_index))) (barrier) "
@@ -362,22 +363,22 @@ void known(bool verbose) {
       {"neighbours inside an array",
        kernel("4 1 1", "(shared s u32 8) (store s (local_index) (u32 1)) "
                        "(barrier) (let v (load s (local_index) 4))"),
-       Proven, Proven},
+       Proven, Proven, "", Refuted},
       {"neighbours behind an array",
        kernel("4 1 1", "(shared s u32 8) (store s (local_index) (u32 1)) "
                        "(barrier) (let v (load s (add (local_index) (u32 2)) "
                        "4))"),
-       Proven, Refuted, "index 8 is outside s of 8 elements"},
+       Proven, Refuted, "index 8 is outside s of 8 elements", Refuted},
       {"a write to a neighbour",
        kernel("4 1 1",
               "(shared s u32 8) (let i (mul (local_index) (u32 2))) (store s "
               "i (u32 1)) (let v (load s (rem (add i (u32 1)) (u32 6)) 2))"),
-       Refuted, Proven, "data race on s["},
+       Refuted, Proven, "data race on s[", Refuted},
       {"neighbours of no other thread",
        kernel("4 1 1",
               "(shared s u32 8) (let i (mul (local_index) (u32 2))) (store s "
               "i (u32 1)) (let v (load s i 2))"),
-       Proven, Proven},
+       Proven, Proven, "", Refuted},
       {"a selected vector as an index",
        kernel("4 1 1",
               "(shared s u32 4) (let i (vector u32x2 (local_index) (mul "
@@ -386,6 +387,243 @@ void known(bool verbose) {
               "(component j 0) (component j 1)) (barrier) (let v (load s "
               "(component j 1)))"),
        Proven, Proven},
+      // Reads of shared memory.
+      {"a read without any write",
+       kernel("4 1 1", "(shared s u32 4) (let r (load s (local_index)))"),
+       Proven, Proven, "read of undefined s[0]", Refuted},
+      {"a read of what the thread itself wrote",
+       kernel("4 1 1", "(shared s u32 4) (store s (local_index) (u32 1)) (let "
+                       "r (load s (local_index)))"),
+       Proven, Proven},
+      {"elements that half of the threads wrote",
+       kernel("4 1 1", "(shared s u32 4) (if (lt (local_index) (u32 2)) (then "
+                       "(store s (local_index) (u32 1)))) (barrier) (let r "
+                       "(load s (local_index)))"),
+       Proven, Proven, "read of undefined s[2]", Refuted},
+      {"elements that two branches wrote",
+       kernel("4 1 1",
+              "(shared s u32 4) (if (lt (local_index) (u32 2)) (then (store s "
+              "(local_index) (u32 1))) (else (store s (sub (u32 5) "
+              "(local_index)) (u32 1)))) (barrier) (let r (load s (sub (u32 3) "
+              "(local_index))))"),
+       Proven, Proven},
+      {"elements written in reverse",
+       kernel("4 1 1", "(shared s u32 4) (store s (sub (u32 3) (local_index)) "
+                       "(u32 1)) (barrier) (let r (load s (local_index)))"),
+       Proven, Proven},
+      {"elements written by a rotation",
+       kernel("4 1 1", "(shared s u32 4) (store s (rem (add (local_index) (u32 "
+                       "1)) (u32 4)) (u32 1)) (barrier) (let r (load s "
+                       "(local_index)))"),
+       Proven, Proven},
+      {"elements written by an exchange",
+       kernel("4 1 1", "(shared s u32 4) (store s (xor (local_index) (u32 1)) "
+                       "(u32 1)) (barrier) (let r (load s (local_index)))"),
+       Proven, Proven},
+      {"a transposed tile",
+       kernel("4 3 1",
+              "(shared s u32 12) (store s (add (mul (local_id 0) (u32 3)) "
+              "(local_id 1)) (u32 1)) (barrier) (let r (load s (local_index)))"),
+       Proven, Proven},
+      {"a tile that leaves gaps",
+       kernel("4 3 1",
+              "(shared s u32 16) (store s (add (mul (local_id 1) (u32 5)) "
+              "(local_id 0)) (u32 1)) (barrier) (let r (load s (local_index)))"),
+       Proven, Proven, "read of undefined s[4]", Refuted},
+      {"elements that each thread wrote in a loop",
+       kernel("4 1 1",
+              "(shared s u32 16) (for i (u32 0) (u32 3) (store s (add (mul "
+              "(local_index) (u32 4)) i) i)) (barrier) (for i (u32 0) (u32 15) "
+              "(let r (load s i)))"),
+       Proven, Proven},
+      {"a loop that writes one element less",
+       kernel("4 1 1",
+              "(shared s u32 16) (for i (u32 0) (u32 2) (store s (add (mul "
+              "(local_index) (u32 4)) i) i)) (barrier) (for i (u32 0) (u32 15) "
+              "(let r (load s i)))"),
+       Proven, Proven, "read of undefined s[3]", Refuted},
+      {"a loop with a number of iterations that may be too small",
+       kernel("4 1 1",
+              "(parameter n u32) (requires (le n (u32 4)))\n(shared s u32 16) "
+              "(for i (u32 0) (sub n (u32 1)) (store s (add (mul (local_index) "
+              "(u32 4)) i) i)) (barrier) (let r (load s (local_index)))"),
+       Proven, Proven, "read of undefined s[", Refuted},
+      {"one thread that writes for all",
+       kernel("4 1 1",
+              "(shared s u32 4) (if (eq (local_index) (u32 2)) (then (for i "
+              "(u32 0) (u32 3) (store s i i)))) (barrier) (let r (load s "
+              "(local_index)))"),
+       Proven, Proven, "", Unproven},
+      {"a first thread that writes for all",
+       kernel("4 1 1",
+              "(shared s u32 4) (if (eq (local_index) (u32 0)) (then (for i "
+              "(u32 0) (u32 3) (store s i i)))) (barrier) (let r (load s "
+              "(local_index)))"),
+       Proven, Proven},
+      {"a barrier that only some launches pass",
+       kernel("4 1 1",
+              "(parameter n u32) (shared s u32 4) (store s (local_index) n) "
+              "(if (lt n (u32 3)) (then (barrier))) (let r (load s (sub (u32 "
+              "3) (local_index))))"),
+       Refuted, Proven, "data race on s[3]", Unproven},
+      {"a write and a read under one condition",
+       kernel("4 1 1",
+              "(parameter n u32) (shared s u32 4) (if (lt n (u32 3)) (then "
+              "(store s (local_index) n) (barrier))) (if (lt n (u32 2)) (then "
+              "(let r (load s (sub (u32 3) (local_index))))))"),
+       Proven, Proven},
+      {"a read without the condition of the write",
+       kernel("4 1 1",
+              "(parameter n u32) (shared s u32 4) (if (lt n (u32 3)) (then "
+              "(store s (local_index) n) (barrier))) (let r (load s (sub (u32 "
+              "3) (local_index))))"),
+       Proven, Proven, "read of undefined s[", Refuted},
+      {"a write after a loop of the thread's own length",
+       kernel("4 1 1",
+              "(shared s u32 4) (var n (local_index)) (while (test (lt (u32 0) "
+              "n)) (set n (sub n (u32 1)))) (store s (add (local_index) n) n) "
+              "(barrier) (let r (load s (local_index)))"),
+       Proven, Proven},
+      {"a write after a loop that does not matter",
+       kernel("4 1 1",
+              "(shared s u32 4) (var n (local_index)) (while (test (lt (u32 0) "
+              "n)) (set n (sub n (u32 1)))) (store s (local_index) n) "
+              "(barrier) (let r (load s (sub (u32 3) (local_index))))"),
+       Proven, Proven},
+      {"a read before the write of the same iteration",
+       kernel("4 1 1",
+              "(shared s u32 4) (for i (u32 0) (u32 3) (let r (load s "
+              "(local_index))) (barrier) (store s (local_index) i) (barrier))"),
+       Proven, Proven, "read of undefined s[0]", Refuted},
+      {"a group of one thread",
+       kernel("1 1 1", "(shared s u32 2) (store s (u32 0) (u32 1)) (let r "
+                       "(load s (u32 0))) (let q (load s (u32 1)))"),
+       Proven, Proven, "read of undefined s[1]", Refuted},
+      {"an atomic operation on undefined memory",
+       kernel("4 1 1", "(shared s u32 1) (let r (atomic_add s (u32 0) (u32 "
+                       "1)))"),
+       Proven, Proven, "read of undefined s[0]", Refuted},
+      {"an atomic operation after a first value",
+       kernel("4 1 1",
+              "(shared s u32 1) (if (eq (local_index) (u32 0)) (then (store s "
+              "(u32 0) (u32 0)))) (barrier) (let r (atomic_add s (u32 0) (u32 "
+              "1))) (barrier) (let q (load s (u32 0)))"),
+       Proven, Proven},
+      {"one element of each full subgroup",
+       "(kernel k (group 128 1 1) (subgroup 32) (shared s u32 4)\n(if (eq "
+       "(lane) (u32 0)) (then (store s (subgroup_id) (u32 1)))) (barrier) (let "
+       "r (load s (rem (local_index) (u32 4)))))",
+       Proven, Proven},
+      {"an element of a subgroup that may not exist",
+       "(kernel k (group 128 1 1) (shared s u32 128)\n(if (eq (lane) (u32 0)) "
+       "(then (store s (subgroup_id) (u32 1)))) (barrier) (let r (load s (u32 "
+       "1))))",
+       Proven, Proven, "", Unproven},
+      // The two threads of a proof may be one here.
+      {"an element that only its reader could have written",
+       "(kernel k (group 32 1 1) (subgroup 32) (shared s u32 32)\n(if (ne "
+       "(lane) (u32 0)) (then (store s (local_index) (u32 1)))) (barrier) (if "
+       "(eq (lane) (u32 0)) (then (let r (load s (local_index))))))",
+       Proven, Proven, "read of undefined s[0]", Refuted},
+      // Loops.
+      {"a loop without an end",
+       kernel("4 1 1", "(while (test (bool true)))"), Proven, Proven,
+       "the loop never ends", Proven, Refuted},
+      {"a loop that forgets to count",
+       kernel("4 1 1", "(parameter n u32) (var i (u32 0)) (while (test (lt i "
+                       "n)) (let j (add i (u32 1))))"),
+       Proven, Proven, "the loop never ends", Proven, Refuted},
+      {"a loop that counts only sometimes",
+       kernel("1 1 1",
+              "(var i (u32 0)) (while (test (lt i (length x))) (if (lt (u32 0) "
+              "(load x i)) (then (set i (add i (u32 1))))))"),
+       Proven, Proven, "the loop never ends", Proven, Refuted},
+      {"a loop that counts",
+       kernel("4 1 1", "(parameter n u32) (var i (local_index)) (while (test "
+                       "(lt i n)) (set i (add i (u32 1))))"),
+       Proven, Proven},
+      {"a loop that counts by four and may wrap",
+       kernel("4 1 1", "(parameter n u32) (var i (u32 0)) (while (test (lt i "
+                       "n)) (set i (add i (u32 4))))"),
+       Proven, Proven, "an endless loop at 2:", Proven, Unproven},
+      {"a loop that counts by four",
+       kernel("4 1 1",
+              "(parameter n u32) (requires (le n (u32 4294967292)))\n(var i "
+              "(u32 0)) (while (test (lt i n)) (set i (add i (u32 4))))"),
+       Proven, Proven},
+      {"a loop that ends at one value",
+       kernel("4 1 1", "(parameter n u32) (var i (u32 0)) (while (test (ne i "
+                       "n)) (set i (add i (u32 1))))"),
+       Proven, Proven},
+      {"a loop that may step over its last value",
+       kernel("4 1 1", "(parameter n u32) (var i (u32 0)) (while (test (ne i "
+                       "n)) (set i (add i (u32 2))))"),
+       Proven, Proven, "an endless loop", Proven, Unproven},
+      {"a loop that divides",
+       kernel("4 1 1",
+              "(parameter n u32) (var rest n) (while (test (lt (u32 1) rest)) "
+              "(set rest (div (add rest (u32 255)) (u32 256))))"),
+       Proven, Proven},
+      {"a loop that divides and never gets below two",
+       kernel("4 1 1",
+              "(parameter n u32) (var rest n) (while (test (lt (u32 1) rest)) "
+              "(set rest (div (add rest (u32 3)) (u32 2))))"),
+       Proven, Proven, "the loop never ends", Proven, Refuted},
+      {"a signed loop down to zero",
+       kernel("4 1 1", "(parameter n i32) (var i n) (while (test (le (i32 0) "
+                       "i)) (set i (sub i (i32 1))))"),
+       Proven, Proven},
+      {"an unsigned loop down to zero",
+       kernel("4 1 1", "(parameter n u32) (var i n) (while (test (le (u32 0) "
+                       "i)) (set i (sub i (u32 1))))"),
+       Proven, Proven, "an endless loop", Proven, Unproven},
+      {"a merge of two rows",
+       kernel("1 1 1",
+              "(parameter n u32) (parameter m u32) (requires (and (lt n (u32 "
+              "1000)) (lt m (u32 1000))))\n(var i (u32 0)) (var j (u32 0)) "
+              "(while (test (and (lt i n) (lt j m))) (if (lt (load x i) (load x "
+              "j)) (then (set i (add i (u32 1)))) (else (set j (add j (u32 "
+              "1))))))"),
+       Proven, Refuted, "is outside x"},
+      {"a search that data ends",
+       kernel("1 1 1", "(var i (u32 0)) (while (test (lt (u32 0) (load x i))) "
+                       "(set i (add i (u32 1))))"),
+       Proven, Refuted},
+      {"a condition that the loop computes first",
+       kernel("4 1 1",
+              "(parameter n u32) (var i (u32 0)) (while (test (let more (lt i "
+              "n)) (and more (lt (load x (u32 0)) (u32 5)))) (set i (add i (u32 "
+              "1))))"),
+       Proven, Refuted},
+      {"a loop that waits for other groups",
+       kernel("4 1 1", "(var r (u32 0)) (while (test (lt r (u32 9))) (let q "
+                       "(atomic_add y (u32 0) (u32 1))) (set r q))"),
+       Proven, Refuted, "an endless loop", Proven, Unproven},
+      // The values that a loop leaves in a variable.
+      {"a loop whose inner loop goes on changing its variable",
+       kernel("4 1 1",
+              "(shared s u32 8) (var v (u32 1)) (while (test (lt v (u32 4))) "
+              "(for i (u32 0) (u32 3) (set v (mul v (u32 2))))) (if (eq "
+              "(local_index) (u32 0)) (then (store s v v)))"),
+       Proven, Refuted, "index 16 is outside s", Proven, Unproven},
+      {"a loop that changes its variable before the condition",
+       kernel("4 1 1",
+              "(shared s u32 8) (var v (u32 4)) (while (test (set v (rem (add "
+              "v (u32 4)) (u32 8))) (lt v (u32 4)))) (if (eq (local_index) "
+              "(u32 0)) (then (store s (add v (u32 4)) v)))"),
+       Proven, Refuted, "index 8 is outside s"},
+      {"a loop in a loop",
+       kernel("4 1 1",
+              "(parameter n u32) (var i (u32 0)) (while (test (lt i n)) (var j "
+              "i) (while (test (lt (u32 0) j)) (set j (div j (u32 2)))) (set i "
+              "(add i (u32 1))))"),
+       Proven, Proven},
+      {"an inner loop that undoes the count",
+       kernel("4 1 1",
+              "(parameter n u32) (var i (u32 0)) (while (test (lt i n)) (set i "
+              "(add i (u32 1))) (while (test (lt (u32 0) i)) (set i (sub i (u32 "
+              "1)))))"),
+       Proven, Proven, "the loop never ends", Proven, Refuted},
       {"signed arithmetic",
        kernel("8 1 1",
               line +
@@ -405,12 +643,18 @@ void known(bool verbose) {
       std::cout << t.count() << " s  " << c.what << "\n";
     }
     const auto all = "\n  races: " + result.raceDetail +
-                     "\n  bounds: " + result.boundsDetail;
-    require(result.races == c.races && result.bounds == c.bounds,
+                     "\n  bounds: " + result.boundsDetail +
+                     "\n  reads: " + result.readDetail +
+                     "\n  loops: " + result.loopDetail;
+    require(result.races == c.races && result.bounds == c.bounds &&
+                result.reads == c.reads && result.loops == c.loops,
             std::string(c.what) + ": races " + name(result.races) +
-                ", bounds " + name(result.bounds) + all);
+                ", bounds " + name(result.bounds) + ", reads " +
+                name(result.reads) + ", loops " + name(result.loops) + all);
     require((result.races == Proven) == result.raceDetail.empty() &&
-                (result.bounds == Proven) == result.boundsDetail.empty(),
+                (result.bounds == Proven) == result.boundsDetail.empty() &&
+                (result.reads == Proven) == result.readDetail.empty() &&
+                (result.loops == Proven) == result.loopDetail.empty(),
             std::string(c.what) + ": details" + all);
     require(all.find(c.detail) != std::string::npos,
             std::string(c.what) + ": expected " + c.detail + all);
@@ -748,7 +992,7 @@ private:
   }
 };
 void fuzz(uint32_t seed, size_t kernels, bool verbose) {
-  std::array<std::atomic<size_t>, 3> races{}, bounds{};
+  std::array<std::atomic<size_t>, 3> races{}, bounds{}, reads{}, loops{};
   std::atomic<size_t> rejected = 0, runs = 0, unmet = 0, dynamic = 0;
   parallel(kernels, [&](size_t i) {
     Generator g(seed + uint32_t(i));
@@ -771,6 +1015,8 @@ void fuzz(uint32_t seed, size_t kernels, bool verbose) {
     }
     ++races[size_t(result.races)];
     ++bounds[size_t(result.bounds)];
+    ++reads[size_t(result.reads)];
+    ++loops[size_t(result.loops)];
     bool found = false;
     for (int launch = 0; launch < 60; ++launch) {
       const auto small = [&](uint32_t n) { return uint32_t(g.random() % n); };
@@ -785,12 +1031,14 @@ void fuzz(uint32_t seed, size_t kernels, bool verbose) {
                                              uint32_t(int(small(12)) - 6)};
       const std::array<uint32_t, 3> groups{1 + small(3), 1 + small(2),
                                            1 + small(2)};
-      for (bool outside : {false, true})
+      for (int errors = 0; errors < 3; ++errors)
         try {
           ++runs;
           run(*kernel, contents, parameters, groups,
-              {.reportUndefined = false,
-               .reportBounds = outside,
+              {.reportRaces = errors < 2,
+               .reportUndefined = errors == 2,
+               .reportEndless = errors == 2,
+               .reportBounds = errors == 1,
                .steps = 2000});
         } catch (const KernelRace &error) {
           found = true;
@@ -799,6 +1047,12 @@ void fuzz(uint32_t seed, size_t kernels, bool verbose) {
         } catch (const KernelIndexError &error) {
           require(result.bounds != Proven,
                   "refuted bounds: " + std::string(error.what()) + "\n" + text);
+        } catch (const KernelUndefinedRead &error) {
+          require(result.reads != Proven,
+                  "refuted reads: " + std::string(error.what()) + "\n" + text);
+        } catch (const KernelEndlessLoop &error) {
+          require(result.loops != Proven,
+                  "refuted loops: " + std::string(error.what()) + "\n" + text);
         } catch (const std::invalid_argument &) {
           ++unmet;
         } catch (const std::runtime_error &) {
@@ -816,10 +1070,14 @@ void fuzz(uint32_t seed, size_t kernels, bool verbose) {
   std::cout << "Random kernels: " << kernels - rejected << " verified, races "
             << races[1] << " proven, " << races[2] << " refuted, " << races[0]
             << " open; bounds " << bounds[1] << " proven, " << bounds[2]
-            << " refuted, " << bounds[0] << " open; " << runs - unmet
+            << " refuted, " << bounds[0] << " open; reads " << reads[1]
+            << " proven, " << reads[2] << " refuted, " << reads[0]
+            << " open; loops " << loops[1] << " proven, " << loops[2]
+            << " refuted, " << loops[0] << " open; " << runs - unmet
             << " launches, races found in " << dynamic << " kernels\n";
   if (kernels >= 60)
-    require(races[1] && races[2] && bounds[1] && bounds[2],
+    require(races[1] && races[2] && bounds[1] && bounds[2] && reads[1] &&
+                reads[2] && loops[1],
             "random kernels cover too little");
 }
 } // namespace

@@ -15,8 +15,9 @@ namespace sconeml::test {
 // omits what the kernel computes, and may omit conditions and requirements,
 // that is, it may access more under fewer assumptions. A data race concerns one
 // array and an outer index one access. So a kernel has neither if the outlines
-// for all of its arrays have neither, whatever their sizes. Kernels that differ
-// only in arithmetic have the same outlines.
+// for all of its arrays have neither, whatever their sizes. The same holds for
+// reads of undefined shared memory, since all conditions of its writes stay.
+// Kernels that differ only in arithmetic have the same outlines.
 class KernelOutline {
 public:
   // Conditions and requirements stay if `relevant` holds for the names of all
@@ -197,16 +198,24 @@ private:
   std::string guarded(const kernel::Expression &condition, bool holds,
                       const std::string &accesses) {
     std::string known;
+    bool complete = true;
     if (holds) {
       for (const auto &part : parts(condition))
         if (part.known && part.relevant)
           known = known.empty() ? part.text
                                 : "(and " + known + " " + part.text + ")";
+        else
+          complete = false;
     } else {
       std::string ignored;
       if (const auto all = value(condition, ignored); all.known && all.relevant)
         known = "(not " + all.text + ")";
+      else
+        complete = false;
     }
+    require(complete || k.arrays[array].space != kernel::Space::Shared ||
+                accesses.find("(store x ") == std::string::npos,
+            "a write of a shared array has a condition that is not known");
     return accesses.empty() || known.empty()
                ? accesses
                : "\n(if " + known + " (then" + accesses + "))";

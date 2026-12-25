@@ -1,5 +1,5 @@
-// Proves that kernels have no data races and no outer indices, for all
-// launches.
+// Proves that kernels have no data races, no outer indices, no reads of
+// undefined shared memory and no endless loops, for all launches.
 //
 // Races concern two threads, so it suffices to follow two arbitrary ones
 // symbolically. The parser guarantees that all threads of a group pass the same
@@ -14,6 +14,13 @@
 // loop assigns is unknown. If the barriers of the case cut the loop, both
 // threads are in the same iteration, or on two sides of a barrier-free way from
 // one iteration to a later one. Otherwise their iterations are independent.
+//
+// A read of shared memory needs an earlier write of the same element, by the
+// thread itself or, with a barrier in between, by any thread of the group. Which
+// one it was is guessed from the index of the write, whose inverse is easy to
+// find if it is linear. The solver checks the guess, so that a wrong one proves
+// nothing. A loop ends if some number gets smaller in every iteration. The
+// candidates are the distances between what its condition compares.
 //
 // Memory that kernels write holds unknown values. So a proof covers all
 // contents, but an error that the solver finds may not exist. It counts only if
@@ -38,6 +45,8 @@ using Kind = Statement::Kind;
 using Value = std::vector<Term>;     // per component; numbers as their bits
 using Threads = std::array<Term, 2>; // one term for each of the two threads
 enum class Case : uint8_t { Shared, Device, Foreign };
+enum class Property : uint8_t { Bounds, Race, Read, Loop };
+constexpr size_t Properties = 4;
 constexpr size_t MaxObligations = 20000;
 
 struct Access {
@@ -49,10 +58,25 @@ struct Access {
 // A formula that no launch may satisfy.
 struct Obligation {
   Term formula;
-  bool race;
+  Property property;
   size_t group; // obligations that are tried together first
   std::string text;
   Term replayable = 0; // what helps the interpreter to follow a launch
+  // Of a loop, which needs a proof of only one of its obligations: its number,
+  // and launches in which it may stand still, for a refutation.
+  size_t loop = 0;
+  std::vector<Term> suspects{};
+};
+// A write of a shared array that may define an element for later reads.
+struct Write {
+  struct Choice { // a counter of a loop that has ended, for both threads
+    Threads symbol;
+  };
+  size_t array;
+  Threads path, index;
+  Threads facts; // what holds for the unknowns in them
+  bool visible = false; // to the other threads of the group, after a barrier
+  std::vector<Choice> choices{};
 };
 // What a launch chooses, equal in all cases.
 struct Launch {
@@ -86,7 +110,7 @@ public:
                           })),
         obligations(obligations) {}
   struct Facts {
-    Term threads;    // what holds for two threads of the case
+    Term threads;    // what holds for two threads of the case, which may be one
     Term distinct;   // whether they are two
     Term replayable; // whether subgroups are as in the interpreter, which also
                      // needs loops to be short
@@ -111,7 +135,7 @@ public:
     // Devices choose how threads form subgroups, which are full only if their
     // declared size divides that of the group.
     const auto threads = kernel.groupThreads(), size = kernel.subgroup;
-    const bool full = size && threads % size == 0;
+    full = size && threads % size == 0;
     replayable = t.boolean(true);
     for (size_t k = 0; k < 2 && usesSubgroups; ++k) {
       lane[k] = t.symbol(0, (size ? size : 128) - 1);
@@ -125,11 +149,11 @@ public:
                                t.equal(subgroup[k], t.divide(index, lanes)))));
     }
     if (sameGroup && usesSubgroups)
-      facts =
-          t.both(facts, t.negate(t.both(t.equal(lane[0], lane[1]),
-                                        t.equal(subgroup[0], subgroup[1]))));
+      distinct =
+          t.both(distinct, t.negate(t.both(t.equal(lane[0], lane[1]),
+                                           t.equal(subgroup[0], subgroup[1]))));
     State state;
-    state.path = {t.boolean(true), t.boolean(true)};
+    state.path = state.facts = {t.boolean(true), t.boolean(true)};
     state.variables.resize(kernel.variables.size());
     execute(kernel.body, state, sameGroup);
     return {facts, distinct, replayable};
@@ -138,8 +162,12 @@ public:
 private:
   struct State {
     Threads path;
+    // What holds for the values that loops leave, if the thread gets there. It
+    // is part of the path too.
+    Threads facts;
     std::vector<std::array<Value, 2>> variables;
     std::vector<Access> pending; // since the last barrier
+    std::vector<Write> writes;   // of shared arrays, if they matter
   };
   const Kernel &kernel;
   Terms &t;
@@ -149,10 +177,13 @@ private:
   std::vector<Obligation> &obligations;
   std::array<Threads, 3> group, local;
   Threads lane, subgroup;
+  bool full = false; // whether all subgroups have their declared size
   Term replayable = 0;
   size_t accesses = 0, whole = 0; // the first access of the same load
   // Pairs of accesses from here on are known from an earlier iteration.
   size_t repeated = SIZE_MAX;
+  bool silent = false; // whether statements run again without obligations
+  size_t loops = 0;
   const std::string *location = nullptr;
   // The accesses that the current expression makes, for one thread.
   struct Touched {
@@ -419,16 +450,26 @@ private:
     return {value[0][0], value[1][0]};
   }
   void record(Access b, State &state, bool follows = false) {
+    if (silent)
+      return;
     const auto space = kernel.arrays[b.array].space;
     b.id = accesses++;
     if (!follows)
       whole = b.id;
     const auto inside = t.less(b.index[0], length(b.array));
     if (kind == Case::Foreign)
-      add({t.both(b.path[0], t.negate(inside)), false, whole,
+      add({t.both(b.path[0], t.negate(inside)), Property::Bounds, whole,
            describe(b, false)});
     if (space != (kind == Case::Shared ? Space::Shared : Space::Output))
       return;
+    if (kind == Case::Shared) {
+      if (b.kind != Access::Write && repeated == SIZE_MAX)
+        add({undefined(b, state), Property::Read, whole, describe(b, false)});
+      if (b.kind != Access::Read)
+        state.writes.push_back({b.array, b.path, b.index, state.facts});
+      if (kernel.groupThreads() == 1)
+        return;
+    }
     state.pending.push_back(b);
     for (const auto &a : state.pending) {
       if ((a.id >= repeated && b.id >= repeated) || a.array != b.array ||
@@ -439,7 +480,7 @@ private:
       const auto inner = t.less(a.index[0], length(a.array));
       add({t.both(t.both(a.path[0], b.path[1]),
                   t.both(t.equal(a.index[0], b.index[1]), inner)),
-           true, a.kind == Access::Read ? b.id : a.id,
+           Property::Race, a.kind == Access::Read ? b.id : a.id,
            a.id == b.id ? describe(b, true) + " by two threads"
                         : describe(a, true) + " and " + describe(b, true)});
     }
@@ -448,7 +489,7 @@ private:
     const auto &n = t[o.formula];
     if (n.op == TermOp::Constant && !n.value)
       return;
-    if (!stated.insert(o.formula).second)
+    if (!stated.insert({o.property, o.formula}).second)
       return;
     if (obligations.size() == MaxObligations)
       throw std::length_error("");
@@ -456,7 +497,191 @@ private:
     o.group = o.group * 4 + size_t(kind);
     obligations.push_back(std::move(o));
   }
-  std::set<Term> stated;
+  std::set<std::pair<Property, Term>> stated;
+
+  // That thread 1 reads an element which no earlier write defines.
+  Term undefined(const Access &read, const State &state) {
+    const auto element = read.index[1];
+    auto result = t.both(read.path[1], t.less(element, length(read.array)));
+    for (const auto &w : state.writes)
+      if (w.array == read.array) {
+        result = t.both(result, misses(w, 1, element, 0));
+        if (w.choices.size())
+          result = t.both(result, misses(w, 1, element, 1));
+        if (w.visible)
+          for (int guess = 0; guess < (usesSubgroups ? 6 : 4); ++guess)
+            result = t.both(result, misses(w, 0, element, guess));
+      }
+    return result;
+  }
+  // That a write does not reach an element in the thread, or if k = 0 in any
+  // thread of the group, and in the iteration that are likely to do so.
+  Term misses(const Write &w, size_t k, Term element, int guess) {
+    // What can be chosen: the position of the thread, and iterations.
+    std::vector<Term> unknowns, own;
+    const auto choose = [&](Term symbol, Term otherwise) {
+      if (t[symbol].op == TermOp::Symbol) {
+        unknowns.push_back(symbol);
+        own.push_back(otherwise);
+      }
+    };
+    const bool bySubgroup = guess >= 4;
+    for (size_t axis = 0; axis < 3 && k == 0 && !bySubgroup; ++axis)
+      choose(local[axis][0], local[axis][1]);
+    // Or the position in the subgroups, which leaves the other one open. All
+    // exist in full subgroups, and otherwise at least the first.
+    std::map<Term, Term> first;
+    if (bySubgroup && full) {
+      choose(lane[0], lane[1]);
+      choose(subgroup[0], subgroup[1]);
+    } else if (bySubgroup)
+      first = {{lane[0], t.word(0)}, {subgroup[0], t.word(0)}};
+    for (const auto &choice : w.choices)
+      if (t[choice.symbol[k]].op == TermOp::Symbol) {
+        unknowns.push_back(choice.symbol[k]);
+        own.push_back(t.word(uint32_t(t[choice.symbol[k]].low)));
+      }
+    auto chosen = solve(w.index[k], unknowns, own, element, guess & 1);
+    if (guess & 2) // an exchange of elements is its own inverse
+      chosen = solve(w.index[k], unknowns, own,
+                     t.replace(w.index[k], chosen), guess & 1);
+    for (const auto &[symbol, value] : first)
+      if (t[symbol].op == TermOp::Symbol)
+        chosen[symbol] = value;
+    auto reaches = t.both(t.replace(w.path[k], chosen),
+                          t.equal(t.replace(w.index[k], chosen), element));
+    // The ranges of the unknowns are facts for the terms that contain them.
+    for (const auto &[symbol, value] : chosen)
+      reaches = t.both(
+          reaches,
+          t.both(t.negate(t.less(value, t.word(uint32_t(t[symbol].low)))),
+                 t.negate(t.less(t.word(uint32_t(t[symbol].high)), value))));
+    return t.both(t.replace(w.facts[k], chosen), t.negate(reaches));
+  }
+  // Values of the unknowns for which the index is the element, if it is a sum of
+  // their multiples, of which each exceeds all smaller ones together. Unknowns
+  // that do not matter take their own value or the lowest one.
+  std::map<Term, Term> solve(Term index, const std::vector<Term> &unknowns,
+                             const std::vector<Term> &own, Term element,
+                             bool lowest) {
+    std::map<Term, Term> at; // where all multiples are smallest
+    for (auto u : unknowns)
+      at[u] = t.word(uint32_t(t[u].low));
+    const auto start = t.replace(index, at);
+    struct Multiple {
+      Term unknown;
+      uint32_t factor;
+      bool falls;
+    };
+    std::vector<Multiple> multiples;
+    std::map<Term, Term> result;
+    for (size_t i = 0; i < unknowns.size(); ++i) {
+      const auto u = unknowns[i];
+      auto next = at;
+      next[u] = t.add(at[u], t.word(1));
+      const auto step = t.subtract(t.replace(index, next), start);
+      const auto factor = t[step].op == TermOp::Constant
+                              ? uint32_t(t[step].value)
+                              : uint32_t(0);
+      if (factor)
+        multiples.push_back(
+            {u, factor >> 31 ? 0 - factor : factor, bool(factor >> 31)});
+      else
+        result[u] = lowest ? at[u] : own[i];
+    }
+    for (const auto &m : multiples)
+      if (m.falls)
+        at[m.unknown] = t.word(uint32_t(t[m.unknown].high));
+    std::stable_sort(
+        multiples.begin(), multiples.end(),
+        [](const auto &a, const auto &b) { return a.factor > b.factor; });
+    auto rest = t.subtract(element, t.replace(index, at));
+    for (const auto &m : multiples) {
+      const auto &n = t[m.unknown];
+      const auto low = t.word(uint32_t(n.low)), high = t.word(uint32_t(n.high));
+      auto count = t.divide(rest, t.word(m.factor));
+      if (n.high - n.low < Terms::WordMax)
+        count = t.remainder(count, t.word(uint32_t(n.high - n.low + 1)));
+      rest = t.remainder(rest, t.word(m.factor));
+      result[m.unknown] = m.falls ? t.subtract(high, count) : t.add(low, count);
+    }
+    return result;
+  }
+
+  // Loops with a condition. Of thread 0 at the start of an iteration, after what
+  // the loop does before it tests its condition:
+  struct Test {
+    Term path;
+    std::vector<Term> measures; // that may get smaller in every iteration
+    std::vector<Term> values;   // of what the loop changes
+  };
+  Test test(const Statement &loop, State &state,
+            const std::set<size_t> &changed) {
+    Test result{state.path[0], {}, {}};
+    variables = &state.variables;
+    std::vector<std::array<Term, 2>> compared;
+    const std::function<void(const Expression &)> compare =
+        [&](const Expression &e) {
+          if (e.op == Op::Variable) {
+            for (const auto &s : loop.otherwise)
+              if (s.kind == Kind::Let && s.reference == e.reference)
+                compare(s.values[0]);
+          } else if (e.type == Type::Bool &&
+                     (e.op == Op::And || e.op == Op::Or || e.op == Op::Not)) {
+            for (const auto &operand : e.operands)
+              compare(operand);
+          } else if ((e.op == Op::Less || e.op == Op::LessEqual ||
+                      e.op == Op::Equal || e.op == Op::NotEqual) &&
+                     e.operands[0].type.isInteger() &&
+                     e.operands[0].type.width == 1)
+            compared.push_back({single(e.operands[0], 0, state.path[0]),
+                                single(e.operands[1], 0, state.path[0])});
+        };
+    compare(loop.values[0]);
+    touched.clear();
+    auto sum = t.word(0);
+    for (const auto &[a, b] : compared) {
+      result.measures.push_back(t.subtract(b, a));
+      result.measures.push_back(t.subtract(a, b));
+      sum = t.add(sum, t.subtract(b, a));
+    }
+    if (compared.size() > 1)
+      result.measures.push_back(sum);
+    for (auto v : changed) {
+      const auto &value = state.variables[v][0];
+      result.values.insert(result.values.end(), value.begin(), value.end());
+      if (kernel.variables[v].type.isInteger() && value.size() == 1) {
+        result.measures.push_back(value[0]);
+        result.measures.push_back(t.subtract(t.word(Terms::WordMax), value[0]));
+      }
+    }
+    return result;
+  }
+  // States that a loop ends: by one obligation for each measure, that there are
+  // two iterations between which it does not get smaller.
+  void ends(const Statement &loop, const Test &first, const Test &next,
+            const std::vector<Term> &before) {
+    constexpr size_t MaxMeasures = 24;
+    const auto twice = t.both(first.path, next.path);
+    auto still = twice, entry = twice;
+    for (size_t i = 0; i < first.values.size(); ++i)
+      still = t.both(still, t.equal(first.values[i], next.values[i]));
+    for (size_t i = 0; i < before.size() && i < first.values.size(); ++i)
+      entry = t.both(entry, t.equal(first.values[i], before[i]));
+    const auto number = ++loops;
+    const std::vector<Term> suspects{t.both(entry, still), still, entry};
+    const auto state = [&](Term formula) {
+      if (obligations.size() == MaxObligations)
+        throw std::length_error("");
+      obligations.push_back({formula, Property::Loop, obligations.size(),
+                             "an endless loop at " + loop.location, 0, number,
+                             suspects});
+    };
+    state(twice);
+    for (size_t i = 0; i < std::min(first.measures.size(), MaxMeasures); ++i)
+      state(t.both(twice,
+                   t.negate(t.less(next.measures[i], first.measures[i]))));
+  }
   std::string describe(const Access &a, bool race) const {
     static constexpr const char *names[] = {"read", "write", "atomic"};
     return std::string(names[a.kind]) + " of " + kernel.arrays[a.array].name +
@@ -470,6 +695,14 @@ private:
       state.path[k] = t.both(state.path[k], condition[k]);
   }
   Threads inverse(const Threads &c) { return {t.negate(c[0]), t.negate(c[1])}; }
+  // The same for a condition that is known to hold.
+  void know(State &state, const Threads &condition) {
+    for (size_t k = 0; k < 2; ++k)
+      state.facts[k] =
+          t.both(state.facts[k],
+                 t.either(t.negate(state.path[k]), condition[k]));
+    assume(state, condition);
+  }
   bool isBarrier(const Statement &s) const {
     return kind != Case::Foreign &&
            (s.kind == Kind::StorageBarrier ||
@@ -509,6 +742,8 @@ private:
   // All values that a variable takes at the start of an iteration, if it starts
   // as a constant and the loop computes it from itself and constants, as the
   // stride of a tree reduction. Empty if they are unknown or too many.
+  // If the loop changes the variable once at the end of an iteration at most, a
+  // value that ends the loop is the last one.
   std::vector<Term> valuesInLoop(const Statement &loop, size_t v, size_t k,
                                  const State &before) {
     const auto &start = before.variables[v][k];
@@ -529,9 +764,13 @@ private:
     std::vector<Term> result{start[0]};
     std::vector<std::array<Value, 2>> values(kernel.variables.size());
     variables = &values;
+    const bool once =
+        loop.kind == Kind::While && updates.size() == 1 && changesOnce(loop, v);
     for (size_t i = 0; i < result.size(); ++i)
       for (const auto *update : updates) {
         values[v][k] = {result[i]};
+        if (once && excludes(loop.values[0], v, k))
+          continue;
         const auto next = single(*update, k, t.boolean(true));
         if (t[next].op != TermOp::Constant || result.size() > 64)
           return {};
@@ -539,6 +778,35 @@ private:
           result.push_back(next);
       }
     return result;
+  }
+  // Whether the only change of a variable is not in an inner loop or before the
+  // condition of this one.
+  static bool changesOnce(const Statement &loop, size_t v) {
+    const std::function<bool(const std::vector<Statement> &)> inner =
+        [&](const auto &list) {
+          return std::any_of(list.begin(), list.end(), [&](const auto &s) {
+            std::set<size_t> changed;
+            if (s.kind == Kind::For || s.kind == Kind::While) {
+              assigned(s.body, changed);
+              assigned(s.otherwise, changed);
+              return changed.contains(v);
+            }
+            return inner(s.body) || inner(s.otherwise);
+          });
+        };
+    std::set<size_t> before;
+    assigned(loop.otherwise, before);
+    return !before.contains(v) && !inner(loop.body);
+  }
+  // Whether a condition is false for the current value of the variable alone.
+  bool excludes(const Expression &condition, size_t v, size_t k) {
+    if (isClosed(condition, v)) {
+      const auto &n = t[single(condition, k, t.boolean(true))];
+      return n.op == TermOp::Constant && !n.value;
+    }
+    return condition.op == Op::And && condition.type == Type::Bool &&
+           (excludes(condition.operands[0], v, k) ||
+            excludes(condition.operands[1], v, k));
   }
   static bool isClosed(const Expression &e, size_t v) {
     if (e.operands.empty())
@@ -583,8 +851,11 @@ private:
         break;
       case Kind::GroupBarrier:
       case Kind::StorageBarrier:
-        if (isBarrier(s))
+        if (isBarrier(s)) {
           state.pending.clear();
+          for (auto &w : state.writes)
+            w.visible = true;
+        }
         break;
       }
     }
@@ -596,9 +867,15 @@ private:
     assume(state, condition);
     assume(other, inverse(condition));
     const auto yes = state.path, no = other.path;
+    const auto known = state.writes.size();
     execute(s.body, state, inStep);
     execute(s.otherwise, other, inStep);
+    for (size_t i = 0; i < known; ++i)
+      state.writes[i].visible &= other.writes[i].visible;
+    state.writes.insert(state.writes.end(), other.writes.begin() + known,
+                        other.writes.end());
     for (size_t k = 0; k < 2; ++k) {
+      state.facts[k] = t.both(state.facts[k], other.facts[k]);
       state.path[k] = state.path[k] == yes[k] && other.path[k] == no[k]
                           ? before[k]
                           : t.either(state.path[k], other.path[k]);
@@ -609,6 +886,18 @@ private:
           a[c] = t.choose(condition[k], a[c], b[c]);
       }
     }
+    // An access that a barrier in one branch orders still needs the other one.
+    const auto needs = [&](std::vector<Access> &pending, const auto &others,
+                           const Threads &way) {
+      for (auto &a : pending)
+        if (std::none_of(others.begin(), others.end(),
+                         [&](const auto &b) { return a.id == b.id; }))
+          for (size_t k = 0; k < 2; ++k)
+            a.path[k] = t.both(a.path[k], way[k]);
+    };
+    const auto pending = state.pending;
+    needs(state.pending, other.pending, condition);
+    needs(other.pending, pending, inverse(condition));
     join(state.pending, other.pending);
   }
   void loop(const Statement &s, State &state, bool inStep) {
@@ -643,12 +932,14 @@ private:
           known.emplace_back(v, k, std::move(values));
     const auto forgetAll = [&](State &at, bool together) {
       forget(at, changed, together);
+      Threads facts{t.boolean(true), t.boolean(true)};
       for (const auto &[v, k, values] : known) {
         auto any = t.boolean(false);
         for (auto value : values)
           any = t.either(any, t.equal(at.variables[v][k][0], value));
-        at.path[k] = t.both(at.path[k], any);
+        facts[k] = t.both(facts[k], any);
       }
+      know(at, facts);
     };
     const auto counter = [&]() -> Threads {
       if (!isFor)
@@ -681,7 +972,20 @@ private:
     const auto i = counter();
     within(iteration, i);
     start(iteration, true);
+    const bool ending = !isFor && kind == Case::Foreign && !silent;
+    const auto tested = ending ? test(s, iteration, changed) : Test{};
     execute(s.body, iteration, cut);
+    if (ending) {
+      auto next = iteration;
+      silent = true;
+      start(next, true);
+      silent = false;
+      std::vector<Term> before;
+      for (auto v : changed)
+        before.insert(before.end(), state.variables[v][0].begin(),
+                      state.variables[v][0].end());
+      ends(s, tested, test(s, next, changed), before);
+    }
     if (cut && !iteration.pending.empty()) {
       // What follows the last barrier meets the beginning of the next
       // iteration, or of any later one if iterations may lack a barrier.
@@ -709,11 +1013,17 @@ private:
     }
     // The threads leave in step again, whatever the iterations were.
     join(state.pending, iteration.pending);
+    // Each iteration between the bounds took place.
+    for (size_t w = state.writes.size(); isFor && w < iteration.writes.size();
+         ++w) {
+      state.writes.push_back(std::move(iteration.writes[w]));
+      state.writes.back().choices.push_back({i});
+    }
     forgetAll(state, inStep);
     if (!isFor) {
       execute(s.otherwise, state, inStep);
       location = &s.location;
-      assume(state, inverse(scalar(s.values[0], state)));
+      know(state, inverse(scalar(s.values[0], state)));
     }
   }
 };
@@ -802,7 +1112,9 @@ public:
                                   ": no launch meets the requirements");
     try {
       for (auto kind : {Case::Shared, Case::Device, Case::Foreign}) {
-        if (kind != Case::Foreign && kernel.groupThreads() == 1)
+        // A group of one thread has no races, but may read undefined memory.
+        if (kind != Case::Foreign && kernel.groupThreads() == 1 &&
+            (kind == Case::Device || !hasSharedArrays()))
           continue;
         const auto begin = obligations.size();
         Execution execution(kernel, t, launch, kind, obligations);
@@ -810,22 +1122,41 @@ public:
         const auto facts = t.both(requirements, threads);
         for (size_t i = begin; i < obligations.size(); ++i) {
           auto &o = obligations[i];
-          o.formula =
-              t.both(o.formula, o.race ? t.both(facts, distinct) : facts);
+          o.formula = t.both(o.formula, o.property == Property::Race
+                                            ? t.both(facts, distinct)
+                                            : facts);
+          for (auto &suspect : o.suspects)
+            suspect = t.both(suspect, facts);
           o.replayable = replayable;
         }
       }
     } catch (const std::length_error &) {
-      result.raceDetail = result.boundsDetail =
-          "the kernel has too many pairs of accesses";
+      result.raceDetail = result.boundsDetail = result.readDetail =
+          result.loopDetail = "the kernel has too many pairs of accesses";
       return result;
     }
     const auto open = proveLinear();
-    std::array<std::vector<size_t>, 2> questions;
+    std::array<std::vector<std::vector<size_t>>, Properties> questions;
+    std::map<size_t, std::vector<size_t>> loops;
     for (auto o : open)
-      questions[obligations[o].race].push_back(o);
-    decide(questions[1], result.races, result.raceDetail);
-    decide(questions[0], result.bounds, result.boundsDetail);
+      if (obligations[o].property == Property::Loop)
+        loops[obligations[o].loop].push_back(o);
+      else
+        questions[size_t(obligations[o].property)].push_back({o});
+    // A loop needs only one proof.
+    std::map<size_t, size_t> stated;
+    for (const auto &o : obligations)
+      ++stated[o.loop];
+    for (auto &[loop, members] : loops)
+      if (members.size() == stated[loop])
+        questions[size_t(Property::Loop)].push_back(std::move(members));
+    const auto answer = [&](Property p, Verdict &verdict, std::string &detail) {
+      decide(questions[size_t(p)], verdict, detail);
+    };
+    answer(Property::Race, result.races, result.raceDetail);
+    answer(Property::Bounds, result.bounds, result.boundsDetail);
+    answer(Property::Read, result.reads, result.readDetail);
+    answer(Property::Loop, result.loops, result.loopDetail);
     return result;
   }
 
@@ -837,6 +1168,10 @@ private:
   Term sizes = 0, requirements = 0; // what holds for launches
   std::vector<Obligation> obligations;
 
+  bool hasSharedArrays() const {
+    return std::any_of(kernel.arrays.begin(), kernel.arrays.end(),
+                       [](const auto &a) { return a.space == Space::Shared; });
+  }
   void declareLaunch() {
     sizes = requirements = t.boolean(true);
     // Launches have less than 2^32 threads. Pairs of axes help linear proofs.
@@ -923,9 +1258,9 @@ private:
   std::vector<size_t> proveLinear() {
     // One query for all accesses that meet the same write, which are many in
     // unrolled loops. Then one for each that fails.
-    std::map<std::pair<bool, size_t>, std::vector<size_t>> groups;
+    std::map<std::pair<Property, size_t>, std::vector<size_t>> groups;
     for (size_t i = 0; i < obligations.size(); ++i)
-      groups[{obligations[i].race, obligations[i].group}].push_back(i);
+      groups[{obligations[i].property, obligations[i].group}].push_back(i);
     std::vector<std::vector<size_t>> queries;
     for (auto &[_, members] : groups)
       queries.push_back(std::move(members));
@@ -976,21 +1311,32 @@ private:
     return result;
   }
 
-  void decide(const std::vector<size_t> &open, Verdict &verdict,
+  // Each question consists of obligations of which one must be proven.
+  void decide(const std::vector<std::vector<size_t>> &open, Verdict &verdict,
               std::string &detail) {
     // All terms are made here, in one order, so that results are repeatable.
     const auto limits = limitedLaunches();
     struct Question {
-      Term all;                  // without limits
+      std::vector<Term> all;     // without limits
       std::vector<Term> limited; // which imply the sizes
     };
     std::vector<Question> questionsOf;
-    for (auto i : open) {
-      const auto &o = obligations[i];
-      auto &q =
-          questionsOf.emplace_back(Question{t.both(o.formula, sizes), {}});
-      for (auto limit : limits)
-        q.limited.push_back(t.both(t.both(o.formula, o.replayable), limit));
+    for (const auto &members : open) {
+      auto &q = questionsOf.emplace_back();
+      const auto &o = obligations[members[0]];
+      if (o.property != Property::Loop) {
+        q.all.push_back(t.both(o.formula, sizes));
+        for (auto limit : limits)
+          q.limited.push_back(t.both(t.both(o.formula, o.replayable), limit));
+        continue;
+      }
+      // Loops hardly ever depend on the number of all threads, which is a hard
+      // question of its own, or on large launches.
+      for (auto i : members)
+        q.all.push_back(obligations[i].formula);
+      for (size_t i = 0; i < 2; ++i)
+        for (auto suspect : o.suspects)
+          q.limited.push_back(t.both(t.both(suspect, o.replayable), limits[i]));
     }
     std::vector<uint8_t> proven(open.size());
     std::vector<std::string> refutations(open.size());
@@ -1001,7 +1347,8 @@ private:
       if (i > refuted)
         return;
       proven[i] = decideExactly(questionsOf[i].all, questionsOf[i].limited,
-                                obligations[open[i]].race, refutations[i]);
+                                obligations[open[i][0]].property,
+                                refutations[i]);
       if (!refutations[i].empty())
         for (auto known = refuted.load();
              i < known && !refuted.compare_exchange_weak(known, i);) {
@@ -1016,7 +1363,7 @@ private:
     for (size_t i = 0; i < open.size(); ++i)
       if (!proven[i] && questions++ < 3)
         detail += (detail.empty() ? "cannot exclude: " : "; ") +
-                  obligations[open[i]].text;
+                  obligations[open[i][0]].text;
     if (questions > 3)
       detail += "; and " + std::to_string(questions - 3) + " more";
     verdict = questions ? Verdict::Unproven : Verdict::Proven;
@@ -1062,21 +1409,41 @@ private:
     result.push_back(large);
     return result;
   }
-  // Returns whether no launch satisfies the formula.
-  bool decideExactly(Term all, const std::vector<Term> &limited, bool race,
+  // Returns whether no launch satisfies one of the formulas.
+  bool decideExactly(const std::vector<Term> &all,
+                     const std::vector<Term> &limited, Property property,
                      std::string &refutation) {
     const auto quick = std::max(timeoutMs / 5, 1u);
+    const auto late = [&] {
+      return std::chrono::steady_clock::now() > deadline;
+    };
+    auto undecided = all;
+    const auto impossible = [&](uint32_t limitMs) {
+      std::vector<Term> left;
+      for (auto formula : undecided) {
+        if (late())
+          return false;
+        const auto answer = query(formula, limitMs);
+        if (answer.unsat)
+          return true;
+        if (!answer.sat)
+          left.push_back(formula);
+      }
+      undecided = std::move(left);
+      return false;
+    };
+    const bool isLoop = property == Property::Loop;
     for (size_t i = 0; i < limited.size(); ++i) {
-      if (std::chrono::steady_clock::now() > deadline)
+      if (late())
         return false;
       if (const auto answer = query(limited[i], quick); answer.sat) {
-        refutation = replay(answer, race);
+        refutation = replay(answer, property);
         if (!refutation.empty())
           return false;
-      } else if (i == 0 && query(all, quick).unsat)
+      } else if (i == 0 && !isLoop && impossible(quick))
         return true;
     }
-    return query(all, timeoutMs).unsat;
+    return impossible(timeoutMs);
   }
 
   struct Answer {
@@ -1152,7 +1519,7 @@ private:
     return result;
   }
   // Runs the proposed launch. Returns what the interpreter reports, or nothing.
-  std::string replay(const Answer &x, bool race) {
+  std::string replay(const Answer &x, Property property) {
     std::lock_guard lock(replayGuard);
     std::vector<std::unique_ptr<runtime::DeviceBuffer>> owned;
     std::vector<runtime::DeviceBuffer *> buffers;
@@ -1172,14 +1539,18 @@ private:
     std::string message;
     try {
       runKernelCPU(kernel, {buffers, x.parameters, x.groups},
-                   {.reportRaces = race,
-                    .reportUndefined = false,
-                    .reportBounds = !race,
+                   {.reportRaces = property == Property::Race,
+                    .reportUndefined = property == Property::Read,
+                    .reportEndless = property == Property::Loop,
+                    .reportBounds = property == Property::Bounds,
                     .steps = 50000});
     } catch (const KernelRace &error) {
-      if (race)
-        message = error.what();
+      message = error.what();
     } catch (const KernelIndexError &error) {
+      message = error.what();
+    } catch (const KernelUndefinedRead &error) {
+      message = error.what();
+    } catch (const KernelEndlessLoop &error) {
       message = error.what();
     } catch (const std::invalid_argument &error) {
       // The solver and the launch check disagree about the requirements.

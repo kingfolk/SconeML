@@ -48,9 +48,9 @@ Development version: `0.6.0-dev`. The latest release is
   yourself, trades this for speed.
 - **[Compute kernels](docs/kernels.md)** with threads, shared memory and barriers, as OCaml
   functions that OCaml code can specialize.
-- **[Proofs](docs/kernel-verification.md)** that a kernel has no data race and no index outside
-  its arrays, for all inputs and sizes. The shaders behind tensor programs are proven in the
-  same way, all but `Fast`.
+- **[Proofs](docs/kernel-verification.md)** that a kernel has no data race, no index
+  outside its arrays, no undefined read and no endless loop, for all inputs and sizes. The
+  shaders behind tensor programs are proven in the same way, all but `Fast`.
 - **Work that stays on the device**: [sessions](docs/metal-sessions.md) compile once, and
   [device tensors](docs/device-tensors.md) pass results on without copies or waiting.
 - **[Step times](docs/step-times.md)** show which lines of the source take how long on the GPU.
