@@ -46,7 +46,7 @@ cp "$task_llvm/LICENSE.TXT" "$task_doc/licenses/LLVM.txt"
 cp "$task_zstd/LICENSE" "$task_doc/licenses/zstd.txt"
 cp "$task_root/CHANGELOG.md" "$task_doc/"
 cp "$task_root/examples/c-consumer/"{CMakeLists.txt,main.c} "$task_doc/examples/c/"
-cp "$task_root/examples/kernels/"*.kernel "$task_doc/examples/kernels/"
+cp "$task_root/examples/kernels/"*.{kernel,spec.json} "$task_doc/examples/kernels/"
 cp "$task_root/examples/ocaml-consumer/"{dune,dune-project,main.ml} "$task_doc/examples/ocaml/"
 cp -R "$task_root/bindings/ocaml/"{lib,ppx,files,dune-project} "$task_stage/ocaml/"
 # opam versions sort 0.4.0~dev before 0.4.0.
