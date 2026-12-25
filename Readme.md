@@ -33,9 +33,7 @@ let () =
 
 The [tutorial](docs/tutorial.md) goes from here to a trained network and a kernel of your own.
 
-Development version: `0.5.0-dev`. The latest release is
-[0.4.0](https://github.com/kingfolk/SconeML/releases/tag/v0.4.0); see the
-[changelog](CHANGELOG.md).
+Version: `0.5.0`; see the [changelog](CHANGELOG.md).
 
 ## What it does
 

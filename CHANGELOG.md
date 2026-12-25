@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (in development)
+## 0.5.0 (2026-12-24)
 
 - SconeML builds and runs on Linux, for x86-64 and arm64: programs on the CPU, the
   interpreter and verification of kernels, the C library and the OCaml binding. The GPU

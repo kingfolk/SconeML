@@ -12,7 +12,7 @@ where programs and kernels run on the CPU only.
 With opam and a switch with OCaml 5.4 or later:
 
 ```sh
-opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.4.0/sconeml-0.4.0-macos-arm64.tar.xz
+opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.5.0/sconeml-0.5.0-macos-arm64.tar.xz
 ```
 
 This installs two packages from the archive: `libsconeml`, the compiled library with the
@@ -35,9 +35,9 @@ Compiling programs needs a C compiler, such as the Command Line Tools of Xcode
 (`xcode-select --install`), and so does OCaml.
 
 ```sh
-curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.4.0/sconeml-0.4.0-macos-arm64.tar.xz
-tar -xf sconeml-0.4.0-macos-arm64.tar.xz
-cd sconeml-0.4.0-macos-arm64
+curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.5.0/sconeml-0.5.0-macos-arm64.tar.xz
+tar -xf sconeml-0.5.0-macos-arm64.tar.xz
+cd sconeml-0.5.0-macos-arm64
 bin/sconeml --capabilities
 cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
 ./example
@@ -56,7 +56,7 @@ program, z3.
 
 ## Checking the machine
 
-Versions after 0.4.0 can [test themselves](self-test.md) on the GPU at hand:
+SconeML can [test itself](self-test.md) on the GPU at hand:
 
 ```sh
 sconeml --self-test

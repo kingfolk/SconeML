@@ -852,6 +852,8 @@ add_executable(profile_contracts test/runner/ProfileContracts.cpp)
 target_compile_options(profile_contracts PRIVATE -fexceptions)
 target_link_libraries(profile_contracts PRIVATE SconeMLTensorProgramResident)
 add_test(NAME profile_contracts COMMAND profile_contracts)
+# Other work on the device would change the times.
+set_tests_properties(profile_contracts PROPERTIES RUN_SERIAL TRUE)
 add_executable(tensor_program_session_stub_contracts test/runner/TensorProgramSessionContracts.cpp
   src/tensor/TensorProgramSession.cpp src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
   src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp src/runtime/MetalContextStub.cpp
