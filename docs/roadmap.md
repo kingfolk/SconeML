@@ -12,7 +12,7 @@ program, which has defined bits and is a few lines long.
 
 1. [x] M48: Prove that kernels end and never read undefined memory. Until now a kernel with an
    endless loop passed all proofs.
-2. [ ] M49: `sconeml check` proves kernels on the command line, without OCaml. It answers in
+2. [x] M49: `sconeml check` proves kernels on the command line, without OCaml. It answers in
    JSON, with codes for errors, source positions and launches that fail.
 3. [ ] M50: Prove that a kernel gives the same bits as a tensor program, for all values of the
    inputs at given sizes, also for the built-in reductions and matmuls.

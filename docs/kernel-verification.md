@@ -36,7 +36,7 @@ launch with short buffers. Without the first one `races` is refuted, because two
 rows of groups write the same elements:
 
 ```text
-kernel scale scale.ml:4:3: thread (0,0,0) of group (0,1,0): data race on y[0]; groups (1,2,1), Array.length x = 4096, Array.length y = 96
+kernel scale scale.ml:4:3: thread (0,0,0) of group (0,1,0): data race on y[0] with the write at scale.ml:4:3; groups (1,2,1), Array.length x = 4096, Array.length y = 96
 ```
 
 The tiled matmul of the tests has a race that is hard to find by testing. If the
@@ -212,7 +212,8 @@ They do not cover:
 
 `sconeml_kernel_verify_properties` returns the answers and their texts, and
 `sconeml_kernel_verify` only those about races and bounds; see the
-[C ABI](c-api.md). In C++, `verifyKernel` is declared in
+[C ABI](c-api.md). `sconeml check` [prints them](kernel-check.md) as JSON, with codes, places and
+launches. In C++, `verifyKernel` is declared in
 `src/kernel/KernelVerifier.h`. In the [text form](kernels.md#text-form-and-c-abi) a
 requirement is `(requires E)` among the parameters.
 

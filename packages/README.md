@@ -3,11 +3,12 @@
 This package needs macOS 15 or later on an Apple silicon Mac. LLVM and MLIR do not have
 to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
 
-- `bin/sconeml`: the command line tool.
+- `bin/sconeml`: the command line tool. `sconeml check` proves kernels and needs the program z3
+  (`brew install z3`).
 - `include/sconeml.h`, `lib/` and `lib/pkgconfig/sconeml.pc`: the C library.
 - `ocaml/`, `libsconeml.opam` and `sconeml.opam`: the OCaml library and PPX. Install them
   with `opam pin add` and the address of this archive.
-- `share/doc/sconeml/`: the licenses and an example each for C and OCaml.
+- `share/doc/sconeml/`: the licenses, an example each for C and OCaml, and two kernels.
 
 The folder can be moved. From this folder, try:
 

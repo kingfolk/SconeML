@@ -741,6 +741,9 @@ add_test(NAME documentation_links
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/DocumentationChecks.py)
 add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CLIChecks.py --cli $<TARGET_FILE:sconeml>)
+# Runs the solver z3.
+add_test(NAME sconeml_check_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CheckCommandChecks.py --cli $<TARGET_FILE:sconeml>)
 target_compile_features(SconeMLTensorProgramAPI PUBLIC cxx_std_20)
 target_include_directories(SconeMLTensorProgramAPI PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
@@ -812,7 +815,8 @@ target_link_libraries(self_test_contracts PRIVATE SconeMLSelfTest)
 add_test(NAME self_test_contracts COMMAND self_test_contracts)
 
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
-add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp)
+add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp
+  src/tools/KernelCheck.cpp src/tools/ToolInput.cpp)
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLTensorProgramAPI SconeMLKernel)

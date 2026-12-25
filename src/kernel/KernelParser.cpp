@@ -73,7 +73,7 @@ public:
   explicit Parser(std::string_view text) : text(text) {}
   Kernel parse() {
     if (text.size() > 1u << 20)
-      throw std::invalid_argument("kernel text exceeds 1 MiB");
+      fail(0, "kernel text exceeds 1 MiB", Code::Limit);
     auto root = read(0);
     skip();
     if (position != text.size())
@@ -106,22 +106,19 @@ private:
   std::vector<size_t> lines{0};
   std::vector<std::pair<size_t, std::string>> labels;
 
-  std::string place(size_t offset) const {
+  Place place(size_t offset) const {
     auto label = std::upper_bound(
         labels.begin(), labels.end(), offset,
         [](size_t offset, const auto &l) { return offset < l.first; });
-    if (label != labels.begin())
-      return std::prev(label)->second;
     auto line = std::upper_bound(lines.begin(), lines.end(), offset);
-    return std::to_string(line - lines.begin()) + ":" +
-           std::to_string(offset - *std::prev(line) + 1);
+    return {uint32_t(offset), uint32_t(line - lines.begin()),
+            uint32_t(offset - *std::prev(line) + 1),
+            label != labels.begin() ? std::prev(label)->second : ""};
   }
-  [[noreturn]] static void failAt(const std::string &place,
-                                  const std::string &message) {
-    throw std::invalid_argument("kernel " + place + ": " + message);
-  }
-  [[noreturn]] void fail(size_t offset, const std::string &message) const {
-    failAt(place(offset), message);
+  using Code = KernelError::Code;
+  [[noreturn]] void fail(size_t offset, const std::string &message,
+                         Code code = Code::Syntax) const {
+    throw KernelError(code, place(offset), message);
   }
 
   // Structure.
@@ -147,14 +144,14 @@ private:
     if (position == text.size())
       fail(position, "unexpected end of text");
     if (++nodes > 200000)
-      fail(position, "kernel is too large");
+      fail(position, "kernel is too large", Code::Limit);
     Node node;
     node.offset = position;
     if (text[position] == ')')
       fail(position, "unexpected )");
     if (text[position] == '(') {
       if (level > 200)
-        fail(position, "kernel is nested too deeply");
+        fail(position, "kernel is nested too deeply", Code::Limit);
       node.list = true;
       ++position;
       for (skip(); position < text.size() && text[position] != ')'; skip())
@@ -220,8 +217,8 @@ private:
     const auto suffix = node.atom.substr(std::min<size_t>(node.atom.size(), 3));
     if (found == elements.end() ||
         (!suffix.empty() && suffix != "x2" && suffix != "x4"))
-      fail(node.offset,
-           "expected f32, f16, i32, u32 or a vector such as f32x4");
+      fail(node.offset, "expected f32, f16, i32, u32 or a vector such as f32x4",
+           Code::Type);
     return {found->second, uint8_t(suffix.empty()   ? 1
                                    : suffix == "x2" ? 2
                                                     : 4)};
@@ -229,7 +226,7 @@ private:
   void declare(const Node &name, Binding binding) {
     const auto [place, isNew] = scope.emplace(identifier(name), binding);
     if (!isNew)
-      fail(name.offset, "duplicate name " + std::string(name.atom));
+      fail(name.offset, "duplicate name " + std::string(name.atom), Code::Name);
     declared.push_back(place);
   }
   // Names never hide others, so leaving a block only removes its own.
@@ -251,17 +248,20 @@ private:
       auto &extent = kernel.group[axis];
       extent = number<uint32_t>(items[i].items[axis + 1], "a group extent");
       if (extent < 1 || extent > MaxGroupThreads)
-        fail(items[i].offset, "group extents must be between 1 and 1024");
+        fail(items[i].offset, "group extents must be between 1 and 1024",
+             Code::Limit);
     }
     if (kernel.groupThreads() > MaxGroupThreads)
-      fail(items[i].offset, "a group has at most 1024 threads");
+      fail(items[i].offset, "a group has at most 1024 threads", Code::Limit);
     if (++i < items.size() && head(items[i]) == "subgroup") {
       size(items[i], 2);
       kernel.subgroup = number<uint32_t>(items[i].items[1], "a lane count");
       if (kernel.subgroup < 4 || kernel.subgroup > 128 ||
           kernel.subgroup & (kernel.subgroup - 1))
-        fail(items[i].offset, "subgroup size must be a power of two from 4 "
-                              "to 128");
+        fail(items[i].offset,
+             "subgroup size must be a power of two from 4 "
+             "to 128",
+             Code::Limit);
       ++i;
     }
     for (; i < items.size(); ++i) {
@@ -272,8 +272,10 @@ private:
         if (kernel.arrays.size() != kernel.bufferCount())
           fail(item.offset, "buffers must precede shared arrays");
         if (kernel.arrays.size() == MaxKernelBuffers)
-          fail(item.offset, "a kernel has at most " +
-                                std::to_string(MaxKernelBuffers) + " buffers");
+          fail(item.offset,
+               "a kernel has at most " + std::to_string(MaxKernelBuffers) +
+                   " buffers",
+               Code::Limit);
         declare(item.items[1], {Binding::Kind::Array, kernel.arrays.size()});
         kernel.arrays.push_back(
             {std::string(item.items[1].atom), type(item.items[2]),
@@ -281,15 +283,17 @@ private:
       } else if (kind == "parameter") {
         size(item, 3);
         if (kernel.parameters.size() == MaxKernelParameters)
-          fail(item.offset, "a kernel has at most " +
-                                std::to_string(MaxKernelParameters) +
-                                " parameters");
+          fail(item.offset,
+               "a kernel has at most " + std::to_string(MaxKernelParameters) +
+                   " parameters",
+               Code::Limit);
         declare(item.items[1],
                 {Binding::Kind::Parameter, kernel.parameters.size()});
         kernel.parameters.push_back(
             {std::string(item.items[1].atom), type(item.items[2])});
         if (kernel.parameters.back().type.width > 1)
-          fail(item.items[2].offset, "a parameter is a single number");
+          fail(item.items[2].offset, "a parameter is a single number",
+               Code::Type);
       } else if (kind == "shared")
         array(item, Space::Shared);
       else if (kind == "requires") {
@@ -357,9 +361,11 @@ private:
       fail(offset,
            "a requirement consists of parameters, lengths, group_count, "
            "global_count, literals, comparisons and + - * / mod min max "
-           "abs");
+           "abs",
+           Code::Requirement);
     if (result > 120)
-      fail(offset, "a requirement multiplies at most three numbers");
+      fail(offset, "a requirement multiplies at most three numbers",
+           Code::Requirement);
     return result;
   }
   size_t array(const Node &node, Space space) {
@@ -368,7 +374,8 @@ private:
     const auto element = type(node.items[2]);
     const auto count = number<uint32_t>(node.items[3], "an element count");
     if (count < 1 || count > 65536)
-      fail(node.items[3].offset, "array size must be between 1 and 65536");
+      fail(node.items[3].offset, "array size must be between 1 and 65536",
+           Code::Limit);
     declare(node.items[1], {Binding::Kind::Array, index});
     kernel.arrays.push_back(
         {std::string(node.items[1].atom), element, space, count});
@@ -382,7 +389,7 @@ private:
   const Array &arrayOperand(const Node &node, Expression &result) {
     auto found = scope.find(node.atom);
     if (found == scope.end() || found->second.kind != Binding::Kind::Array)
-      fail(node.offset, "expected an array");
+      fail(node.offset, "expected an array", Code::Name);
     result.reference = found->second.index;
     return kernel.arrays[result.reference];
   }
@@ -390,7 +397,8 @@ private:
     auto value = expression(node);
     if (value.type != type)
       fail(node.offset,
-           "expected " + name(type) + ", found " + name(value.type));
+           "expected " + name(type) + ", found " + name(value.type),
+           Code::Type);
     return value;
   }
   static std::string name(Type type) {
@@ -405,7 +413,7 @@ private:
   }
   Expression expression(const Node &node, bool effects = false) {
     if (++depth > 200)
-      fail(node.offset, "expression is nested too deeply");
+      fail(node.offset, "expression is nested too deeply", Code::Limit);
     auto result = parseExpression(node, effects);
     --depth;
     if (isEffect(result.op) && !effects)
@@ -417,13 +425,13 @@ private:
     if (!node.list) {
       auto found = scope.find(node.atom);
       if (found == scope.end())
-        fail(node.offset, "unknown name " + std::string(node.atom));
+        fail(node.offset, "unknown name " + std::string(node.atom), Code::Name);
       const auto [kind, index] = found->second;
       if (kind == Binding::Kind::Variable)
         return {Op::Variable, kernel.variables[index].type, 0, index, {}};
       if (kind == Binding::Kind::Parameter)
         return {Op::Parameter, kernel.parameters[index].type, 0, index, {}};
-      fail(node.offset, "an array is not a value");
+      fail(node.offset, "an array is not a value", Code::Name);
     }
     const auto op = head(node);
     const auto &items = node.items;
@@ -484,7 +492,8 @@ private:
         if (width != 2 && width != 4)
           fail(items[3].offset, "a load takes 2 or 4 neighbours, or one");
         if (result.type.width != 1)
-          fail(items[1].offset, "only numbers load as a vector of neighbours");
+          fail(items[1].offset, "only numbers load as a vector of neighbours",
+               Code::Type);
         result.type.width = uint8_t(width);
       }
       return result;
@@ -499,7 +508,7 @@ private:
       if ((array.space != Space::Output && array.space != Space::Shared) ||
           (array.type != Type::I32 && array.type != Type::U32))
         fail(items[1].offset,
-             "atomics need an i32 or u32 output or shared array");
+             "atomics need an i32 or u32 output or shared array", Code::Type);
       result.type = array.type;
       result.operands.push_back(typed(items[2], Type::U32));
       result.operands.push_back(typed(items[3], array.type));
@@ -510,14 +519,17 @@ private:
       Expression result{Op::Select, Type::U32};
       auto condition = expression(items[1]);
       if (condition.type.element != Element::Bool)
-        fail(items[1].offset, "expected bool, found " + name(condition.type));
+        fail(items[1].offset, "expected bool, found " + name(condition.type),
+             Code::Type);
       const auto width = condition.type.width;
       result.operands.push_back(std::move(condition));
       result.operands.push_back(expression(items[2]));
       result.type = result.operands[1].type;
       if (width > 1 && result.type.width != width)
-        fail(items[2].offset, "expected a vector of " + std::to_string(width) +
-                                  ", found " + name(result.type));
+        fail(items[2].offset,
+             "expected a vector of " + std::to_string(width) + ", found " +
+                 name(result.type),
+             Code::Type);
       result.operands.push_back(typed(items[3], result.type));
       return result;
     }
@@ -527,12 +539,15 @@ private:
       auto value = expression(items[2]);
       const auto from = value.type;
       if (isMask(from))
-        fail(items[2].offset, "expected numbers, found " + name(from));
+        fail(items[2].offset, "expected numbers, found " + name(from),
+             Code::Type);
       if (op == "bits"
               ? from.element == Element::Bool || from.bytes() != to.bytes()
               : from.width != to.width)
-        fail(items[2].offset, name(from) + " and " + name(to) + " differ in " +
-                                  (op == "bits" ? "size" : "width"));
+        fail(items[2].offset,
+             name(from) + " and " + name(to) + " differ in " +
+                 (op == "bits" ? "size" : "width"),
+             Code::Type);
       return {op == "bits" ? Op::Bits : Op::Convert, to, 0, 0, {value}};
     }
     if (op == "vector") {
@@ -540,7 +555,7 @@ private:
         fail(node.offset, "vector expects a type");
       const auto to = type(items[1]);
       if (to.width == 1)
-        fail(items[1].offset, "expected a vector type");
+        fail(items[1].offset, "expected a vector type", Code::Type);
       if (items.size() != 3 && items.size() != to.width + 2u)
         fail(node.offset, "vector expects one component or all of them");
       Expression result{Op::Vector, to};
@@ -554,7 +569,8 @@ private:
       const auto index = number<uint32_t>(items[2], "a component");
       if (index >= value.type.width || value.type.width == 1)
         fail(items[2].offset,
-             name(value.type) + " has no component " + std::to_string(index));
+             name(value.type) + " has no component " + std::to_string(index),
+             Code::Type);
       return {Op::Component, {value.type.element}, index, 0, {value}};
     }
     if (op == "subgroup_broadcast" || op == "subgroup_shuffle") {
@@ -565,7 +581,7 @@ private:
       result.operands.push_back(expression(items[1]));
       result.type = result.operands[0].type;
       if (result.type.element == Element::Bool)
-        fail(items[1].offset, "expected a number");
+        fail(items[1].offset, "expected a number", Code::Type);
       result.operands.push_back(typed(items[2], Type::U32));
       if (result.op == Op::SubgroupBroadcast &&
           result.operands[1].op != Op::Literal)
@@ -614,7 +630,8 @@ private:
       ok = operand.isFloat() || operand.element == Element::I32;
     if (!ok)
       fail(items[1].offset,
-           std::string(op) + " is not defined for " + name(operand));
+           std::string(op) + " is not defined for " + name(operand),
+           Code::Type);
     result.type =
         signature.rule == Rule::Comparison || signature.rule == Rule::Equality
             ? Type{Element::Bool, operand.width}
@@ -632,11 +649,11 @@ private:
   std::vector<Statement> statements(std::span<const Node> items) {
     if (++depth > 100)
       fail(items.empty() ? 0 : items[0].offset,
-           "statements are nested too deeply");
+           "statements are nested too deeply", Code::Limit);
     std::vector<Statement> result;
     for (const auto &item : items) {
       result.push_back(statement(item));
-      result.back().location = place(item.offset);
+      result.back().place = place(item.offset);
     }
     --depth;
     return result;
@@ -658,7 +675,7 @@ private:
       if (found == scope.end() ||
           found->second.kind != Binding::Kind::Variable ||
           !kernel.variables[found->second.index].isMutable)
-        fail(items[1].offset, "expected a mutable variable");
+        fail(items[1].offset, "expected a mutable variable", Code::Name);
       const auto index = found->second.index;
       return {Kind::Set,
               index,
@@ -673,7 +690,7 @@ private:
       Expression target{Op::Load, Type::U32};
       const auto &array = arrayOperand(items[1], target);
       if (array.space == Space::Input)
-        fail(items[1].offset, "an input buffer is read-only");
+        fail(items[1].offset, "an input buffer is read-only", Code::Name);
       return {Kind::Store,
               target.reference,
               {typed(items[2], Type::U32), typed(items[3], array.type)},
@@ -791,10 +808,11 @@ private:
       bool inside = reached;
       if (s.kind == Kind::GroupBarrier || s.kind == Kind::StorageBarrier) {
         if (!reached)
-          failAt(s.location,
-                 "a barrier must be reached by every thread of a group, so its "
-                 "conditions and loop bounds cannot depend on a thread or on "
-                 "written memory");
+          throw KernelError(
+              Code::Barrier, s.place,
+              "a barrier must be reached by every thread of a group, so its "
+              "conditions and loop bounds cannot depend on a thread or on "
+              "written memory");
       } else if (s.kind == Kind::For)
         inside = reached && uniform(s.values[0]) && uniform(s.values[1]);
       else if (s.kind == Kind::If || s.kind == Kind::While)

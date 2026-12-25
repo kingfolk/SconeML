@@ -1,0 +1,9 @@
+; Reverses each block of 64 numbers, but lacks a barrier between the loops.
+(kernel reverse (group 64 1 1)
+  (input x u32)
+  (output y u32)
+  (shared s u32 64)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (requires (and (le (global_count 0) (length x)) (le (global_count 0) (length y))))
+  (store s (local_index) (load x (global_id 0)))
+  (store y (global_id 0) (load s (sub (u32 63) (local_index)))))
