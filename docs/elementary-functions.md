@@ -1,4 +1,4 @@
-# Elementary functions (M24)
+# Elementary functions
 
 `sqrt`, `exp`, `log` and `tanh` are elementwise f32 operations. They have their
 own accuracy profile, `f32-elementary-1`, because unlike `+ - * /` most of them

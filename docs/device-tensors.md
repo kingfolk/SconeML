@@ -1,4 +1,4 @@
-# Device tensors and asynchronous execution (M26, M28)
+# Device tensors and asynchronous execution
 
 A program whose inputs and outputs stay in device memory needs no upload and no
 readback between dependent calls, and the host does not wait for each of them.
@@ -22,7 +22,14 @@ let () =
     x := Session.launch layer [|"x", !x;"w",w|];
     Compute.launch halve ~groups:(4,1,1) (Device.buffer !x)
   done;
-  Array.iter (Printf.printf "%g ") (values_f32 (Device.to_tensor !x))
+  Array.iter (Printf.printf "%g\n") (values_f32 (Device.to_tensor !x))
+```
+
+```text
+-2.77074e-08
+6.2306e-08
+-6.14462e-08
+6.52905e-08
 ```
 
 `Session.launch` returns without waiting for the device. `Device.to_tensor`

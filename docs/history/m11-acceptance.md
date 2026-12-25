@@ -5,7 +5,7 @@ topological representation and executes each node through existing production
 CPU MLIR/JIT or Metal operators. Lexical lets preserve shared values; arithmetic
 precedence, trailing-axis broadcasting, matmul and global/axis sum compose in a
 single source program. Existing entry points remain compatible. See
-[grammar, limits, APIs and ownership](tensor-programs.md).
+[grammar, limits, APIs and ownership](../tensor-programs.md).
 
 ```ocaml
 let y = matmul(x,w) + b in

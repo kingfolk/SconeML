@@ -1,4 +1,4 @@
-# Device time of each step (M45)
+# Device time of each step
 
 A session can measure how long the device takes for each step of its program, and says
 which lines of the source each step computes. This shows what is worth making faster.

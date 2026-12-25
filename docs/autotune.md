@@ -1,4 +1,4 @@
-# Measured kernel selection (M27)
+# Measured kernel selection
 
 Which implementation of a computation is fastest depends on the device and the
 problem size. `Scone.Tune` runs the candidates on the device, returns the fastest

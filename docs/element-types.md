@@ -1,4 +1,4 @@
-# Element types (M34)
+# Element types
 
 Tensor programs have elements of type i32, f32 and f16. One program can use all of
 them: token numbers are i32, weights may be f16 to take half the memory, and the
@@ -94,7 +94,7 @@ of paired samples in random order, on a machine busy with other work
 f16 weights always take half the memory. The exact kernels multiply f32 numbers by f16
 weights in about three quarters of the time for f32 weights, because f16 weights need [no
 test for tiny numbers](blocked-matmul.md#omitting-normalization-without-changing-results)
-and load faster. Before M38 there was no gain. If both operands are f16, the time falls to
+and load faster. Before M38 there was no gain ([older data](benchmarks/m34-m1.csv)). If both operands are f16, the time falls to
 0.4, but then the result is f16 too.
 
 `Fast` gains where the weights exceed the caches as f32, here with 16 and 32 MiB. Smaller

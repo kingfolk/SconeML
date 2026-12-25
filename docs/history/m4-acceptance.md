@@ -3,7 +3,7 @@
 M4 is **accepted locally** on 2026-11-10. This is implementation/validation
 status; PR merge status is separate. M4-A adds the typed frontend/CPU path,
 M4-B adds verified Metal code generation/storage, and M4-C closes independent
-numerical acceptance. See [usage and numerical contract](f32-execution.md),
+numerical acceptance. See [usage and numerical contract](../f32-execution.md),
 [A evidence](m4-a-acceptance.md) and [B evidence](m4-b-acceptance.md).
 
 ## Observable capability and numerical decision

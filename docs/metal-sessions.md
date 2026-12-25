@@ -1,4 +1,4 @@
-# Reusable compiled Metal sessions (M19, M20)
+# Reusable compiled Metal sessions
 
 A session owns a verified graph snapshot, its resident/optimized plan, generated
 shaders, compiled libraries/functions/pipelines and dispatch geometry. All
@@ -14,8 +14,8 @@ times](step-times.md) show where the device spends the time of a program.
 The signature (names, dtype, shapes and counts), backend, matmul kernel,
 optimization policy and device remain fixed for that session. Create another
 session to change them. Only `Resident` and `Optimized` are supported; defaults
-select Resident/Baseline. CPU and materialized Metal remain available through
-the existing one-shot APIs. There is no process-wide compilation cache.
+select Resident and the matmul kernel `Auto`. CPU and materialized Metal remain available
+through the one-shot APIs.
 
 ## C++
 
@@ -45,7 +45,7 @@ their storage and survive subsequent runs and session destruction.
 
 The additive `sconeml_session` API uses the existing graph, options, tensor and
 result types. Existing ABI 1 layouts and entry points are unchanged; clients
-using session symbols require a library containing M19 or later. Checking the
+using session symbols require version 0.3.0 or later. Checking the
 ABI major alone does not detect the presence of additive symbols.
 
 ```c
@@ -134,7 +134,7 @@ bits. A host-only plan creates no Metal resources and works with the stub.
 Unused nonempty computations still obey strict-work rules and can require a
 device even when the final result is a host identity.
 
-## Measurement and acceptance
+## Measurement and tests
 
 Creation statistics count actual calls to `newLibraryWithSource`,
 `newComputePipelineStateWithFunction` and `newCommandQueue`. Per-run counters
@@ -163,13 +163,12 @@ resident controls still create 4 libraries and 4 pipelines per call.
 C++ creation `prepareMs` and C/OCaml `prepare_ms` include graph verification,
 export, planning and native setup. C++ per-run Metal phase times describe native
 execution only, excluding language-boundary copies and host binding validation.
-For the existing one-shot resident path, native `prepareMs` now includes the
-temporary executor and queue setup; queue setup previously occurred during
-encoding. These are observations, not timing thresholds or speedup claims.
+For the one-shot resident path, native `prepareMs` includes the
+temporary executor and queue setup. These are observations, not timing thresholds or speedup claims.
 
 Run `tools/validate.sh build --require-metal` and
 `opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal`.
-The new contracts exercise 160 C++, 64 C ABI and 160 OCaml main fixture repeats,
+The contracts exercise 160 C++, 64 C ABI and 160 OCaml main fixture repeats,
 plus ownership, changed inputs, rejection/recovery, i32 wrapping, zero producers,
 multi-pass sums, explicit stub behavior and OCaml domain/GC use. Independent
 C++, C and installed OCaml consumers exercise the public boundaries.

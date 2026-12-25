@@ -27,7 +27,7 @@ The source memref may have a static or dynamic length. This describes the IR API
 
 ## Generated kernel
 
-| Argument | Device IR type | Contract for future execution |
+| Argument | Device IR type | Contract for execution |
 | --- | --- | --- |
 | 0..K-1: inputs | `memref<?xi32, #gpu.address_space<global>>` | Contiguous i32 input, read-only by convention |
 | K: output | Same as input | Contiguous i32 output, separate allocation |
@@ -49,7 +49,7 @@ Thread/block values and indexing use MLIR `index`. Count uses `arith.index_castu
 
 An IRMapping maps the source element argument to the device load result. Each scalar operation is cloned once, and all its consumers use the same mapped SSA result. The map's yield becomes the value stored into the output; `letalg.yield` itself is not copied. The device module contains no host allocations or language operations.
 
-Verification does not prove runtime buffer capacity, allocation non-aliasing, or dispatch arithmetic safety. A future launcher must check capacities against count, require separate allocations, and validate count and padded-grid indices against its u32 indexing contract. A future MSL exporter must define the corresponding pointer, scalar-binding, and index representation.
+Verification does not prove runtime buffer capacity, allocation non-aliasing, or dispatch arithmetic safety. The [Metal runtime](metal-runtime.md) checks capacities against the count, uses separate allocations, and validates the count and padded-grid indices against its u32 indexing contract. The [exporter](metal-exporter.md) defines the corresponding pointer, scalar-binding, and index representation.
 
 ## Tests
 
@@ -64,9 +64,9 @@ The [shared-square file](../test/kernel_lowering/shared_square.mlir) contains th
 
 The production transformation remains in SconeMLTensorGPU. A separate small interface executable checks standalone frontend linkage without the CPU runner/ExecutionEngine.
 
-## Execution status
+## Execution
 
-The public GPU runner now uses this extraction API and the independent MSL exporter for actual Metal execution. The `tensor-metal` data pipeline verifies numeric results with uniform padded dispatch; see [Metal runtime integration](metal-runtime.md). Lowering/export-only checks remain runnable without a device.
+The public GPU runner uses this extraction API and the independent MSL exporter for actual Metal execution. The `tensor-metal` data pipeline verifies numeric results with uniform padded dispatch; see [Metal runtime integration](metal-runtime.md). Lowering/export-only checks remain runnable without a device.
 
 Multi-input lowering loads every input at the same index inside the guard, maps all scalar block arguments, clones shared SSA definitions once, and stores the result. K=1 retains the original signature. See [multi-input maps](multi-input-tensor-map.md) for the source API, validated ABI and tests.
 

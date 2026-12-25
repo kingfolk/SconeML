@@ -4,7 +4,7 @@ M10 adds opt-in `MatmulKernel::Tiled16`: 16x16 threads, two 16x16 shared f32
 arrays and checked 2-D dispatch for dense row-major `[M,K] * [K,N] -> [M,N]`.
 Baseline remains the default. Both kernels support FreshPerCall and Reuse;
 neither falls back to CPU or to the other kernel. See [usage, launch and device
-limits](tiled-matmul.md) and [ownership](compiled-matmul.md).
+limits](../tiled-matmul.md) and [ownership](../compiled-matmul.md).
 
 The `f32-matmul-korder-ftz` profile is unchanged: ascending-k accumulation,
 separately rounded products/additions, signed input/product FTZ, pre-round
@@ -95,7 +95,7 @@ python3 -O test/reference/generate_m10.py --check
 
 ## Matched performance observations
 
-[Raw M1 observations](benchmarks/m10-c-m1.csv) contain **364 measured rows**:
+[Raw M1 observations](../benchmarks/m10-c-m1.csv) contain **364 measured rows**:
 13 shapes x four modes x seven matched samples, after one checked warmup per
 mode/shape (52 additional executions). Compilation is excluded; code/pipelines
 remain retained. All four modes receive the same new values each sample and

@@ -64,7 +64,7 @@ python3 -O test/reference/generate_matmul.py --check
 
 ## Separated timing evidence
 
-[Raw Apple M1 CSV](benchmarks/m8-c-m1.csv) contains **700 observations**: five
+[Raw Apple M1 CSV](../benchmarks/m8-c-m1.csv) contains **700 observations**: five
 workloads, seven batches, two backends; per batch/backend one compile, one first
 execution, four subsequent executions and four one-shot calls. One whole-call
 warmup per backend/workload precedes measurement. Compile/backend order

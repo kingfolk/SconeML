@@ -23,7 +23,7 @@ the physical program start line. Existing frontends do not consistently provide
 precise token locations, and this feature does not add such locations or change
 the source grammar.
 
-The later [thematic consolidation](test-layout.md) groups additional source
+The later [thematic consolidation](m3-t-acceptance.md#consolidation-validation-november-7-2026) groups additional source
 fixtures and renames the M2 matrix files. The complete-suite physical file count
 below records the initial M3-T validation; the current count is 99, with the
 same 221 cases and 536 runs.
@@ -83,3 +83,32 @@ The complete 536-run baseline is unchanged. This change reduces fixture file
 fragmentation, not execution coverage, and makes no performance claim. The stub
 is built and tested explicitly on macOS; this is not a separate Linux validation.
 Planning documents remain local and excluded from feature staging.
+
+## Consolidation validation (November 7, 2026)
+
+Against the initial M3-T local layout, 75 source files were consolidated into
+16 thematic files and the three M2 matrix files were renamed. Source files fell
+from 99 to 40; the complete discovered suite fell from 158 to 99 physical files.
+The complete suite still contains 221 logical cases and 536 runs.
+
+A migration comparison accounted for every prior source file: all 75 migrated
+program/configuration/assertion payloads match their previous text, apart from
+case markers and separating blank lines; the three renamed matrices match
+exactly; the other 21 source files match exactly. No runs, input arrays, expected
+values, structural checks or negative cases were removed. Runner contract
+selections now specify file and case. Temporary mutation tests extract their
+specific case from the grouped fixture before corrupting it.
+
+Validation used the existing Apple M1 / macOS 15.5 / LLVM 22.1.8 build:
+
+| Check | Result |
+| --- | --- |
+| CTest, including runner/API/explicit stub contracts and both oracle checks | 11/11 passed |
+| Complete suite, actual Metal required | 99 files, 221 cases; 536 passed, 0 skipped, 0 failed |
+| M1 independent fixture check | 13 files, unchanged 17 logical cases / 46 runs |
+| M2 independent fixture check | 7 files, unchanged 70 logical cases / 207 runs |
+| Migration payload and file-set comparison | All 99 previous source files accounted for |
+
+Real Metal execution uses tool permission escalation because the sandbox hides
+the device. This is a file-organization change; no test-speed improvement is
+claimed.

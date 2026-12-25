@@ -1,4 +1,4 @@
-# Blocked f32 matmul (M21)
+# Blocked f32 matmul
 
 `MatmulKernel::Blocked` computes the same bits as the baseline, tiled and CPU
 implementations: ascending k, separate rounding of each product and sum, no FMA,
@@ -75,7 +75,7 @@ blocks reads the whole right operand, and the caches cannot keep it. `Measured` 
 Since M43 the kernel is written in the [kernel form](kernels.md#text-form-and-c-abi), as are
 the tiled one and the baseline, and the Metal source follows from that. The tests
 [prove](kernel-verification.md#built-in-matmuls) that it has no data race and no index outside
-a buffer, whatever the sizes. A thread now adds the products of up to four columns as one
+a buffer, whatever the sizes. A thread adds the products of up to four columns as one
 vector.
 
 This made blocks of 4x4 outputs faster than 8x4 for large weights and few rows. `Auto` now

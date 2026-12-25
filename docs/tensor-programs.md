@@ -17,27 +17,27 @@ left-associative `+`/`-`, higher-precedence `*` and `/`, unary minus,
 `min`/`max`, `sqrt`/`exp`/`log`/`tanh`, one comparison per level, `if`/`then`/`else`,
 `matmul(expression, expression)`, `sum(expression[, axis=nonnegative-integer])`,
 `transpose(expression[, axes=[...]])` and `reshape(expression, shape=[...])`.
-M31 added `min(a)`, `max(a)`, `slice`, `concat`, `gather`, `range`, `broadcast` and
-several results separated by commas, and M33 added `scatter_add`; see [movement and
-results](movement-and-results.md).
-[Elementwise operations](elementwise-operations.md) defines the operators added
-in M22, [shapes and views](shapes-and-views.md) those added in M23,
-and [elementary functions](elementary-functions.md) those added in M24. Signed finite
+It also has `min(a)`, `max(a)`, `slice`, `concat`, `gather`, `scatter_add`, `range`,
+`broadcast` and several results separated by commas; see [movement and
+results](movement-and-results.md). The other operations are defined in [elementwise
+operations](elementwise-operations.md), [elementary functions](elementary-functions.md) and
+[shapes and views](shapes-and-views.md). Signed finite
 decimal/scientific f32 literals and signed decimal i32 literals are supported. User-defined functions and recursion are excluded.
 Input/let names cannot be keywords or operator names. Shadowing is lexical;
-self/forward references fail. Existing single-operator APIs are unchanged.
+self/forward references fail.
 
 Inputs and results have rank 0 to 8. Rank 0 has shape `{}` and one element.
 Broadcasting aligns trailing axes, including scalar values; 0 with 1 stays 0.
 Sum operands have at least rank 1 and use the fixed 256-lane adjacent-pair tree.
-Matmul is f32, needs at least rank 2, broadcasts leading axes and keeps its ascending-k, separately rounded FTZ profile.
+Matmul takes f32 or f16, needs at least rank 2, broadcasts leading axes and keeps its ascending-k, separately rounded FTZ profile.
 Every operand/result shape, including unused bindings and empty dimensions,
 is validated. Extents and counts fit u32 indexing and host byte/capacity ranges;
 sum additionally checks padded scratch. The source/input/node/nesting limits
 are 1 MiB / 1024 / 16384 / 128. Errors include a byte offset for grammar/name issues.
 
-Materialization at every arithmetic, sum and matmul boundary is the composition
-contract: no implicit contraction, reassociation or fusion across operators.
+Every operation rounds as if its result were stored: there is no contraction or
+reassociation across operators, and the [fusion](elementwise-operations.md#fusion) of the
+`optimized` backend keeps all bits.
 F32 constants round to binary32 RNE and signed FTZ. A direct input return copies
 its bits without inventing an arithmetic boundary. I32 arithmetic wraps.
 Preparation inspects programs without executing target code; the APIs below
@@ -70,16 +70,16 @@ consume the same value twice using distinct internal argument bindings.
 No arithmetic is evaluated in a C++ interpreter and no fusion is performed.
 The prepared graph is immutable and copyable/movable; execution on a moved-from
 graph is rejected. Execution errors propagate and local intermediate owners
-are released by scope. Compiled-program caching and device residency are
-separate follow-on capabilities, not promises of this baseline API.
+are released by scope. The machine code of the 256 most recently used stages is kept for
+later calls.
 
 ## Materialized Metal execution
 
 `runTensorProgramF32GPU` / `runTensorProgramI32GPU` and corresponding
 `executeTensorProgram*GPU` prepared-graph APIs execute every stage with existing
 Metal exporters/runtimes. F32 accepts an explicit `MatmulKernel` selection;
-Baseline remains the default. This one-shot program API allocates per stage;
-retain the existing compiled-matmul API when per-object buffer reuse is needed.
+This one-shot API allocates per stage;
+[sessions](metal-sessions.md) keep code and buffers.
 
 The complete graph is exported and preflighted before execution. Nonempty device
 work requires Metal and never falls back to CPU or another kernel. Constants,
@@ -96,4 +96,4 @@ this call's published statistics. For the 2x3,3x4,bias[4] example the three
 stages upload 152 bytes, read back 72 bytes and submit three commands/dispatches.
 These are host copies on unified-memory devices, not physical bus traffic.
 Legacy map/sum allocation counters remain uninstrumented (zero does not mean
-no allocations). Removing these intermediate round trips is M12 work.
+no allocations). The [resident](resident-tensor-programs.md) backend avoids these round trips.

@@ -1,7 +1,7 @@
 # M4-B acceptance: f32 Metal code generation and storage
 
 This layer depends on M4-A and implements the Metal side of the documented
-[f32-ftz contract](f32-execution.md). Full M4 numerical acceptance follows in
+[f32-ftz contract](../f32-execution.md). Full M4 numerical acceptance follows in
 M4-C; this record alone does not declare the milestone complete.
 
 F32 always extracts a normalized shaped/broadcast kernel, with integer indexing

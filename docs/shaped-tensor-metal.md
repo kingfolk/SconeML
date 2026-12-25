@@ -1,5 +1,8 @@
 # Rank-1/rank-2 tensor execution on Metal
 
+> An early interface for one i32 expression, which still works. New code should use
+> [tensor programs](tensor-programs.md).
+
 `runShapedTensorGPU` in `src/tensor/GPURunner.h` synchronously evaluates one
 expression over 1–3 named dense row-major i32 inputs with trailing-axis
 broadcasting. It returns owned values and the inferred rank-1/rank-2 shape.
@@ -55,7 +58,7 @@ device buffer limit are checked before the corresponding allocation/dispatch.
 
 The frontend builds validated buffer-based Linalg with broadcast affine maps.
 `validateShapedTensorGPU` checks that complete wrapper/scalar contract and target
-bounds. Identical shapes retain M3-C's TensorMap bridge, old metadata form and
+bounds. Identical shapes retain the TensorMap bridge, old metadata form and
 identical legacy MSL. Different compatible shapes use a separately marked
 broadcast device form, with direct extraction from validated Linalg scalar IR.
 The source module remains unchanged.
@@ -95,7 +98,7 @@ comparisons, no-wrap promises and exact-division promises are rejected.
 count, independent of MLIR context lifetime. Keep it paired with its validated
 source/entrypoint. For the three-input example, counts are `[6,3,2]` and output
 count is 6; input byte allocations/copies are respectively 24, 12 and 8, and
-output is 24 bytes. The existing M3-C runtime already supports these separate
+output is 24 bytes. The runtime supports these separate
 sizes and exact input-length/output-count validation.
 
 Inputs bind at slots 0..K-1 and output at K; the shader has all sizes as
@@ -119,11 +122,3 @@ independent nested-loop expectations. Device-independent IR/MSL checks prove
 index operations, guards, bindings and preservation. Direct contracts mutate
 metadata and index IR, check target overflow without huge allocations, and
 exercise unequal-buffer overlap/lifetime/output canaries on actual Metal.
-See [M3-C evidence](m3-c-acceptance.md) and [M3-D evidence](m3-d-acceptance.md).
-
-Rank >2, arbitrary strides/views, floats, reductions, caches and persistent
-execution sessions remain outside this feature. Full M3 acceptance is separate.
-
-The complete milestone gate is documented in [M3 acceptance](m3-acceptance.md),
-including the seeded matrix, mandatory shape/value test assertions, complete
-MSL expectations and retained malformed-IR/runtime/ownership contracts.

@@ -27,7 +27,7 @@ are borrowed, read-only and may overlap; outputs own independent data and shape
 after caller inputs and compiler/device resources are destroyed. There is no
 CPU fallback for nonempty Metal execution.
 
-See [CPU usage](shaped-tensor-cpu.md) and [Metal usage](shaped-tensor-metal.md).
+See [CPU usage](../shaped-tensor-cpu.md) and [Metal usage](../shaped-tensor-metal.md).
 
 ## What M3-E adds
 

@@ -11,7 +11,7 @@ accept 1–3 uniquely named, equal-length, contiguous rank-1 i32 host spans.
 Expressions use variable names, nonnegative i32 constants and wrapping
 addition/subtraction/multiplication. Negative and full-width signed values are
 supplied through host arrays. Each call may translate, compile and execute anew.
-See [usage and ABI](multi-input-tensor-map.md) for a complete C++ example.
+See [usage and ABI](../multi-input-tensor-map.md) for a complete C++ example.
 
 Every argument is validated even when unused. Declaration order controls ABI
 binding, while expression names select scalar operands at the current index.

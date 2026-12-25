@@ -1,6 +1,9 @@
 # Shaped f32 execution
 
-M4-A implements `runShapedTensorF32CPU` in `src/tensor/CPURunner.h`.
+> An early interface for one f32 expression, which still works. New code should use
+> [tensor programs](tensor-programs.md).
+
+`runShapedTensorF32CPU` is declared in `src/tensor/CPURunner.h`.
 `ShapedTensorF32Argument` borrows `span<const float>` values and copies a dense
 row-major rank-1/rank-2 shape; `ShapedTensorF32Result` owns values and shape.
 One to three uniquely named inputs use the existing trailing-axis broadcasting
@@ -25,6 +28,8 @@ to binary32 with LLVM APFloat, avoiding an intermediate host double; constants
 rounding to infinity are rejected even for empty output.
 
 ## Numerical contract: f32-ftz
+
+This contract also holds for the f32 operations of tensor programs.
 
 The profile is part of the verified function IR, not a fast-math option.
 
@@ -101,11 +106,9 @@ whether a nonempty device run must skip; `--require-metal` rejects those skips.
 `--no-metal` still executes empty outputs and checks all frontend/launch errors.
 Structural adapters verify IR/MSL and source preservation without a device.
 
-## Complete numerical acceptance
+## Independent reference
 
-[M4 acceptance](m4-acceptance.md) records the independent rational binary32
-oracle, 62 cases / 125 runs, the complete hand-authored shader, mutation tests,
-real-device settings/results and supported limits. The oracle uses exact
+The expected numbers of `test/acceptance_m4` do not come from the compiler. Their oracle uses exact
 integers/Fraction arithmetic with per-operation rounding and pre-rounding
 tininess, rather than host double arithmetic. Regenerate only with
 `python3 test/reference/generate_m4.py`; `--check` verifies fixtures read-only.

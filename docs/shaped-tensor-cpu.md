@@ -1,5 +1,8 @@
 # Rank-1/rank-2 CPU execution with broadcasting
 
+> An early interface for one i32 expression, which still works. New code should use
+> [tensor programs](tensor-programs.md).
+
 `runShapedTensorCPU` in `src/tensor/CPURunner.h` evaluates one expression over
 1–3 named, dense row-major i32 inputs. It returns owned values and an owned shape.
 Shapes use trailing-axis broadcasting, including singleton and zero extents.
@@ -128,10 +131,4 @@ ctest --test-dir build --output-on-failure
 The grouped fixtures keep programs, input configuration, independently specified
 expected values and shape assertions together. They also check frontend Linalg
 structure and LLVM elimination. Direct API contracts add ownership, overlap,
-specialization and malformed in-memory IR checks. See
-[M3-A acceptance](m3-a-acceptance.md) and
-[M3-B acceptance](m3-b-acceptance.md) for recorded validation.
-
-The complete milestone gate is documented in [M3 acceptance](m3-acceptance.md),
-including the seeded matrix, mandatory shape/value test assertions, complete
-MSL expectations and retained malformed-IR/runtime/ownership contracts.
+specialization and malformed in-memory IR checks.

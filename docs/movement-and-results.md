@@ -1,4 +1,4 @@
-# Movement, extrema and several results (M31)
+# Movement, extrema and several results
 
 These operations let a program select, join and repeat elements, and return
 several tensors. Together with M22 to M24 they are enough for the inference of a

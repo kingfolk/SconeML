@@ -21,7 +21,15 @@ let computation =
     sum ~axis:1 y]
 let program = Kernel.compile F32
   [|"x",[|2;3|]; "w",[|3;4|]; "b",[|4|]|] computation
-(* execute ~backend:Resident program inputs *)
+let ones shape = tensor_f32 ~shape (Array.make (Array.fold_left ( * ) 1 shape) 1.)
+let result = execute ~backend:Resident program
+  [|"x",ones [|2;3|]; "w",ones [|3;4|]; "b",ones [|4|]|]
+let () = Array.iter (Printf.printf "%g\n") (values_f32 result)
+```
+
+```text
+16
+16
 ```
 
 Parameter names declare all inputs. `Kernel.compile` accepts the signature in
@@ -154,11 +162,10 @@ left-to-right order and retained unused work, and exercise lexical shadowing,
 fresh names, generic dtype instantiation, constants/FTZ, signature reordering
 and source-located shape errors. Independent expected results are checked on
 CPU and all three explicit Metal backends with both matmul kernels and updated
-inputs. Local acceptance uses OCaml 5.5.2, Dune 3.25.0, ppxlib 0.39.0 and Apple M1.
+inputs.
 
 The script also installs the public Dune package into the build directory and
 builds/runs `examples/ocaml-consumer` as a separate project against those installed
 public names, including its required-Metal mode. The [package](install.md#ocaml)
-installs the PPX without LLVM. See the [binding](ocaml-binding.md), [C ABI](c-api.md) and
-[roadmap](roadmap.md) for the surrounding interfaces and later session/kernel
-language work.
+installs the PPX without LLVM. See the [binding](ocaml-binding.md) and the [C ABI](c-api.md)
+for the surrounding interfaces.

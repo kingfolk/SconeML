@@ -1,4 +1,4 @@
-# Model files (M35)
+# Model files
 
 The library `sconeml.safetensors` reads and writes files in the
 [safetensors](https://github.com/huggingface/safetensors) format, in which most models

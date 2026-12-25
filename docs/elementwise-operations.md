@@ -1,4 +1,4 @@
-# Elementwise operations (M22)
+# Elementwise operations
 
 These operations join add, subtract and multiply in `TensorProgram`, the builder,
 the C ABI, the source syntax, OCaml and the PPX. Operands broadcast like those of
@@ -65,8 +65,8 @@ and all bits stay the same. An update of the training example takes 5 % less tim
 ([data](benchmarks/m36-m1.csv): medians of 60 pairs in random order). The optimizer alone,
 for 4.2 million weights, takes 10 % less time in one dispatch than in three.
 
-`(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs now runs as one dispatch instead of
-five. Its median GPU time on Apple M1 fell from 0.90 ms to 0.20 ms (21 samples).
+`(a+b)*(a-b)*(a+0.5)` on 1024x1024 inputs runs as one dispatch instead of
+five. Its median GPU time on Apple M1 thereby fell from 0.90 ms to 0.20 ms (21 samples).
 
 `elementwise_contracts` checks every operation against an independent host oracle
 on the CPU, materialized Metal and optimized Metal backends.

@@ -7,11 +7,10 @@ and [explicit optimizations](tensor-program-optimizations.md).
 
 ## Configure and build
 
-The verified macOS recipe uses LLVM/MLIR22.1.8, CMake4.4.2, SDK15.5 and Apple M1.
-LLVM/MLIR22.1 is required by CMake; the Homebrew commands select major22, not a
-hermetic package lock. A C++20 compiler/standard library and exceptions are
-required. Metal execution needs a usable macOS device in the current process;
-CPU and pure plan inspection do not. Other hosts use the explicit Metal stub.
+This needs LLVM and MLIR 22.1, a C++20 compiler, CMake and Python 3, and for all tests z3. The
+recipe was used with LLVM 22.1.8 and CMake 4.4.2 on an Apple M1 with macOS 15.5. Metal execution
+needs a usable device in the current process; CPU and pure plan inspection do not. Other hosts
+use the explicit Metal stub.
 
 From the repository root on macOS, with the dependencies installed:
 
@@ -31,8 +30,7 @@ cmake --build build --parallel 3
 
 `--capabilities` reports device availability for this process, not support for
 every possible program/thread/memory requirement. Each execution checks actual
-limits. The documented recipe is repeatable; no bit-identical/hermetic binary
-reproducibility or distributed binary package is claimed.
+limits.
 
 ### Linux
 
@@ -62,12 +60,11 @@ The last line needs an opam switch with OCaml 5.4 or later, `dune` and `ppxlib`.
 ```
 
 The default backend is CPU. The example returns shape `[2]` and values
-`["0x43460000","0x43d80000"]` (198 and432). Successful execution writes exactly
+`["0x43460000","0x43d80000"]` (198 and 432). Successful execution writes exactly
 one JSON object to stdout, with version, selected backend, dtype, shape, values
 and statistics. A program with several results has a list `results` of shapes and
 values instead. CPU statistics are null. Help/version are plain text;
-capabilities and explain are JSON. Parser token/AST debug logging no longer
-pollutes library or CLI output; source-language semantics are unchanged.
+capabilities and explain are JSON.
 
 | Backend option | Execution behavior |
 | --- | --- |
@@ -79,11 +76,11 @@ pollutes library or CLI output; source-language semantics are unchanged.
 GPU selection never falls back to CPU, another kernel or an unoptimized path.
 Whole host-only identities still succeed without a device. `--kernel
 auto` is the default and selects [blocked matmul](blocked-matmul.md);
-`baseline`, `tiled` and `blocked` select one kernel. All give identical bits.
-CPU/i32 reject explicit `tiled` and `blocked`. `--optimizations
+`baseline`, `tiled` and `blocked` select one kernel. All of these give identical bits;
+[`fast`](fast-matmul.md) does not. CPU/i32 reject explicit `tiled` and `blocked`. `--optimizations
 none|fuse|reuse|both` applies only to the optimized backend; default both is an
 explicit consequence of selecting that backend. Ordinary resident remains
-unoptimized. See the acceptance documents for performance scopes/limitations.
+unoptimized.
 
 ```sh
 ./build/sconeml --program examples/programs/two-bias.scone \
@@ -123,8 +120,8 @@ types](element-types.md)). Unknown fields/options are rejected. Shapes
 have rank 0 to 8; scalar shape `[]` owns one value. Extents/counts must satisfy the
 program's checked ranges and values must exactly cover each shape. Names must
 be valid unique identifiers; all supplied bindings are validated, including
-unused ones. At most64 bindings are accepted. Source/input file limits are
-1MiB/64MiB respectively; model node/nesting limits are 16384/128.
+unused ones. At most 1024 bindings are accepted. Source/input file limits are
+1 MiB/64 MiB respectively; model node/nesting limits are 16384/128.
 
 F32 values are exact `0x` plus eight hex digits, including subnormals, signed
 zero and nonfinite inputs. This avoids accidental decimal/binary64 double
@@ -133,7 +130,7 @@ digits. Results use the
 same lowercase bit-string form. NaN payload/sign are unspecified after
 arithmetic; direct input returns preserve original bits. Source f32 literals
 remain finite decimal/scientific literals with RNE/signed FTZ. I32 inputs/results
-use signed32-bit JSON integers; arithmetic wraps rather than promoting dtype.
+use signed 32-bit JSON integers; arithmetic wraps rather than promoting dtype.
 There is no automatic shape/dtype/layout conversion.
 
 Runtime statistics expose host-upload/read-back bytes and command/dispatch
@@ -145,7 +142,7 @@ Counters are host copies/requested buffers, not physical bus traffic or RSS.
 
 Failures emit no success JSON on stdout. Stderr reports `sconeml: STAGE: MESSAGE`
 with stages options/input/frontend/planning/execution. Grammar/name diagnostics
-include byte offsets. Exit2 indicates invalid options/input/validation; exit1
+include byte offsets. Exit status 2 indicates invalid options/input/validation; 1
 indicates runtime/device/compiler failures. Backend/resource validation can
 fail during execution. The CLI does not install dependencies or request device
 permission itself.
@@ -207,5 +204,5 @@ The script uses an already configured tree, builds all targets and runs CTest.
 Strict mode additionally runs the complete source suite and named real-device
 resource/API/CLI checks. It performs no dependency installation, network or Git
 writes. Set `SCONEML_JOBS` to change build parallelism. CI builds all targets,
-runs CTest and independently configures/builds/runs the C++ consumer. See
-[M14 acceptance](m14-acceptance.md) for actual evidence and release boundaries.
+runs CTest and independently configures/builds/runs the C++ consumer. The [testing
+guide](testing.md) describes the tests.

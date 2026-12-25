@@ -7,7 +7,7 @@ on the first valid nonempty call. Every call still uploads both current inputs,
 submits one command/dispatch and returns a new owning host result. M7's
 ascending-k, separately rounded multiplication/addition, signed input/product
 FTZ and positive-zero accumulator contract is unchanged; no FMA or tiling is
-introduced. See [API/lifetime rules](compiled-matmul.md).
+introduced. See [API/lifetime rules](../compiled-matmul.md).
 
 ## Independent acceptance
 
@@ -75,8 +75,8 @@ python3 -O test/reference/generate_matmul.py --check
 
 ## Matched performance observations
 
-[M9-A baseline](benchmarks/m9-a-m1.csv) has 112 observations and establishes
-separate allocation/upload phases; [M9-C comparison](benchmarks/m9-c-m1.csv) has
+[M9-A baseline](../benchmarks/m9-a-m1.csv) has 112 observations and establishes
+separate allocation/upload phases; [M9-C comparison](../benchmarks/m9-c-m1.csv) has
 **168 observations**, seven matched samples of CPU, fresh-buffer Metal and
 reused-buffer Metal per workload. Compilation is outside timing. Each mode has
 one checked warmup per shape; reused buffers are allocated in that warmup.
@@ -91,7 +91,7 @@ The CSV includes allocation, memcpy upload/readback, encode, submit/wait and GPU
 interval observations. Wait contains the GPU interval; medians are not additive.
 The summarizer prints inclusive IQR and checks complete matched sample sets,
 geometry, finite times, exact allocation/retention/copy bytes and dispatch counts.
-There is no timing threshold. See [measurement definitions](matmul-performance.md).
+There is no timing threshold. See [measurement definitions](../matmul-performance.md).
 
 Median whole-call milliseconds (seven observations per cell):
 

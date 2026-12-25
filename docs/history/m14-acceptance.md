@@ -6,7 +6,7 @@ explicit GPU/kernel/policy selection preserve all prior numerical/resource
 contracts. No automatic target/kernel/optimization fallback is introduced.
 The development source/API version is `0.3.0-dev`; no release/tag or distributed
 binary package is created by this milestone. See [build, CLI, schema, C++ and
-validation guide](tensor-program-cli.md).
+validation guide](../tensor-program-cli.md).
 
 ## Public contract
 
