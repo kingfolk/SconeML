@@ -12,7 +12,7 @@ where programs and kernels run on the CPU only.
 With opam and a switch with OCaml 5.4 or later:
 
 ```sh
-opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.6.0/sconeml-0.6.0-macos-arm64.tar.xz
+opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.7.0/sconeml-0.7.0-macos-arm64.tar.xz
 ```
 
 This installs two packages from the archive: `libsconeml`, the compiled library with the
@@ -29,15 +29,30 @@ needs no variables or flags:
 
 For another version, pin its address. `opam remove sconeml libsconeml` removes both.
 
+### Optional verified plans
+
+For [checked OCaml plans](verified-plans.md), the package includes the Lean
+checker as source. With Lean 4.24.0 and Python 3, copy the sources to a
+writable build directory and check them.
+
+```sh
+checker_dir="$(mktemp -d)"
+cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/proof" "$checker_dir/"
+(cd "$checker_dir/proof" && lake build && python3 check.py)
+echo "$checker_dir/proof/.lake/build/bin/sconeml-proof"
+```
+
+Supply that executable path as `~checker`. Metal stages also require z3.
+
 ## C and the command line
 
 Compiling programs needs a C compiler, such as the Command Line Tools of Xcode
 (`xcode-select --install`), and so does OCaml.
 
 ```sh
-curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.6.0/sconeml-0.6.0-macos-arm64.tar.xz
-tar -xf sconeml-0.6.0-macos-arm64.tar.xz
-cd sconeml-0.6.0-macos-arm64
+curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.7.0/sconeml-0.7.0-macos-arm64.tar.xz
+tar -xf sconeml-0.7.0-macos-arm64.tar.xz
+cd sconeml-0.7.0-macos-arm64
 bin/sconeml --capabilities
 cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
 ./example

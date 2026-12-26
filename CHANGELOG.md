@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (in development)
+## 0.7.0 (2026-12-26)
 
 - Kernel verification now checks active source lanes in subgroup broadcasts and
   shuffles. The new `lanes` property participates in CLI and OCaml acceptance.
@@ -8,7 +8,8 @@
 - C and OCaml can [require safety or exact result proofs](docs/kernel-verification.md#proof-gated-execution)
   before compiling a compute kernel.
 - [Verified plans](docs/verified-plans.md) check an i32 affine map and optional
-  reduction with Lean before execution on the CPU, Metal or both.
+  reduction with Lean before execution on the CPU, Metal or both. The
+  Apple silicon package includes [checker sources and build instructions](docs/install.md#optional-verified-plans).
 - [General result proofs](docs/kernel-equality.md#all-sizes) include exact f32
   addition, subtraction, multiplication and matmul. OCaml kernels can state
   loop invariants and reduction prefixes. Matrix access proofs cover up to
