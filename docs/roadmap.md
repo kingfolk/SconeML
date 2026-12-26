@@ -3,10 +3,24 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 0.8.0 in development
+
+The [translation checker](verified-plans.md#translation-validation) checks the
+same i32 fragment as 0.7, with more of the compilation path covered.
+
+| Milestone | Checked scope |
+| --- | --- |
+| M60 | Reconstruct expressions from the original node IDs and prove agreement with direct graph evaluation, including the output rank |
+| M61 | Verify the emitted host loop and kernel text, then relate execution of the lowered expressions to the graph in Lean |
+
+Next, relate queue events and buffer retirement to the device memory
+model, and connect the parallel order lemmas to generated kernels.
+Automatic placement and tuning remain outside the checked path.
+
 ## Version 0.7.0
 
 The opt-in execution path verifies a small fragment of OCaml tensor programs.
-Its [proof boundary](verified-plans.md#scope-of-the-proofs) ends at stage IR.
+In 0.7 the proof starts at extracted constants and ends at stage IR.
 
 | Milestone | Checked scope |
 | --- | --- |
@@ -16,11 +30,6 @@ Its [proof boundary](verified-plans.md#scope-of-the-proofs) ends at stage IR.
 | M57 | Fused or separate maps, pairwise sum and serial slot reuse |
 | M58 | Explicit host and Metal placement, dependencies, transfers and failure propagation |
 | M59 | [Exact f32 subset, parallel order and loop invariants](kernel-equality.md#all-sizes), six batch terms per matrix operand |
-
-The next proof obligations are to validate graph extraction and stage lowering,
-to relate queue events to the device memory model, and to connect the parallel
-order lemmas to generated kernels. Automatic placement and tuning remain
-outside the checked path.
 
 ## Version 0.6.0
 

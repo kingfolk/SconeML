@@ -768,10 +768,10 @@ module Compute = struct
   let milliseconds timeout =
     if not (timeout > 0. && timeout <= 1e6) then invalid_arg "verification needs a positive time limit";
     Stdlib.max 1 (int_of_float (timeout *. 1000.))
-  let build create backend group subgroup (Definition d as definition) =
+  let build_text create backend group source (Definition d) =
     let code = match backend with CPU -> 0 | Metal -> 1
       | Resident | Optimized -> invalid_arg "kernels run on the CPU or Metal backend" in
-    let handle = create (text ~group ?subgroup definition) code in
+    let handle = create source code in
     let rec arguments : type b l. (b, l) signature -> Buffer.memory list -> int list ->
       (Buffer.memory list -> int list -> unit) -> l = fun signature buffers parameters finish ->
       match signature with
@@ -781,6 +781,8 @@ module Compute = struct
       | Parameter (_, element, rest) -> fun x ->
         arguments rest buffers (bits_of element x :: parameters) finish in
     { handle; group; guard = Mutex.create (); start = (fun finish -> arguments d.signature [] [] finish) }
+  let build create backend group subgroup definition =
+    build_text create backend group (text ~group ?subgroup definition) definition
   let compile ?(backend=Metal) ?(checked=true) ?(group=(1,1,1)) ?subgroup definition =
     build (fun text code -> create_raw text code checked) backend group subgroup definition
   type safety
@@ -1005,10 +1007,14 @@ module Verified = struct
     wait_for : int; transfer : bool; count : int; guard : int; offset : int; groups : int
   }
   type gpu = (i32 B.t -> i32 B.t -> unit, C.safety) C.verified
+  type formula = Load | Padded of bool * int | Constant of int32
+               | Times of formula * formula | Plus of formula * formula
+  type executable = Host_loop of formula | Metal_grid of gpu | Empty_grid
   type t = {
-    n : int; scalar : bool; arguments : string list; code : (step * gpu option) list;
+    n : int; scalar : bool; arguments : string list; code : (step * executable) list;
     lock : Mutex.t; mutable closed : bool
   }
+  external snapshot : program_owner -> string = "scone_graph_i32"
   external extract : program_owner -> int * int32 * int32 * bool = "scone_affine_i32"
 
   let stages n a b scalar map reduce fuse reuse =
@@ -1039,10 +1045,28 @@ module Verified = struct
     let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
     let answer = try In_channel.input_all channel with exn ->
       ignore (Unix.close_process_in channel); raise exn in
-    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> "scone1 accepted\n"
+    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> "scone2 accepted\n"
     then invalid_arg "independent checker rejected the plan"
 
-  (* Lower the checked stage itself. No arithmetic rewrite after validation. *)
+  (* The interpreter executes the same immutable tree that was serialized.
+     Capture the Metal kernel text once, before any pipeline is built. *)
+  let lower s = match s.op with
+    | Mul a -> Times (Load, Constant a)
+    | Add b -> Plus (Load, Constant b)
+    | Affine (a,b) -> Plus (Times (Load, Constant a), Constant b)
+    | Pair -> Plus (Padded (false,s.count), Padded (true,s.count))
+
+  let rec host_text = function
+    | Load -> "(load x (global_id 0))"
+    | Constant x -> Printf.sprintf "(i32 %ld)" x
+    | Times (a,b) -> Printf.sprintf "(mul %s %s)" (host_text a) (host_text b)
+    | Plus (a,b) -> Printf.sprintf "(add %s %s)" (host_text a) (host_text b)
+    | Padded (right,n) ->
+      let base = "(mul (global_id 0) (u32 2))" in
+      let j = if right then "(add " ^ base ^ " (u32 1))" else base in
+      Printf.sprintf "(select (lt %s (u32 %d)) (load x %s) (i32 0))" j n j
+
+  let group = 32,1,1
   let kernel s =
     let open C in
     define "stage" (Input ("x",I32,Output ("y",I32,Returning))) (fun x y ->
@@ -1061,22 +1085,35 @@ module Verified = struct
             add (at j) (at (add j (u32 1))) in
         store y (add i (u32 s.offset)) value))
 
+  let prepare s =
+    match s.device with
+    | Host ->
+      let expr = lower s in
+      let text = Printf.sprintf "host %d %d %s" s.groups s.offset (host_text expr) in
+      text, (fun () -> Host_loop expr)
+    | GPU ->
+      let definition = kernel s in
+      let text = C.text ~group definition in
+      text, (fun () ->
+        if s.groups = 0 then Empty_grid else
+        let create src backend = C.verified_raw src backend None (C.milliseconds 5.) in
+        Metal_grid (C.Verified (C.build_text create Metal group text definition)))
+
   let release code =
-    List.iter (fun (_,k) -> Option.iter C.close_verified k) code
+    List.iter (function _,Metal_grid k -> C.close_verified k | _ -> ()) code
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
-    let n,a,b,scalar = with_lock p.mutex (fun () -> extract p.program) in
+    let graph,(n,a,b,scalar) = with_lock p.mutex (fun () ->
+      snapshot p.program, extract p.program) in
     let steps = stages n a b scalar map reduce fuse reuse in
-    let arguments = "scone1" :: string_of_int n :: string_of_int (word a) ::
-      string_of_int (word b) :: string_of_int (Bool.to_int scalar) :: List.map encode steps in
+    let texts,finish = List.split (List.map prepare steps) in
+    let arguments = ["scone2";graph;string_of_int n;string_of_int (word a);
+                     string_of_int (word b);string_of_int (Bool.to_int scalar)]
+                    @ List.map encode steps @ texts in
     check checker arguments;
     let code = ref [] in
     try
-      List.iter (fun s ->
-        let k = if s.device = GPU && s.groups > 0 then
-            Some (C.compile_verified ~backend:Metal ~group:(32,1,1) (kernel s))
-          else None in
-        code := (s,k) :: !code) steps;
+      List.iter2 (fun s make -> code := (s,make ()) :: !code) steps finish;
       {n;scalar;arguments;code=List.rev !code;lock=Mutex.create ();closed=false}
     with exn -> release !code; raise exn
 
@@ -1084,15 +1121,17 @@ module Verified = struct
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  let host s input output =
+  let host s expr input output =
     let xs = B.read C.I32 ~count:s.count input in
-    let get i = if i < s.count then xs.(i) else 0l in
-    B.write C.I32 ~offset:s.offset output (Array.init s.groups (fun i ->
-      match s.op with
-      | Mul a -> Int32.mul xs.(i) a
-      | Add b -> Int32.add xs.(i) b
-      | Affine (a,b) -> Int32.add (Int32.mul xs.(i) a) b
-      | Pair -> Int32.add (get (2*i)) (get (2*i+1))))
+    let rec eval i = function
+      | Load -> xs.(i)
+      | Constant k -> k
+      | Times (a,b) -> Int32.mul (eval i a) (eval i b)
+      | Plus (a,b) -> Int32.add (eval i a) (eval i b)
+      | Padded (right,n) ->
+        let j = 2*i + Bool.to_int right in
+        if j < n then xs.(j) else 0l in
+    B.write C.I32 ~offset:s.offset output (Array.init s.groups (fun i -> eval i expr))
 
   let run p input = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
@@ -1116,9 +1155,9 @@ module Verified = struct
         if s.src <> previous then invalid_arg "stale plan input";
         let x = buffer s.src and y = buffer s.dst in
         (match k with
-         | Some k -> C.launch_verified k ~groups:(s.groups,1,1) x y
-         | None when s.device=Host -> host s x y
-         | None -> assert (s.groups=0));
+         | Metal_grid grid -> C.launch_verified grid ~groups:(s.groups,1,1) x y
+         | Host_loop expr -> host s expr x y
+         | Empty_grid -> assert (s.groups=0));
         s.dst) 0 p.code in
       let count,shape = if p.scalar then 1,[||] else p.n,[|p.n|] in
       tensor_i32 ~shape (B.read C.I32 ~count (buffer last))))

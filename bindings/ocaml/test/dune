@@ -103,5 +103,5 @@
 (executable
  (name verified_contracts)
  (modules verified_contracts)
- (libraries scone)
+ (libraries scone unix)
  (preprocess (pps ppx_scone)))

@@ -9,6 +9,32 @@ let checker = Sys.argv.(1)
 let metal = metal_available ()
 let configs = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host,Host]
 
+(* Replay the exact arguments captured by the implementation, then change
+   just an operand, host instruction or Metal kernel byte. *)
+let replay plan =
+  let args = Array.of_list (V.evidence plan) in
+  let run good =
+    let argv = Array.append [|checker|] args in
+    let null = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
+    let pid = Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+      Unix.create_process checker argv Unix.stdin null null) in
+    let _,status = Unix.waitpid [] pid in
+    require (status = Unix.WEXITED (if good then 0 else 3)) "replay verdict" in
+  let mutate i change =
+    let original = args.(i) in
+    args.(i) <- change original;
+    run false;
+    args.(i) <- original in
+  require (args.(0)="scone2") "missing graph or code";
+  run true;
+  mutate 1 (fun graph ->
+    let fields = String.split_on_char ',' graph in
+    String.concat "," (List.map (function "1:3" -> "1:4" | x -> x) fields));
+  let first = 6 + (Array.length args - 6)/2 in
+  for i = first to Array.length args - 1 do
+    mutate i (fun code -> String.map (function 'x' -> 'y' | c -> c) code)
+  done
+
 let sample n =
   let values = Array.init n (fun i -> if i=0 then Int32.max_int
       else if i=1 then Int32.min_int else Int32.of_int (i*i-73)) in
@@ -22,6 +48,7 @@ let sample n =
       List.iter (fun (fuse,reuse) ->
         let c = V.compile ~checker ~map ~reduce ~fuse ~reuse p in
         Fun.protect ~finally:(fun () -> V.close c) (fun () ->
+          if scalar && n=3 then replay c;
           let y = V.run c x in
           require (bits y = answer && shape y = if scalar then [||] else [|n|])
             (String.concat " " (V.evidence c));
@@ -47,9 +74,11 @@ let () =
      [%scone fun x -> let _unused=x+x in x*3+1]];
   let p = compile [%scone fun x -> x * (-7) + (-3)] in
   reject (fun () -> V.compile ~checker:"/usr/bin/true" p);
-  let c = V.compile ~checker p in
+  let signed = List.map (fun map -> V.compile ~checker ~map p)
+      (if metal then V.[Host;GPU] else V.[Host]) in
   close_program p;
-  require (bits (V.run c (tensor_i32 ~shape:[|5|] [|1l;2l;3l;4l;5l|])) =
-           [|-10l;-17l;-24l;-31l;-38l|]) "signed constants";
-  V.close c;
+  List.iter (fun c ->
+    require (bits (V.run c (tensor_i32 ~shape:[|5|] [|1l;2l;3l;4l;5l|])) =
+             [|-10l;-17l;-24l;-31l;-38l|]) "signed constants";
+    V.close c) signed;
   Printf.printf "Verified i32 map and sum, %d device placements passed\n" (List.length configs)

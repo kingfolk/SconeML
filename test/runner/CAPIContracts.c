@@ -276,6 +276,13 @@ int main(int argc, char **argv) {
   sconeml_builder_release(b);
   b = NULL;
   ok(sconeml_program_verify(p, &e));
+  char graph[SCONEML_I32_GRAPH_CAPACITY];
+  ok(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "3,3,0:0,1:1,2:0:1,6:2") == 0);
+  bad(sconeml_program_i32_graph(p, graph, strlen(graph), &e));
+  assert(graph[0] == 0);
+  bad(sconeml_program_i32_graph(p, NULL, 0, &e));
+  bad(sconeml_program_i32_graph(NULL, graph, sizeof graph, &e));
   uint32_t bits[] = {1, 2, 3};
   sconeml_tensor input = {arg, bits};
   sconeml_run_options opts;

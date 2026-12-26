@@ -1,40 +1,91 @@
-"""Black-box acceptance and mutation checks for the compiled Lean checker."""
+"""Replay and mutate source graphs, execution plans and emitted instructions."""
 from pathlib import Path
 import subprocess
 
 binary = Path(__file__).resolve().parent / '.lake/build/bin/sconeml-proof'
 
 
-def check(plan, accept=True):
-    run = subprocess.run([binary, *plan.split()], text=True, capture_output=True, timeout=10)
-    assert run.returncode in ((0,) if accept else (2, 3)), (plan, run)
-    assert run.stdout == ('scone1 accepted\n' if accept else ''), run
+def check(args, accept=True):
+    run = subprocess.run([binary, *args], text=True, capture_output=True, timeout=10)
+    assert run.returncode in ((0,) if accept else (2, 3)), (args, run)
+    assert run.stdout == ('scone2 accepted\n' if accept else ''), run
+
+
+def mutate(args, index, old, new):
+    changed = args.copy()
+    assert old in args[index]
+    changed[index] = args[index].replace(old, new, 1)
+    check(changed, False)
+
+
+i = '(global_id 0)'
+load = f'(load x {i})'
+
+
+def kernel(n, limit, body):
+    return f"""(kernel stage (group 32 1 1)
+(input x i32)
+(output y i32)
+(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+(requires (le (u32 {n}) (length x)))
+(requires (le (u32 {limit}) (length y)))
+(if (lt {i} (u32 {limit})) (then
+(store y (add {i} (u32 0)) {body})
+))
+)"""
+
+
+def pair(n):
+    def at(j):
+        return f'(select (lt {j} (u32 {n})) (load x {j}) (i32 0))'
+    left = f'(mul {i} (u32 2))'
+    right = f'(add {left} (u32 1))'
+    return kernel(n, (n+1)//2, f'(add {at(left)} {at(right)})')
 
 
 # CPU multiply and bias, GPU adjacent-pair reduction, two alternating slots.
-plan = """scone1 3 7 5 1
-0:7:0:0:0:1:0:0:0:3:3:0:3
-1:0:5:0:1:2:1:1:0:3:3:0:3
-3:0:0:1:2:1:2:2:1:3:2:0:1
-3:0:0:1:1:2:3:3:0:2:1:0:1"""
+graph = '3,5,0:0,1:7,4:0:1,1:5,2:2:3,6:4'
+header = ['scone2', graph, '3', '7', '5', '1']
+rows = ['0:7:0:0:0:1:0:0:0:3:3:0:3', '1:0:5:0:1:2:1:1:0:3:3:0:3',
+        '3:0:0:1:2:1:2:2:1:3:2:0:1', '3:0:0:1:1:2:3:3:0:2:1:0:1']
+code = [f'host 3 0 (mul {load} (i32 7))', f'host 3 0 (add {load} (i32 5))', pair(3), pair(2)]
+plan = header + rows + code
 check(plan)
-rows = plan.splitlines()
-for index, row in enumerate(rows[1:], 1):
+# Allow a different topological order and preserve the original operand IDs.
+check(['scone2', '3,5,1:5,1:7,0:0,4:2:1,2:3:0,6:4'] + plan[2:])
+for index, row in enumerate(rows):
     fields = row.split(':')
     for position, old in enumerate(fields):
-        # Destination slots can be chosen freely if disjoint and live.
-        if position == 5 and index == 4:
+        if position == 5 and index == 3:  # a fresh last destination is legal
             continue
         changed = fields.copy()
         changed[position] = str(int(old) + 1)
-        bad = rows.copy()
-        bad[index] = ':'.join(changed)
-        check('\n'.join(bad), False)
-check('\n'.join(rows[:-1]), False)
-check(plan.replace('2:1:2:2:1', '2:2:2:2:1'), False)
-check(plan.replace('7 5 1', '7 6 1'), False)
-check('scone1 3 7 5 1', False)
-check('scone1 0 0 0 0 2:0:0:1:0:1:0:0:1:0:0:0:0')
-check('scone1 4294967295 0 0 0 2:0:0:1:0:1:0:0:1:4294967295:4294967295:0:134217728', False)
-check('scone1 4294967295 0 0 0 2:0:0:0:0:1:0:0:0:4294967295:4294967295:0:4294967295')
-print('Lean plan semantics, dependencies, mutations and u32 boundary passed')
+        mutate(plan, len(header)+index, row, ':'.join(changed))
+check(header + rows[:-1] + code[:-1], False)
+check(header + rows, False)
+check(plan[:-1], False)
+check(['scone1'] + plan[2:], False)
+check(header, False)
+mutate(plan, 3, '7', '6')
+for old, new in [('3,5,', '4,5,'), ('3,5,', '3,4,'), ('0:0', '0:1'), ('1:7', '1:6'),
+                 ('4:0:1', '4:0:3'), ('4:0:1', '4:1:0'), ('2:2:3', '2:2:1'),
+                 ('2:2:3', '4:2:3'), ('6:4', '6:2'), ('6:4', '6:99')]:
+    mutate(plan, 1, old, new)
+for index, old, new in [(-4, 'host 3', 'host 2'), (-4, 'i32 7', 'i32 8'),
+                        (-3, 'add', 'mul'), (-2, '32 1 1', '64 1 1'),
+                        (-2, 'global_id 0', 'global_id 1'), (-2, '(lt ', '(le '),
+                        (-2, 'y (add', 'x (add'), (-2, 'i32 0', 'i32 1'),
+                        (-2, '(u32 1)) (u32 3)', '(u32 0)) (u32 3)'),
+                        (-1, 'load x', 'load y'), (-1, ' (u32 0)) (add', ' (u32 1)) (add')]:
+    mutate(plan, index, old, new)
+# Even a coordinated change of proposed constants, stages and instructions
+# must still agree with the graph.
+check(header[:3] + ['6'] + header[4:] + [rows[0].replace(':7:', ':6:')] +
+      rows[1:] + [code[0].replace('i32 7', 'i32 6')] + code[1:], False)
+for n, gpu in [(0, True), (4294967295, True), (4294967295, False)]:
+    groups = (n+31)//32 if gpu else n
+    expr = f'(add (mul {load} (i32 0)) (i32 0))'
+    check(['scone2', f'{n},4,0:0,1:0,4:0:1,1:0,2:2:3', str(n), '0', '0', '0',
+           f'2:0:0:{int(gpu)}:0:1:0:0:{int(gpu)}:{n}:{n}:0:{groups}',
+           kernel(n, n, expr) if gpu else f'host {n} 0 {expr}'], not gpu or n == 0)
+print('Lean graph, plan, host and GPU instruction mutations and u32 boundaries passed')
