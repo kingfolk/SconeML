@@ -12,7 +12,7 @@ where programs and kernels run on the CPU only.
 With opam and a switch with OCaml 5.4 or later:
 
 ```sh
-opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.5.0/sconeml-0.5.0-macos-arm64.tar.xz
+opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.6.0/sconeml-0.6.0-macos-arm64.tar.xz
 ```
 
 This installs two packages from the archive: `libsconeml`, the compiled library with the
@@ -35,9 +35,9 @@ Compiling programs needs a C compiler, such as the Command Line Tools of Xcode
 (`xcode-select --install`), and so does OCaml.
 
 ```sh
-curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.5.0/sconeml-0.5.0-macos-arm64.tar.xz
-tar -xf sconeml-0.5.0-macos-arm64.tar.xz
-cd sconeml-0.5.0-macos-arm64
+curl -LO https://github.com/kingfolk/SconeML/releases/download/v0.6.0/sconeml-0.6.0-macos-arm64.tar.xz
+tar -xf sconeml-0.6.0-macos-arm64.tar.xz
+cd sconeml-0.6.0-macos-arm64
 bin/sconeml --capabilities
 cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
 ./example
@@ -51,8 +51,8 @@ The files are not signed by Apple. If a browser downloaded the archive, macOS re
 load them until `xattr -dr com.apple.quarantine FOLDER` removes the mark. `curl` and opam
 set none. The SHA-256 of the archive is next to it in the release.
 
-[Verification](kernel-verification.md) of kernels is the only part that needs another
-program, z3.
+Only the proofs about kernels need another program, z3 (`brew install z3`): the
+[verification](kernel-verification.md) and [`sconeml check`](kernel-check.md).
 
 ## Checking the machine
 

@@ -9,7 +9,7 @@ sconeml --self-test
 ```
 
 ```text
-SconeML 0.5.0, macOS 15.5, Apple M1
+SconeML 0.6.0, macOS 15.5, Apple M1
 
 elementwise operations    ok
 elementary functions      ok
@@ -20,9 +20,9 @@ larger programs           ok
 training                  ok
 compute kernels           ok
 fast matmul               ok  largest error: 0.021 of the bound
-step times                ok  12 steps: 0.060 ms, one by one 0.089 ms
+step times                ok  12 steps: 0.059 ms, one by one 0.088 ms
 
-All 46 programs gave the right results on the CPU and the GPU, in 12.5 s.
+All 46 programs gave the right results on the CPU and the GPU, in 11.9 s.
 ```
 
 It needs no files and writes none. The first run takes about half a minute on an M1, since
