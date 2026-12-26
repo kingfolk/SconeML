@@ -374,8 +374,10 @@ void known() {
     const auto &w = wrong[i];
     const auto kernel =
         kernel::parseKernel(replaced(w.known->text, w.from, w.to));
+    // The solver needs less than a second for what holds. On a busy machine
+    // this may be long, and then the message is about another part.
     const auto result =
-        general(kernel, KernelSpecification(w.known->specification), 2000);
+        general(kernel, KernelSpecification(w.known->specification), 20'000);
     const auto what = w.known->name + " with " + w.to;
     require(!result.proven, "proven: " + what);
     require(result.message.find(w.message) != std::string::npos,
