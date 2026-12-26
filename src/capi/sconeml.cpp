@@ -564,6 +564,53 @@ sconeml_status sconeml_program_affine_i32(const sconeml_program *p,
     *reduce = sum;
   });
 }
+// Serialize nodes in storage order, independently of the affine recognizer.
+// The checker reconstructs the result from the edges, including constants.
+sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
+                                         size_t capacity,
+                                         sconeml_error *e) noexcept {
+  if (out && capacity)
+    *out = 0;
+  return call(e, [&] {
+    require(p && out, "missing program or graph buffer");
+    const auto &g = p->value;
+    verifyTensorProgram(g);
+    require(g.arguments().size() == 1 && g.argumentType(0) == TensorDType::I32 &&
+                g.arguments()[0].shape.size() == 1 &&
+                g.arguments()[0].elementCount <= UINT32_MAX &&
+                g.results().size() == 1 && g.values().size() <= 6,
+            "expected a small one-input i32 vector graph");
+    std::string graph = std::to_string(g.arguments()[0].elementCount) + "," +
+                        std::to_string(g.result());
+    for (const auto &node : g.values()) {
+      require(node.dtype == TensorDType::I32, "expected only i32 nodes");
+      graph += "," + std::to_string(uint32_t(node.op));
+      switch (node.op) {
+      case TensorOp::Input:
+        graph += ":" + std::to_string(node.input);
+        break;
+      case TensorOp::Constant:
+        require(node.shape.empty(), "expected a scalar constant");
+        graph += ":" + std::to_string(node.literal);
+        break;
+      case TensorOp::Sum:
+        require(node.shape.empty() &&
+                    g.values()[node.operands[0]].shape.size() == 1,
+                "expected a vector sum");
+        [[fallthrough]];
+      case TensorOp::Add:
+      case TensorOp::Multiply:
+        for (auto id : node.operands)
+          graph += ":" + std::to_string(id);
+        break;
+      default:
+        throw std::invalid_argument("unsupported operation in checked graph");
+      }
+    }
+    require(capacity > graph.size(), "graph buffer too small");
+    std::memcpy(out, graph.c_str(), graph.size() + 1);
+  });
+}
 sconeml_status sconeml_program_verify(const sconeml_program *p,
                                       sconeml_error *e) noexcept {
   return call(e, [&] {

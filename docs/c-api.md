@@ -39,6 +39,7 @@ version of the ABI, whose number alone does not tell whether a library has them.
 
 | Functions `sconeml_...` | Subject |
 | --- | --- |
+| `program_i32_graph`, `program_affine_i32` | [independent graph snapshot and candidate constants](verified-plans.md#translation-validation) |
 | `builder_create`, `builder_constant`, `builder_finish` and the operations `builder_...` | constructing graphs |
 | `builder_reduce`, `_slice`, `_concat`, `_gather`, `_scatter_add`, `_range`, `_broadcast`, `_shape` | [movement and extrema](movement-and-results.md) |
 | `builder_create_typed`, `builder_constant_typed`, `builder_range_typed`, `builder_cast`, `builder_dtype`, `program_import_typed` | [several element types](element-types.md); storage of `SCONEML_F16` is packed |
@@ -49,6 +50,7 @@ version of the ABI, whose number alone does not tell whether a library has them.
 | `buffer_create`, `_write`, `_read`, `_release`, also with `_bytes` for f16 and vectors | device memory |
 | `session_launch`, `synchronize`, `memory_get_statistics`, `memory_trim` | [device tensors](device-tensors.md): work without waiting |
 | `kernel_create`, `kernel_source`, `kernel_launch`, `kernel_release` | [compute kernels](kernels.md#text-form-and-c-abi) as text |
+| `kernel_create_verified`, `kernel_launch_verified` | [launching only proven kernels](kernel-verification.md#proof-gated-execution) |
 | `kernel_verify_properties`, `kernel_verify` | [proofs](kernel-verification.md); runs the program z3 |
 | `tuner_create`, `tuner_next`, `tuner_release`, `tuning_load`, `tuning_save` | [measured selection](autotune.md) |
 | `session_profile`, `profile_get_run`, `profile_get_step`, `profile_release`, `builder_label` | the [device time of each step](step-times.md) |

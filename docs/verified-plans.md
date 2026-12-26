@@ -44,9 +44,23 @@ Both placements default to Host. Set `~fuse:false` to split the maps or
 ## Translation validation
 
 [The checker](../proof/Main.lean) parses exactly the arguments exposed by
-`Verified.evidence`. The first five are `scone1 n a b reduce` (constants as
-unsigned word bits). Each remaining argument describes one executable stage,
-in order, with colon-separated decimal fields.
+`Verified.evidence`. Pass the list as an argument vector. Some arguments contain
+spaces and newlines. The 0.8 protocol starts with `scone2 graph n a b reduce`.
+Use the matching checker for each binding. The 0.7 `scone1` format has no
+graph or emitted code, so the new checker rejects it.
+
+The binding takes two independent readings under the program lock.
+`sconeml_program_affine_i32` proposes the length, constant word bits and
+scalar result flag. `sconeml_program_i32_graph` exports the original nodes in
+storage order with operand IDs. Its output fits in `SCONEML_I32_GRAPH_CAPACITY`
+bytes. For example, `3,5,0:0,1:7,4:0:1,1:5,2:2:3,6:4` gives a vector length
+of three, result node five, and six nodes for `sum(x * 7 + 5)`. The first
+number of each node is its C operation code. The remaining numbers give the
+input ID, constant bits or operand IDs. Lean follows those edges and checks
+the resulting expression, length and rank against the proposal.
+
+The rest of the arguments are two lists of the same length. First come
+the stages, each with colon-separated decimal fields.
 
 | Fields | Meaning |
 | --- | --- |
@@ -54,6 +68,14 @@ in order, with colon-separated decimal fields.
 | gpu, src, dst | device bit, live input slot, distinct output slot |
 | version, waitFor, transfer | input version, dependency on that version, change of device |
 | count, guard, offset, groups | logical input length, output length, store offset, number of groups |
+
+Then comes one instruction string per stage. A host string gives the loop
+length, output offset and serialized expression tree. The host evaluates
+that same immutable tree. A Metal string is the exact kernel text passed
+to the C API. The binding builds the text once. Lean constructs the expected
+instructions independently and requires byte equality before the binding
+creates any pipeline. The checker can validate a GPU plan on a CPU-only
+machine. Actually running GPU stages requires Metal.
 
 Width is 1 on the CPU and 32 on Metal. Each output has exactly one writer.
 A final odd element is added to zero. Empty sum yields one zero. Each
@@ -78,11 +100,21 @@ accepted plan, any input of the given length and arbitrary old slot contents.
   For any initial contents of all other slots, a failed producer invalidates
   the observable result, even across device transfers and slot reuse.
 
-The theorem starts at the extracted affine source and ends at stage IR.
-It trusts the graph recognizer, serialization, checker binary, OCaml
-runtime and lowering of a stage to the host loop or Metal kernel. GPU stages
-additionally pass [kernel verification](kernel-verification.md) before use.
-Device queue ordering, memory management, drivers and hardware remain
-assumptions. The proof does not cover arbitrary PPX expansions, unrelated
-resident optimizations or the native instruction stream. This opt-in
-path uses no automatic tuning, fast math or implicit fallback.
+[The translation proof](../proof/Scone/Translation.lean) extends this result.
+
+- `graph_result` proves agreement with a direct node-by-node evaluation,
+  distinguishing a one-element vector from a scalar.
+- `lower_sound` and `grid_sound` connect the lowered expression and its
+  guarded reads to each stage. `code_refines` composes the stages across
+  slot reuse, including invalid values from failed producers.
+- `translation_sound` proves that accepted instruction strings match the
+  reference emitter. Executing the corresponding lowered formulas returns
+  the input graph’s result if all stages succeed, and no value otherwise.
+
+The theorem starts at the decoded graph and ends at lowered expressions
+and their reference encoding. It trusts the snapshot and wire parsers,
+the checker binary, faithful host interpretation and the C kernel parser.
+Metal stages additionally pass [kernel verification](kernel-verification.md).
+Native code generation, device queue ordering, memory management, drivers and
+hardware remain assumptions. This opt-in path uses no automatic tuning,
+fast math or implicit fallback.

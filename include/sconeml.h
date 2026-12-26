@@ -307,6 +307,14 @@ sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
 sconeml_status sconeml_program_affine_i32(
     const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
     int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
+/* Snapshot a one-input, one-output i32 graph of at most six nodes for the
+ * independent checker. ASCII: vector length,result id,op:operand:...,... .
+ * INPUT stores its argument index, CONSTANT its bits, ADD/MULTIPLY two
+ * operand ids and SUM its vector operand. The buffer includes a final NUL. */
+#define SCONEML_I32_GRAPH_CAPACITY 256u
+sconeml_status sconeml_program_i32_graph(const sconeml_program *, char *out,
+                                         size_t capacity,
+                                         sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_verify(const sconeml_program *,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_execute(const sconeml_program *,

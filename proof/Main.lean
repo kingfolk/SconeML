@@ -1,4 +1,4 @@
-import Scone
+import Scone.Translation
 open Scone
 
 private def flag : Nat → Option Bool
@@ -20,21 +20,36 @@ private def step (arg : String) : Option Step := do
     | _, _, _ => none
   return ⟨op, ← flag gpu, src, dst, ver, wait, ← flag transfer, n, limit, offset, groups⟩
 
-private def parse (args : List String) : Option (Source × List Step) := do
-  let "scone1" :: n :: a :: b :: reduce :: stages := args | none
-  guard (stages.length ≤ 64)
+private def node (arg : String) : Option Node := do
+  match ← (arg.splitOn ":").mapM String.toNat? with
+  | [0,0] => return .input
+  | [1,k] => return .constant (← word k)
+  | [2,a,b] => return .add a b
+  | [4,a,b] => return .mul a b
+  | [6,a] => return .sum a
+  | _ => none
+
+private def graph (arg : String) : Option Graph := do
+  let n :: root :: nodes := arg.splitOn "," | none
+  guard (nodes.length ≤ 6)
+  return ⟨← n.toNat?, ← root.toNat?, ← nodes.mapM node⟩
+
+private def parse (args : List String) : Option (Graph × Source × List Step × List String) := do
+  let "scone2" :: raw :: n :: a :: b :: reduce :: rest := args | none
+  guard (rest.length ≤ 128 && rest.length % 2 == 0)
   let s := Source.mk (← n.toNat?) (← word (← a.toNat?)) (← word (← b.toNat?))
     (← flag (← reduce.toNat?))
-  return (s, ← stages.mapM step)
+  let (stages, code) := rest.splitAt (rest.length / 2)
+  return (← graph raw, s, ← stages.mapM step, code)
 
 def main (args : List String) : IO UInt32 := do
   match parse args with
-  | some (s, ts) =>
-    if check s ts then
-      IO.println "scone1 accepted"
+  | some (g, s, ts, code) =>
+    if validate g s ts code then
+      IO.println "scone2 accepted"
       return 0
-    IO.eprintln "inconsistent operations, launch geometry or data dependencies"
+    IO.eprintln "inconsistent graph, operations, launch geometry, data dependencies or emitted code"
     return 3
   | none =>
-    IO.eprintln "malformed scone1 plan"
+    IO.eprintln "malformed scone2 evidence"
     return 2

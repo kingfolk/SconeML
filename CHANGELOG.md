@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 (in development)
+
+- [Verified OCaml plans](docs/verified-plans.md) now include the original
+  i32 graph edges, host instructions and the exact input to the Metal kernel
+  parser. The independent Lean checker rejects changes to any of these.
+  Rebuild the checker with the binding. Version 0.7 evidence uses an older
+  protocol and must be replayed with the 0.7 checker.
+
 ## 0.7.0 (2026-12-26)
 
 - Kernel verification now checks active source lanes in subgroup broadcasts and

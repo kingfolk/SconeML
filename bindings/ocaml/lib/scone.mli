@@ -655,7 +655,8 @@ module Verified : sig
   val compile : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> i32 program -> t
 
-  (** The complete list of checker arguments, suitable for offline replay. *)
+  (** The complete list of checker arguments, including the original graph
+      and emitted instructions. Preserve argument boundaries and newlines. *)
   val evidence : t -> string list
   val run : t -> i32 tensor -> i32 tensor
   val close : t -> unit
