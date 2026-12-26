@@ -20,21 +20,21 @@ file comes from the machine of a developer.
    ```
 
    It writes the date into the [changelog](../CHANGELOG.md) and the number into all files that
-   name it. The changelog becomes the text of the release; `tools/version.py notes 0.5.0`
+   name it. The changelog becomes the text of the release; `tools/version.py notes 0.6.0`
    shows it.
 
 3. Tag the merged commit:
 
    ```sh
    git fetch origin
-   git tag v0.5.0 origin/main
-   git push origin v0.5.0
+   git tag v0.6.0 origin/main
+   git push origin v0.6.0
    ```
 
 4. Begin the next version, as another pull request:
 
    ```sh
-   tools/version.py develop 0.6.0
+   tools/version.py develop 0.7.0
    ```
 
 Between steps 2 and 3 the [install guide](install.md) of `main` already names the new package.
@@ -62,5 +62,5 @@ So does the workflow when it is started by hand. Neither publishes anything.
 
 The number stands in the C++ header, the Dune project, a test, the readme, the install guide
 and the changelog. `tools/version.py check` compares them, and CTest runs it as
-`version_contracts`. Between releases the version is one such as `0.6.0-dev`, in opam
-`0.6.0~dev`, and the install guide names the latest release.
+`version_contracts`. Between releases the version is one such as `0.7.0-dev`, in opam
+`0.7.0~dev`, and the install guide names the latest release.

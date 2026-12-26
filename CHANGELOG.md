@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (in development)
+
+Nothing yet.
+
 ## 0.6.0 (2026-12-25)
 
 - [Verification](docs/kernel-verification.md) also proves that shared memory is written before
