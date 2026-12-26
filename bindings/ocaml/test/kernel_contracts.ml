@@ -370,5 +370,32 @@ let () =
   reports "a requirement cannot use values that the body binds" (fun () -> C.text bound);
   let%kernel position (y : u32 output) = requires (global_id.x < 4); y.(0) <- 1 in
   reports (Printf.sprintf "kernel_contracts.ml:%d:" (line+25)) (fun () -> C.compile ~backend:Scone.CPU position);
+  let%kernel inc (x : i32 input) (y : i32 output) (n : u32) =
+    requires (group_count.y = 1 && group_count.z = 1);
+    requires (n <= Array.length x && n <= Array.length y);
+    let i = global_id.x in
+    if i < n then y.(i) <- x.(i) + 1l in
+  let spec = {|{"program":"x + 1","dtype":"i32","inputs":{"x":{"shape":["n"]}},
+    "outputs":[{"name":"y","shape":["n"]}],"parameters":{"n":"n"},
+    "threads":["n",1,1],"sizes":[{"n":[2,3]}],"supports":{"n":[1,64]},"general":true}|} in
+  List.iter (fun backend ->
+    reports "safety not proven" (fun () -> C.compile_verified ~backend ~group:(4,1,1) race);
+    let x = B.of_array C.I32 [|Int32.max_int; 0l; -5l|] and y = B.create C.I32 3 in
+    let groups = 1,1,1 and group = 4,1,1 in
+    let safe = C.compile_verified ~backend ~group inc in
+    C.launch_verified safe ~groups x y 3;
+    reports "requirement" (fun () -> C.launch_verified safe ~groups x y 4);
+    C.close_verified safe;
+    let k = C.compile_specified ~backend ~group ~spec inc in
+    C.launch_verified k ~groups x y 3;
+    require (B.to_array C.I32 y = [|Int32.min_int;1l;-4l|]) "specified kernel";
+    reports "outside the proven" (fun () -> C.launch_verified k ~groups x y 2);
+    reports "outside the proven" (fun () -> C.launch_verified k ~groups:(2,1,1) x y 3);
+    reports "output y" (fun () -> C.launch_verified k ~groups x x 3);
+    C.close_verified k;
+    reports "closed" (fun () -> C.launch_verified k ~groups x y 3)) backends;
+  let wrong = String.map (function '+' -> '-' | c -> c) spec in
+  reports "results not proven" (fun () ->
+    C.compile_specified ~backend:Scone.CPU ~group:(4,1,1) ~spec:wrong inc);
   Printf.printf "Kernel syntax, specialization, results and diagnostics passed; Metal=%b\n"
     (List.length backends = 2)

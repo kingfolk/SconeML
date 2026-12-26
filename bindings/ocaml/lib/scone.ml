@@ -755,10 +755,14 @@ module Compute = struct
     = "scone_kernel_launch_bytecode" "scone_kernel_launch"
   type 'launch t = { handle : owner; group : int * int * int; guard : Mutex.t;
     start : (Buffer.memory list -> int list -> unit) -> 'launch }
-  let compile ?(backend=Metal) ?(checked=true) ?(group=(1,1,1)) ?subgroup (Definition d as definition) =
+  external verified_raw : string -> int -> string option -> int -> owner = "scone_kernel_verified"
+  let milliseconds timeout =
+    if not (timeout > 0. && timeout <= 1e6) then invalid_arg "verification needs a positive time limit";
+    Stdlib.max 1 (int_of_float (timeout *. 1000.))
+  let build create backend group subgroup (Definition d as definition) =
     let code = match backend with CPU -> 0 | Metal -> 1
       | Resident | Optimized -> invalid_arg "kernels run on the CPU or Metal backend" in
-    let handle = create_raw (text ~group ?subgroup definition) code checked in
+    let handle = create (text ~group ?subgroup definition) code in
     let rec arguments : type b l. (b, l) signature -> Buffer.memory list -> int list ->
       (Buffer.memory list -> int list -> unit) -> l = fun signature buffers parameters finish ->
       match signature with
@@ -768,6 +772,19 @@ module Compute = struct
       | Parameter (_, element, rest) -> fun x ->
         arguments rest buffers (bits_of element x :: parameters) finish in
     { handle; group; guard = Mutex.create (); start = (fun finish -> arguments d.signature [] [] finish) }
+  let compile ?(backend=Metal) ?(checked=true) ?(group=(1,1,1)) ?subgroup definition =
+    build (fun text code -> create_raw text code checked) backend group subgroup definition
+  type safety
+  type results
+  type ('launch, 'proof) verified = Verified of 'launch t
+  let strict spec backend group subgroup timeout definition =
+    let limit = milliseconds timeout in
+    Verified (build (fun text code -> verified_raw text code spec limit)
+      backend group subgroup definition)
+  let compile_verified ?(backend=Metal) ?(group=(1,1,1)) ?subgroup ?(timeout=5.) definition =
+    strict None backend group subgroup timeout definition
+  let compile_specified ?(backend=Metal) ?(group=(1,1,1)) ?subgroup ?(timeout=5.) ~spec definition =
+    strict (Some spec) backend group subgroup timeout definition
   let launch kernel ~groups:(x, y, z) =
     kernel.start (fun buffers parameters -> with_lock kernel.guard (fun () ->
       Buffer.with_all buffers (fun () ->
@@ -782,14 +799,15 @@ module Compute = struct
   type verification = { races : verdict; bounds : verdict; reads : verdict; loops : verdict; lanes : verdict }
   external verify_raw : owner -> int -> (int * string) Stdlib.Array.t = "scone_kernel_verify"
   let verify ?(timeout=5.) kernel =
-    if not (timeout > 0. && timeout <= 1e6) then invalid_arg "verification needs a positive time limit";
-    let limit = Stdlib.max 1 (int_of_float (timeout *. 1000.)) in
+    let limit = milliseconds timeout in
     let answers = with_lock kernel.guard (fun () -> verify_raw kernel.handle limit) in
     let verdict i = match answers.(i) with
       | 1, _ -> Proven | 2, detail -> Refuted detail | _, detail -> Unproven detail in
     { races = verdict 0; bounds = verdict 1; reads = verdict 2; loops = verdict 3; lanes = verdict 4 }
   let proven v = v = { races = Proven; bounds = Proven; reads = Proven; loops = Proven; lanes = Proven }
   let close kernel = with_lock kernel.guard (fun () -> close_raw kernel.handle)
+  let launch_verified (Verified kernel) = launch kernel
+  let close_verified (Verified kernel) = close kernel
 end
 
 module Device = struct

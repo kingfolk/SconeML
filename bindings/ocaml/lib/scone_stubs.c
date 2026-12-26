@@ -7,6 +7,7 @@
 #include <caml/mlvalues.h>
 #include <caml/signals.h>
 #include <sconeml.h>
+#include <stdlib.h>
 #include <string.h>
 #define MAX_VALUES 1024 /* inputs, or results, of a program */
 #define OWNER(v) (*(void **)Data_custom_val(v))
@@ -640,6 +641,33 @@ CAMLprim value scone_kernel_create(value text, value backend, value checked) {
   sconeml_error e;
   sconeml_status s = sconeml_kernel_create(
       name(text), (uint32_t)Long_val(backend), Bool_val(checked), &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_kernel_verified(value text, value backend, value spec,
+                                     value timeout) {
+  CAMLparam4(text, backend, spec, timeout);
+  CAMLlocal1(out);
+  out = new_owner(&kernel_ops);
+  /* OCaml strings can move when the runtime lock is released. */
+  const char *src = name(text);
+  const char *json = Is_block(spec) ? name(Field(spec, 0)) : NULL;
+  char *code = strdup(src), *copy = json ? strdup(json) : NULL;
+  if (!code || (json && !copy)) {
+    free(code);
+    free(copy);
+    caml_raise_out_of_memory();
+  }
+  sconeml_kernel *raw = NULL;
+  sconeml_error e;
+  const uint32_t target = (uint32_t)Long_val(backend);
+  const uint32_t limit = (uint32_t)Long_val(timeout);
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_kernel_create_verified(code, target, copy, limit, &raw, &e);
+  free(code);
+  free(copy);
+  caml_leave_blocking_section();
   OWNER(out) = raw;
   check(s, &e);
   CAMLreturn(out);

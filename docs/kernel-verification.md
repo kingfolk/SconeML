@@ -46,6 +46,30 @@ sizes, and two rows meet in one element: `verify` reports it with `columns =
 2576980377`. The requirement `global_count.y * columns <= Array.length c`
 excludes that, and then all answers are `Proven`.
 
+## Proof-gated execution
+
+Use `Compute.compile_verified` for an abstract safety handle. For a result
+contract use `Compute.compile_specified ~spec` with the JSON text of a
+[specification](kernel-check.md#specifications). These handles have different
+phantom types. Both use `Compute.launch_verified` and `Compute.close_verified`.
+The ordinary compiler and launches remain available for development.
+
+Creation requires every safety proof before compiling a pipeline without
+index checks. Unknown answers, missing solvers and failed proofs raise an
+error. A specification must keep tiny numbers exact. Every explicit case,
+and any requested support and general proof, must pass. Only explicit cases
+are admitted at execution, even with a general proof. Buffer byte lengths,
+parameter bits and group counts must match **one complete case**. The
+compiled program fixes the group size, subgroup contract and backend. Aliasing
+and launch requirements are always rechecked. No automatic tuning or fallback
+occurs. An external tuner must use verified handles for every trial.
+
+C callers use `sconeml_kernel_create_verified` and
+`sconeml_kernel_launch_verified`. Passing 1 for `require_results` excludes
+safety-only handles. Neither ordinary creation nor a later diagnostic query
+grants a proof. The ordinary launch function also enforces any case restriction.
+Use the normal release function.
+
 ## Requirements
 
 `requires condition` states what every launch must meet. It is part of the

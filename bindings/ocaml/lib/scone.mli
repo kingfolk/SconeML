@@ -459,6 +459,21 @@ module Compute : sig
   val compile : ?backend:backend -> ?checked:bool -> ?group:int * int * int ->
     ?subgroup:int -> 'launch definition -> 'launch t
 
+  type safety
+  type results
+  type ('launch, 'proof) verified
+
+  (** Require all five safety proofs before compiling an unchecked pipeline. *)
+  val compile_verified : ?backend:backend -> ?group:int * int * int ->
+    ?subgroup:int -> ?timeout:float -> 'launch definition -> ('launch, safety) verified
+
+  (** Also require exact results for a JSON specification. Only launches explicitly
+      listed in [sizes] can run, even if a general proof was requested. *)
+  val compile_specified : ?backend:backend -> ?group:int * int * int ->
+    ?subgroup:int -> ?timeout:float -> spec:string -> 'launch definition -> ('launch, results) verified
+  val launch_verified : ('launch, 'proof) verified -> groups:int * int * int -> 'launch
+  val close_verified : ('launch, 'proof) verified -> unit
+
   (** Starts [groups] groups per axis once all arguments are given. *)
   val launch : 'launch t -> groups:int * int * int -> 'launch
 

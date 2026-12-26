@@ -1,6 +1,8 @@
 #include "sconeml.h"
 #include "src/kernel/KernelRuntime.h"
 #include "src/kernel/KernelVerifier.h"
+#include "src/tensor/ScalarProgram.h"
+#include "src/tools/KernelSpecification.h"
 #include "src/runtime/Tuner.h"
 #include "src/tensor/TensorProgramSession.h"
 #include <algorithm>
@@ -42,11 +44,30 @@ struct sconeml_buffer {
 struct sconeml_tuner {
   sconeml::runtime::Tuner value;
 };
+struct VerifiedLaunch {
+  std::array<uint32_t, 3> groups;
+  std::vector<uint32_t> parameters;
+  std::vector<size_t> bytes;
+
+  bool matches(const sconeml::kernel::KernelLaunch &launch) const {
+    if (groups != launch.groups || bytes.size() != launch.buffers.size() ||
+        !std::ranges::equal(parameters, launch.parameters))
+      return false;
+    for (size_t i = 0; i < bytes.size(); ++i)
+      if (bytes[i] != launch.buffers[i]->size())
+        return false;
+    return true;
+  }
+};
 struct sconeml_kernel {
   sconeml::kernel::Kernel program;
   std::string source;
   std::optional<sconeml::kernel::KernelMetal> metal;
   sconeml::kernel::KernelVerification verification{};
+  // Independent of the mutable diagnostic cache. No public operation can
+  // promote a previously created handle or change the underlying program.
+  bool verified = false;
+  std::vector<VerifiedLaunch> approved{};
 };
 namespace {
 void require(bool b, const char *s) {
@@ -945,6 +966,76 @@ sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
     *out = result.release();
   });
 }
+sconeml_status sconeml_kernel_create_verified(
+    const char *text, uint32_t backend, const char *specification,
+    uint32_t timeoutMs, sconeml_kernel **out, sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    using namespace sconeml;
+    using kernel::Verdict;
+    require(text && out, "kernel text or output pointer is null");
+    require(backend <= SCONEML_METAL, "kernels run on CPU or METAL");
+    auto handle = std::make_unique<sconeml_kernel>();
+    auto &program = handle->program;
+    program = kernel::parseKernel(text);
+    const auto timeout = timeoutMs ? timeoutMs : 5000;
+    const auto proof = kernel::verifyKernel(program, timeout);
+    if (!proof.proven())
+      throw std::invalid_argument("kernel safety not proven: " +
+          proof.raceDetail + proof.boundsDetail + proof.readDetail +
+          proof.loopDetail + proof.laneDetail);
+    if (specification) {
+      const tools::KernelSpecification spec(specification);
+      require(!spec.ignoreTiny, "verified execution requires exact tiny numbers");
+      if (const auto issue = spec.mismatch(program); !issue.empty())
+        throw std::invalid_argument(issue);
+      if (!spec.supports.empty()) {
+        const auto support = kernel::verifyKernelLaunches(program, spec.family(program), timeout);
+        if (support.verdict != Verdict::Proven)
+          throw std::invalid_argument("launch support not proven: " + support.message);
+      }
+      for (const auto &c : spec.cases) {
+        const auto launch = spec.launch(program, c);
+        const auto result = equality::verifyKernelResult(program, launch, {timeout, false});
+        if (result.verdict != Verdict::Proven)
+          throw std::invalid_argument("kernel results not proven: " + result.message);
+        VerifiedLaunch key{launch.groups, launch.parameters,
+                           std::vector<size_t>(program.bufferCount())};
+        for (size_t i = 0; i < launch.arguments.size(); ++i)
+          if (const auto binding = launch.arguments[i])
+            key.bytes[*binding] = c.program.arguments()[i].elementCount *
+                                  elementBytes(c.program.argumentType(i));
+        for (size_t i = 0; i < launch.results.size(); ++i) {
+          const auto &r = c.program.values()[c.program.results()[i]];
+          key.bytes[launch.results[i]] = tensorProgramElements(r.shape) * elementBytes(r.dtype);
+        }
+        handle->approved.push_back(std::move(key));
+      }
+      require(!handle->approved.empty(), "no proven launch");
+      if (spec.general) {
+        const auto general = equality::verifyGeneralResult(program, spec.generalCase(program), timeout);
+        if (!general.proven)
+          throw std::invalid_argument("general result not proven: " + general.message);
+      }
+    }
+    handle->verified = true;
+    handle->source = kernel::exportKernelMetal(program, false).source;
+    if (backend == SCONEML_METAL)
+      handle->metal.emplace(program, false);
+    *out = handle.release();
+  });
+}
+sconeml_status sconeml_kernel_launch_verified(
+    const sconeml_kernel *kernel, int32_t requireResults,
+    sconeml_buffer *const *buffers, size_t bufferCount,
+    const uint32_t *parameters, size_t parameterCount, const uint32_t groups[3],
+    sconeml_error *e) noexcept {
+  if (!kernel || !kernel->verified || (requireResults && kernel->approved.empty()))
+    return error(e, SCONEML_INVALID_ARGUMENT, "missing required kernel proof");
+  return sconeml_kernel_launch(kernel, buffers, bufferCount, parameters,
+                              parameterCount, groups, e);
+}
 sconeml_status sconeml_kernel_source(const sconeml_kernel *kernel,
                                      const char **out,
                                      sconeml_error *e) noexcept {
@@ -975,6 +1066,10 @@ sconeml_kernel_launch(const sconeml_kernel *kernel,
     }
     const KernelLaunch launch{
         bound, {parameters, parameterCount}, {groups[0], groups[1], groups[2]}};
+    if (!kernel->approved.empty())
+      require(std::any_of(kernel->approved.begin(), kernel->approved.end(),
+                          [&](const auto &key) { return key.matches(launch); }),
+              "launch outside the proven specification");
     if (kernel->metal)
       kernel->metal->launch(launch);
     else

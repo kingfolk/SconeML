@@ -224,6 +224,23 @@ int main(int argc, char **argv) {
   elements(SCONEML_CPU);
   tuning(SCONEML_CPU);
   verification();
+  const char *safe = "(kernel clear (group 1 1 1) (output y u32) "
+                     "(requires (eq (global_count 0) (length y))) "
+                     "(requires (eq (global_count 1) (u32 1))) "
+                     "(requires (eq (global_count 2) (u32 1))) "
+                     "(store y (global_id 0) (u32 0)))";
+  const uint32_t one[] = {1, 1, 1};
+  sconeml_buffer *target;
+  assert(!sconeml_buffer_create(1, &target, &e));
+  assert(!sconeml_kernel_create(safe, SCONEML_CPU, 1, &kernel, &e));
+  assert(sconeml_kernel_launch_verified(kernel, 0, &target, 1, NULL, 0, one, &e));
+  sconeml_kernel_release(kernel);
+  assert(sconeml_kernel_create_verified(text, SCONEML_CPU, NULL, 0, &kernel, &e) && !kernel);
+  assert(!sconeml_kernel_create_verified(safe, SCONEML_CPU, NULL, 0, &kernel, &e));
+  assert(sconeml_kernel_launch_verified(kernel, 1, &target, 1, NULL, 0, one, &e));
+  assert(!sconeml_kernel_launch_verified(kernel, 0, &target, 1, NULL, 0, one, &e));
+  sconeml_kernel_release(kernel);
+  sconeml_buffer_release(target);
   if (metal) {
     run(SCONEML_METAL);
     elements(SCONEML_METAL);
