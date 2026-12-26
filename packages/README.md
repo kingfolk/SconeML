@@ -8,7 +8,11 @@ to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
 - `include/sconeml.h`, `lib/` and `lib/pkgconfig/sconeml.pc`: the C library.
 - `ocaml/`, `libsconeml.opam` and `sconeml.opam`: the OCaml library and PPX. Install them
   with `opam pin add` and the address of this archive.
-- `share/doc/sconeml/`: the licenses, an example each for C and OCaml, and two kernels.
+- `share/doc/sconeml/`: licenses, examples for C, OCaml and kernels, and the Lean
+  sources of the optional plan checker. With Lean 4.24.0, run
+  `(cd share/doc/sconeml/proof && lake build && python3 check.py)`.
+  Pass the absolute path of `share/doc/sconeml/proof/.lake/build/bin/sconeml-proof`
+  to `Scone.Verified.compile` as `~checker`.
 
 The folder can be moved. From this folder, try:
 
