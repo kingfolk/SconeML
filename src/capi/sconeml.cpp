@@ -1027,9 +1027,9 @@ sconeml_kernel_verify_properties(sconeml_kernel *kernel, uint32_t timeoutMs,
     v = sconeml::kernel::verifyKernel(kernel->program,
                                       timeoutMs ? timeoutMs : 5000);
     const sconeml::kernel::Verdict all[] = {v.races, v.bounds, v.reads,
-                                            v.loops};
+                                            v.loops, v.lanes};
     const std::string *texts[] = {&v.raceDetail, &v.boundsDetail, &v.readDetail,
-                                  &v.loopDetail};
+                                  &v.loopDetail, &v.laneDetail};
     for (size_t i = 0; i < count; ++i) {
       verdicts[i] = uint32_t(all[i]);
       details[i] = texts[i]->c_str();

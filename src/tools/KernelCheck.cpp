@@ -82,6 +82,8 @@ Names name(KernelProperty property) {
     return {"outer-index", "cannot exclude an outer index: "};
   case KernelProperty::Reads:
     return {"undefined-read", "cannot exclude an undefined read: "};
+  case KernelProperty::Lanes:
+    return {"inactive-lane", "cannot exclude an inactive lane: "};
   case KernelProperty::Loops:
     return {"endless-loop", "cannot exclude "};
   }
@@ -589,7 +591,8 @@ bool prove(const Question &q, Object &output) {
   output["properties"] = Object{{"races", name(result.races)},
                                 {"bounds", name(result.bounds)},
                                 {"reads", name(result.reads)},
-                                {"loops", name(result.loops)}};
+                                {"loops", name(result.loops)},
+                                {"lanes", name(result.lanes)}};
   for (const auto &finding : result.findings) {
     const auto [code, open] = name(finding.property);
     Object o{{"code", code},

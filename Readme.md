@@ -49,7 +49,7 @@ Development version: `0.7.0-dev`. The latest release is
 - **[Compute kernels](docs/kernels.md)** with threads, shared memory and barriers, as OCaml
   functions that OCaml code can specialize.
 - **[Proofs](docs/kernel-verification.md)** that a kernel has no data race, no index
-  outside its arrays, no undefined read and no endless loop, for all inputs and sizes. The
+  outside its arrays, no undefined shared read, no inactive source lane and no endless loop, for all inputs and sizes. The
   shaders behind tensor programs are proven in the same way, all but `Fast`.
 - **[Proofs of results](docs/kernel-equality.md)**: that a kernel computes the bits of a tensor
   program, for all inputs at given sizes, and for many kernels at all sizes. `sconeml check` does

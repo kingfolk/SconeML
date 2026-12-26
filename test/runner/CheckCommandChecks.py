@@ -15,9 +15,9 @@ parser.add_argument('--examples', type=Path,
 options = parser.parse_args()
 cli = str(Path(options.cli).resolve())
 folder = tempfile.TemporaryDirectory(prefix='sconeml-check-')
-PROPERTIES = ('races', 'bounds', 'reads', 'loops')
+PROPERTIES = ('races', 'bounds', 'reads', 'loops', 'lanes')
 CODES = {'races': 'race', 'bounds': 'outer-index', 'reads': 'undefined-read',
-         'loops': 'endless-loop'}
+         'loops': 'endless-loop', 'lanes': 'inactive-lane'}
 
 
 def run(arguments, status, stdin='', **environment):
@@ -227,6 +227,51 @@ def specified(kernel, specification, status):
     path = Path(folder.name) / 'spec.json'
     path.write_text(json.dumps(specification))
     return check(kernel, status, '--spec', str(path))
+
+
+KERNEL = """(kernel identity (group 32 1 1) (subgroup 32)
+  (input x i32) (output y i32)
+  (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
+  (let i (global_id 0))
+  (let inside (and (lt i (length x)) (lt i (length y))))
+  (if GUARD
+    (then
+      (let a (subgroup_broadcast (i32 42) (u32 0)))
+      (if inside (then (store y i (add (load x i) (sub a a))))))
+    (else
+      (if inside (then (store y i (load x i)))))))
+"""
+SPEC = {
+    "program": "x", "dtype": "i32", "parameters": {},
+    "inputs": {"x": {"shape": ["n"]}},
+    "outputs": [{"name": "y", "shape": ["n"]}],
+    "threads": ["n", 1, 1], "sizes": [{"n": 32}],
+    "supports": {"n": [1, 64]}, "general": True,
+}
+LAUNCH = {
+    "groups": [1, 1, 1], "parameters": {},
+    "buffers": {"x": {"values": list(range(32))}, "y": {"length": 32}},
+}
+
+
+for guard, status in [('(bool true)', 0), ('(eq (lane) (u32 1))', 3)]:
+    identity = KERNEL.replace("GUARD", guard)
+    proof = specified(identity, SPEC, status)
+    execution = replay(identity, LAUNCH, status)
+    assert proof["accepted"] == execution["passed"] == (status == 0), proof
+    if status:
+        assert proof["properties"]["lanes"] == "refuted", proof
+        fault = proof["diagnostics"][0]
+        assert fault["code"] == execution["diagnostics"][0]["code"] == "inactive-lane", fault
+        assert replay(identity, fault["launch"], 3)["diagnostics"][0]["code"] == fault["code"]
+
+for width in (4, 8, 32):
+    for count, source, status in [(width, '(u32 1)', 0), (width+1, '(u32 1)', 3),
+                                  (width+1, '(lane)', 0)]:
+        program = (f'(kernel k (group {count} 1 1) (subgroup {width}) (output y i32) '
+                   f'(let a (subgroup_shuffle (u32 42) {source})))')
+        verdict = check(program, status)
+        assert verdict['properties']['lanes'] == ('refuted' if status else 'proven'), verdict
 
 
 def verdicts(answer):

@@ -2,7 +2,9 @@
 
 ## 0.7.0 (in development)
 
-Nothing yet.
+- Kernel verification now checks active source lanes in subgroup broadcasts and
+  shuffles. The new `lanes` property participates in CLI and OCaml acceptance.
+  Older C callers may still ask for a prefix of the properties.
 
 ## 0.6.0 (2026-12-25)
 

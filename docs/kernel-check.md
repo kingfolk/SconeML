@@ -1,7 +1,7 @@
 # Checking kernels on the command line
 
 `sconeml check` proves that a kernel in its [text form](kernels.md#text-form-and-c-abi) has no
-data race, no index outside its arrays, no read of undefined shared memory and no endless loop,
+data race, no index outside its arrays, no read of undefined shared memory or inactive lane and no endless loop,
 for all launches. It asks the same [questions](kernel-verification.md) as `Compute.verify`, but
 needs no OCaml, only the tool and [z3](install.md). The answer is JSON for other programs, such
 as one that writes kernels. With a [specification](#specifications) it also proves that the
@@ -21,6 +21,7 @@ sconeml check examples/kernels/scale.kernel
   "kernel": "scale",
   "properties": {
     "bounds": "proven",
+    "lanes": "proven",
     "loops": "proven",
     "races": "proven",
     "reads": "proven"
@@ -66,6 +67,7 @@ with less space than the tool prints:
 | `outer-index` | an index is outside its array | `bounds` |
 | `undefined-read` | no thread has written this element of a shared array | `reads` |
 | `endless-loop` | a loop never ends | `loops` |
+| `inactive-lane` | the source lane does not participate | `lanes` |
 | `syntax` | the text does not follow the [grammar](kernels.md#text-form-and-c-abi) | |
 | `name` | a name is unknown, defined twice, or of something else | |
 | `type` | an operand has the wrong type | |
@@ -79,7 +81,7 @@ with less space than the tool prints:
 | `weak-specification` | the specification also accepts a [wrong kernel](#specifications-that-overlook-errors) | |
 | `changed-specification`, `certificate` | the files are [not the ones](#kernels-by-someone-else) that they should be | |
 
-The `verdict` of the first four is `refuted` if there is a `launch` on which the error occurs,
+The `verdict` of the first five is `refuted` if there is a `launch` on which the error occurs,
 and `unproven` if the tool has found neither a proof nor an error. Then the message names the
 accesses in question. One cause can have several diagnostics: without the barrier the read above
 is also not known to be defined. Mend refuted ones first; for the others, a condition or a [requirement](kernel-verification.md#requirements)
@@ -213,7 +215,7 @@ least sizes that the kernel rejects:
 
 Launches that cannot exist do not count, for example with 2^32 threads.
 
-The four properties without a specification hold for all sizes, but `results` only for those
+The five properties without a specification hold for all sizes, but `results` only for those
 in `cases`, unless the specification demands [more](#results-for-all-sizes). So that a kernel cannot be right for the `sizes` alone, ten more from the range are
 proven, and some in which a size is next to a number in the kernel, as in `n = 977`. These have
 `"sampled": true`. They depend on the text of the kernel, so that they cannot be known before.

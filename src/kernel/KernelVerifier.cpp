@@ -48,7 +48,7 @@ using Kind = Statement::Kind;
 using Threads = std::array<Term, 2>; // one term for each of the two threads
 enum class Case : uint8_t { Shared, Device, Foreign };
 using Property = KernelProperty;
-constexpr size_t Properties = 4;
+constexpr size_t Properties = 5;
 constexpr size_t MaxObligations = 20000;
 
 struct Access {
@@ -109,7 +109,9 @@ public:
         usesSubgroups(any(kernel.body,
                           [](const Expression &e) {
                             return e.op == Op::Lane || e.op == Op::LaneCount ||
-                                   e.op == Op::SubgroupId;
+                                   e.op == Op::SubgroupId ||
+                                   e.op == Op::SubgroupShuffle ||
+                                   e.op == Op::SubgroupBroadcast;
                           })),
         obligations(obligations) {}
   struct Facts {
@@ -185,6 +187,7 @@ private:
   size_t accesses = 0, whole = 0; // the first access of the same load
   // Pairs of accesses from here on are known from an earlier iteration.
   size_t repeated = SIZE_MAX;
+  bool uniformControl = false;
   bool silent = false; // whether statements run again without obligations
   size_t loops = 0;
   const Place *place = nullptr;
@@ -295,6 +298,17 @@ private:
     std::vector<Value> x;
     for (const auto &operand : e.operands)
       x.push_back(evaluate(operand, k, path));
+    if (!silent && k == 0 && kind == Case::Foreign &&
+        (e.op == Op::SubgroupBroadcast || e.op == Op::SubgroupShuffle)) {
+      // A thread may always read itself. For other lanes we require
+      // full subgroups and uniform participation at this dynamic instruction.
+      const auto source = x[1][0];
+      const auto active = full && uniformControl
+                              ? t.less(source, launch.laneCount)
+                              : t.equal(source, lane[k]);
+      add({t.both(path, t.negate(active)), Property::Lanes, place->offset,
+           "source lane may not participate at " + place->text(), {place}});
+    }
     if (e.op >= Op::AtomicAdd) {
       if (e.op <= Op::AtomicMaximum)
         touched.push_back({Access::Atomic, e.reference, path, x[0][0]});
@@ -693,6 +707,7 @@ private:
   void execute(const std::vector<Statement> &list, State &state, bool inStep) {
     for (const auto &s : list) {
       place = &s.place;
+      uniformControl = s.uniformControl;
       switch (s.kind) {
       case Kind::Let:
       case Kind::Set:
@@ -927,7 +942,7 @@ public:
       }
     } catch (const std::length_error &) {
       result.raceDetail = result.boundsDetail = result.readDetail =
-          result.loopDetail = "the kernel has too many pairs of accesses";
+          result.loopDetail = result.laneDetail = "the kernel has too many pairs of accesses";
       return result;
     }
     const auto open = proveLinear();
@@ -952,6 +967,7 @@ public:
     answer(Property::Bounds, result.bounds, result.boundsDetail);
     answer(Property::Reads, result.reads, result.readDetail);
     answer(Property::Loops, result.loops, result.loopDetail);
+    answer(Property::Lanes, result.lanes, result.laneDetail);
     return result;
   }
 
@@ -1329,8 +1345,12 @@ private:
                     .steps = 50000});
     } catch (const KernelLoopLimit &) {
       // Perhaps the launch is only too long.
-    } catch (const KernelInactiveLane &) {
-      // Another error came first.
+    } catch (const KernelInactiveLane &fault) {
+      if (property == Property::Lanes) {
+        const auto &d = fault.details;
+        return KernelFinding{property, d.message, d.places,
+                             KernelFinding::Refutation{x, d.thread, d.group}};
+      }
     } catch (const KernelFault &fault) {
       const auto &d = fault.details;
       return KernelFinding{property, d.message, d.places,

@@ -474,8 +474,8 @@ module Compute : sig
       one of them writes, unless both accesses are atomic. [bounds]: no index
       lies outside its array, so that [~checked:false] is safe. [reads]: no thread
       reads an element of a shared array before one is written there. [loops]: every
-      loop ends. *)
-  type verification = { races : verdict; bounds : verdict; reads : verdict; loops : verdict }
+      loop ends. [lanes]: shuffle and broadcast read participating lanes. *)
+  type verification = { races : verdict; bounds : verdict; reads : verdict; loops : verdict; lanes : verdict }
 
   (** Considers all inputs, sizes and schedules without running the kernel. Needs
       the program z3, whose queries take at most [timeout] seconds each. See

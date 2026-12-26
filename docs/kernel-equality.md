@@ -1,6 +1,6 @@
 # Kernels that compute a tensor program
 
-The four [properties](kernel-verification.md) say that a kernel does nothing undefined, not that
+The five [properties](kernel-verification.md) say that a kernel does nothing undefined, not that
 its results are right. A kernel that writes nothing has all of them. For the results there is a
 second proof: a launch leaves in the output buffers, bit for bit, what a
 [tensor program](tensor-programs.md) defines, whatever the input buffers contain. It holds for the
