@@ -94,14 +94,36 @@ all results were right.
   find that these are the same as the operations on bits in the program. The message did not help: it
   shortened both expressions, and what was left of them was equal. The agent then tried many
   variants. **A kernel that is not accepted may be right**, and this is where agents lose time.
-  Since then the solver [goes in small steps](kernel-equality.md): it proves this first kernel at all
-  of its sizes. Otherwise the message names [the step that is
-  open](kernel-check.md#results-that-are-not-proven). The task was not repeated with an agent.
+  [What changed since](#maxima-again) helps here.
 
 These agents were not kept from other files by the system, as a command of `benchmark.py` would be on
 macOS. They were told to stay in their folders, the solutions were taken away, and none of their
 142 shell commands names another folder. One run for each task with one model says little about how
 often agents succeed. The tasks are short, and all but `maxima` were easy for this one.
+
+### Maxima again
+
+Since then the solver [goes in small steps](kernel-equality.md), and a message names
+[the step that is open](kernel-check.md#results-that-are-not-proven). The first kernel for `maxima`
+above is now proven at all of its sizes. On the same day six more agents of the same kind did this
+task ([data](benchmarks/m53-maxima.csv), [kernels](../test/agents/answers/maxima)). The documents now
+have an example that is close to it, so three of the agents got the documents from before.
+
+| | Before | Now | Now, with the earlier documents |
+| --- | --- | --- | --- |
+| agents | 1 | 3 | 3 |
+| accepted | 1 | 3 | 3 |
+| accepted, but wrong | 0 | 0 | 0 |
+| checks, with trials | 43 | 1, 1, 1 | 1, 1, 2 |
+| seconds | 169 | 33 to 37 | 36 to 49 |
+
+The solver makes the difference, not the example: the tool from before accepts none of these six
+kernels, and leaves 9 to 12 of their 20 or 21 sizes open. All six compare f32 numbers, like the first
+kernel above. The one second check was for a missing requirement that rows are not empty.
+
+No agent saw a message about an open step, so these runs do not tell whether it helps. A check of
+these kernels takes 13 to 19 seconds, nearly half of the time of an agent. One agent wrote the answer
+of a check to a temporary file outside its folder; otherwise they stayed in their folders.
 
 ## How the judge is tested
 

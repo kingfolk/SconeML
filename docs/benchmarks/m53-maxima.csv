@@ -1,0 +1,7 @@
+run,accepted,wrong,checks,trials,seconds,diagnostics,lines,launches,accepted_before,unproven_before,cases
+changed-1,1,0,1,0,33,,20,29,0,10,20
+changed-2,1,0,1,0,35,,21,29,0,12,20
+changed-3,1,0,1,0,37,,21,29,0,12,20
+earlier-1,1,0,1,0,36,,21,29,0,9,21
+earlier-2,1,0,2,0,49,outer-index,17,29,0,12,20
+earlier-3,1,0,1,0,39,,20,29,0,12,20
