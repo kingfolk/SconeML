@@ -93,6 +93,7 @@ typedef struct sconeml_program sconeml_program;
 typedef struct sconeml_result sconeml_result;
 typedef struct sconeml_session sconeml_session;
 typedef struct sconeml_buffer sconeml_buffer;
+typedef struct sconeml_queue_trace sconeml_queue_trace;
 typedef struct sconeml_kernel sconeml_kernel;
 /* Optional per-call error destination. Reset on success; messages are UTF-8
  * byte strings, NUL-terminated and possibly truncated to fit this fixed buffer.
@@ -404,6 +405,21 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *, size_t offset,
                                          void *data, size_t size,
                                          sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
+
+/* Additive to ABI 1. Verified i32 plans only. Serialize all calls on a trace
+   and its 1..65 distinct, fresh buffers. Finish the run before releasing those
+   buffers. Events are available only after successful finish and all releases.
+   The returned string belongs to the trace until release. */
+sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
+                                          size_t count,
+                                          sconeml_queue_trace **out,
+                                          sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *,
+                                          sconeml_error *) SCONEML_NOEXCEPT;
+sconeml_status sconeml_queue_trace_events(sconeml_queue_trace *,
+                                          const char **out,
+                                          sconeml_error *) SCONEML_NOEXCEPT;
+void sconeml_queue_trace_release(sconeml_queue_trace *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. Sessions over device memory, without host copies. The call
  * returns after submission and orders like a kernel launch. The output has the
  * element count of the result and is not an input; its previous contents are

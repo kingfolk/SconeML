@@ -1,4 +1,4 @@
-import Scone.Translation
+import Scone.Queue
 open Scone
 
 private def flag : Nat → Option Bool
@@ -42,9 +42,37 @@ private def parse (args : List String) : Option (Graph × Source × List Step ×
   let (stages, code) := rest.splitAt (rest.length / 2)
   return (← graph raw, s, ← stages.mapM step, code)
 
+private def event (arg : String) : Option Event := do
+  let kind :: fields := arg.splitOn ":" | none
+  match kind, ← fields.mapM String.toNat? with
+  | "w", [slot,n] => return .write slot n
+  | "r", [slot,n,writer] => return .read slot n writer
+  | "g", [ticket,src,dst,writer] => return .submit ticket src dst writer
+  | "c", [ticket] => return .complete ticket
+  | "s", [] => return .seal
+  | "d", [slot] => return .retire slot
+  | _, _ => none
+
+private def traceEvents (arg : String) : Option (List Event) := do
+  let events := arg.splitOn ","
+  guard (events.length ≤ 196)
+  events.mapM event
+
 def main (args : List String) : IO UInt32 := do
-  match parse args with
+  let (trace, plan) := match args with
+    | "queue" :: raw :: rest => (some raw, rest)
+    | _ => (none, args)
+  match parse plan with
   | some (g, s, ts, code) =>
+    if let some raw := trace then
+      let some events := traceEvents raw | do
+        IO.eprintln "malformed queue evidence"
+        return 2
+      if validateRun g s ts code events then
+        IO.println "queue accepted"
+        return 0
+      IO.eprintln "inconsistent plan or queue trace"
+      return 3
     if validate g s ts code then
       IO.println "scone2 accepted"
       return 0

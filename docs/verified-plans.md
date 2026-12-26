@@ -2,7 +2,8 @@
 
 `Scone.Verified` lowers a small, closed fragment of a real `[%scone]` graph.
 A separate Lean executable checks the generated instructions against the
-source before they can run. Build it with Lean 4.24.0 and Lake. The checker
+source before they can run and checks the queue trace before returning
+each result. Build it with Lean 4.24.0 and Lake. The checker
 has no third-party Lean dependencies.
 
 ```sh
@@ -82,8 +83,42 @@ A final odd element is added to zero. Empty sum yields one zero. Each
 pass halves the live prefix rounded up. Private slot capacities are the
 maximum lengths assigned to them. The serial plan can alternate two slots.
 The device queue orders dependent Metal operations. A host read waits for
-its producer and a host write completes before the next launch. Reads and
-launches propagate errors. All slots retire on success or failure.
+all outstanding submissions of the plan and a host write completes before
+the next launch. Reads and launches propagate errors. The binding attempts
+to drain outstanding work and closes the private buffers on exceptional
+exits too.
+
+## Queue evidence
+
+`Verified.run_with_evidence plan x` returns the tensor and a list of arguments
+for replay. The list starts with `queue`, followed by a comma-separated event
+stream as one argument, then the complete `Verified.evidence plan` list.
+The checker must exit successfully and print `queue accepted`. Both run
+functions start a checker process on each successful execution. Keep the
+checker at the trusted path for the lifetime of the plan.
+
+| Event | Observation |
+| --- | --- |
+| `w:slot:bytes` | Host write at offset zero |
+| `g:ticket:src:dst:writer` | Device submission reading src and updating dst |
+| `c:ticket` | Successful completion observed when draining the plan |
+| `r:slot:bytes:writer` | Host read at offset zero |
+| `s` | Queue finished |
+| `d:slot` | Private buffer released |
+
+Tickets increase in submission order and can have gaps from other runs.
+Writer zero means a host-produced prefix or a fresh zero buffer. Completion
+events report checks in submission order. Hardware may have finished earlier
+and multiple submissions can share one Metal command. An empty grid issues
+no ticket. The log contains no tensor data.
+
+The C recorder attaches to 1–65 distinct fresh buffers in slot order via
+`sconeml_queue_trace_create`. Serialize all operations for a trace. Call
+`sconeml_queue_trace_finish` before releasing the buffers, then obtain the
+borrowed string from `sconeml_queue_trace_events` and keep the trace alive
+until done with it. Finally call `sconeml_queue_trace_release`. A failed
+device submission, early release or overflow prevents publication. Recording
+is specific to these private slots and adds no global device synchronization.
 
 ## Scope of the proofs
 
@@ -111,10 +146,18 @@ accepted plan, any input of the given length and arbitrary old slot contents.
   reference emitter. Executing the corresponding lowered formulas returns
   the input graph’s result if all stages succeed, and no value otherwise.
 
-The theorem starts at the decoded graph and ends at lowered expressions
-and their reference encoding. It trusts the snapshot and wire parsers,
-the checker binary, faithful host interpretation and the C kernel parser.
+[The queue proof](../proof/Scone/Queue.lean) covers decoded runtime events.
+The checker reconstructs the expected slot accesses, byte counts and producer
+tickets from the plan and the observed submission IDs. `audit_safe` proves
+that each host access has no pending submissions. `Safe.accounted` proves
+that completion tickets match submissions in order before any retirement,
+then each private slot retires once. `audited_translation_sound` combines
+this property with the translation theorem.
+
+These proofs assume faithful snapshots, event recording and completion
+reports, wire parsers, the checker binary, the host interpreter and C kernel
+parser. Offline replay checks consistency and cannot authenticate a log.
 Metal stages additionally pass [kernel verification](kernel-verification.md).
-Native code generation, device queue ordering, memory management, drivers and
-hardware remain assumptions. This opt-in path uses no automatic tuning,
+Native code generation, physical queue ordering, allocation and pooling,
+drivers and hardware remain assumptions. This opt-in path uses no automatic tuning,
 fast math or implicit fallback.

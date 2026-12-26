@@ -1,5 +1,6 @@
 #include "src/runtime/DeviceBuffer.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstring>
 #include <deque>
@@ -187,6 +188,92 @@ void waitForReaders(Memory &m, Lock &lock) {
 }
 } // namespace
 
+// No allocation in the recorder during submission or destruction. Up to
+// 64 stages (two events each), input, output, seal and 65 retirements.
+struct QueueTrace {
+  struct Event {
+    char kind;
+    std::array<uint64_t, 4> fields;
+    size_t count;
+  };
+  std::array<Event, 196> events;
+  size_t count = 0, live = 0;
+  bool invalid = false, sealed = false;
+  Submissions pending;
+
+  void record(char kind, std::initializer_list<uint64_t> fields) {
+    if (count == events.size() || sealed != (kind == 'd')) {
+      invalid = true;
+      return;
+    }
+    auto &e = events[count++];
+    e.kind = kind;
+    e.count = fields.size();
+    std::copy(fields.begin(), fields.end(), e.fields.begin());
+  }
+
+  // Only receipts from this run. Preserve the first failing submission even
+  // if its destination was subsequently reused.
+  void complete(Lock &lock) {
+    finishAll(pending, lock);
+    for (const auto &s : pending) {
+      if (!s->error.empty()) {
+        invalid = true;
+        throw std::runtime_error(s->error);
+      }
+      record('c', {s->order + 1});
+    }
+    pending.clear();
+  }
+};
+
+std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const> buffers) {
+  if (buffers.empty() || buffers.size() > 65)
+    throw std::invalid_argument("expected 1 to 65 private queue slots");
+  auto trace = std::make_shared<QueueTrace>();
+  trace->pending.reserve(64);
+  Lock lock(runtime().mutex);
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    auto *b = buffers[i];
+    const auto previous = buffers.first(i);
+    if (!b || b->trace || b->memory ||
+        std::ranges::find(previous, b) != previous.end())
+      throw std::invalid_argument("expected distinct fresh queue slots");
+  }
+  for (auto *b : buffers) {
+    b->slot = trace->live++;
+    b->trace = trace;
+  }
+  return trace;
+}
+
+void finishQueue(QueueTrace &trace) {
+  Lock lock(runtime().mutex);
+  if (trace.sealed)
+    throw std::runtime_error("verified queue already finished");
+  trace.complete(lock);
+  trace.record('s', {});
+  trace.sealed = true;
+  if (trace.invalid)
+    throw std::runtime_error("invalid verified queue lifetime or use");
+}
+
+std::string queueEvents(const QueueTrace &trace) {
+  Lock lock(runtime().mutex);
+  if (trace.invalid || !trace.sealed || trace.live)
+    throw std::runtime_error("incomplete verified queue trace");
+  std::string out;
+  for (size_t i = 0; i < trace.count; ++i) {
+    const auto &e = trace.events[i];
+    if (i)
+      out += ',';
+    out += e.kind;
+    for (size_t j = 0; j < e.count; ++j)
+      out += ":" + std::to_string(e.fields[j]);
+  }
+  return out;
+}
+
 DeviceBuffer::DeviceBuffer(size_t bytes) : bytes(bytes) {
   if (bytes > maxNativeBytes())
     throw std::invalid_argument("buffer exceeds the device limit");
@@ -195,9 +282,21 @@ DeviceBuffer::~DeviceBuffer() {
   auto &r = runtime();
   Lock lock(r.mutex);
   release(r, std::move(memory));
+  if (trace) {
+    trace->record('d', {slot});
+    --trace->live;
+  }
 }
 void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
   Lock lock(runtime().mutex);
+  if (trace) {
+    if (offset || trace->sealed)
+      throw std::runtime_error("unexpected verified queue read");
+    trace->complete(lock);
+    trace->record('r',
+                  {slot, out.size(),
+                   memory && memory->writer ? memory->writer->order + 1 : 0});
+  }
   if (!memory) {
     lock.unlock();
     if (!out.empty())
@@ -212,30 +311,49 @@ void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
     std::memcpy(out.data(), memory->native.contents + offset, out.size());
 }
 void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
-  if (in.empty())
-    return;
-  if (in.size() != bytes) {
-    std::memcpy(contents().data() + offset, in.data(), in.size());
-    return;
+  if (trace) {
+    Lock lock(runtime().mutex);
+    if (offset || trace->invalid || !trace->pending.empty() || trace->sealed) {
+      trace->invalid = true;
+      throw std::runtime_error("unexpected verified queue write");
+    }
   }
-  auto &r = runtime();
-  {
-    Lock lock(r.mutex);
-    if (memory && !idle(*memory))
-      release(r, std::move(memory));
-    if (!memory)
-      memory = acquire(r, bytes, true);
-    memory->writer = nullptr;
-    memory->undefined = false;
+  if (!in.empty() && in.size() == bytes) {
+    auto &r = runtime();
+    {
+      Lock lock(r.mutex);
+      if (memory && !idle(*memory))
+        release(r, std::move(memory));
+      if (!memory)
+        memory = acquire(r, bytes, true);
+      memory->writer = nullptr;
+      memory->undefined = false;
+    }
+    std::memcpy(memory->native.contents, in.data(), in.size());
+  } else if (!in.empty()) {
+    std::memcpy(writableContents().data() + offset, in.data(), in.size());
   }
-  std::memcpy(memory->native.contents, in.data(), in.size());
+  if (trace) {
+    Lock lock(runtime().mutex);
+    // The new live prefix has a host producer, even for partial writes.
+    if (!in.empty())
+      memory->writer = nullptr;
+    trace->record('w', {slot, in.size()});
+  }
 }
 void DeviceBuffer::clear() {
   auto &r = runtime();
   Lock lock(r.mutex);
+  if (trace)
+    trace->invalid = true;
   release(r, std::move(memory));
 }
 std::span<std::byte> DeviceBuffer::contents() {
+  if (trace)
+    throw std::runtime_error("direct access to verified queue slot");
+  return writableContents();
+}
+std::span<std::byte> DeviceBuffer::writableContents() {
   auto &r = runtime();
   Lock lock(r.mutex);
   if (!memory) {
@@ -254,6 +372,8 @@ void *DeviceBuffer::prepare(Access access) {
   auto &r = runtime();
   const bool replace = access == Access::Write;
   Lock lock(r.mutex);
+  if (trace && (replace || trace->sealed))
+    throw std::runtime_error("unexpected verified queue device use");
   if (!memory) {
     memory = acquire(r, bytes, !replace);
     if (!replace)
@@ -307,8 +427,26 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
   auto submission = std::make_shared<Submission>();
   Lock lock(r.mutex);
   submission->work = std::move(work);
+  submission->order = r.submissions++;
   for (const auto &use : uses) {
     auto &m = *use.buffer->memory;
+    if (auto &trace = use.buffer->trace) {
+      if (uses.size() != 2 || uses[0].access != Access::Read ||
+          uses[1].access != Access::ReadWrite ||
+          uses[0].buffer == uses[1].buffer ||
+          uses[0].buffer->trace != uses[1].buffer->trace) {
+        trace->invalid = true;
+      } else if (use.access == Access::Read) {
+        if (trace->pending.size() == 64) {
+          trace->invalid = true;
+        } else {
+          trace->record('g', {submission->order + 1, use.buffer->slot,
+                              uses[1].buffer->slot,
+                              m.writer ? m.writer->order + 1 : 0});
+          trace->pending.push_back(submission);
+        }
+      }
+    }
     if (!m.writer || use.access == Access::Write)
       continue;
     // Settled producers are dropped here, so the chain behind a submission is
@@ -335,7 +473,6 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
     }
   if (auto recording = activeRecording.lock())
     recording->work.push_back(submission);
-  submission->order = r.submissions++;
   r.recent.push_back(std::move(submission));
   while (!r.recent.empty() && poll(*r.recent.front())) {
     if (r.unreported.empty())

@@ -7,6 +7,10 @@
   parser. The independent Lean checker rejects changes to any of these.
   Rebuild the checker with the binding. Version 0.7 evidence uses an older
   protocol and must be replayed with the 0.7 checker.
+- `Verified.run` checks the private queue trace with Lean before returning.
+  `Verified.run_with_evidence` also returns the replay arguments. Keep the
+  matching checker available for each run. The C ABI adds the
+  `sconeml_queue_trace_*` functions for recording these events.
 
 ## 0.7.0 (2026-12-26)
 

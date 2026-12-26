@@ -1011,9 +1011,13 @@ module Verified = struct
                | Times of formula * formula | Plus of formula * formula
   type executable = Host_loop of formula | Metal_grid of gpu | Empty_grid
   type t = {
-    n : int; scalar : bool; arguments : string list; code : (step * executable) list;
+    n : int; scalar : bool; checker : string; arguments : string list; code : (step * executable) list;
     lock : Mutex.t; mutable closed : bool
   }
+  type trace
+  external trace_create : B.owner array -> trace = "scone_trace_create"
+  external trace_finish : trace -> unit = "scone_trace_finish"
+  external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> string = "scone_graph_i32"
   external extract : program_owner -> int * int32 * int32 * bool = "scone_affine_i32"
 
@@ -1041,12 +1045,12 @@ module Verified = struct
       [tag;a;b;Bool.to_int (s.device=GPU);s.src;s.dst;s.version;s.wait_for;
        Bool.to_int s.transfer;s.count;s.guard;s.offset;s.groups])
 
-  let check checker args =
+  let check checker mode args =
     let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
     let answer = try In_channel.input_all channel with exn ->
       ignore (Unix.close_process_in channel); raise exn in
-    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> "scone2 accepted\n"
-    then invalid_arg "independent checker rejected the plan"
+    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> mode ^ " accepted\n"
+    then invalid_arg ("independent checker rejected " ^ mode ^ " evidence")
 
   (* The interpreter executes the same immutable tree that was serialized.
      Capture the Metal kernel text once, before any pipeline is built. *)
@@ -1110,11 +1114,12 @@ module Verified = struct
     let arguments = ["scone2";graph;string_of_int n;string_of_int (word a);
                      string_of_int (word b);string_of_int (Bool.to_int scalar)]
                     @ List.map encode steps @ texts in
-    check checker arguments;
+    let checker = Unix.realpath checker in
+    check checker "scone2" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s make -> code := (s,make ()) :: !code) steps finish;
-      {n;scalar;arguments;code=List.rev !code;lock=Mutex.create ();closed=false}
+      {n;scalar;checker;arguments;code=List.rev !code;lock=Mutex.create ();closed=false}
     with exn -> release !code; raise exn
 
   let evidence p = p.arguments
@@ -1133,32 +1138,42 @@ module Verified = struct
         if j < n then xs.(j) else 0l in
     B.write C.I32 ~offset:s.offset output (Array.init s.groups (fun i -> eval i expr))
 
-  let run p input = with_lock p.lock (fun () ->
+  let run_with_evidence p input = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
     if input.dimensions <> [|p.n|] then invalid_arg "verified input shape mismatch";
     (* Sizes are the maxima of all live prefixes assigned to each slot.
        Slots are private to this invocation, including exceptional exits. *)
-    let sizes = Array.make 65 1 in
+    let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) 0 p.code in
+    let sizes = Array.make (last_slot+1) 1 in
     sizes.(0) <- max 1 p.n;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
-    let slots = Array.make 65 None in
-    let buffer i = match slots.(i) with
-      | Some b -> b
-      | None ->
-        let b = B.create C.I32 sizes.(i) in
-        slots.(i) <- Some b; b in
-    Fun.protect ~finally:(fun () -> Array.iter (Option.iter B.close) slots) (fun () ->
-      B.write C.I32 (buffer 0) (bits input);
+    let slots = Array.map (B.create C.I32) sizes in
+    let execute () =
+      B.write C.I32 slots.(0) (bits input);
       let last = List.fold_left (fun previous (s,k) ->
-        (* The queue orders GPU dependencies. A host read waits for its
-           producer. A host write completes before the next submission. *)
+        (* A host read drains this plan. Consecutive GPU stages can stay
+           in flight together on the ordered device queue. *)
         if s.src <> previous then invalid_arg "stale plan input";
-        let x = buffer s.src and y = buffer s.dst in
+        let x = slots.(s.src) and y = slots.(s.dst) in
         (match k with
          | Metal_grid grid -> C.launch_verified grid ~groups:(s.groups,1,1) x y
          | Host_loop expr -> host s expr x y
          | Empty_grid -> assert (s.groups=0));
         s.dst) 0 p.code in
       let count,shape = if p.scalar then 1,[||] else p.n,[|p.n|] in
-      tensor_i32 ~shape (B.read C.I32 ~count (buffer last))))
+      tensor_i32 ~shape (B.read C.I32 ~count slots.(last)) in
+    let result,trace =
+      Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
+        let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in
+        match execute () with
+        | result -> trace_finish trace; result,trace
+        | exception exn ->
+          let backtrace = Printexc.get_raw_backtrace () in
+          (try trace_finish trace with _ -> ());
+          Printexc.raise_with_backtrace exn backtrace) in
+    let arguments = "queue" :: trace_events trace :: p.arguments in
+    check p.checker "queue" arguments;
+    result,arguments)
+
+  let run p input = fst (run_with_evidence p input)
 end

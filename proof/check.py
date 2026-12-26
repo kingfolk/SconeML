@@ -8,7 +8,7 @@ binary = Path(__file__).resolve().parent / '.lake/build/bin/sconeml-proof'
 def check(args, accept=True):
     run = subprocess.run([binary, *args], text=True, capture_output=True, timeout=10)
     assert run.returncode in ((0,) if accept else (2, 3)), (args, run)
-    assert run.stdout == ('scone2 accepted\n' if accept else ''), run
+    assert run.stdout == (f'{args[0]} accepted\n' if accept else ''), run
 
 
 def mutate(args, index, old, new):
@@ -82,10 +82,32 @@ for index, old, new in [(-4, 'host 3', 'host 2'), (-4, 'i32 7', 'i32 8'),
 # must still agree with the graph.
 check(header[:3] + ['6'] + header[4:] + [rows[0].replace(':7:', ':6:')] +
       rows[1:] + [code[0].replace('i32 7', 'i32 6')] + code[1:], False)
+expr = f'(add (mul {load} (i32 0)) (i32 0))'
 for n, gpu in [(0, True), (4294967295, True), (4294967295, False)]:
     groups = (n+31)//32 if gpu else n
-    expr = f'(add (mul {load} (i32 0)) (i32 0))'
     check(['scone2', f'{n},4,0:0,1:0,4:0:1,1:0,2:2:3', str(n), '0', '0', '0',
            f'2:0:0:{int(gpu)}:0:1:0:0:{int(gpu)}:{n}:{n}:0:{groups}',
            kernel(n, n, expr) if gpu else f'host {n} 0 {expr}'], not gpu or n == 0)
-print('Lean graph, plan, host and GPU instruction mutations and u32 boundaries passed')
+# Device tickets are global. Unrelated submissions can occur between 4 and 9.
+events = ('w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:2:1:0,g:9:1:2:4,'
+          'c:4,c:9,r:2:4:9,s,d:0,d:1,d:2')
+run = ['queue', events] + plan
+check(run)
+for old, new in [
+    ('g:4:2:1:0', 'g:4:2:2:0'), ('g:9:1:2:4', 'g:9:1:2:0'),
+    ('r:2:4:9', 'r:2:4:4'), ('w:1:12', 'w:1:8'), ('r:1:12:0,', ''),
+    ('c:4,', ''), ('c:9,', ''), ('c:9', 'failed:9'), ('c:4,c:9', 'c:9,c:4'),
+    ('c:9,r:2:4:9', 'r:2:4:9,c:9'), ('c:4', 'd:0,c:4'), ('s,', ''),
+    ('s,d:0', 'd:0,s'), ('d:1', 'd:0'), (',d:2', ''), ('d:2', 'd:2,w:1:4'),
+]:
+    mutate(run, 1, old, new)
+for ticket in ['3', '4']:  # coordinated ticket and receipt changes
+    check(['queue', events.replace(':9', ':' + ticket)] + plan, False)
+mutate(run, -1, 'load x', 'load y')
+check(['queue', 's,' * 196 + 's'] + plan, False)
+# Empty maps have no submission, including on GPU.
+empty = ['scone2', '0,4,0:0,1:0,4:0:1,1:0,2:2:3', '0', '0', '0', '0',
+         '2:0:0:1:0:1:0:0:1:0:0:0:0', kernel(0, 0, expr)]
+check(['queue', 'w:0:0,r:1:0:0,s,d:0,d:1'] + empty)
+check(['queue', 'w:0:0,g:1:0:1:0,c:1,r:1:0:1,s,d:0,d:1'] + empty, False)
+print('Lean graph, plan, instructions, queue lifetimes and u32 boundaries passed')

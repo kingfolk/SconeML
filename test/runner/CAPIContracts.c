@@ -13,6 +13,29 @@ static void ok(sconeml_status s) {
 static void bad(sconeml_status s) {
   assert(s == SCONEML_INVALID_ARGUMENT && e.code == s && e.message[0]);
 }
+static void queue_trace(void) {
+  sconeml_buffer *b;
+  ok(sconeml_buffer_create(1, &b, &e));
+  sconeml_buffer *aliases[] = {b, b};
+  sconeml_queue_trace *trace;
+  bad(sconeml_queue_trace_create(aliases, 2, &trace, &e));
+  assert(!trace);
+  ok(sconeml_queue_trace_create(&b, 1, &trace, &e));
+  uint32_t x = 7, out = 0;
+  ok(sconeml_buffer_write(b, 0, &x, 1, &e));
+  ok(sconeml_buffer_read(b, 0, &out, 1, &e));
+  assert(out == x);
+  ok(sconeml_queue_trace_finish(trace, &e));
+  const char *events = NULL;
+  assert(sconeml_queue_trace_events(trace, &events, &e) ==
+             SCONEML_EXECUTION_ERROR &&
+         !events);
+  sconeml_buffer_release(b);
+  ok(sconeml_queue_trace_events(trace, &events, &e));
+  assert(!strcmp(events, "w:0:4,r:0:4:0,s,d:0"));
+  sconeml_queue_trace_release(trace);
+  sconeml_queue_trace_release(NULL);
+}
 static void check(const sconeml_result *r, const int64_t *shape, size_t rank,
                   const uint32_t *bits, size_t count) {
   sconeml_result_view v;
@@ -231,6 +254,7 @@ int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
   assert(sconeml_abi_version() == 1);
+  queue_trace();
   types();
   gradients();
   several_results();

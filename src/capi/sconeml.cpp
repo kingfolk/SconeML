@@ -41,6 +41,10 @@ struct sconeml_profile {
 struct sconeml_buffer {
   sconeml::runtime::DeviceBuffer value;
 };
+struct sconeml_queue_trace {
+  std::shared_ptr<sconeml::runtime::QueueTrace> value;
+  std::string events;
+};
 struct sconeml_tuner {
   sconeml::runtime::Tuner value;
 };
@@ -869,6 +873,44 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *buffer,
   });
 }
 void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }
+sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
+                                          size_t count,
+                                          sconeml_queue_trace **out,
+                                          sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(buffers && count && count <= 65 && out, "invalid queue slots");
+    std::vector<sconeml::runtime::DeviceBuffer *> slots;
+    for (size_t i = 0; i < count; ++i) {
+      require(buffers[i], "null queue slot");
+      slots.push_back(&buffers[i]->value);
+    }
+    *out = new sconeml_queue_trace{sconeml::runtime::traceQueue(slots), {}};
+  });
+}
+sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *trace,
+                                          sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(trace, "queue trace is required");
+    sconeml::runtime::finishQueue(*trace->value);
+  });
+}
+sconeml_status sconeml_queue_trace_events(sconeml_queue_trace *trace,
+                                          const char **out,
+                                          sconeml_error *e) noexcept {
+  if (out)
+    *out = nullptr;
+  return call(e, [&] {
+    require(trace && out, "queue trace and output are required");
+    if (trace->events.empty())
+      trace->events = sconeml::runtime::queueEvents(*trace->value);
+    *out = trace->events.c_str();
+  });
+}
+void sconeml_queue_trace_release(sconeml_queue_trace *trace) noexcept {
+  delete trace;
+}
 sconeml_status sconeml_builder_label(sconeml_builder *b, const char *label,
                                      sconeml_error *e) noexcept {
   return call(e, [&] {

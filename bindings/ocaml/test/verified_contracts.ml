@@ -11,15 +11,17 @@ let configs = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host
 
 (* Replay the exact arguments captured by the implementation, then change
    just an operand, host instruction or Metal kernel byte. *)
-let replay plan =
-  let args = Array.of_list (V.evidence plan) in
-  let run good =
+let replay_args args good =
     let argv = Array.append [|checker|] args in
     let null = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
     let pid = Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
       Unix.create_process checker argv Unix.stdin null null) in
     let _,status = Unix.waitpid [] pid in
-    require (status = Unix.WEXITED (if good then 0 else 3)) "replay verdict" in
+    require (status = Unix.WEXITED (if good then 0 else 3)) "replay verdict"
+
+let replay plan =
+  let args = Array.of_list (V.evidence plan) in
+  let run = replay_args args in
   let mutate i change =
     let original = args.(i) in
     args.(i) <- change original;
@@ -49,7 +51,15 @@ let sample n =
         let c = V.compile ~checker ~map ~reduce ~fuse ~reuse p in
         Fun.protect ~finally:(fun () -> V.close c) (fun () ->
           if scalar && n=3 then replay c;
-          let y = V.run c x in
+          let y,record = V.run_with_evidence c x in
+          if scalar && n=3 then begin
+            match record with
+            | "queue" :: events :: args when args = V.evidence c ->
+              replay_args (Array.of_list record) true;
+              let early = "queue" :: ("d:0," ^ events) :: args in
+              replay_args (Array.of_list early) false
+            | _ -> failwith "missing runtime evidence"
+          end;
           require (bits y = answer && shape y = if scalar then [||] else [|n|])
             (String.concat " " (V.evidence c));
           let zeros = tensor_i32 ~shape:[|n|] (Array.make n 0l) in
@@ -73,6 +83,15 @@ let () =
     [[%scone fun x -> (x+1)*3]; [%scone fun x -> x*3+x];
      [%scone fun x -> let _unused=x+x in x*3+1]];
   let p = compile [%scone fun x -> x * (-7) + (-3)] in
+  (* A compile-time verdict alone cannot authorize a returned tensor. *)
+  let old = Filename.temp_file "scone-compile-only" ".sh" in
+  Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
+    Out_channel.with_open_text old (fun out ->
+      output_string out "#!/bin/sh\necho 'scone2 accepted'\n");
+    Unix.chmod old 0o700;
+    let c = V.compile ~checker:old p in
+    Fun.protect ~finally:(fun () -> V.close c) (fun () ->
+      reject (fun () -> V.run c (tensor_i32 ~shape:[|5|] (Array.make 5 0l)))));
   reject (fun () -> V.compile ~checker:"/usr/bin/true" p);
   let signed = List.map (fun map -> V.compile ~checker ~map p)
       (if metal then V.[Host;GPU] else V.[Host]) in

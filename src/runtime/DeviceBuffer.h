@@ -13,6 +13,14 @@ enum class Access { Read, Write, ReadWrite };
 struct Memory;
 class Work;
 struct BufferUse;
+class DeviceBuffer;
+struct QueueTrace;
+// A serialized, private verified run. Attach once to distinct fresh buffers
+// in slot order, finish before destruction, then collect the event stream.
+// No thread-local state: OCaml may resume the run on a different thread.
+std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
+void finishQueue(QueueTrace &);
+std::string queueEvents(const QueueTrace &);
 
 // Memory shared by the host and the default Metal device, or host memory where
 // there is none. New buffers read as zero; memory comes from a process-wide
@@ -42,6 +50,10 @@ public:
 
 private:
   friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
+  friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
+  std::span<std::byte> writableContents();
+  std::shared_ptr<QueueTrace> trace;
+  size_t slot = 0;
   size_t bytes;
   std::unique_ptr<Memory> memory; // null: all zero
 };
