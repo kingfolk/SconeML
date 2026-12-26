@@ -100,13 +100,51 @@ numbers does not mean equal bits: NaN differs from itself, and -0 equals 0. So c
 | results that a thread computes from inputs | values from shared arrays, subgroups and atomic operations |
 | programs in which only extents depend on sizes | `{n}` in the text of the program |
 
-f32 numbers need `"tiny": "ignored"`. The proof uses the other ones: that the kernel accepts all
-launches, has no race and no outer index, and that its loops end. An index is understood if it is a
+For pure f32 programs, `"tiny": "exact"` (the default) covers inputs, constants, transpose,
+addition, subtraction, multiplication and matmul. See the [kernel](../examples/kernels/matmul-exact.kernel)
+and [specification](../examples/kernels/matmul-exact.spec.json). Operands and tiny products
+retain their sign on flushing. The accumulator starts at +0 and tiny sums become +0.
+The low word of the significand product distinguishes a result rounded up to the least
+normal from one already at or above it. Multiplication and addition stay separate.
+Other f32 operations and mixed programs with f32 still need `"tiny": "ignored"` for
+the general prover, or it returns `unproven`. Such a relaxation excludes cases from
+the guarantee. It supplies no numerical error bound and is unavailable for strict execution.
+
+The general proof relies on the safety and launch proofs. An index is understood if it is a
 sum of multiples of the strides, as `row * n + column`. Operations on f32 and f16 are unknown
 functions, so that a kernel must use the same ones as the program, in the same order.
 
-Invariants belong to the [text form](kernels.md#text-form-and-c-abi). `let%kernel` in OCaml has no
-syntax for them yet.
+In [OCaml kernels](kernels.md), write `invariant` before the first statement of an ascending
+`for` or `while` body. For example, a row sum uses the following loop.
+
+```text
+for k = 0 to n - 1 do
+  invariant (!total = partial_i32 out [|row|] k);
+  total := !total + x.(row*n+k)
+done
+```
+
+Use `[||]` for a scalar output. For a floating-point dot product compare the
+accumulator bits with `bits_u32 (partial_f32 c [|row; column|] k)`.
+Prefix expressions are proof annotations and cannot perform stores or atomics.
+The general result proof checks the induction step. Running or proving only
+memory safety does not establish an invariant.
+
+## Parallel order and approximation
+
+[Lean lemmas](../proof/Scone/Parallel.lean) establish the adjacent-pair tree
+of shared-memory rounds separated by barriers, distinct pairs per round, the
+16×16 shared tile address and preservation of fold order across partial tiles.
+They work for an arbitrary binary operation, including rounding after every
+step. The low-word lemma assumes a product near a normal boundary.
+These are algorithmic lemmas. They do not identify an arbitrary emitted
+shader with the model or implement IEEE arithmetic in Lean.
+The access proofs and result checks below apply to generated kernels.
+
+The optional [Fast contract](fast-matmul.md#what-changes) compares each
+finite dot product against its mathematical value, with an absolute bound
+of `(K+1) * 2^-24 * sum(abs(a_i*b_i))` in the stated domain.
+It is tested on device and excluded from exact verification.
 
 ## Built-in kernels
 

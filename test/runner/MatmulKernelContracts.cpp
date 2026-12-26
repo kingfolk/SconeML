@@ -44,7 +44,7 @@ std::string describe(const MatmulKernelShape &s) {
          " outputs" + (s.held ? ", held" : "");
 }
 constexpr std::array<size_t, 5> Extents{1, 2, 3, 4, 8};
-constexpr size_t MaxBatchTerms = 2;
+constexpr size_t MaxBatchTerms = 6; // rank eight, less the matrix axes
 std::vector<MatmulOperandShape> operands(bool blocked) {
   std::vector<MatmulOperandShape> result;
   for (bool half : {false, true})
@@ -57,7 +57,7 @@ std::vector<MatmulOperandShape> operands(bool blocked) {
   return result;
 }
 // Every kernel that a matmul can take, whatever its shape, if the batches of
-// an operand have at most two terms.
+// an operand have at most six terms.
 std::vector<MatmulKernelShape> allKernels() {
   std::vector<MatmulKernelShape> result;
   for (bool half : {false, true}) {

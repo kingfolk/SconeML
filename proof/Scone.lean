@@ -1,4 +1,5 @@
 import Std
+import Scone.Parallel
 
 /- The checked IR is deliberately small. A vector is its live prefix, regardless
 of the capacity of the physical slot. All arithmetic on data wraps. -/
@@ -209,10 +210,6 @@ theorem accepted (s : Source) (ts : List Step) (mem : Memory)
   rw [plan_sound ts mem 0 0 false (by rw [len]; exact h.2)]
   exact operations_sound s _ len _ h.1.2
 
-end Scone
-
-namespace Scone
-
 -- Element semantics of the guarded adjacent-pair loads, including an odd tail.
 def readZero (xs : Vec) (i : Nat) : Word := xs[i]?.getD 0
 
@@ -287,5 +284,38 @@ theorem placement_independent (s : Source) (a b : List Step) (mem : Memory)
     (len : (mem 0).length = s.n) (ha : check s a = true) (hb : check s b = true) :
     run a mem 0 = run b mem 0 := by
   rw [accepted s a mem len ha, accepted s b mem len hb]
+
+-- An asynchronous writer may fail after submission. Its result and every
+-- dependent value are then invalid. Reusing a destination replaces the old
+-- version, including its status. Only a valid final version is observable.
+abbrev Pending := Nat → Option Vec
+
+def dispatch (success : Nat → Bool) : List Step → Pending → Nat → Option Vec
+  | [], mem, slot => mem slot
+  | t :: ts, mem, _ =>
+    let value := if success t.version then (mem t.src).map (applyOp t.op) else none
+    dispatch success ts (fun i => if i = t.dst then value else mem i) t.dst
+
+theorem dependency (success : Nat → Bool) (ts : List Step) (mem : Pending)
+    (h : Ordered ts n slot ver gpu) :
+    dispatch success ts mem slot =
+      if ts.all (fun t => success t.version) then
+        (mem slot).map (eval (ts.map Step.op)) else none := by
+  induction h generalizing mem with
+  | @done n slot ver gpu => simp [dispatch, eval, Option.map]; cases mem slot <;> rfl
+  | @next ts ver t n slot gpu valid _ ih =>
+    rw [dispatch, ih]
+    simp only [List.all_cons, List.map_cons, valid.1, if_true]
+    cases success t.version <;> cases ts.all (fun t => success t.version) <;>
+      cases mem slot <;> simp [eval]
+
+theorem checked_dispatch (s : Source) (ts : List Step) (mem : Pending) (xs : Vec)
+    (success : Nat → Bool) (input : mem 0 = some xs) (len : xs.length = s.n)
+    (h : check s ts = true) :
+    dispatch success ts mem 0 =
+      if ts.all (fun t => success t.version) then some (source s xs) else none := by
+  simp only [check, Bool.and_eq_true] at h
+  rw [dependency success ts mem (ordered ts h.2), input, Option.map_some,
+      operations_sound s xs len _ h.1.2]
 
 end Scone

@@ -394,6 +394,66 @@ let () =
     reports "output y" (fun () -> C.launch_verified k ~groups x x 3);
     C.close_verified k;
     reports "closed" (fun () -> C.launch_verified k ~groups x y 3)) backends;
+  let%kernel rows ~bad (x : i32 input) (out : i32 output) (m : u32) (n : u32) =
+    requires (group_count.y = 1 && group_count.z = 1);
+    requires (m * n <= Array.length x && m <= Array.length out);
+    let row = global_id.x in
+    if row < m then begin
+      let total = ref 0l in
+      for k = 0 to n - 1 do
+        invariant (!total = partial_i32 out [|row|] (k + [%comptime bad]));
+        total := !total + x.(row*n+k)
+      done;
+      out.(row) <- !total
+    end in
+  let rows_spec = {|{"program":"sum(x, axis=1)","dtype":"i32","inputs":{"x":{"shape":["m","n"]}},
+    "outputs":[{"name":"out","shape":["m"]}],"parameters":{"m":"m","n":"n"},
+    "threads":["m",1,1],"sizes":[{"m":[2],"n":[3]}],
+    "supports":{"m":[1,2000],"n":[1,2000]},"general":true}|} in
+  let prove_rows backend bad =
+    C.compile_specified ~backend ~group:(32,1,1) ~spec:rows_spec (rows ~bad) in
+  List.iter (fun backend ->
+    let k = prove_rows backend 0 in
+    let x = B.of_array C.I32 [|1l;2l;3l;4l;5l;6l|] and y = B.create C.I32 2 in
+    C.launch_verified k ~groups:(1,1,1) x y 2 3;
+    require (B.to_array C.I32 y = [|6l;15l|]) "verified row sums";
+    C.close_verified k) backends;
+  reports "invariant holds" (fun () -> prove_rows Scone.CPU 1);
+  (* Round-to-nearest would promote minNormal * nextDown(1) back to
+     minNormal. Exact tensor arithmetic detects tininess before rounding. *)
+  let%kernel exact_product (x : f32 input) (y : f32 input) (z : f32 output) =
+    requires (group_count.y = 1 && group_count.z = 1);
+    requires (Array.length x = Array.length z && Array.length y = Array.length z);
+    let i = global_id.x in
+    if i < Array.length z then begin
+      let flush a =
+        let raw = bits_u32 a in
+        if raw land 0x7fffffff < 0x800000 then bits_f32 (raw land 0x80000000) else a in
+      let sig24 a = (bits_u32 a land 0x7fffff) lor 0x800000 in
+      let a = flush x.(i) in
+      let b = flush y.(i) in
+      let adjust = bits_u32 (bits_i32 (sig24 a * sig24 b) asr 31) in
+      let p = a *. b in
+      let raw = bits_u32 p in
+      z.(i) <- (if (raw land 0x7fffffff) + adjust < 0x800000
+                then bits_f32 (raw land 0x80000000) else p)
+    end in
+  let exact_spec = {|{"program":"x * y","dtype":"f32","tiny":"exact",
+    "inputs":{"x":{"shape":["n"]},"y":{"shape":["n"]}},
+    "outputs":[{"name":"z","shape":["n"]}],"threads":["n",1,1],
+    "sizes":[{"n":8}],"supports":{"n":[1,1024]},"general":true}|} in
+  List.iter (fun backend ->
+    let k = C.compile_specified ~backend ~group:(32,1,1) ~spec:exact_spec exact_product in
+    let least = Int32.float_of_bits 0x00800000l and almost = Int32.float_of_bits 0x3f7fffffl in
+    let x = f32s [|least;-.least;least;-.0.;Int32.float_of_bits 1l;infinity;nan;2.|]
+    and y = f32s [|almost;almost;1.;2.;-.2.;0.;1.;3.|] and z = B.create C.F32 8 in
+    C.launch_verified k ~groups:(1,1,1) x y z;
+    let result = B.to_array C.F32 z in
+    require (Array.map Int32.bits_of_float (Array.sub result 0 5) =
+             [|0l;Int32.min_int;0x00800000l;Int32.min_int;Int32.min_int|] &&
+             Float.is_nan result.(5) && Float.is_nan result.(6) && result.(7) = 6.)
+      "pre-round tininess, signed zeros and NaNs";
+    C.close_verified k) backends;
   let wrong = String.map (function '+' -> '-' | c -> c) spec in
   reports "results not proven" (fun () ->
     C.compile_specified ~backend:Scone.CPU ~group:(4,1,1) ~spec:wrong inc);

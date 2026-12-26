@@ -685,6 +685,15 @@ module Compute = struct
     emit c (apply "while" [nested "test" (before ^ test.text); "\n" ^ body])
   let barrier () = emit (context ()) "(barrier)"
   let storage_barrier () = emit (context ()) "(storage_barrier)"
+  let invariant (condition : bool exp) =
+    emit (context ()) (apply "invariant" [condition.text])
+  let partial element out coords (count : u32 exp) =
+    let coords = Stdlib.Array.map (fun (i : u32 exp) -> i.text) coords in
+    let indices = "(" ^ String.concat " " (Stdlib.Array.to_list coords) ^ ")" in
+    { text = apply "partial" [element_name element; out.name; indices; count.text];
+      kind = Number element }
+  let partial_i32 out = partial I32 out
+  let partial_f32 out = partial F32 out
   let requires (condition : bool exp) =
     let c = context () in
     (* Only names that the body binds contain a dot. *)

@@ -400,7 +400,7 @@ void known() {
   };
   // It is the same at all cases, but not at all sizes.
   error(Scale, "x * 2.0", "x * {2 + n / 1000}.0", "names no size");
-  error(Scale, R"("tiny": "ignored",)", "", "tiny");
+  error(Scale, R"("tiny": "ignored",)", "", "right number");
   error(Scale, R"("supports": {"n": [1, 1000000]}, )", "", "needs supports");
   error(Matmul, "matmul(a, b)", "matmul(a, b) + sum(a)", "adds in a tree");
   error(Matmul, R"("a": {"shape": ["m", "k"]})",

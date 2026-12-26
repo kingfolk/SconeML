@@ -417,6 +417,12 @@ module Compute : sig
       Its arithmetic is exact: nothing wraps. *)
   val requires : bool exp -> unit
 
+  (** At loop entry and after each iteration. Prefixes refer to a named
+      output reduction at the given coordinates, before the next term. *)
+  val invariant : bool exp -> unit
+  val partial_i32 : i32 output -> u32 exp Stdlib.Array.t -> u32 exp -> i32 exp
+  val partial_f32 : 'p floating output -> u32 exp Stdlib.Array.t -> u32 exp -> f32 exp
+
   (** Single i32 and u32, returning the previous value. *)
   val atomic_add : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
   val atomic_min : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp

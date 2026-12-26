@@ -9,6 +9,10 @@
   before compiling a compute kernel.
 - [Verified plans](docs/verified-plans.md) check an i32 affine map and optional
   reduction with Lean before execution on the CPU, Metal or both.
+- [General result proofs](docs/kernel-equality.md#all-sizes) include exact f32
+  addition, subtraction, multiplication and matmul. OCaml kernels can state
+  loop invariants and reduction prefixes. Matrix access proofs cover up to
+  six batch terms per operand.
 
 ## 0.6.0 (2026-12-25)
 

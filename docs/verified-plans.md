@@ -25,9 +25,15 @@ let compute ~checker x =
     Verified.compile ~checker ~map:GPU ~reduce:Host p) in
   Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
     Verified.run plan x)
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_i32 ~shape:[|3|] [|1l;2l;3l|] in
+    assert (bits (compute ~checker x) = [|21l|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
 ```
 
-Pass the trusted executable path as `checker`. For [1, 2, 3] the result is the
+Set `SCONEML_METAL_CHECKER` to the trusted executable path to run this example on Metal. For [1, 2, 3] the result is the
 scalar 21. No shell evaluates the path or the plan. Input must be a single
 rank-one i32 tensor. The accepted graph has a multiplication by an i32
 constant, addition of an i32 constant and optionally a sum to a scalar.
@@ -68,6 +74,9 @@ accepted plan, any input of the given length and arbitrary old slot contents.
   relation, unique writers, the guarded loads and the index arithmetic.
 - `ordered` gives a trace of the required dependencies and transfers.
   `placement_independent` proves equal results across accepted placements.
+- `checked_dispatch` models an asynchronous failure as an invalid output.
+  For any initial contents of all other slots, a failed producer invalidates
+  the observable result, even across device transfers and slot reuse.
 
 The theorem starts at the extracted affine source and ends at stage IR.
 It trusts the graph recognizer, serialization, checker binary, OCaml

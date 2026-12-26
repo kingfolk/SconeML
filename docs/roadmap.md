@@ -1,7 +1,26 @@
 # Roadmap
 
 The [changelog](../CHANGELOG.md) names what each version has.
-Everything planned up to M53 is [done](history/milestones.md).
+[Earlier milestones](history/milestones.md) cover M1 through M53.
+
+## Version 0.7.0
+
+The opt-in execution path verifies a small fragment of OCaml tensor programs.
+Its [proof boundary](verified-plans.md#scope-of-the-proofs) ends at stage IR.
+
+| Milestone | Checked scope |
+| --- | --- |
+| M54 | [Active source lanes](kernel-verification.md) in shuffle and broadcast |
+| M55 | [Proof-gated handles](kernel-verification.md#proof-gated-execution) with exact launch matching in C and OCaml |
+| M56 | [Lean translation validation](verified-plans.md) for a rank-one i32 affine graph |
+| M57 | Fused or separate maps, pairwise sum and serial slot reuse |
+| M58 | Explicit host and Metal placement, dependencies, transfers and failure propagation |
+| M59 | [Exact f32 subset, parallel order and loop invariants](kernel-equality.md#all-sizes), six batch terms per matrix operand |
+
+The next proof obligations are to validate graph extraction and stage lowering,
+to relate queue events to the device memory model, and to connect the parallel
+order lemmas to generated kernels. Automatic placement and tuning remain
+outside the checked path.
 
 ## Version 0.6.0
 

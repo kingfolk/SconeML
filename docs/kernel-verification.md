@@ -219,27 +219,24 @@ All proofs together take about 40 seconds of one processor.
 The kernels `Blocked`, `Tiled16` and `Baseline` of `matmul` are in this form too, so all
 matmuls that `Auto` and `Measured` run are. The tests prove them for all sizes:
 
-- Extents and strides are parameters. What remains are 32544 kernels: by the types of
+- Extents and strides are parameters. What remains are 177184 kernels: by the types of
   operands and result, by which elements of an operand are neighbours in memory, by the
   number of outputs per thread, by who tests the terms of a [chunk](blocked-matmul.md), and
   by how the batches of an operand broadcast.
 - A race concerns one array, and an outer index one access. So the test reduces each kernel
   to one outline per array, with the accesses to that array only. It drops the computation
   and every condition on data, that is, the outline may access more than the kernel does.
-  401 outlines remain, and `verify` proves each in about half a second.
+  897 outlines remain. The tests require `verify` to prove every outline.
 - `requires` states that the last element of each operand lies in its buffer, that the
   matrices of the result do too, and that no group lies behind the result. Each launch is
   checked against this when the program is compiled.
 - The Metal source of a launch has its sizes as constants, from which the Metal compiler
   makes faster code. The proofs hold for every value of them.
 
-They do not cover:
-
-- `Fast`. It uses the matrix instructions of Apple GPUs, which this form does not have.
-- Operands whose batch position is a sum of more than two terms. Two suffice unless batch
-  axes that broadcast alternate several times with others that do not, or are transposed
-  among each other. These kernels are written by the same code and their launches are
-  checked, but no test proves them.
+The enumeration includes up to six terms per operand for batch indexing,
+including transposed and alternating broadcast axes. It excludes `Fast`,
+which uses Apple GPU matrix instructions outside the kernel language.
+[Result equality](kernel-equality.md#built-in-kernels) is checked separately at selected sizes.
 
 ## Use from C and C++
 
@@ -268,7 +265,7 @@ program in the variable `SCONEML_Z3`. Nothing is linked against it.
 `sum_kernel_contracts` proves the built-in reductions in four parts, checks that wrong
 variants of them are refuted, and runs them in the interpreter against the documented tree.
 `matmul_kernel_contracts` does the same for the matmuls, against a reference that follows
-the documented profile term by term, and checks that the proofs cover all 32544 kernels.
+the documented profile term by term, and checks that the proofs cover all 177184 kernels.
 
 Seventeen deliberate errors in the verifier, such as a forgotten loop edge, a sum that
 never wraps or a write that counts without a barrier, were each found by `known`, and seven of

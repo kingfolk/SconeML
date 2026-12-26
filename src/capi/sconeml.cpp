@@ -524,31 +524,40 @@ sconeml_status sconeml_program_result_count(const sconeml_program *p,
     *out = p->value.results().size();
   });
 }
-sconeml_status sconeml_program_affine_i32(
-    const sconeml_program *p, uint32_t *count, uint32_t *factor, uint32_t *bias,
-    int32_t *reduce, sconeml_error *e) noexcept {
+sconeml_status sconeml_program_affine_i32(const sconeml_program *p,
+                                          uint32_t *count, uint32_t *factor,
+                                          uint32_t *bias, int32_t *reduce,
+                                          sconeml_error *e) noexcept {
   return call(e, [&] {
-    require(p && count && factor && bias && reduce, "missing program or output");
+    require(p && count && factor && bias && reduce,
+            "missing program or output");
     const auto &g = p->value;
     verifyTensorProgram(g);
-    const char *unsupported = "expected one dense i32 vector x * a + b or sum(x * a + b)";
+    const char *unsupported =
+        "expected one dense i32 vector x * a + b or sum(x * a + b)";
     require(g.arguments().size() == 1 && g.arguments()[0].shape.size() == 1 &&
+                g.arguments()[0].elementCount <= UINT32_MAX &&
                 g.results().size() == 1 && g.dtype() == TensorDType::I32,
             unsupported);
     const auto &v = g.values();
     const auto &last = v[g.result()];
     const bool sum = last.op == TensorOp::Sum;
     require(v.size() == (sum ? 6u : 5u) &&
-                std::all_of(v.begin(), v.end(), [](const auto &x) {
-                  return x.dtype == TensorDType::I32;
-                }) && (!sum || last.shape.empty()), unsupported);
+                std::all_of(v.begin(), v.end(),
+                            [](const auto &x) {
+                              return x.dtype == TensorDType::I32;
+                            }) &&
+                (!sum || last.shape.empty()),
+            unsupported);
     const auto &add = sum ? v[last.operands[0]] : last;
     require(add.op == TensorOp::Add, unsupported);
     const auto &mul = v[add.operands[0]], &b = v[add.operands[1]];
-    require(mul.op == TensorOp::Multiply && b.op == TensorOp::Constant, unsupported);
+    require(mul.op == TensorOp::Multiply && b.op == TensorOp::Constant,
+            unsupported);
     const auto &x = v[mul.operands[0]], &a = v[mul.operands[1]];
-    require(x.op == TensorOp::Input && a.op == TensorOp::Constant &&
-                &a != &b && a.shape.empty() && b.shape.empty(), unsupported);
+    require(x.op == TensorOp::Input && a.op == TensorOp::Constant && &a != &b &&
+                a.shape.empty() && b.shape.empty(),
+            unsupported);
     *count = uint32_t(g.arguments()[0].elementCount);
     *factor = a.literal;
     *bias = b.literal;
@@ -1013,24 +1022,29 @@ sconeml_status sconeml_kernel_create_verified(
     const auto timeout = timeoutMs ? timeoutMs : 5000;
     const auto proof = kernel::verifyKernel(program, timeout);
     if (!proof.proven())
-      throw std::invalid_argument("kernel safety not proven: " +
-          proof.raceDetail + proof.boundsDetail + proof.readDetail +
-          proof.loopDetail + proof.laneDetail);
+      throw std::invalid_argument(
+          "kernel safety not proven: " + proof.raceDetail + proof.boundsDetail +
+          proof.readDetail + proof.loopDetail + proof.laneDetail);
     if (specification) {
       const tools::KernelSpecification spec(specification);
-      require(!spec.ignoreTiny, "verified execution requires exact tiny numbers");
+      require(!spec.ignoreTiny,
+              "verified execution requires exact tiny numbers");
       if (const auto issue = spec.mismatch(program); !issue.empty())
         throw std::invalid_argument(issue);
       if (!spec.supports.empty()) {
-        const auto support = kernel::verifyKernelLaunches(program, spec.family(program), timeout);
+        const auto support = kernel::verifyKernelLaunches(
+            program, spec.family(program), timeout);
         if (support.verdict != Verdict::Proven)
-          throw std::invalid_argument("launch support not proven: " + support.message);
+          throw std::invalid_argument("launch support not proven: " +
+                                      support.message);
       }
       for (const auto &c : spec.cases) {
         const auto launch = spec.launch(program, c);
-        const auto result = equality::verifyKernelResult(program, launch, {timeout, false});
+        const auto result =
+            equality::verifyKernelResult(program, launch, {timeout, false});
         if (result.verdict != Verdict::Proven)
-          throw std::invalid_argument("kernel results not proven: " + result.message);
+          throw std::invalid_argument("kernel results not proven: " +
+                                      result.message);
         VerifiedLaunch key{launch.groups, launch.parameters,
                            std::vector<size_t>(program.bufferCount())};
         for (size_t i = 0; i < launch.arguments.size(); ++i)
@@ -1039,15 +1053,18 @@ sconeml_status sconeml_kernel_create_verified(
                                   elementBytes(c.program.argumentType(i));
         for (size_t i = 0; i < launch.results.size(); ++i) {
           const auto &r = c.program.values()[c.program.results()[i]];
-          key.bytes[launch.results[i]] = tensorProgramElements(r.shape) * elementBytes(r.dtype);
+          key.bytes[launch.results[i]] =
+              tensorProgramElements(r.shape) * elementBytes(r.dtype);
         }
         handle->approved.push_back(std::move(key));
       }
       require(!handle->approved.empty(), "no proven launch");
       if (spec.general) {
-        const auto general = equality::verifyGeneralResult(program, spec.generalCase(program), timeout);
+        const auto general = equality::verifyGeneralResult(
+            program, spec.generalCase(program), timeout);
         if (!general.proven)
-          throw std::invalid_argument("general result not proven: " + general.message);
+          throw std::invalid_argument("general result not proven: " +
+                                      general.message);
       }
     }
     handle->verified = true;
@@ -1062,10 +1079,11 @@ sconeml_status sconeml_kernel_launch_verified(
     sconeml_buffer *const *buffers, size_t bufferCount,
     const uint32_t *parameters, size_t parameterCount, const uint32_t groups[3],
     sconeml_error *e) noexcept {
-  if (!kernel || !kernel->verified || (requireResults && kernel->approved.empty()))
+  if (!kernel || !kernel->verified ||
+      (requireResults && kernel->approved.empty()))
     return error(e, SCONEML_INVALID_ARGUMENT, "missing required kernel proof");
   return sconeml_kernel_launch(kernel, buffers, bufferCount, parameters,
-                              parameterCount, groups, e);
+                               parameterCount, groups, e);
 }
 sconeml_status sconeml_kernel_source(const sconeml_kernel *kernel,
                                      const char **out,
