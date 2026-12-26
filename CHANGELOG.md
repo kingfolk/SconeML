@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 (in development)
+
+Nothing yet.
+
 ## 0.7.0 (2026-12-26)
 
 - Kernel verification now checks active source lanes in subgroup broadcasts and
