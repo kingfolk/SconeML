@@ -524,6 +524,37 @@ sconeml_status sconeml_program_result_count(const sconeml_program *p,
     *out = p->value.results().size();
   });
 }
+sconeml_status sconeml_program_affine_i32(
+    const sconeml_program *p, uint32_t *count, uint32_t *factor, uint32_t *bias,
+    int32_t *reduce, sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(p && count && factor && bias && reduce, "missing program or output");
+    const auto &g = p->value;
+    verifyTensorProgram(g);
+    const char *unsupported = "expected one dense i32 vector x * a + b or sum(x * a + b)";
+    require(g.arguments().size() == 1 && g.arguments()[0].shape.size() == 1 &&
+                g.results().size() == 1 && g.dtype() == TensorDType::I32,
+            unsupported);
+    const auto &v = g.values();
+    const auto &last = v[g.result()];
+    const bool sum = last.op == TensorOp::Sum;
+    require(v.size() == (sum ? 6u : 5u) &&
+                std::all_of(v.begin(), v.end(), [](const auto &x) {
+                  return x.dtype == TensorDType::I32;
+                }) && (!sum || last.shape.empty()), unsupported);
+    const auto &add = sum ? v[last.operands[0]] : last;
+    require(add.op == TensorOp::Add, unsupported);
+    const auto &mul = v[add.operands[0]], &b = v[add.operands[1]];
+    require(mul.op == TensorOp::Multiply && b.op == TensorOp::Constant, unsupported);
+    const auto &x = v[mul.operands[0]], &a = v[mul.operands[1]];
+    require(x.op == TensorOp::Input && a.op == TensorOp::Constant &&
+                &a != &b && a.shape.empty() && b.shape.empty(), unsupported);
+    *count = uint32_t(g.arguments()[0].elementCount);
+    *factor = a.literal;
+    *bias = b.literal;
+    *reduce = sum;
+  });
+}
 sconeml_status sconeml_program_verify(const sconeml_program *p,
                                       sconeml_error *e) noexcept {
   return call(e, [&] {

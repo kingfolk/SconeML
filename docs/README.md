@@ -31,6 +31,7 @@ New here? Begin with the [tutorial](tutorial.md).
 
 | Guide | Subject |
 | --- | --- |
+| [Checked OCaml plans](verified-plans.md) | Lean proofs of i32 fusion, slot reuse and CPU/Metal placement |
 | [Sessions](metal-sessions.md) | compile once, run often |
 | [Device tensors](device-tensors.md) | results that stay on the device, and work without waiting |
 | [Step times](step-times.md) | the device time of each step, by source line |

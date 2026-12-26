@@ -70,6 +70,18 @@ jobs:
       - name: Run OCaml graph binding and PPX contracts
         run: opam exec -- tools/validate-ocaml.sh build
 
+      - name: Build the Lean checker and validate OCaml plans
+        if: matrix.name == 'x64'
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" \
+            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst
+          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/lean-4.24.0-linux/bin:$PATH"
+          (cd proof && lake build)
+          python3 proof/check.py
+          bindings/ocaml/_build/default/test/verified_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
+
   sanitizers:
     name: Address and undefined-behavior sanitizers
     runs-on: ubuntu-24.04

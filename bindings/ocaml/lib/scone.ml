@@ -985,3 +985,132 @@ module Session = struct
       else Format.fprintf out "%-*s  %s" columns shape places) rows;
     Format.fprintf out "@]"
 end
+
+module Verified = struct
+  module C = Compute
+  module B = C.Buffer
+  type device = Host | GPU
+  type op = Mul of int32 | Add of int32 | Affine of int32 * int32 | Pair
+  type step = {
+    op : op; device : device; src : int; dst : int; version : int;
+    wait_for : int; transfer : bool; count : int; guard : int; offset : int; groups : int
+  }
+  type gpu = (i32 B.t -> i32 B.t -> unit, C.safety) C.verified
+  type t = {
+    n : int; scalar : bool; arguments : string list; code : (step * gpu option) list;
+    lock : Mutex.t; mutable closed : bool
+  }
+  external extract : program_owner -> int * int32 * int32 * bool = "scone_affine_i32"
+
+  let stages n a b scalar map reduce fuse reuse =
+    let step (version,src,count,previous,steps) (device,op) =
+      let dst = if reuse then 1 + version mod 2 else version+1 in
+      let guard = match op with Pair -> max 1 ((count+1)/2) | _ -> count in
+      let width = if device = GPU then 32 else 1 in
+      let groups = (guard+width-1)/width in
+      let s = {op;device;src;dst;version;wait_for=version;transfer=previous<>device;
+               count;guard;offset=0;groups} in
+      version+1,dst,guard,device,s::steps in
+    let maps = if fuse then [map, Affine (a,b)] else [map, Mul a; map, Add b] in
+    let rec finish ((_,_,count,_,steps) as state) =
+      if not scalar || count = 1 then List.rev steps
+      else finish (step state (reduce,Pair)) in
+    finish (List.fold_left step (0,0,n,Host,[]) maps)
+
+  let word x = Int32.to_int x land 0xffffffff
+  let encode s =
+    let tag,a,b = match s.op with
+      | Mul a -> 0,word a,0 | Add b -> 1,0,word b
+      | Affine (a,b) -> 2,word a,word b | Pair -> 3,0,0 in
+    String.concat ":" (List.map string_of_int
+      [tag;a;b;Bool.to_int (s.device=GPU);s.src;s.dst;s.version;s.wait_for;
+       Bool.to_int s.transfer;s.count;s.guard;s.offset;s.groups])
+
+  let check checker args =
+    let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
+    let answer = try In_channel.input_all channel with exn ->
+      ignore (Unix.close_process_in channel); raise exn in
+    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> "scone1 accepted\n"
+    then invalid_arg "independent checker rejected the plan"
+
+  (* Lower the checked stage itself. No arithmetic rewrite after validation. *)
+  let kernel s =
+    let open C in
+    define "stage" (Input ("x",I32,Output ("y",I32,Returning))) (fun x y ->
+      requires (both (equal (group_count Y) (u32 1)) (equal (group_count Z) (u32 1)));
+      requires (less_equal (u32 s.count) (length x));
+      requires (less_equal (u32 s.guard) (length y));
+      let i = global_id X in
+      when_ (less i (u32 s.guard)) (fun () ->
+        let value = match s.op with
+          | Mul a -> mul (load x i) (i32 a)
+          | Add b -> add (load x i) (i32 b)
+          | Affine (a,b) -> add (mul (load x i) (i32 a)) (i32 b)
+          | Pair ->
+            let at j = select (less j (u32 s.count)) (load x j) (i32 0l) in
+            let j = mul i (u32 2) in
+            add (at j) (at (add j (u32 1))) in
+        store y (add i (u32 s.offset)) value))
+
+  let release code =
+    List.iter (fun (_,k) -> Option.iter C.close_verified k) code
+
+  let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
+    let n,a,b,scalar = with_lock p.mutex (fun () -> extract p.program) in
+    let steps = stages n a b scalar map reduce fuse reuse in
+    let arguments = "scone1" :: string_of_int n :: string_of_int (word a) ::
+      string_of_int (word b) :: string_of_int (Bool.to_int scalar) :: List.map encode steps in
+    check checker arguments;
+    let code = ref [] in
+    try
+      List.iter (fun s ->
+        let k = if s.device = GPU && s.groups > 0 then
+            Some (C.compile_verified ~backend:Metal ~group:(32,1,1) (kernel s))
+          else None in
+        code := (s,k) :: !code) steps;
+      {n;scalar;arguments;code=List.rev !code;lock=Mutex.create ();closed=false}
+    with exn -> release !code; raise exn
+
+  let evidence p = p.arguments
+  let close p = with_lock p.lock (fun () ->
+    if not p.closed then (p.closed <- true; release p.code))
+
+  let host s input output =
+    let xs = B.read C.I32 ~count:s.count input in
+    let get i = if i < s.count then xs.(i) else 0l in
+    B.write C.I32 ~offset:s.offset output (Array.init s.groups (fun i ->
+      match s.op with
+      | Mul a -> Int32.mul xs.(i) a
+      | Add b -> Int32.add xs.(i) b
+      | Affine (a,b) -> Int32.add (Int32.mul xs.(i) a) b
+      | Pair -> Int32.add (get (2*i)) (get (2*i+1))))
+
+  let run p input = with_lock p.lock (fun () ->
+    if p.closed then invalid_arg "verified plan is closed";
+    if input.dimensions <> [|p.n|] then invalid_arg "verified input shape mismatch";
+    (* Sizes are the maxima of all live prefixes assigned to each slot.
+       Slots are private to this invocation, including exceptional exits. *)
+    let sizes = Array.make 65 1 in
+    sizes.(0) <- max 1 p.n;
+    List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
+    let slots = Array.make 65 None in
+    let buffer i = match slots.(i) with
+      | Some b -> b
+      | None ->
+        let b = B.create C.I32 sizes.(i) in
+        slots.(i) <- Some b; b in
+    Fun.protect ~finally:(fun () -> Array.iter (Option.iter B.close) slots) (fun () ->
+      B.write C.I32 (buffer 0) (bits input);
+      let last = List.fold_left (fun previous (s,k) ->
+        (* The queue orders GPU dependencies. A host read waits for its
+           producer. A host write completes before the next submission. *)
+        if s.src <> previous then invalid_arg "stale plan input";
+        let x = buffer s.src and y = buffer s.dst in
+        (match k with
+         | Some k -> C.launch_verified k ~groups:(s.groups,1,1) x y
+         | None when s.device=Host -> host s x y
+         | None -> assert (s.groups=0));
+        s.dst) 0 p.code in
+      let count,shape = if p.scalar then 1,[||] else p.n,[|p.n|] in
+      tensor_i32 ~shape (B.read C.I32 ~count (buffer last))))
+end

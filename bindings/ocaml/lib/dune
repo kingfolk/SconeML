@@ -1,7 +1,7 @@
 (library
  (name scone)
  (public_name sconeml)
- (libraries bigarray threads)
+ (libraries bigarray threads unix)
  (foreign_stubs
   (language c)
   (names scone_stubs)

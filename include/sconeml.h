@@ -302,6 +302,11 @@ sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
                              size_t count, const sconeml_run_options *,
                              sconeml_result **out, size_t result_count,
                              sconeml_error *) SCONEML_NOEXCEPT;
+/* Extract exactly one rank-one i32 input times a scalar plus a scalar,
+ * optionally followed by a sum. Reject additional graph operations. */
+sconeml_status sconeml_program_affine_i32(
+    const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
+    int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_verify(const sconeml_program *,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_execute(const sconeml_program *,

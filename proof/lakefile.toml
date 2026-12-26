@@ -1,0 +1,10 @@
+name = "sconeml"
+version = "0.1.0"
+defaultTargets = ["sconeml-proof"]
+
+[[lean_lib]]
+name = "Scone"
+
+[[lean_exe]]
+name = "sconeml-proof"
+root = "Main"

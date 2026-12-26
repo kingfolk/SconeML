@@ -637,3 +637,20 @@ module Session : sig
   val launch_all : ?into:'a Device.t array -> 'a t -> (string * 'a Device.t) array ->
     'a Device.t array
 end
+
+(** Plans checked by the independent Lean executable. The source is one i32
+    vector times a scalar plus a scalar, optionally followed by a sum. *)
+module Verified : sig
+  type device = Host | GPU
+  type t
+
+  (** [checker] is the trusted path to the built sconeml-proof executable.
+      The program can be closed after compilation. *)
+  val compile : checker:string -> ?map:device -> ?reduce:device ->
+    ?fuse:bool -> ?reuse:bool -> i32 program -> t
+
+  (** The complete list of checker arguments, suitable for offline replay. *)
+  val evidence : t -> string list
+  val run : t -> i32 tensor -> i32 tensor
+  val close : t -> unit
+end
