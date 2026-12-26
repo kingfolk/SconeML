@@ -841,9 +841,10 @@ private:
     }
     return changed;
   }
-  void checkBarriers(const std::vector<Statement> &statements, bool reached) {
+  void checkBarriers(std::vector<Statement> &statements, bool reached) {
     using Kind = Statement::Kind;
-    for (const auto &s : statements) {
+    for (auto &s : statements) {
+      s.uniformControl = reached;
       bool inside = reached;
       if (s.kind == Kind::GroupBarrier || s.kind == Kind::StorageBarrier) {
         if (!reached)

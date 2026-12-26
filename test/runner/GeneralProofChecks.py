@@ -15,7 +15,7 @@ options = parser.parse_args()
 folder = tempfile.TemporaryDirectory()
 kernel = (options.examples / 'matmul.kernel').read_text()
 spec = json.loads((options.examples / 'matmul.spec.json').read_text())
-PROPERTIES = ('races', 'bounds', 'reads', 'loops', 'supports', 'results', 'general')
+PROPERTIES = ('races', 'bounds', 'reads', 'loops', 'lanes', 'supports', 'results', 'general')
 
 
 def check(text, specification, status, *arguments):

@@ -202,6 +202,7 @@ static void verification(void) {
          strstr(details[SCONEML_PROPERTY_READS], "read of undefined s[0]"));
   assert(verdicts[SCONEML_PROPERTY_LOOPS] == SCONEML_REFUTED &&
          strstr(details[SCONEML_PROPERTY_LOOPS], "the loop never ends"));
+  assert(verdicts[SCONEML_PROPERTY_LANES] == SCONEML_PROVEN);
   /* A caller that knows fewer of them, and one that expects more. */
   verdicts[1] = 9;
   assert(!sconeml_kernel_verify_properties(kernel, 0, 1, verdicts, details, &e));

@@ -73,6 +73,11 @@ let%cube multiply ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner 
 let%kernel matmul ~tile (a : f32 input) (b : f32 input) (c : f32 output) (inner : u32) (columns : u32) =
   multiply ~tile a b c inner columns
 
+let%kernel bad_lane (y : u32 output) =
+  if lane = 1 then
+    let a = subgroup_broadcast lane 0 in
+    if global_id.x < Array.length y then y.(global_id.x) <- a
+
 let%kernel lanes (y : u32 output) =
   let x = local_index + 1 in
   let first = subgroup_prefix_sum x = 0 in
@@ -327,6 +332,9 @@ let () =
     require (C.proven v = List.for_all ((=) `Proven) [races; bounds; reads; loops]) (what ^ ": proven") in
   expect "saxpy" (verify ~group:(8,1,1) saxpy) (`Refuted "data race on y[") (`Refuted "is outside ");
   expect "histogram" (verify ~group:(8,1,1) histogram) `Proven (`Refuted "is outside ");
+  let invalid = verify ~group:(32,1,1) ~subgroup:32 bad_lane in
+  require (not (C.proven invalid) &&
+    match invalid.lanes with C.Refuted _ -> true | _ -> false) "inactive lane";
   expect "control" (verify ~group:(4,1,1) lanes) (`Refuted "data race on y[") (`Refuted "is outside ");
   let%kernel sum_line ~size (x : u32 input) (y : u32 output) =
     requires (group_count.y = 1 && group_count.z = 1);

@@ -1,7 +1,7 @@
 # Kernel verification
 
 A test runs a compute kernel on one input and one schedule. `Scone.Compute.verify`
-answers four questions for all of them at once:
+answers five questions for all of them at once:
 
 - **races**: can two threads touch the same element of a shared array or a buffer
   without a barrier between them, where one of them writes? The result would
@@ -10,6 +10,7 @@ answers four questions for all of them at once:
   removes the bounds checks, behaves the same.
 - **reads**: can a thread read an element of a shared array that no thread of its group has
   written? Shared arrays start undefined, so the result could be anything.
+- **lanes**: can a broadcast or shuffle read from a thread that does not participate?
 - **loops**: can a loop run forever?
 
 ```ocaml
@@ -20,7 +21,7 @@ let%kernel scale (x : f32 input) (y : f32 output) (a : f32) =
   y.(i) <- a * x.(i)
 
 let kernel = Scone.Compute.compile ~group:(64,1,1) scale
-let { Scone.Compute.races; bounds; reads; loops } = Scone.Compute.verify kernel
+let { Scone.Compute.races; bounds; reads; loops; lanes } = Scone.Compute.verify kernel
 ```
 
 Each answer is one of three:
@@ -118,6 +119,14 @@ such as `n - i`, their sum, and the variables that the loop changes. So `i := i 
 every `n`, but `i := i + 4` needs a requirement such as `n <= 0xfffffffc`: otherwise `i` can
 wrap and miss `n`. A loop is refuted if the interpreter sees it return to an earlier state.
 
+### Active lanes
+
+A shuffle or broadcast can read its own lane. For other source lanes the
+verifier requires a declared subgroup width that divides the group size,
+a source below that width, and uniform control flow as for barriers.
+Otherwise the solver must exclude the access or it stays open. Only an
+interpreter replay can refute the property.
+
 ## Limits
 
 - What a kernel reads from memory that it writes is unknown to the verifier, as
@@ -141,7 +150,7 @@ proven too. It says nothing about numerical results.
 
 The sums, minima and maxima of tensor programs are kernels in the same form, without
 bounds checks. Users cannot call `verify` on them, but the tests do, for all of them, and
-all four answers must be `Proven`:
+all five answers must be `Proven`:
 
 - A reduction takes one of 7071 kernels, whatever its shape: by element type, reduction,
   position of the axis, number of threads and, for short rows, their length. A test

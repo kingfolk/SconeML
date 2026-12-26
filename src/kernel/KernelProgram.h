@@ -154,6 +154,8 @@ struct Statement {
   // Of loops: what their author states about the start of every iteration, also
   // of the one that would follow the last. Nothing but proofs looks at it.
   std::vector<Invariant> invariants{};
+  // Computed by the barrier check. All threads reach this statement together.
+  bool uniformControl = false;
 };
 // A condition on parameters, buffer lengths and group counts. Its arithmetic is
 // exact: nothing wraps, and differences may be negative.

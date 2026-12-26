@@ -525,12 +525,13 @@ sconeml_status sconeml_kernel_verify(sconeml_kernel *, uint32_t timeout_ms,
                                      sconeml_error *) SCONEML_NOEXCEPT;
 /* Additive to ABI 1. The same for the first `count` of these properties, of which later
  * versions may have more: no races, no outer indices, no reads of shared memory that no
- * thread has written, and no endless loops. */
+ * thread has written, no endless loops and no inactive source lanes. */
 #define SCONEML_PROPERTY_RACES 0u
 #define SCONEML_PROPERTY_BOUNDS 1u
 #define SCONEML_PROPERTY_READS 2u
 #define SCONEML_PROPERTY_LOOPS 3u
-#define SCONEML_PROPERTY_COUNT 4u
+#define SCONEML_PROPERTY_LANES 4u
+#define SCONEML_PROPERTY_COUNT 5u
 sconeml_status sconeml_kernel_verify_properties(sconeml_kernel *,
                                                 uint32_t timeout_ms,
                                                 size_t count,

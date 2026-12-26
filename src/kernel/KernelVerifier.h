@@ -12,7 +12,7 @@ enum class Verdict : uint8_t {
   Proven,   // for every launch that meets the requirements of the kernel
   Refuted   // by a launch on which the interpreter reports the error
 };
-enum class KernelProperty : uint8_t { Races, Bounds, Reads, Loops };
+enum class KernelProperty : uint8_t { Races, Bounds, Reads, Loops, Lanes };
 // A launch on which a kernel fails. Elements of the buffers that are not named
 // are zero.
 struct KernelCounterexample {
@@ -47,14 +47,17 @@ struct KernelVerification {
   Verdict reads = Verdict::Unproven;
   // Every loop ends.
   Verdict loops = Verdict::Unproven;
+  // Broadcast and shuffle read participating lanes.
+  Verdict lanes = Verdict::Unproven;
   // The failing launch or the open questions; empty where proven.
-  std::string raceDetail{}, boundsDetail{}, readDetail{}, loopDetail{};
+  std::string raceDetail{}, boundsDetail{}, readDetail{}, loopDetail{}, laneDetail{};
   // One error for each property that is refuted, and all open questions of
   // those that are unproven.
   std::vector<KernelFinding> findings{};
   bool proven() const {
     return races == Verdict::Proven && bounds == Verdict::Proven &&
-           reads == Verdict::Proven && loops == Verdict::Proven;
+           reads == Verdict::Proven && loops == Verdict::Proven &&
+           lanes == Verdict::Proven;
   }
 };
 // Considers all inputs, parameters, sizes and schedules at once with the solver
