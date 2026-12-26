@@ -77,6 +77,9 @@ let rec quiet env e = match e.pexp_desc with
     (match comptime_payload e with
      | Some {pexp_desc=(Pexp_let _ | Pexp_for _ | Pexp_ifthenelse _);_} -> false
      | _ -> true)
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident ("partial_i32"|"partial_f32" as n);_};_},
+                [Nolabel,out;Nolabel,{pexp_desc=Pexp_array coords;_};Nolabel,count]) when builtin env n ->
+    List.for_all (quiet env) (out::count::coords)
   | Pexp_apply (f,args) ->
     (match f.pexp_desc with
      | Pexp_ident {txt=Lident n;_} ->
@@ -92,7 +95,7 @@ let rec is_statement e = match e.pexp_desc with
   | Pexp_for _ | Pexp_while _ | Pexp_ifthenelse (_,_,None) | Pexp_construct ({txt=Lident "()";_},None) -> true
   | Pexp_ifthenelse (_,a,Some b) -> is_statement a || is_statement b
   | Pexp_constraint (_,{ptyp_desc=Ptyp_constr ({txt=Lident "unit";_},[]);_}) -> true
-  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident (":="|"barrier"|"storage_barrier"|"requires"|"ignore");_};_},_) -> true
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident (":="|"barrier"|"storage_barrier"|"requires"|"invariant"|"ignore");_};_},_) -> true
   | Pexp_apply (f,_) -> is_array_operation "set" f
   | Pexp_extension ({txt="comptime";_},_) ->
     (match comptime_payload e with Some e -> is_statement e | None -> false)
@@ -239,8 +242,8 @@ and call env ~loc f args =
   match f.pexp_desc with
   | Pexp_ident {txt=Lident n;_} when builtin env n &&
       (List.mem_assoc n pure || List.mem_assoc n dotted || List.mem_assoc n conversions ||
-       List.mem n atomics || List.mem n subgroups ||
-       List.mem n ["!";"&&";"||";"subgroup_broadcast";":=";"ref";"shared";"local";"barrier";"storage_barrier";"requires";"ignore"]) ->
+       List.mem n atomics || List.mem n subgroups || List.mem n ["partial_i32";"partial_f32"] ||
+       List.mem n ["!";"&&";"||";"subgroup_broadcast";":=";"ref";"shared";"local";"barrier";"storage_barrier";"requires";"invariant";"ignore"]) ->
     (match n with
      | "!" -> op ~loc "get" (List.map (value env) (unlabelled 1))
      | "&&" | "||" ->
@@ -251,13 +254,18 @@ and call env ~loc f args =
           let b = thunk ~loc (value env b) in
           op ~loc "choose" (value env a :: if n = "&&" then [b;constant false] else [constant true;b])
         | _ -> assert false)
+     | "partial_i32" | "partial_f32" ->
+       (match unlabelled 3 with
+        | [out;{pexp_desc=Pexp_array coords;_};count] ->
+          op ~loc n [value env out; B.pexp_array ~loc (List.map (value env) coords); value env count]
+        | _ -> fail ~loc "expected an output, an array of coordinates and a count")
      | "subgroup_broadcast" ->
        (match unlabelled 2 with
         | [e;lane] -> op ~loc n [value env e;host_integer env lane]
         | _ -> assert false)
      | "ref" -> fail ~loc "ref is only allowed as let r = ref e in ..."
      | "shared" | "local" -> fail ~loc (n^" is only allowed as let a = "^n^" f32 16 in ...")
-     | ":=" | "barrier" | "storage_barrier" | "requires" | "ignore" -> fail ~loc (n^" has no value")
+     | ":=" | "barrier" | "storage_barrier" | "requires" | "invariant" | "ignore" -> fail ~loc (n^" has no value")
      | _ when List.mem n atomics -> array 3 (op ~loc n)
      | _ when List.mem n subgroups -> values (if n = "subgroup_shuffle" then 2 else 1) (op ~loc n)
      | _ ->
@@ -326,11 +334,14 @@ and statement env e =
        {inner with pexp_desc=Pexp_let (rec_,bindings,statement (host_names env bindings) body)}
      | _ -> fail ~loc "expected for%comptime, if%comptime or let%comptime")
   | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident n;_};_},args) when builtin env n &&
-      List.mem n [":=";"barrier";"storage_barrier";"requires";"ignore"] ->
+      List.mem n [":=";"barrier";"storage_barrier";"requires";"invariant";"ignore"] ->
     (match n,args with
      | ":=",[Nolabel,r;Nolabel,v] -> at ~loc (sequence ~loc env [r,false;v,true] (op ~loc "assign"))
      | ("barrier"|"storage_barrier"),[Nolabel,{pexp_desc=Pexp_construct ({txt=Lident "()";_},None);_}] ->
        at ~loc (op ~loc n [unit_ ~loc])
+     | "invariant",[Nolabel,v] ->
+       if not (quiet env v) then fail ~loc "an invariant runs no statements";
+       at ~loc (op ~loc n [value env v])
      | "requires",[Nolabel,v] ->
        if not (quiet env v) then fail ~loc "a requirement runs no statements";
        at ~loc (op ~loc n [value env v])

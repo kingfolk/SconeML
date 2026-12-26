@@ -417,6 +417,12 @@ module Compute : sig
       Its arithmetic is exact: nothing wraps. *)
   val requires : bool exp -> unit
 
+  (** At loop entry and after each iteration. Prefixes refer to a named
+      output reduction at the given coordinates, before the next term. *)
+  val invariant : bool exp -> unit
+  val partial_i32 : i32 output -> u32 exp Stdlib.Array.t -> u32 exp -> i32 exp
+  val partial_f32 : 'p floating output -> u32 exp Stdlib.Array.t -> u32 exp -> f32 exp
+
   (** Single i32 and u32, returning the previous value. *)
   val atomic_add : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
   val atomic_min : ('a, [> `atomic ]) array -> u32 exp -> 'a exp -> 'a exp
@@ -458,6 +464,21 @@ module Compute : sig
       bounds checks. [subgroup] requires that number of lanes. *)
   val compile : ?backend:backend -> ?checked:bool -> ?group:int * int * int ->
     ?subgroup:int -> 'launch definition -> 'launch t
+
+  type safety
+  type results
+  type ('launch, 'proof) verified
+
+  (** Require all five safety proofs before compiling an unchecked pipeline. *)
+  val compile_verified : ?backend:backend -> ?group:int * int * int ->
+    ?subgroup:int -> ?timeout:float -> 'launch definition -> ('launch, safety) verified
+
+  (** Also require exact results for a JSON specification. Only launches explicitly
+      listed in [sizes] can run, even if a general proof was requested. *)
+  val compile_specified : ?backend:backend -> ?group:int * int * int ->
+    ?subgroup:int -> ?timeout:float -> spec:string -> 'launch definition -> ('launch, results) verified
+  val launch_verified : ('launch, 'proof) verified -> groups:int * int * int -> 'launch
+  val close_verified : ('launch, 'proof) verified -> unit
 
   (** Starts [groups] groups per axis once all arguments are given. *)
   val launch : 'launch t -> groups:int * int * int -> 'launch
@@ -621,4 +642,21 @@ module Session : sig
   (** [into] gives distinct memory for each result. *)
   val launch_all : ?into:'a Device.t array -> 'a t -> (string * 'a Device.t) array ->
     'a Device.t array
+end
+
+(** Plans checked by the independent Lean executable. The source is one i32
+    vector times a scalar plus a scalar, optionally followed by a sum. *)
+module Verified : sig
+  type device = Host | GPU
+  type t
+
+  (** [checker] is the trusted path to the built sconeml-proof executable.
+      The program can be closed after compilation. *)
+  val compile : checker:string -> ?map:device -> ?reduce:device ->
+    ?fuse:bool -> ?reuse:bool -> i32 program -> t
+
+  (** The complete list of checker arguments, suitable for offline replay. *)
+  val evidence : t -> string list
+  val run : t -> i32 tensor -> i32 tensor
+  val close : t -> unit
 end

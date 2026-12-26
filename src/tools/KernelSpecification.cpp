@@ -346,9 +346,6 @@ KernelSpecification::KernelSpecification(const std::string &json) {
       bad("general needs a program that names no size, unlike {" + hole.text +
           "}");
   }
-  for (const auto &v : cases.front().program.values())
-    if (v.dtype == tensor::TensorDType::F32 && !ignoreTiny)
-      bad("general needs \"tiny\": \"ignored\" for programs with f32 numbers");
 }
 
 KernelSpecification::Case KernelSpecification::at(const Sizes &sizes) const {

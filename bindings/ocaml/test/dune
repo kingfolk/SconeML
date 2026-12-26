@@ -99,3 +99,9 @@
  (name gpt2_check)
  (modules gpt2_check)
  (libraries scone gpt2 gpt2_reference unix))
+
+(executable
+ (name verified_contracts)
+ (modules verified_contracts)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))

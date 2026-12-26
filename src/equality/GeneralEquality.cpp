@@ -178,8 +178,9 @@ class Definition {
 public:
   Definition(Terms &t, Numbers &numbers, const TensorProgram &program,
              const std::vector<std::optional<size_t>> &buffers,
-             const std::vector<TermList> &arguments)
-      : t(t), numbers(numbers), program(program), buffers(buffers) {
+             const std::vector<TermList> &arguments, bool exact)
+      : t(t), numbers(numbers), program(program), buffers(buffers),
+        exact(exact) {
     for (const auto &n : program.values())
       shapes.push_back(shape(n, arguments));
   }
@@ -273,6 +274,7 @@ private:
   Numbers &numbers;
   const TensorProgram &program;
   const std::vector<std::optional<size_t>> &buffers;
+  bool exact;
   std::vector<TermList> shapes;
 
   bool isOne(Term x) const {
@@ -382,6 +384,32 @@ private:
       from[size_t(axes[axis])] = at[axis];
     return from;
   }
+  // As in ProgramValues, input bits are untouched until an operation uses
+  // them. Model the normalization in integer terms, on either kind of device.
+  Term magnitude(Term x) { return t.bitAnd(x, t.word(0x7fffffff)); }
+  Term flush(Term x, bool positive = false) {
+    const auto zero = positive ? t.word(0) : t.bitAnd(x, t.word(0x80000000));
+    return t.choose(t.less(magnitude(x), t.word(0x00800000)), zero, x);
+  }
+  Term normalized(Op op, Term x, Term y) {
+    x = flush(x);
+    y = flush(y);
+    const auto r = numbers.apply(op, Element::F32, Element::F32, {x, y});
+    if (op != Op::Multiply)
+      return flush(r);
+    // If rounding gave the least normal magnitude, the low word of the
+    // significand product distinguishes tininess before rounding. Subtracting
+    // one at magnitude zero still yields the same signed zero in either arm.
+    const auto least = t.word(0x00800000);
+    const auto significand = [&](Term a) {
+      return t.bitOr(t.bitAnd(a, t.word(0x007fffff)), least);
+    };
+    const auto low = t.multiply(significand(x), significand(y));
+    const auto adjusted =
+        t.add(magnitude(r), t.shiftRightSigned(low, t.word(31)));
+    return t.choose(t.less(adjusted, least), t.bitAnd(r, t.word(0x80000000)),
+                    r);
+  }
   Term map(const TensorValue &n, const TermList &at) {
     static const std::map<TensorOp, Op> Operations{
         {TensorOp::Add, Op::Add},
@@ -420,6 +448,8 @@ private:
          (n.op == TensorOp::Minimum || n.op == TensorOp::Maximum)))
       throw Open("proofs for all sizes do not cover min and max of "
                  "floating-point numbers");
+    if (exact && n.dtype == TensorDType::F32)
+      return normalized(found->second, x[0], x[1]);
     const bool compares = n.op == TensorOp::Less || n.op == TensorOp::Equal;
     const auto result =
         numbers.apply(found->second, type, compares ? Element::Bool : type, x);
@@ -476,6 +506,11 @@ private:
       return numbers.convert(elementOf(n.dtype), type,
                              element(operand, within(operand, from)));
     };
+    if (exact && n.dtype == TensorDType::F32) {
+      const auto product =
+          normalized(Op::Multiply, factor(a, left), factor(b, right));
+      return flush(numbers.apply(Op::Add, type, type, {before, product}), true);
+    }
     const auto product = numbers.apply(Op::Multiply, type, type,
                                        {factor(a, left), factor(b, right)});
     return numbers.apply(Op::Add, type, type, {before, product});
@@ -644,10 +679,17 @@ private:
       if (!same)
         throw Open("the operations of the program depend on the sizes");
     }
-    for (const auto &n : first)
-      if (n.dtype == TensorDType::F32 && !c.ignoreTiny)
-        throw Open("proofs for all sizes leave tiny f32 numbers aside, which "
-                   "the specification must allow");
+    if (!c.ignoreTiny &&
+        std::any_of(first.begin(), first.end(),
+                    [](const auto &n) { return n.dtype == TensorDType::F32; }))
+      for (const auto &n : first)
+        if (n.dtype != TensorDType::F32 ||
+            (n.op != TensorOp::Input && n.op != TensorOp::Constant &&
+             n.op != TensorOp::Transpose && n.op != TensorOp::Matmul &&
+             n.op != TensorOp::Add && n.op != TensorOp::Subtract &&
+             n.op != TensorOp::Multiply))
+          throw Open("exact f32 proofs for all sizes support only f32 inputs, "
+                     "constants, transpose, +, -, * and matmul");
   }
   // A word with this exact value. Equal ones are the same term. Sizes for which
   // there is none have no launch, or no program.
@@ -737,7 +779,8 @@ private:
     for (size_t i = 0; i < c.arguments.size(); ++i)
       if (c.arguments[i])
         checkType(*c.arguments[i], program.argumentType(i));
-    definition.emplace(t, numbers, program, c.arguments, arguments);
+    definition.emplace(t, numbers, program, c.arguments, arguments,
+                       !c.ignoreTiny);
     for (size_t r = 0; r < c.results.size(); ++r) {
       const auto id = program.results()[r];
       checkType(c.results[r], program.values()[id].dtype);

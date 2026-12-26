@@ -302,6 +302,11 @@ sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
                              size_t count, const sconeml_run_options *,
                              sconeml_result **out, size_t result_count,
                              sconeml_error *) SCONEML_NOEXCEPT;
+/* Extract exactly one rank-one i32 input times a scalar plus a scalar,
+ * optionally followed by a sum. Reject additional graph operations. */
+sconeml_status sconeml_program_affine_i32(
+    const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
+    int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_verify(const sconeml_program *,
                                       sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_program_execute(const sconeml_program *,
@@ -499,6 +504,20 @@ sconeml_status sconeml_tuning_save(const char *path,
 sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
                                      int32_t checked, sconeml_kernel **out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
+/* Verify before creating a pipeline. A null specification requires safety
+ * alone. With JSON, also require exact results at every explicitly listed
+ * launch and restrict execution to these launches. timeout_ms=0 means 5000.
+ * On failure *out is null. Release with sconeml_kernel_release. */
+sconeml_status sconeml_kernel_create_verified(
+    const char *text, uint32_t backend, const char *specification,
+    uint32_t timeout_ms, sconeml_kernel **out, sconeml_error *) SCONEML_NOEXCEPT;
+/* Accept only handles returned by create_verified. A nonzero require_results
+ * requires a specification too. Both launch functions enforce its scope. */
+sconeml_status sconeml_kernel_launch_verified(
+    const sconeml_kernel *, int32_t require_results,
+    sconeml_buffer *const *buffers, size_t buffer_count,
+    const uint32_t *parameters, size_t parameter_count, const uint32_t groups[3],
+    sconeml_error *) SCONEML_NOEXCEPT;
 /* The Metal source, for either backend. Borrowed until kernel_release. */
 sconeml_status sconeml_kernel_source(const sconeml_kernel *, const char **out,
                                      sconeml_error *) SCONEML_NOEXCEPT;

@@ -101,10 +101,33 @@ def launch():
     assert run(changed(INVARIANT, '')) == answer == run(changed(INVARIANT, '(invariant (bool false))'))
 
 
+def exact():
+    text = (options.examples / 'matmul-exact.kernel').read_text()
+    strict = json.loads((options.examples / 'matmul-exact.spec.json').read_text())
+    # Isolate the general proof from the fixed examples. Even a change
+    # hidden at those sizes must fail at the induction step.
+    assert check(text, strict, 0)['properties'] == {p: 'proven' for p in PROPERTIES}
+    for old, new in [
+            ('mask) adjust', 'mask) (u32 0)'),
+            ('(mul left right)', '(mul x right)'),
+            ('(add total product)', '(fma left right total)')]:
+        assert text.count(old) == 1
+        bad = text.replace(old, new)
+        small = {**strict, 'supports': {name: [1, 5] for name in 'mnk'},
+                 'sizes': [{'m': 1, 'n': 1, 'k': 1}]}
+        answer = check(bad, small, 3)
+        assert not answer['accepted'] and answer['properties']['general'] != 'proven', answer
+    # This shape exceeds the work budget for automatic sampling.
+    hidden = '(and (eq k (u32 257)) (and (eq m (u32 257)) (eq n (u32 257))))'
+    broken = text.replace('mask) adjust', f'mask) (select {hidden} (u32 0) adjust)')
+    answer = check(broken, strict, 3)
+    assert answer['properties']['results'] == 'proven' and answer['properties']['general'] == 'unproven', answer
+
+
 def errors():
     for message, change in [
             ('true or false', {'general': 'yes'}), ('names no size', {'program': 'matmul(a, b) * {m}.0'}),
-            ('tiny', {'tiny': 'exact'})]:
+            ('tiny', {'tiny': 'wrong'})]:
         problem = check(kernel, {**spec, **change}, 2)
         assert message in problem, (message, problem)
     problem = check(kernel, {k: v for k, v in spec.items() if k != 'supports'}, 2)
@@ -119,6 +142,6 @@ def errors():
 
 
 with ThreadPoolExecutor(3) as pool:
-    for done in [pool.submit(f) for f in (proven, without, false, weak, wrong, mutations, launch, errors)]:
+    for done in [pool.submit(f) for f in (proven, without, false, weak, wrong, mutations, launch, exact, errors)]:
         done.result()
 print('Results for all sizes on the command line passed')
