@@ -1,7 +1,7 @@
 # Roadmap
 
 The [changelog](../CHANGELOG.md) names what each version has.
-Everything planned up to M47 is [done](history/milestones.md).
+Everything planned up to M53 is [done](history/milestones.md).
 
 ## Version 0.6.0
 

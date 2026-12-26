@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (in development)
+## 0.6.0 (2026-12-25)
 
 - [Verification](docs/kernel-verification.md) also proves that shared memory is written before
   it is read and that all loops end, or names a launch where this fails. In OCaml its result has
