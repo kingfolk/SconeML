@@ -644,15 +644,22 @@ module Session : sig
     'a Device.t array
 end
 
-(** Plans checked by the independent Lean executable. The source is one i32
-    vector times a scalar plus a scalar, optionally followed by a sum. *)
+(** Plans checked by the independent Lean executable. The program has i32
+    scalars and vectors as inputs, one result, and consists of constants,
+    [+], [-], [*] and [sum]. Vectors that meet in an operation have equal
+    lengths. *)
 module Verified : sig
   type device = Host | GPU
   type t
 
   (** [checker] is the trusted path to the built sconeml-proof executable.
       The program can be closed after compilation. Keep the checker
-      available and trusted for the lifetime of the plan. *)
+      available and trusted for the lifetime of the plan.
+
+      [map] and [reduce] place elementwise stages and the passes of sums.
+      [fuse] computes values that are used once within the stage that uses
+      them. [reuse] assigns buffers again whose contents are no longer
+      needed. No choice changes the result. *)
   val compile : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> i32 program -> t
 
@@ -660,11 +667,16 @@ module Verified : sig
       and emitted instructions. Preserve argument boundaries and newlines. *)
   val evidence : t -> string list
 
-  (** The checker also validates each run before its result is returned. *)
-  val run : t -> i32 tensor -> i32 tensor
+  (** Takes exactly the declared inputs, in any order. The checker also
+      validates each run before its result is returned. *)
+  val execute : t -> (string * i32 tensor) array -> i32 tensor
 
   (** Returns the same result and the complete replay arguments for this
       run, including device completions and buffer releases. *)
+  val execute_with_evidence : t -> (string * i32 tensor) array -> i32 tensor * string list
+
+  (** The same for a program with one input. *)
+  val run : t -> i32 tensor -> i32 tensor
   val run_with_evidence : t -> i32 tensor -> i32 tensor * string list
 
   val close : t -> unit

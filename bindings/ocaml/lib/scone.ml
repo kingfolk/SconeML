@@ -1001,49 +1001,191 @@ module Verified = struct
   module C = Compute
   module B = C.Buffer
   type device = Host | GPU
-  type op = Mul of int32 | Add of int32 | Affine of int32 * int32 | Pair
+  type arithmetic = Plus | Minus | Times
+  type node = Input of int | Constant of int32 | Binary of arithmetic * int * int | Sum of int
+  (* A shape is the length of a vector, or None for a scalar. *)
+  type graph = { inputs : int option array; root : int; nodes : node array; shapes : int option array }
+  type formula =
+    | Load of int * bool (* element i of a source, or its only one if it is a scalar *)
+    | Word of int32
+    | Apply of arithmetic * formula * formula
+    | Padded of bool * int
   type step = {
-    op : op; device : device; src : int; dst : int; version : int;
-    wait_for : int; transfer : bool; count : int; guard : int; offset : int; groups : int
+    reduce : bool; node : int; device : device; dst : int; count : int; guard : int; groups : int;
+    sources : (int * int) list; (* slot and version *)
+    limits : int list; formula : formula
   }
-  type gpu = (i32 B.t -> i32 B.t -> unit, C.safety) C.verified
-  type formula = Load | Padded of bool * int | Constant of int32
-               | Times of formula * formula | Plus of formula * formula
-  type executable = Host_loop of formula | Metal_grid of gpu | Empty_grid
+  type executable = Host_loop | Metal_grid of C.owner | Empty_grid
   type t = {
-    n : int; scalar : bool; checker : string; arguments : string list; code : (step * executable) list;
-    lock : Mutex.t; mutable closed : bool
+    names : string array; graph : graph; slot : int; checker : string; arguments : string list;
+    code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
   type trace
   external trace_create : B.owner array -> trace = "scone_trace_create"
   external trace_finish : trace -> unit = "scone_trace_finish"
   external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> string = "scone_graph_i32"
-  external extract : program_owner -> int * int32 * int32 * bool = "scone_affine_i32"
 
-  let stages n a b scalar map reduce fuse reuse =
-    let step (version,src,count,previous,steps) (device,op) =
-      let dst = if reuse then 1 + version mod 2 else version+1 in
-      let guard = match op with Pair -> max 1 ((count+1)/2) | _ -> count in
-      let width = if device = GPU then 32 else 1 in
-      let groups = (guard+width-1)/width in
-      let s = {op;device;src;dst;version;wait_for=version;transfer=previous<>device;
-               count;guard;offset=0;groups} in
-      version+1,dst,guard,device,s::steps in
-    let maps = if fuse then [map, Affine (a,b)] else [map, Mul a; map, Add b] in
-    let rec finish ((_,_,count,_,steps) as state) =
-      if not scalar || count = 1 then List.rev steps
-      else finish (step state (reduce,Pair)) in
-    finish (List.fold_left step (0,0,n,Host,[]) maps)
+  let extent = Option.value ~default:1
+  let shape_text = function None -> "s" | Some n -> string_of_int n
 
-  let word x = Int32.to_int x land 0xffffffff
+  (* Nothing below is trusted. The checker derives all of it again from the
+     text of the graph, so a mistake here can only lead to a rejection. *)
+  let parse text =
+    let fields c text = if text = "" then [||] else Array.of_list (String.split_on_char c text) in
+    match String.split_on_char ';' text with
+    | [inputs;root;nodes] ->
+      let inputs = Array.map (function "s" -> None | n -> Some (int_of_string n)) (fields ',' inputs) in
+      let nodes = Array.map (fun node ->
+        match Array.map int_of_string (fields ':' node) with
+        | [|0;i|] -> Input i
+        | [|1;bits|] -> Constant (Int32.of_int bits)
+        | [|2;a;b|] -> Binary (Plus,a,b)
+        | [|3;a;b|] -> Binary (Minus,a,b)
+        | [|4;a;b|] -> Binary (Times,a,b)
+        | [|6;a|] -> Sum a
+        | _ -> invalid_arg "unsupported node in a verified graph") (fields ',' nodes) in
+      let shapes = Array.make (Array.length nodes) None in
+      Array.iteri (fun i node -> shapes.(i) <- match node with
+        | Input k -> inputs.(k)
+        | Constant _ | Sum _ -> None
+        | Binary (_,a,b) ->
+          (match shapes.(a),shapes.(b) with
+           | None,shape | shape,None -> shape
+           | Some n,Some m when n = m -> Some n
+           | _ -> invalid_arg "verified vectors must have equal lengths")) nodes;
+      { inputs; root = int_of_string root; nodes; shapes }
+    | _ -> invalid_arg "malformed graph snapshot"
+
+  (* Which nodes get a slot, and the slots that the stage of each node reads.
+     All others are computed again by the stages that need them. *)
+  let max_sources = 8 and max_operations = 32
+  let partition g fuse =
+    let count = Array.length g.nodes in
+    let live = Array.make count false and uses = Array.make count 0 in
+    live.(g.root) <- true;
+    for i = count-1 downto 0 do
+      let use a = live.(a) <- true; uses.(a) <- uses.(a) + 1 in
+      if live.(i) then match g.nodes.(i) with
+        | Binary (_,a,b) -> use a; use b
+        | Sum a -> use a; uses.(a) <- 2
+        | Input _ | Constant _ -> ()
+    done;
+    let stored = Array.mapi (fun i node -> match node with
+      | Input _ | Sum _ -> true
+      | Constant _ -> i = g.root
+      | Binary _ -> i = g.root || not fuse || uses.(i) > 1) g.nodes in
+    let reads = Array.make count [] and size = Array.make count 0 in
+    let leaves a = if stored.(a) then [a] else reads.(a) in
+    let cost a = if stored.(a) then 0 else size.(a) in
+    Array.iteri (fun i node -> if live.(i) then match node with
+      | Input _ | Constant _ -> ()
+      | Sum a -> reads.(i) <- [a]
+      | Binary (_,a,b) ->
+        let collect () =
+          reads.(i) <- leaves a @ List.filter (fun x -> not (List.mem x (leaves a))) (leaves b);
+          size.(i) <- 1 + cost a + cost b in
+        collect ();
+        if List.length reads.(i) > max_sources || size.(i) > max_operations then begin
+          List.iter (fun x -> match g.nodes.(x) with
+            | Binary _ -> stored.(x) <- true
+            | _ -> ()) [a;b];
+          collect ()
+        end) g.nodes;
+    Array.map2 (&&) live stored,reads
+
+  let lower g sources =
+    let rec position k r = function
+      | [] -> None
+      | x :: rest -> if x = r then Some k else position (k+1) r rest in
+    let rec build r = match position 0 r sources with
+      | Some k -> Load (k,g.shapes.(r) = None)
+      | None -> match g.nodes.(r) with
+        | Constant bits -> Word bits
+        | Binary (op,a,b) -> let x = build a in Apply (op,x,build b)
+        | Input _ | Sum _ -> assert false in
+    build
+
+  let max_slots = 65 and max_steps = 128
+  let plan g ~map ~reduce ~fuse ~reuse =
+    let stored,reads = partition g fuse in
+    let count = Array.length g.nodes and inputs = Array.length g.inputs in
+    let last = Array.make count (-1) in
+    Array.iteri (fun i sources ->
+      if stored.(i) then List.iter (fun a -> last.(a) <- i) sources) reads;
+    last.(g.root) <- max_int;
+    (* The lowest free slot. Slots of inputs are never written again. *)
+    let used = Array.make max_slots false in
+    Array.fill used 0 (min inputs max_slots) true;
+    let fresh = ref inputs in
+    let acquire () =
+      let rec free i = if i < !fresh && used.(i) then free (i+1) else i in
+      let slot = if reuse then free inputs else !fresh in
+      if slot >= max_slots then invalid_arg "a verified plan has at most 65 buffers";
+      used.(slot) <- true;
+      fresh := max !fresh (slot+1);
+      slot in
+    let release slot = if slot >= inputs then used.(slot) <- false in
+    let place = Array.make count (0,0) in
+    let steps = ref [] and version = ref 0 in
+    let stage ~reduce:pass ~device ~node ~count ~guard ~sources ~limits formula =
+      let dst = acquire () and width = if device = GPU then 32 else 1 in
+      incr version;
+      if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
+      steps := { reduce=pass;node;device;dst;count;guard;groups=(guard+width-1)/width;
+                 sources;limits;formula } :: !steps;
+      dst,!version in
+    Array.iteri (fun i node -> if stored.(i) then begin
+      (match node with
+       | Input k -> place.(i) <- k,0
+       | Constant _ | Binary _ ->
+         let guard = extent g.shapes.(i) in
+         place.(i) <- stage ~reduce:false ~device:map ~node:i ~count:guard ~guard
+           ~sources:(List.map (fun a -> place.(a)) reads.(i))
+           ~limits:(List.map (fun a -> extent g.shapes.(a)) reads.(i)) (lower g reads.(i) i)
+       | Sum a ->
+         let rec passes source count =
+           let guard = max 1 ((count+1)/2) in
+           let result = stage ~reduce:true ~device:reduce ~node:i ~count ~guard
+             ~sources:[source] ~limits:[count]
+             (Apply (Plus,Padded (false,count),Padded (true,count))) in
+           if source <> place.(a) then release (fst source);
+           if guard = 1 then result else passes result guard in
+         place.(i) <- passes place.(a) (extent g.shapes.(a)));
+      List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
+    end) g.nodes;
+    List.rev !steps,fst place.(g.root)
+
   let encode s =
-    let tag,a,b = match s.op with
-      | Mul a -> 0,word a,0 | Add b -> 1,0,word b
-      | Affine (a,b) -> 2,word a,word b | Pair -> 3,0,0 in
     String.concat ":" (List.map string_of_int
-      [tag;a;b;Bool.to_int (s.device=GPU);s.src;s.dst;s.version;s.wait_for;
-       Bool.to_int s.transfer;s.count;s.guard;s.offset;s.groups])
+      ([Bool.to_int s.reduce;s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
+       @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
+
+  let rec text = function
+    | Load (k,scalar) -> Printf.sprintf "(load x%d %s)" k (if scalar then "(u32 0)" else "(global_id 0)")
+    | Word x -> Printf.sprintf "(i32 %ld)" x
+    | Apply (op,a,b) ->
+      let name = match op with Plus -> "add" | Minus -> "sub" | Times -> "mul" in
+      Printf.sprintf "(%s %s %s)" name (text a) (text b)
+    | Padded (right,n) ->
+      let base = "(mul (global_id 0) (u32 2))" in
+      let j = if right then "(add " ^ base ^ " (u32 1))" else base in
+      Printf.sprintf "(select (lt %s (u32 %d)) (load x0 %s) (i32 0))" j n j
+
+  (* The exact input of the kernel parser, or the loop that `host` executes. *)
+  let code s = match s.device with
+    | Host -> Printf.sprintf "host %d %s" s.guard (text s.formula)
+    | GPU ->
+      let each f = String.concat "" (List.mapi f s.limits) in
+      String.concat "" [
+        "(kernel stage (group 32 1 1)\n";
+        each (fun k _ -> Printf.sprintf "(input x%d i32)\n" k);
+        "(output y i32)\n";
+        "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n";
+        each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
+        Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
+        Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" s.guard;
+        Printf.sprintf "(store y (global_id 0) %s)\n))\n)" (text s.formula)]
 
   let check checker mode args =
     let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
@@ -1052,120 +1194,87 @@ module Verified = struct
     if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> mode ^ " accepted\n"
     then invalid_arg ("independent checker rejected " ^ mode ^ " evidence")
 
-  (* The interpreter executes the same immutable tree that was serialized.
-     Capture the Metal kernel text once, before any pipeline is built. *)
-  let lower s = match s.op with
-    | Mul a -> Times (Load, Constant a)
-    | Add b -> Plus (Load, Constant b)
-    | Affine (a,b) -> Plus (Times (Load, Constant a), Constant b)
-    | Pair -> Plus (Padded (false,s.count), Padded (true,s.count))
+  let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
-  let rec host_text = function
-    | Load -> "(load x (global_id 0))"
-    | Constant x -> Printf.sprintf "(i32 %ld)" x
-    | Times (a,b) -> Printf.sprintf "(mul %s %s)" (host_text a) (host_text b)
-    | Plus (a,b) -> Printf.sprintf "(add %s %s)" (host_text a) (host_text b)
-    | Padded (right,n) ->
-      let base = "(mul (global_id 0) (u32 2))" in
-      let j = if right then "(add " ^ base ^ " (u32 1))" else base in
-      Printf.sprintf "(select (lt %s (u32 %d)) (load x %s) (i32 0))" j n j
-
-  let group = 32,1,1
-  let kernel s =
-    let open C in
-    define "stage" (Input ("x",I32,Output ("y",I32,Returning))) (fun x y ->
-      requires (both (equal (group_count Y) (u32 1)) (equal (group_count Z) (u32 1)));
-      requires (less_equal (u32 s.count) (length x));
-      requires (less_equal (u32 s.guard) (length y));
-      let i = global_id X in
-      when_ (less i (u32 s.guard)) (fun () ->
-        let value = match s.op with
-          | Mul a -> mul (load x i) (i32 a)
-          | Add b -> add (load x i) (i32 b)
-          | Affine (a,b) -> add (mul (load x i) (i32 a)) (i32 b)
-          | Pair ->
-            let at j = select (less j (u32 s.count)) (load x j) (i32 0l) in
-            let j = mul i (u32 2) in
-            add (at j) (at (add j (u32 1))) in
-        store y (add i (u32 s.offset)) value))
-
-  let prepare s =
-    match s.device with
-    | Host ->
-      let expr = lower s in
-      let text = Printf.sprintf "host %d %d %s" s.groups s.offset (host_text expr) in
-      text, (fun () -> Host_loop expr)
-    | GPU ->
-      let definition = kernel s in
-      let text = C.text ~group definition in
-      text, (fun () ->
-        if s.groups = 0 then Empty_grid else
-        let create src backend = C.verified_raw src backend None (C.milliseconds 5.) in
-        Metal_grid (C.Verified (C.build_text create Metal group text definition)))
-
-  let release code =
-    List.iter (function _,Metal_grid k -> C.close_verified k | _ -> ()) code
-
-  let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
-    let graph,(n,a,b,scalar) = with_lock p.mutex (fun () ->
-      snapshot p.program, extract p.program) in
-    let steps = stages n a b scalar map reduce fuse reuse in
-    let texts,finish = List.split (List.map prepare steps) in
-    let arguments = ["scone2";graph;string_of_int n;string_of_int (word a);
-                     string_of_int (word b);string_of_int (Bool.to_int scalar)]
-                    @ List.map encode steps @ texts in
+  let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) (p : i32 program) =
+    let snapshot = with_lock p.mutex (fun () -> snapshot p.program) in
+    let graph = parse snapshot in
+    let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
+    let texts = List.map code steps in
+    let arguments = ["scone3";snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+      @ List.map encode steps @ texts in
     let checker = Unix.realpath checker in
-    check checker "scone2" arguments;
+    check checker "scone3" arguments;
     let code = ref [] in
     try
-      List.iter2 (fun s make -> code := (s,make ()) :: !code) steps finish;
-      {n;scalar;checker;arguments;code=List.rev !code;lock=Mutex.create ();closed=false}
+      List.iter2 (fun s text ->
+        let run = match s.device with
+          | Host -> Host_loop
+          | GPU when s.groups = 0 -> Empty_grid
+          | GPU -> Metal_grid (C.verified_raw text 1 None (C.milliseconds 5.)) in
+        code := (s,run) :: !code) steps texts;
+      { names=Array.map fst p.signature;graph;slot;checker;arguments;code=List.rev !code;
+        lock=Mutex.create ();closed=false }
     with exn -> release !code; raise exn
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  let host s expr input output =
-    let xs = B.read C.I32 ~count:s.count input in
+  (* The interpreter executes the same immutable tree that was serialized. It
+     reads the sources in order. *)
+  let host s sources output =
+    let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources
+      |> List.rev |> Array.of_list in
     let rec eval i = function
-      | Load -> xs.(i)
-      | Constant k -> k
-      | Times (a,b) -> Int32.mul (eval i a) (eval i b)
-      | Plus (a,b) -> Int32.add (eval i a) (eval i b)
+      | Load (k,scalar) -> xs.(k).(if scalar then 0 else i)
+      | Word bits -> bits
+      | Apply (op,a,b) ->
+        let a = eval i a in
+        let b = eval i b in
+        (match op with Plus -> Int32.add a b | Minus -> Int32.sub a b | Times -> Int32.mul a b)
       | Padded (right,n) ->
         let j = 2*i + Bool.to_int right in
-        if j < n then xs.(j) else 0l in
-    B.write C.I32 ~offset:s.offset output (Array.init s.groups (fun i -> eval i expr))
+        if j < n then xs.(0).(j) else 0l in
+    B.write C.I32 output (Array.init s.guard (fun i -> eval i s.formula))
 
-  let run_with_evidence p input = with_lock p.lock (fun () ->
+  let dimensions = function None -> [||] | Some n -> [|n|]
+  let execute_with_evidence p inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
-    if input.dimensions <> [|p.n|] then invalid_arg "verified input shape mismatch";
+    if Array.length inputs <> Array.length p.names then
+      invalid_arg "a verified plan requires exactly the declared inputs";
+    let inputs = Array.mapi (fun i name ->
+      match List.filter (fun (n,_) -> n = name) (Array.to_list inputs) with
+      | [_,(x : i32 tensor)] ->
+        if x.dimensions <> dimensions p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
+        x
+      | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.names in
     (* Sizes are the maxima of all live prefixes assigned to each slot.
        Slots are private to this invocation, including exceptional exits. *)
-    let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) 0 p.code in
+    let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length inputs-1) p.code in
     let sizes = Array.make (last_slot+1) 1 in
-    sizes.(0) <- max 1 p.n;
+    Array.iteri (fun i shape -> sizes.(i) <- max 1 (extent shape)) p.graph.inputs;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
     let slots = Array.map (B.create C.I32) sizes in
-    let execute () =
-      B.write C.I32 slots.(0) (bits input);
-      let last = List.fold_left (fun previous (s,k) ->
+    let run () =
+      Array.iteri (fun i x -> B.write C.I32 slots.(i) (bits x)) inputs;
+      List.iter (fun (s,k) ->
         (* A host read drains this plan. Consecutive GPU stages can stay
            in flight together on the ordered device queue. *)
-        if s.src <> previous then invalid_arg "stale plan input";
-        let x = slots.(s.src) and y = slots.(s.dst) in
-        (match k with
-         | Metal_grid grid -> C.launch_verified grid ~groups:(s.groups,1,1) x y
-         | Host_loop expr -> host s expr x y
-         | Empty_grid -> assert (s.groups=0));
-        s.dst) 0 p.code in
-      let count,shape = if p.scalar then 1,[||] else p.n,[|p.n|] in
-      tensor_i32 ~shape (B.read C.I32 ~count slots.(last)) in
+        let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
+        match k with
+        | Host_loop -> host s sources output
+        | Empty_grid -> assert (s.groups=0)
+        | Metal_grid grid ->
+          let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
+          B.with_all memories (fun () ->
+            C.launch_raw grid (Array.of_list (List.map (fun m -> m.B.handle) memories)) [||] s.groups 1 1)) p.code;
+      let shape = p.graph.shapes.(p.graph.root) in
+      tensor_i32 ~shape:(dimensions shape) (B.read C.I32 ~count:(extent shape) slots.(p.slot)) in
     let result,trace =
       Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
         let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in
-        match execute () with
+        match run () with
         | result -> trace_finish trace; result,trace
         | exception exn ->
           let backtrace = Printexc.get_raw_backtrace () in
@@ -1174,6 +1283,10 @@ module Verified = struct
     let arguments = "queue" :: trace_events trace :: p.arguments in
     check p.checker "queue" arguments;
     result,arguments)
+  let execute p inputs = fst (execute_with_evidence p inputs)
 
-  let run p input = fst (run_with_evidence p input)
+  let run_with_evidence p x = match p.names with
+    | [|name|] -> execute_with_evidence p [|name,x|]
+    | _ -> invalid_arg "the verified plan does not have one input; use execute"
+  let run p x = fst (run_with_evidence p x)
 end

@@ -2,20 +2,22 @@
 
 ## 0.8.0 (in development)
 
-- [Verified OCaml plans](docs/verified-plans.md) now include the original
-  i32 graph edges, host instructions and the exact input to the Metal kernel
-  parser. The independent Lean checker rejects changes to any of these.
-  Rebuild the checker with the binding. Version 0.7 evidence uses an older
+- [Verified OCaml plans](docs/verified-plans.md) accept all i32 programs of vectors and
+  scalars made of constants, `+`, `-`, `*` and `sum`, with up to 64 inputs. Before, the
+  only program was `x * a + b` with an optional sum. `Verified.execute` takes inputs by
+  name. Lean has a [definition of what a program means](docs/verified-plans.md#what-a-program-means).
+- The evidence of a plan includes the original graph, the host instructions and the exact
+  input to the Metal kernel parser. The checker derives them again and rejects any
+  difference. Rebuild the checker with the binding. Version 0.7 evidence uses an older
   protocol and must be replayed with the 0.7 checker.
 - `Verified.run` checks the private queue trace with Lean before returning.
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the
-  `sconeml_queue_trace_*` functions for recording these events.
-- GPU traces include the Metal grid and threadgroup dimensions. The
-  [parallel execution proof](docs/verified-plans.md#parallel-execution)
+  `sconeml_queue_trace_*` functions for recording these events, including the Metal grid
+  and threadgroup dimensions.
+- The [parallel execution proof](docs/verified-plans.md#parallel-execution)
   covers arbitrary lane completion order, stale buffer tails and the
-  fixed i32 reduction tree. GPU traces from earlier development builds
-  lack the required geometry and must be regenerated.
+  fixed i32 reduction tree.
 - The kernel verifier retries inconclusive linear queries with Z3’s default
   arithmetic engine within the original solver budget. This helps with
   bounds checks on unrolled matrix loads in Z3 5.5.0.

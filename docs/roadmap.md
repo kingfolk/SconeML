@@ -5,8 +5,8 @@ The [changelog](../CHANGELOG.md) names what each version has.
 
 ## Version 0.8.0 in development
 
-The [translation checker](verified-plans.md#translation-validation) checks the
-same i32 fragment as 0.7, with more of the compilation path covered.
+The aim of this version is a small language whose [checked path](verified-plans.md) is
+closed: from the source text to the result, with a list of what is still assumed.
 
 | Milestone | Checked scope |
 | --- | --- |
@@ -14,10 +14,20 @@ same i32 fragment as 0.7, with more of the compilation path covered.
 | M61 | Verify the emitted host loop and kernel text, then relate execution of the lowered expressions to the graph in Lean |
 | M62 | Check [actual submissions and completions](verified-plans.md#queue-evidence) and prove that all private slots retire after the queue drains |
 | M63 | Match the actual dispatch grids to the plan and prove [lane order independence and the reduction tree](verified-plans.md#parallel-execution) |
+| Expressions | Define the [meaning of i32 programs](verified-plans.md#what-a-program-means), and check plans for any graph of `+`, `-`, `*` and `sum` with several inputs instead of one formula |
 
-Next, relate the checked kernel text to the expressions and addresses
-emitted by the Metal backend.
-Automatic placement and tuning remain outside the checked path.
+These steps remain, in this order:
+
+1. M64: relate the Metal source that the backend emits to the checked expressions.
+2. M65: prove the host executor of checked plans. The CPU backend of ordinary programs, which
+   uses LLVM, stays outside.
+3. M66: check for each program that the graph agrees with the source text that the PPX saw.
+4. M67: check buffer capacities, initialization and reuse of pooled memory.
+5. M68: one theorem for the whole path, a list of all assumptions with a test for each, and a
+   mode that runs nothing without a proof.
+
+Placement, fusion and tuning need no proofs of their own. Whatever chooses a plan is not
+trusted, and only its output is checked.
 
 ## Version 0.7.0
 

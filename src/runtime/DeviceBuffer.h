@@ -59,6 +59,7 @@ private:
   friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>,
                      const DispatchGrid &);
   friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
+  friend struct QueueTrace;
   std::span<std::byte> writableContents();
   std::shared_ptr<QueueTrace> trace;
   size_t slot = 0;

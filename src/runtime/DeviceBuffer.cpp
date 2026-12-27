@@ -188,30 +188,63 @@ void waitForReaders(Memory &m, Lock &lock) {
 }
 } // namespace
 
-// No allocation in the recorder during submission or destruction. Up to
-// 64 stages (two events each), input, output, seal and 65 retirements.
+// No allocation in the recorder during submission or destruction. The log has
+// room for 128 stages with up to 8 sources, 64 inputs and 65 retirements.
 struct QueueTrace {
-  struct Event {
-    char kind;
-    std::array<uint64_t, 10> fields;
-    size_t count;
-  };
-  std::array<Event, 196> events;
-  size_t count = 0, live = 0;
+  static constexpr size_t MaxStages = 128, MaxSources = 8, MaxWords = 8192;
+  std::vector<uint64_t> log; // kind, number of fields, fields
+  size_t live = 0;
   bool invalid = false, sealed = false;
   Submissions pending;
 
-  void record(char kind, std::initializer_list<uint64_t> fields) {
-    if (count == events.size() ||
-        fields.size() > events.front().fields.size() ||
-        sealed != (kind == 'd')) {
+  QueueTrace() {
+    log.reserve(MaxWords);
+    pending.reserve(MaxStages);
+  }
+  void record(char kind, std::span<const uint64_t> fields) {
+    if (log.size() + 2 + fields.size() > MaxWords || sealed != (kind == 'd')) {
       invalid = true;
       return;
     }
-    auto &e = events[count++];
-    e.kind = kind;
-    e.count = fields.size();
-    std::copy(fields.begin(), fields.end(), e.fields.begin());
+    log.push_back(uint64_t(kind));
+    log.push_back(fields.size());
+    log.insert(log.end(), fields.begin(), fields.end());
+  }
+  void record(char kind, std::initializer_list<uint64_t> fields) {
+    record(kind, std::span(fields.begin(), fields.size()));
+  }
+
+  static uint64_t ticket(const std::shared_ptr<Submission> &writer) {
+    return writer ? writer->order + 1 : 0;
+  }
+  // The launch, its grid, then slot and producer of each source.
+  void launch(const std::shared_ptr<Submission> &submission,
+              std::span<const BufferUse> uses, const DispatchGrid &grid) {
+    if (pending.size() == MaxStages) {
+      invalid = true;
+      return;
+    }
+    std::array<uint64_t, 8 + 2 * MaxSources> fields{
+        submission->order + 1, uses.back().buffer->slot, grid.groups[0],
+        grid.groups[1],        grid.groups[2],           grid.threads[0],
+        grid.threads[1],       grid.threads[2]};
+    size_t count = 8;
+    for (const auto &use : uses.first(uses.size() - 1)) {
+      fields[count++] = use.buffer->slot;
+      fields[count++] = ticket(use.buffer->memory->writer);
+    }
+    record('g', std::span(fields).first(count));
+    pending.push_back(submission);
+  }
+  // Sources of one run, then one other slot of the same run.
+  static bool expects(std::span<const BufferUse> uses) {
+    const auto &output = uses.back();
+    const auto sources = uses.first(uses.size() - 1);
+    return sources.size() <= MaxSources && output.access == Access::ReadWrite &&
+           std::ranges::all_of(sources, [&](const BufferUse &use) {
+             return use.access == Access::Read && use.buffer != output.buffer &&
+                    use.buffer->trace == output.buffer->trace;
+           });
   }
 
   // Only receipts from this run. Preserve the first failing submission even
@@ -233,7 +266,6 @@ std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const> buffers) {
   if (buffers.empty() || buffers.size() > 65)
     throw std::invalid_argument("expected 1 to 65 private queue slots");
   auto trace = std::make_shared<QueueTrace>();
-  trace->pending.reserve(64);
   Lock lock(runtime().mutex);
   for (size_t i = 0; i < buffers.size(); ++i) {
     auto *b = buffers[i];
@@ -265,13 +297,13 @@ std::string queueEvents(const QueueTrace &trace) {
   if (trace.invalid || !trace.sealed || trace.live)
     throw std::runtime_error("incomplete verified queue trace");
   std::string out;
-  for (size_t i = 0; i < trace.count; ++i) {
-    const auto &e = trace.events[i];
+  for (size_t i = 0; i < trace.log.size();) {
     if (i)
       out += ',';
-    out += e.kind;
-    for (size_t j = 0; j < e.count; ++j)
-      out += ":" + std::to_string(e.fields[j]);
+    out += char(trace.log[i]);
+    const size_t end = i + 2 + trace.log[i + 1];
+    for (i += 2; i < end; ++i)
+      out += ":" + std::to_string(trace.log[i]);
   }
   return out;
 }
@@ -295,9 +327,8 @@ void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
     if (offset || trace->sealed)
       throw std::runtime_error("unexpected verified queue read");
     trace->complete(lock);
-    trace->record('r',
-                  {slot, out.size(),
-                   memory && memory->writer ? memory->writer->order + 1 : 0});
+    trace->record('r', {slot, out.size(),
+                        memory ? QueueTrace::ticket(memory->writer) : 0});
   }
   if (!memory) {
     lock.unlock();
@@ -431,28 +462,13 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses,
   Lock lock(r.mutex);
   submission->work = std::move(work);
   submission->order = r.submissions++;
+  for (const auto &use : uses)
+    if (use.buffer->trace && !QueueTrace::expects(uses))
+      use.buffer->trace->invalid = true;
+  if (!uses.empty() && uses.back().buffer->trace && QueueTrace::expects(uses))
+    uses.back().buffer->trace->launch(submission, uses, grid);
   for (const auto &use : uses) {
     auto &m = *use.buffer->memory;
-    if (auto &trace = use.buffer->trace) {
-      if (uses.size() != 2 || uses[0].access != Access::Read ||
-          uses[1].access != Access::ReadWrite ||
-          uses[0].buffer == uses[1].buffer ||
-          uses[0].buffer->trace != uses[1].buffer->trace) {
-        trace->invalid = true;
-      } else if (use.access == Access::Read) {
-        if (trace->pending.size() == 64) {
-          trace->invalid = true;
-        } else {
-          const auto &[gx, gy, gz] = grid.groups;
-          const auto &[tx, ty, tz] = grid.threads;
-          trace->record('g', {submission->order + 1, use.buffer->slot,
-                              uses[1].buffer->slot,
-                              m.writer ? m.writer->order + 1 : 0, gx, gy, gz,
-                              tx, ty, tz});
-          trace->pending.push_back(submission);
-        }
-      }
-    }
     if (!m.writer || use.access == Access::Write)
       continue;
     // Settled producers are dropped here, so the chain behind a submission is

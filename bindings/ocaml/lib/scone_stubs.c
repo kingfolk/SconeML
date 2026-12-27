@@ -387,21 +387,6 @@ CAMLprim value scone_graph_i32(value v) {
   check(sconeml_program_i32_graph(owner(v, &program_ops), text, sizeof text, &e), &e);
   CAMLreturn(caml_copy_string(text));
 }
-CAMLprim value scone_affine_i32(value v) {
-  CAMLparam1(v);
-  CAMLlocal1(out);
-  uint32_t count, factor, bias;
-  int32_t reduce;
-  sconeml_error e;
-  check(sconeml_program_affine_i32(owner(v, &program_ops), &count, &factor,
-                                   &bias, &reduce, &e), &e);
-  out = caml_alloc_tuple(4);
-  Store_field(out, 0, Val_long(count));
-  Store_field(out, 1, caml_copy_int32((int32_t)factor));
-  Store_field(out, 2, caml_copy_int32((int32_t)bias));
-  Store_field(out, 3, Val_bool(reduce));
-  CAMLreturn(out);
-}
 CAMLprim value scone_verify(value v) {
   CAMLparam1(v);
   sconeml_error e;

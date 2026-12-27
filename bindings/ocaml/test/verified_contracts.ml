@@ -2,121 +2,278 @@ open Scone
 module V = Verified
 
 let require ok msg = if not ok then failwith msg
-let reject f = match f () with
+let reject what f = match f () with
   | exception (Invalid_argument _ | Error _) -> ()
-  | _ -> failwith "invalid plan accepted"
+  | _ -> failwith ("accepted " ^ what)
 let checker = Sys.argv.(1)
 let metal = metal_available ()
 let configs = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host,Host]
+let options = [true,true;false,false;true,false;false,true]
+let vector values = tensor_i32 ~shape:[|Array.length values|] values
+let scalar value = tensor_i32 ~shape:[||] [|value|]
 
-(* Replay the exact arguments captured by the implementation, then change
-   just an operand, host instruction or Metal kernel byte. *)
-let replay_args args good =
-    let argv = Array.append [|checker|] args in
-    let null = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
-    let pid = Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
-      Unix.create_process checker argv Unix.stdin null null) in
-    let _,status = Unix.waitpid [] pid in
-    require (status = Unix.WEXITED (if good then 0 else 3)) "replay verdict"
+(* Replay the exact arguments captured by the implementation, or a change of
+   them that must be rejected. *)
+let replay ?(what="evidence") args good =
+  let null = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
+  let pid = Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+    Unix.create_process checker (Array.append [|checker|] args) Unix.stdin null null) in
+  let _,status = Unix.waitpid [] pid in
+  require (if good then status = Unix.WEXITED 0
+           else status = Unix.WEXITED 2 || status = Unix.WEXITED 3)
+    (what ^ if good then " was rejected" else " was accepted after a change")
 
-let replay plan =
+(* Every number of the graph, of each stage and of each text, one at a time. *)
+let mutations text =
+  let digit c = c >= '0' && c <= '9' in
+  let rec numbers i =
+    if i >= String.length text then []
+    else if digit text.[i] then begin
+      let rec stop j = if j < String.length text && digit text.[j] then stop (j+1) else j in
+      let j = stop i in
+      let changed = string_of_int (int_of_string (String.sub text i (j-i)) + 1) in
+      (String.sub text 0 i ^ changed ^ String.sub text j (String.length text - j)) :: numbers j
+    end else numbers (i+1) in
+  numbers 0
+let replay_mutations plan ~exempt =
   let args = Array.of_list (V.evidence plan) in
-  let run = replay_args args in
-  let mutate i change =
-    let original = args.(i) in
-    args.(i) <- change original;
-    run false;
-    args.(i) <- original in
-  require (args.(0)="scone2") "missing graph or code";
-  run true;
-  mutate 1 (fun graph ->
-    let fields = String.split_on_char ',' graph in
-    String.concat "," (List.map (function "1:3" -> "1:4" | x -> x) fields));
-  let first = 6 + (Array.length args - 6)/2 in
-  for i = first to Array.length args - 1 do
-    mutate i (fun code -> String.map (function 'x' -> 'y' | c -> c) code)
+  replay args true;
+  Array.iteri (fun i original ->
+    List.iter (fun changed ->
+      if not (exempt i changed) then begin
+        args.(i) <- changed;
+        replay ~what:(Printf.sprintf "argument %d as %S" i changed) args false
+      end) (mutations original);
+    args.(i) <- original) (Array.copy args)
+
+(* Runs all placements and all ways to share stages and buffers. *)
+let check ?(configs=configs) ?(options=options) name program inputs expected_shape expected =
+  List.iter (fun (map,reduce) ->
+    List.iter (fun (fuse,reuse) ->
+      let plan = V.compile ~checker ~map ~reduce ~fuse ~reuse program in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        let result = V.execute plan inputs in
+        require (bits result = expected && shape result = expected_shape)
+          (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) configs
+
+(* Twelve inputs do not fit into one stage. *)
+let wide_program () =
+  let names = Array.init 12 (Printf.sprintf "a%d") in
+  let b = create I32 (Array.map (fun name -> name,[|33|]) names) in
+  let total = List.fold_left (fun total i -> add total (input b i)) (input b 0) (List.init 11 succ) in
+  let p = finish total in
+  close_builder b;
+  check "twelve inputs" p
+    (Array.mapi (fun i name -> name,vector (Array.init 33 (fun j -> Int32.of_int (i*100+j)))) names)
+    [|33|] (Array.init 33 (fun j -> Int32.of_int (6600+12*j)));
+  close_program p
+
+let programs half () =
+  let n = 65 in
+  let x = Array.init n (fun i -> if i = 0 then Int32.max_int else if i = 1 then Int32.min_int
+    else Int32.of_int (i*i*7919-73)) in
+  let y = Array.init n (fun i -> Int32.of_int (41*i-500)) in
+  let s = -7l in
+  let inputs = [|"x",vector x;"y",vector y;"s",scalar s|] in
+  let signature = [|"x",[|n|];"y",[|n|];"s",[||]|] in
+  List.iteri (fun i (name,definition) -> if i mod 2 = half then
+    let p = Kernel.compile I32 signature definition in
+    let oracle = execute p inputs in
+    check name p inputs (shape oracle) (bits oracle);
+    close_program p)
+    ["polynomial", [%scone fun x y s -> (x+1)*3 - x*y*s];
+     "several uses", [%scone fun x y s -> let d = x-y in d*d + d*s];
+     "dot product", [%scone fun x y s -> sum (x*y) - s];
+     "centered", [%scone fun x y s -> x*65 - sum x + y*s];
+     "two sums", [%scone fun x y s -> (sum x - sum y)*(sum (x*s))];
+     "nested sums", [%scone fun x y s -> sum ((x - sum y)*(y - sum x)) + s];
+     "an input", [%scone fun x y s -> let _ = y+s in x];
+     "a constant", [%scone fun x y s -> let _ = x+y+s in 5];
+     "scalars", [%scone fun x y s -> let _ = x+y in s*s-s];
+     "a constant on the left", [%scone fun x y s -> 3 - x + (0 - y)*s];
+     "unused work", [%scone fun x y s -> let _unused = sum (x*y) in x-s]];
+  if half = 0 then wide_program ()
+
+(* Graphs of all operations with random sharing. The values are computed next
+   to the graph, not by a backend. *)
+let random_programs count =
+  let state = Random.State.make [|64|] in
+  let int = Random.State.int state in
+  let word () = match int 4 with
+    | 0 -> Int32.of_int (int 7 - 3)
+    | 1 -> Int32.min_int
+    | _ -> Random.State.bits32 state in
+  for index = 1 to count do
+    let n = [|0;1;2;31;32;33;64;65|].(int 8) in
+    let shapes = Array.init (1 + int 4) (fun i -> if i = 0 || int 3 > 0 then Some n else None) in
+    let extent = Option.value ~default:1 and dims = function None -> [||] | Some n -> [|n|] in
+    let name i = Printf.sprintf "v%d" i in
+    let data = Array.map (fun shape -> Array.init (extent shape) (fun _ -> word ())) shapes in
+    let b = create I32 (Array.mapi (fun i shape -> name i,dims shape) shapes) in
+    let pool = ref (Array.mapi (fun i shape -> input b i,shape,data.(i)) shapes) in
+    for _ = 1 to 1 + int 14 do
+      let pick () = !pool.(int (Array.length !pool)) in
+      let made = match int 8 with
+        | 0 -> let k = word () in i32 b k,None,[|k|]
+        | 1 | 2 ->
+          (match pick () with
+           | a,Some _,x -> sum a,None,[|Array.fold_left Int32.add 0l x|]
+           | other -> other)
+        | op ->
+          let (a,sa,x),(b,sb,y) = pick (),pick () in
+          let node,f = match op mod 3 with
+            | 0 -> add a b,Int32.add | 1 -> sub a b,Int32.sub | _ -> mul a b,Int32.mul in
+          let shape = if sa = None then sb else sa in
+          let at x s i = x.(if s = None then 0 else i) in
+          node,shape,Array.init (extent shape) (fun i -> f (at x sa i) (at y sb i)) in
+      pool := Array.append !pool [|made|]
+    done;
+    let root,shape,expected = !pool.(Array.length !pool - 1) in
+    let p = finish root in
+    close_builder b;
+    let configs = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
+    check ~configs ~options:[List.nth options (index mod 4)] (Printf.sprintf "random program %d" index)
+      p (Array.mapi (fun i shape -> name i,tensor_i32 ~shape:(dims shape) data.(i)) shapes)
+      (dims shape) expected;
+    close_program p
   done
+
+let evidence () =
+  (* A shared difference, a product and a sum, over three inputs. *)
+  let p = Kernel.compile I32 [|"x",[|3|];"y",[|3|];"s",[||]|]
+    [%scone fun x y s -> let d = x-y in sum (d*d*3) - d*s] in
+  let host = V.compile ~checker p in
+  let device = if metal then V.compile ~checker ~map:GPU ~reduce:GPU p else V.compile ~checker p in
+  close_program p;
+  List.iter (fun plan ->
+    (* A slot that nothing uses yet is as good as the chosen one, if it is the
+       last use of the slot. All other changes matter. *)
+    let args = Array.of_list (V.evidence plan) in
+    let stages = (Array.length args - 4)/2 in
+    replay_mutations plan ~exempt:(fun i changed ->
+      i >= 4 && i < 4+stages && match String.split_on_char ':' args.(i),String.split_on_char ':' changed with
+        | _::_::_::before::_,_::_::_::after::_ -> before <> after
+        | _ -> false);
+    let swap i change =
+      let original = args.(i) in
+      args.(i) <- change original;
+      if args.(i) <> original then replay ~what:"a changed operation" args false;
+      args.(i) <- original in
+    for i = 4+stages to Array.length args - 1 do
+      swap i (fun code -> String.map (function 'x' -> 'y' | c -> c) code);
+      List.iter (fun (a,b) -> swap i (fun code -> String.concat b (String.split_on_char a code)))
+        ['+',"-";'<',"<=";'\n'," "]
+    done) [host;device];
+  let x = vector [|1l;2l;3l|] and y = vector [|4l;4l;4l|] in
+  let inputs = [|"s",scalar 10l;"y",y;"x",x|] in
+  (* d = -3, -2, -1 and sum (d*d*3) = 42. *)
+  List.iter (fun plan ->
+    let result,record = V.execute_with_evidence plan inputs in
+    require (bits result = [|72l;62l;52l|]) "inputs were not matched by name";
+    let events,rest = match record with
+      | "queue" :: events :: rest -> events,rest
+      | _ -> failwith "missing runtime evidence" in
+    require (rest = V.evidence plan) "evidence of another plan";
+    let run events = Array.of_list ("queue" :: events :: rest) in
+    replay (run events) true;
+    List.iter (fun changed -> replay ~what:("trace " ^ changed) (run changed) false)
+      (("d:0," ^ events) :: List.filter (fun changed ->
+        (* Another ticket is as good, if it is changed everywhere. *)
+        changed <> events) (mutations events));
+    reject "a missing input" (fun () -> V.execute plan [|"x",x;"y",y|]);
+    reject "an unknown input" (fun () -> V.execute plan [|"x",x;"y",y;"t",scalar 1l|]);
+    reject "a repeated input" (fun () -> V.execute plan [|"x",x;"x",x;"s",scalar 1l|]);
+    reject "a vector for a scalar" (fun () -> V.execute plan [|"x",x;"y",y;"s",vector [|1l|]|]);
+    reject "a longer vector" (fun () ->
+      V.execute plan [|"x",vector [|1l;2l;3l;4l|];"y",y;"s",scalar 1l|]);
+    reject "one of three inputs" (fun () -> V.run plan x);
+    V.close plan;
+    reject "a closed plan" (fun () -> V.execute plan inputs)) [host;device]
 
 (* A fused 65-element map spans three threadgroups. The first reduction
    spans two. Reshaping the first grid preserves the total number of lanes. *)
-let replay_grids = function
-  | "queue" :: events :: plan ->
+let grids () =
+  let p = Kernel.compile I32 [|"x",[|65|]|] [%scone fun x -> sum (x*3+1)] in
+  let plan = V.compile ~checker ~map:GPU ~reduce:GPU p in
+  close_program p;
+  let result,record = V.run_with_evidence plan (vector (Array.make 65 1l)) in
+  V.close plan;
+  require (bits result = [|260l|]) "wrong sum on the device";
+  match record with
+  | "queue" :: events :: rest ->
     let groups = ref [] in
     let reshape event = match String.split_on_char ':' event with
-      | ["g";ticket;src;dst;writer;gx;"1";"1";"32";"1";"1"] ->
+      | "g" :: ticket :: dst :: gx :: "1" :: "1" :: "32" :: "1" :: "1" :: sources ->
         groups := int_of_string gx :: !groups;
-        if gx = "3" then
-          String.concat ":" ["g";ticket;src;dst;writer;"6";"1";"1";"16";"1";"1"]
+        if gx = "3" then String.concat ":" (["g";ticket;dst;"6";"1";"1";"16";"1";"1"] @ sources)
         else event
       | "g" :: _ -> failwith "unexpected Metal geometry"
       | _ -> event in
     let altered = String.split_on_char ',' events |> List.map reshape |> String.concat "," in
     require (List.rev !groups = [3;2;1;1;1;1;1;1]) "missing or reordered grid";
-    replay_args (Array.of_list ("queue" :: altered :: plan)) false
+    replay (Array.of_list ("queue" :: altered :: rest)) false
   | _ -> failwith "missing queue evidence"
 
-let sample n =
-  let values = Array.init n (fun i -> if i=0 then Int32.max_int
-      else if i=1 then Int32.min_int else Int32.of_int (i*i-73)) in
-  let x = tensor_i32 ~shape:[|n|] values in
-  let expected = Array.map (fun i -> Int32.add (Int32.mul i 3l) 1l) values in
-  List.iter (fun (scalar,definition) ->
-    let p = Kernel.compile I32 [|"x",[|n|]|] definition in
-    let answer = if scalar then [|Array.fold_left Int32.add 0l expected|] else expected in
-    require (bits (execute p [|"x",x|]) = answer) "ordinary CPU disagreement";
-    List.iter (fun (map,reduce) ->
-      List.iter (fun (fuse,reuse) ->
-        let c = V.compile ~checker ~map ~reduce ~fuse ~reuse p in
-        Fun.protect ~finally:(fun () -> V.close c) (fun () ->
-          if scalar && n=3 then replay c;
-          let y,record = V.run_with_evidence c x in
-          if scalar && n=65 && map=V.GPU && reduce=V.GPU then replay_grids record;
-          if scalar && n=3 then begin
-            match record with
-            | "queue" :: events :: args when args = V.evidence c ->
-              replay_args (Array.of_list record) true;
-              let early = "queue" :: ("d:0," ^ events) :: args in
-              replay_args (Array.of_list early) false
-            | _ -> failwith "missing runtime evidence"
-          end;
-          require (bits y = answer && shape y = if scalar then [||] else [|n|])
-            (String.concat " " (V.evidence c));
-          let zeros = tensor_i32 ~shape:[|n|] (Array.make n 0l) in
-          require (bits (V.run c zeros) =
-            if scalar then [|Int32.of_int n|] else Array.make n 1l) "stale value";
-          reject (fun () -> V.run c (tensor_i32 ~shape:[||] [|0l|])));
-        reject (fun () -> V.run c x))
-        (if n=33 then [true,true;false,false;true,false;false,true] else [true,true]))
-      configs;
-    close_program p)
-    [false, [%scone fun x -> x*3+1]; true, [%scone fun x -> sum (x*3+1)]]
+let sizes () =
+  List.iter (fun n ->
+    let values = Array.init n (fun i -> if i=0 then Int32.max_int
+        else if i=1 then Int32.min_int else Int32.of_int (i*i-73)) in
+    let mapped = Array.map (fun i -> Int32.add (Int32.mul i 3l) 1l) values in
+    List.iter (fun (shape,definition,expected) ->
+      let p = Kernel.compile I32 [|"x",[|n|]|] definition in
+      check ~options:(if n = 33 then options else [true,true]) (Printf.sprintf "%d elements" n)
+        p [|"x",vector values|] shape expected;
+      close_program p)
+      [[|n|], [%scone fun x -> x*3+1], mapped;
+       [||], [%scone fun x -> sum (x*3+1)], [|Array.fold_left Int32.add 0l mapped|]])
+    [0;1;2;31;32;33;65;257]
 
-let () =
-  if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
-  List.iter sample [0;1;2;31;32;33;65;257];
-  let compile = Kernel.compile I32 [|"x",[|5|]|] in
-  List.iter (fun k ->
-    let p = compile k in
-    reject (fun () -> V.compile ~checker p);
+let rejections () =
+  let inputs = [|"x",[|5|];"y",[|1|]|] in
+  List.iter (fun (what,definition) ->
+    let p = Kernel.compile I32 inputs definition in
+    reject what (fun () -> V.compile ~checker p);
     close_program p)
-    [[%scone fun x -> (x+1)*3]; [%scone fun x -> x*3+x];
-     [%scone fun x -> let _unused=x+x in x*3+1]];
-  let p = compile [%scone fun x -> x * (-7) + (-3)] in
+    ["a comparison", [%scone fun x y -> let _ = y in if x < 3 then x else 0];
+     "a minimum", [%scone fun x y -> let _ = y in min x 3];
+     "a vector of length one as a scalar", [%scone fun x y -> x*y];
+     "a sum that keeps its axis", [%scone fun x y -> let _ = y in sum ~keep:true x];
+     "a view", [%scone fun x y -> let _ = y in reshape ~shape:[|5;1|] x]];
+  let p = Kernel.compile I32 [|"x",[|2;2|]|] [%scone fun x -> x+1] in
+  reject "a matrix" (fun () -> V.compile ~checker p);
+  close_program p;
+  let p = Kernel.compile I32 [|"x",[|5|]|] [%scone fun x -> x * (-7) + (-3)] in
   (* A compile-time verdict alone cannot authorize a returned tensor. *)
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone2 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone3 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
-      reject (fun () -> V.run c (tensor_i32 ~shape:[|5|] (Array.make 5 0l)))));
-  reject (fun () -> V.compile ~checker:"/usr/bin/true" p);
-  let signed = List.map (fun map -> V.compile ~checker ~map p)
-      (if metal then V.[Host;GPU] else V.[Host]) in
-  close_program p;
-  List.iter (fun c ->
-    require (bits (V.run c (tensor_i32 ~shape:[|5|] [|1l;2l;3l;4l;5l|])) =
-             [|-10l;-17l;-24l;-31l;-38l|]) "signed constants";
-    V.close c) signed;
-  Printf.printf "Verified i32 map and sum, %d device placements passed\n" (List.length configs)
+      reject "a run without a verdict" (fun () -> V.run c (vector (Array.make 5 0l)))));
+  reject "a checker that says nothing" (fun () -> V.compile ~checker:"/usr/bin/true" p);
+  close_program p
+
+(* A plan works again with other data, and not with what is left of the old. *)
+let repeated_runs () =
+  let p = Kernel.compile I32 [|"x",[|33|]|] [%scone fun x -> sum (x*3+1)] in
+  List.iter (fun (map,reduce) ->
+    let c = V.compile ~checker ~map ~reduce p in
+    List.iter (fun k ->
+      require (bits (V.run c (vector (Array.make 33 k))) = [|Int32.mul 33l (Int32.add (Int32.mul 3l k) 1l)|])
+        "stale value") [1000l;0l;-5l];
+    V.close c) configs;
+  close_program p
+
+(* Without names all parts run. They are independent, so that a script can run
+   them at the same time. *)
+let () =
+  if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
+  let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1; "random",(fun () -> random_programs 160);
+    "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
+  let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
+  let chosen = if named = [] then parts else named in
+  List.iter (fun (_,run) -> run ()) chosen;
+  Printf.printf "Verified i32 graphs (%s), %d device placements passed\n"
+    (String.concat ", " (List.map fst chosen)) (List.length configs)

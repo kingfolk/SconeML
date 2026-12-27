@@ -142,11 +142,48 @@ void queueTraces() {
           "wrong host access or retirement order");
   auto ticket = std::stoull(log.substr(8));
   auto one = std::to_string(ticket), two = std::to_string(ticket + 2);
-  require(log.find("g:" + one + ":0:1:0:2:3:4:8:2:1,g:" + two + ":1:0:" + one +
-                   ":1:1:1:32:1:1,c:" + one + ",c:" + two + ",r:0:8:" + two +
-                   ",") != std::string::npos,
+  require(log.find("g:" + one + ":1:2:3:4:8:2:1:0:0,g:" + two +
+                   ":0:1:1:1:32:1:1:1:" + one + ",c:" + one + ",c:" + two +
+                   ",r:0:8:" + two + ",") != std::string::npos,
           "missing writer or completion across unrelated work");
   runtime::synchronize();
+
+  // Each source of a launch has its own producer. A launch without sources is
+  // valid, one that reads its output or leaves the run is not.
+  {
+    std::vector<std::unique_ptr<DeviceBuffer>> owners;
+    std::vector<DeviceBuffer *> run;
+    for (int i = 0; i != 3; ++i)
+      run.push_back(owners.emplace_back(new DeviceBuffer(4)).get());
+    const auto several = runtime::traceQueue(run);
+    write(*run[0], std::vector<uint32_t>{1});
+    launch({{run[1], Access::ReadWrite}}, "", {{1, 1, 1}, {32, 1, 1}});
+    launch({{run[1], Access::Read},
+            {run[0], Access::Read},
+            {run[2], Access::ReadWrite}},
+           "", {{1, 1, 1}, {32, 1, 1}});
+    runtime::finishQueue(*several);
+    owners.clear();
+    const auto text = runtime::queueEvents(*several);
+    const auto start = std::to_string(std::stoull(text.substr(8)));
+    require(text.starts_with("w:0:4,g:" + start + ":1:1:1:1:32:1:1,g:") &&
+                text.find(":2:1:1:1:32:1:1:1:" + start + ":0:0,c:") !=
+                    std::string::npos,
+            "wrong producers of several sources");
+  }
+  for (const int kind : {0, 1, 2}) {
+    DeviceBuffer x(4), y(4), z(4);
+    DeviceBuffer *inside[] = {&x, &y};
+    const auto broken = runtime::traceQueue(inside);
+    if (kind == 0)
+      launch({{&x, Access::Read}, {&x, Access::ReadWrite}});
+    else if (kind == 1)
+      launch({{&x, Access::Read}, {&z, Access::Read}, {&y, Access::ReadWrite}});
+    else
+      launch({{&x, Access::Read}, {&z, Access::ReadWrite}});
+    require(!message([&] { runtime::finishQueue(*broken); }).empty(),
+            "accepted a launch outside the plan");
+  }
 
   // No final read on an exceptional exit. Finishing still waits for every
   // recorded command and the failed producer prevents publication.
@@ -176,7 +213,7 @@ void queueTraces() {
   DeviceBuffer full(4);
   DeviceBuffer *single[] = {&full};
   auto overflow = runtime::traceQueue(single);
-  for (unsigned i = 0; i != 197; ++i)
+  for (unsigned i = 0; i != 2048; ++i)
     read<uint32_t>(full);
   require(!message([&] { runtime::finishQueue(*overflow); }).empty(),
           "accepted a truncated log");

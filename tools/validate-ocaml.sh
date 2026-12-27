@@ -57,6 +57,20 @@ run_diagnostics check_types &
 run_diagnostics check_ppx --driver "$task_tests/ppx/ppx_driver.exe" &
 run_diagnostics check_kernels --driver "$task_tests/ppx/ppx_driver.exe" &
 finish_checks
+# The checker is built apart, see docs/verified-plans.md.
+if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
+  run_verified() {
+    run_check "verified_contracts-$1" "$task_tests/test/verified_contracts.exe" \
+      "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
+  }
+  run_verified sizes random &
+  run_verified programs-1 &
+  run_verified programs-2 &
+  run_verified evidence &
+  finish_checks
+else
+  printf 'SCONEML_METAL_CHECKER is not set, so no verified plan was checked\n'
+fi
 # These two watch commands and times of the device, so nothing runs beside them.
 run_contracts device_contracts
 run_contracts tune_contracts
