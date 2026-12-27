@@ -39,6 +39,13 @@ type kernel = Baseline | Tiled16 | Blocked | Auto | Measured | Fast
 let kernel_code = function Baseline -> 0 | Tiled16 -> 1 | Blocked -> 2 | Auto -> 3 | Measured -> 4 | Fast -> 5
 exception Error of int * string
 let () = Callback.register_exception "sconeml.error" (Error (0, ""))
+(* If proofs are required, only checked programs run. Each native function that
+   starts work is hidden behind one of the same name that takes a permit. *)
+let proofs_required = Atomic.make false
+type permit = Unchecked | Checked
+let permitted permit =
+  if permit = Unchecked && Atomic.get proofs_required then
+    invalid_arg "this process runs only programs with a proof"
 type builder_owner
 type program_owner
 type result_owner
@@ -69,6 +76,7 @@ external verify_raw : program_owner -> unit = "scone_verify"
 external close_program_raw : program_owner -> unit = "scone_close_program"
 external execute_raw : program_owner -> (string * int array * bytes * int) array ->
   int -> int -> result_owner array = "scone_execute"
+let execute_raw permit program = permitted permit; execute_raw program
 external read_result : result_owner -> int * int array * bytes = "scone_read_result"
 external close_result : result_owner -> unit = "scone_close_result"
 let () = if abi_version () <> 1 then failwith "SconeML C ABI 1 required"
@@ -301,7 +309,7 @@ let execute_all ?(backend=CPU) ?(kernel=Auto) p inputs =
   let args = arguments p.signature inputs in
   let backend = match backend with CPU -> 0 | Metal -> 1 | Resident -> 2 | Optimized -> 3 in
   let kernel = kernel_code kernel in
-  take (with_lock p.mutex (fun () -> execute_raw p.program args backend kernel))
+  take (with_lock p.mutex (fun () -> execute_raw Unchecked p.program args backend kernel))
 let execute ?backend ?kernel p inputs = single (execute_all ?backend ?kernel p inputs)
 
 module Kernel = struct
@@ -762,6 +770,7 @@ module Compute = struct
   external source_raw : owner -> string = "scone_kernel_source"
   external launch_raw : owner -> Buffer.owner Stdlib.Array.t -> int Stdlib.Array.t -> int -> int -> int -> unit
     = "scone_kernel_launch_bytecode" "scone_kernel_launch"
+  let launch_raw permit kernel = permitted permit; launch_raw kernel
   type 'launch t = { handle : owner; group : int * int * int; guard : Mutex.t;
     start : (Buffer.memory list -> int list -> unit) -> 'launch }
   external verified_raw : string -> int -> string option -> int -> owner = "scone_kernel_verified"
@@ -800,7 +809,7 @@ module Compute = struct
     kernel.start (fun buffers parameters -> with_lock kernel.guard (fun () ->
       Buffer.with_all buffers (fun () ->
         let handles = Stdlib.Array.of_list (List.map (fun m -> m.Buffer.handle) buffers) in
-        launch_raw kernel.handle handles (Stdlib.Array.of_list parameters) x y z)))
+        launch_raw Unchecked kernel.handle handles (Stdlib.Array.of_list parameters) x y z)))
   let groups_for kernel ~threads:(x, y, z) =
     let gx, gy, gz = kernel.group in
     let cover threads size = (threads + size - 1) / size in
@@ -894,32 +903,37 @@ module Session = struct
     dispatches : int64;
   }
   external create_raw : program_owner -> int -> int -> bool -> bool -> session_owner = "scone_session_create"
+  (* [Measured] times kernels here. *)
+  let create_raw permit program = permitted permit; create_raw program
   external close_raw : session_owner -> unit = "scone_session_close"
   external compilation_statistics_raw : session_owner -> compilation_statistics = "scone_session_compilation_statistics"
   external execute_raw : session_owner -> (string * int array * bytes * int) array -> (int * int array * bytes) * run_statistics = "scone_session_execute"
+  let execute_raw permit session = permitted permit; execute_raw session
   type 'a t = { handle : session_owner; signature : (string * int) array; lock : Mutex.t }
   let create ?(backend=Resident) ?(kernel=Auto) ?(fuse_maps=true) ?(reuse_temporaries=true) (p : 'a program) =
     let backend=match backend with CPU->0 | Metal->1 | Resident->2 | Optimized->3 in
     let kernel=kernel_code kernel in
-    let handle=with_lock p.mutex (fun () -> create_raw p.program backend kernel fuse_maps reuse_temporaries) in
+    let handle=with_lock p.mutex (fun () -> create_raw Unchecked p.program backend kernel fuse_maps reuse_temporaries) in
     { handle; signature=p.signature; lock=Mutex.create () }
   let close session = with_lock session.lock (fun () -> close_raw session.handle)
   let compilation_statistics session = with_lock session.lock (fun () -> compilation_statistics_raw session.handle)
   let run_with_statistics session inputs =
     let args=arguments session.signature inputs in
-    let (type_,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw session.handle args) in
+    let (type_,dimensions,data),stats=with_lock session.lock (fun () -> execute_raw Unchecked session.handle args) in
     { dimensions; type_; data },stats
   let run session inputs = fst (run_with_statistics session inputs)
   external execute_many_raw : session_owner -> (string * int array * bytes * int) array ->
     result_owner array * run_statistics = "scone_session_execute_many"
+  let execute_many_raw permit session = permitted permit; execute_many_raw session
   let run_all_with_statistics session inputs =
     let args=arguments session.signature inputs in
-    let results,stats=with_lock session.lock (fun () -> execute_many_raw session.handle args) in
+    let results,stats=with_lock session.lock (fun () -> execute_many_raw Unchecked session.handle args) in
     take results,stats
   let run_all session inputs = fst (run_all_with_statistics session inputs)
   external results_raw : session_owner -> (int * int array) array = "scone_session_results"
   external launch_raw : session_owner -> (string * int array * Compute.Buffer.owner) array ->
     Compute.Buffer.owner array -> unit = "scone_session_launch"
+  let launch_raw permit session = permitted permit; launch_raw session
   let results session = with_lock session.lock (fun () -> results_raw session.handle)
   let result_shapes session = Array.map snd (results session)
   let result_shape session = single (result_shapes session)
@@ -936,7 +950,7 @@ module Session = struct
     let memory (t : 'a Device.t) = t.buffer.memory in
     with_lock session.lock (fun () ->
       Compute.Buffer.with_all (List.map memory (Array.to_list results @ List.map snd (Array.to_list inputs))) (fun () ->
-        launch_raw session.handle (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs)
+        launch_raw Unchecked session.handle (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs)
           (Array.map (fun t -> (memory t).handle) results)));
     results
   let launch ?into session inputs =
@@ -945,6 +959,7 @@ module Session = struct
   type profile = { run_ms : float; steps : step array }
   external profile_raw : session_owner -> (string * int array * Compute.Buffer.owner) array -> int ->
     float * (string * int * int array * string list * float) array = "scone_session_profile"
+  let profile_raw permit session = permitted permit; profile_raw session
   let profile ?(runs=5) session inputs =
     if runs < 1 || runs > 1_000_000 then invalid_arg "a profile requires at least one run";
     check_inputs session.signature
@@ -952,7 +967,7 @@ module Session = struct
     let memory (t : 'a Device.t) = t.buffer.memory in
     let run_ms,steps = with_lock session.lock (fun () ->
       Compute.Buffer.with_all (List.map (fun (_,t) -> memory t) (Array.to_list inputs)) (fun () ->
-        profile_raw session.handle
+        profile_raw Unchecked session.handle
           (Array.map (fun (name,(t : 'a Device.t)) -> name,t.shape,(memory t).handle) inputs) runs)) in
     { run_ms; steps = Array.map (fun (operation,code,shape,sources,gpu_ms) ->
         { operation; dtype = any_dtype code; shape; sources; gpu_ms }) steps }
@@ -1190,7 +1205,13 @@ module Verified = struct
   type source = { text : string; definition : i32 Kernel.t }
   let source text definition = { text;definition }
 
+  let require_proofs () = Atomic.set proofs_required true
+  let proofs_required () = Atomic.get proofs_required
+  (* The proof of a graph without a text does not say what was meant. *)
+  let permit text = permitted (if text = "" then Unchecked else Checked)
+
   let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : i32 program) =
+    permit text;
     let snapshot = with_lock p.mutex (fun () -> snapshot p.program) in
     let graph = parse snapshot in
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
@@ -1241,6 +1262,7 @@ module Verified = struct
   let dimensions = function None -> [||] | Some n -> [|n|]
   let execute_with_evidence p inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
+    permit (List.nth p.arguments 1);
     if Array.length inputs <> Array.length p.names then
       invalid_arg "a verified plan requires exactly the declared inputs";
     let inputs = Array.mapi (fun i name ->
@@ -1268,7 +1290,7 @@ module Verified = struct
         | Metal_grid grid ->
           let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
           B.with_all memories (fun () ->
-            C.launch_raw grid (Array.of_list (List.map (fun m -> m.B.handle) memories)) [||] s.groups 1 1)) p.code;
+            C.launch_raw Checked grid (Array.of_list (List.map (fun m -> m.B.handle) memories)) [||] s.groups 1 1)) p.code;
       let shape = p.graph.shapes.(p.graph.root) in
       tensor_i32 ~shape:(dimensions shape) (B.read C.I32 ~count:(extent shape) slots.(p.slot)) in
     let result,trace =

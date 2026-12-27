@@ -29,6 +29,14 @@ if executor.exists():
     source = subprocess.run([binary, 'executor'], text=True, capture_output=True, check=True).stdout
     assert source == executor.read_text(), f'{executor} differs from the proven text'
 
+# No file of the proofs adds an axiom, skips a proof or replaces what is compiled.
+folder = Path(__file__).resolve().parent
+for path in [folder / 'Main.lean', folder / 'Scone.lean', *folder.glob('Scone/*.lean')]:
+    code = re.sub(r'/-.*?-/|--[^\n]*', '', path.read_text(), flags=re.S)
+    word = re.search(r'\b(sorry|axiom|native_decide|ofReduceBool|implemented_by|extern|unsafe|partial|opaque|csimp|'
+                     r'debug\.\w+|admit)\b', code)
+    assert not word, f'{path.name} uses {word[0]}'
+
 # The reference texts are written again here, not taken from Lean or OCaml.
 i = '(global_id 0)'
 
@@ -258,6 +266,14 @@ def memory(slots, room=4096):
     return ''.join(f'm:{slot}:{slot*room}:{room}:0,' for slot in range(slots))
 
 
+# Every argument has one spelling. Numbers have no leading zeros or separators, and
+# a program has single spaces.
+canonical = plan(graph, 2, 's', stages, total)
+for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
+                        (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone5', 'scone4')]:
+    mutate(canonical, index, old, new)
+
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.
 events = (memory(3) + 'w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:1:1:1:1:32:1:1:2:0,g:9:2:1:1:1:32:1:1:1:4,'
           'c:4,c:9,r:2:4:9,s,d:0,d:1,d:2')
@@ -290,6 +306,8 @@ for before, block in [('w:0:12', 'm:0:8192:12:0'), ('w:1:12', 'm:1:0:8192:0'), (
 check(['queue', first] + good)
 for block, use in [('m:0:8192:12:0', 'w:0:12'), ('m:1:0:8192:0', 'w:1:12'), ('m:2:8204:4096:0', 'w:2:12')]:
     mutate(['queue', first] + good, 1, block + ',' + use, use + ',' + block)
+for old, new in [('w:0:12', 'w:00:12'), ('w:0:12', 'w:0:012'), ('c:4', 'c:04'), (',s,', ',s:,')]:
+    mutate(run, 1, old, new)
 # The same total thread count with a different shape is not the same grid.
 for shape in ['', ':2:1:1:16:1:1', ':1:1:1:16:2:1', ':1:1:1:16:1:2',
               ':1:2:1:32:1:1', ':1:1:2:32:1:1', ':0:1:1:32:1:1']:

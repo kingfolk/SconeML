@@ -673,6 +673,12 @@ module Verified : sig
   val compile_source : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> (string * int array) array -> source -> t
 
+  (** From now on, this process runs only programs of [compile_source]. All
+      other functions that run something raise [Invalid_argument]. There is no way
+      back. See docs/trusted-base.md for what the proofs assume. *)
+  val require_proofs : unit -> unit
+  val proofs_required : unit -> bool
+
   (** PPX support: the text of the syntax tree, and the definition. *)
   val source : string -> i32 Kernel.t -> source
 

@@ -1,0 +1,79 @@
+# What the proofs assume
+
+For the [checked OCaml plans](verified-plans.md), Lean proves one statement about the whole
+path from the program text to the result. This page says what the statement is, and lists
+everything that it takes for granted. Each assumption has a test that fails if it is broken
+in one of the ways that we thought of. A test is no proof, and the list is the place to look
+if a checked program ever gives a wrong result.
+
+## The statement
+
+`verified` in [Evidence.lean](../proof/Scone/Evidence.lean) is about a program, its graph, a
+plan with its instructions and Metal sources, and the events of one run, as the binding holds
+them. If the checker accepts their text, then
+
+- the program has a value for all inputs of the declared shapes, by the
+  [definition of the language](verified-plans.md#what-a-program-means), and
+- a run of this plan in the [memory](verified-plans.md#memory-of-a-run) of these events
+  returns this value or nothing. This holds for every order of the threads and whatever the
+  memory held before.
+
+The planner, the PPX translation, the graph builder, the kernel parser, the Metal exporter,
+the choice of the devices and the readers of the arguments do not appear in the list below.
+They can be wrong, and then the program is rejected. For the readers, this has two reasons:
+the checker writes everything that it read as text again and compares it with the arguments,
+and [Text.lean](../proof/Scone/Text.lean) proves that no two programs, plans or lists of
+events have the same text. Names must be free of spaces and parentheses for this, which the
+checker requires.
+
+## The assumptions
+
+| | Assumption | Test |
+| --- | --- | --- |
+| A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file | `text` in `bindings/ocaml/test/trust_contracts.ml` |
+| A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
+| A3 | The path given as `checker` leads to the checker built from these files, and its answer arrives unchanged | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
+| A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slot of the result | `evidence` in `bindings/ocaml/test/verified_contracts.ml` |
+| A5 | OCaml runs the few forms of `host_stage.ml` as `Host.lean` says | `host_forms` in `bindings/ocaml/test/trust_contracts.ml` |
+| A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml` |
+| A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
+| A8 | The device runs each thread of a grid, and stages that share a buffer one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
+| A9 | Copies between OCaml arrays and device memory keep every bit | `copies` in `bindings/ocaml/test/trust_contracts.ml` |
+| A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
+| A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
+| A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
+
+`tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
+does not exist or leaves out one of `trust_contracts.ml`.
+
+A saved list of arguments can be checked again on another machine. This shows that the plan
+and the events fit together. It cannot show that such a run happened.
+
+## Running nothing else
+
+```ocaml
+open Scone
+let () =
+  Verified.require_proofs ();
+  let program = Kernel.compile I32 [|"x",[|2|]|] [%scone fun x -> x + 1] in
+  match execute program [|"x",tensor_i32 ~shape:[|2|] [|1l;2l|]|] with
+  | _ -> assert false
+  | exception Invalid_argument message -> print_endline message
+```
+
+```text
+this process runs only programs with a proof
+```
+
+After `Verified.require_proofs ()`, the process runs only programs that
+`Verified.compile_source` accepted. `execute`, sessions, compute kernels and plans of graphs
+without a text raise `Invalid_argument` before any work starts. This includes kernels that
+`compile_verified` accepted, since their proofs come from another tool and say less. There
+is no way back. The switch belongs to the OCaml binding and does not stop other code that
+calls the C ABI directly.
+
+## Not covered
+
+The statement is about i32 programs of the [accepted form](verified-plans.md#programs), one
+run at a time. It says nothing about f32 and f16, sessions, compute kernels, gradients, the
+CPU backend for ordinary programs, or how long a run takes and whether it ends.

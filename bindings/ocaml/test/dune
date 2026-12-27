@@ -105,3 +105,9 @@
  (modules verified_contracts)
  (libraries scone unix)
  (preprocess (pps ppx_scone)))
+
+(executable
+ (name trust_contracts)
+ (modules trust_contracts)
+ (libraries scone unix)
+ (preprocess (pps ppx_scone)))

@@ -19,9 +19,9 @@ closed: from the source text to the result, with a list of what is still assumed
 | M65 | Generate the [host executor](verified-plans.md#host-stages) of checked plans from Lean, with a proof that it computes the accepted stages |
 | M66 | Check that the graph of a [program](verified-plans.md#source-programs) has the meaning of its text, without trust in the PPX |
 | M67 | Check the [memory of each run](verified-plans.md#memory-of-a-run): room, no overlaps, no earlier work, and results that do not depend on old data |
+| M68 | [One statement](trusted-base.md) for the whole path, a list of all assumptions with a test for each, and a mode that runs nothing without a proof |
 
-One step remains. M68: one theorem for the whole path, a list of all assumptions with a test
-for each, and a mode that runs nothing without a proof.
+All steps of this version are done.
 
 Placement, fusion and tuning need no proofs of their own. Whatever chooses a plan is not
 trusted, and only its output is checked.

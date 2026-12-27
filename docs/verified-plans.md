@@ -102,10 +102,11 @@ in another way. Its evidence has an empty source, and its results are those of t
 
 ## Translation validation
 
-[The checker](../proof/Main.lean) parses exactly the arguments exposed by
+[The checker](../proof/Scone/Evidence.lean) parses exactly the arguments exposed by
 `Verified.evidence`. Pass the list as an argument vector. Some arguments contain
-spaces and newlines. Use the matching checker for each binding: the protocols `scone1` of
-version 0.7 and those of earlier development builds are rejected.
+spaces and newlines. Every value has one spelling, and arguments with another one, such as
+a leading zero, are rejected. Use the matching checker for each binding: the protocols
+`scone1` of version 0.7 and those of earlier development builds are rejected.
 
 | Argument | Meaning |
 | --- | --- |
@@ -318,10 +319,9 @@ reassociation.
 
 ## Trust boundary
 
-These proofs assume that the syntax tree is written down as it is, faithful snapshots,
-event recording and completion reports, wire parsers and the checker binary. Offline
-replay checks consistency and cannot authenticate a log.
-Metal stages additionally pass [kernel verification](kernel-verification.md).
-The OCaml and Metal compilers, copies between arrays and buffers, the binding of buffers
-to a launch, physical queue ordering, drivers and hardware remain assumptions. So does the
-report of the memory that a run uses, and that nothing else writes to it. This opt-in path uses no automatic tuning, fast math or implicit fallback.
+`verified` in [Evidence.lean](../proof/Scone/Evidence.lean) joins all these proofs in one
+statement about what the binding gives to the checker. [What the proofs assume](trusted-base.md)
+has this statement in words, a list of everything that it takes for granted with a test for
+each point, and the switch `Verified.require_proofs` for processes that must run nothing
+else. This opt-in path uses no automatic tuning, fast math or implicit fallback. Metal stages
+additionally pass [kernel verification](kernel-verification.md).
