@@ -1,0 +1,62 @@
+(* The syntax tree of a [%verified ...] program as text, for the Lean checker.
+
+   The checker trusts this file and the OCaml parser to say what was written. It
+   trusts neither the translation in ppx_scone.ml nor the graph that it builds. So
+   this function has no rewriting: each case writes down one form of the language.
+   proof/Scone/Source.lean defines what the forms mean. *)
+open Ppxlib
+let fail ~loc message = Location.raise_errorf ~loc "scone: %s" message
+let list items = "(" ^ String.concat " " items ^ ")"
+
+let name pattern = match pattern.ppat_desc with
+  | Ppat_var n -> n.txt
+  | Ppat_any -> "_"
+  | _ -> fail ~loc:pattern.ppat_loc "a verified program binds single names"
+let parameter p = match p.pparam_desc with
+  | Pparam_val (Nolabel,None,{ppat_desc=Ppat_var n;_}) -> n.txt
+  | _ -> fail ~loc:p.pparam_loc "a verified program has untyped, unlabelled parameters"
+
+(* Decimal digits only: Int32.of_string would read 0xffffffff as -1. *)
+let integer ~loc text =
+  let digits = String.concat "" (String.split_on_char '_' text) in
+  let start = if String.starts_with ~prefix:"-" digits then 1 else 0 in
+  let decimal = ref (String.length digits > start) in
+  String.iteri (fun i c -> if i >= start && (c < '0' || c > '9') then decimal := false) digits;
+  if not !decimal then fail ~loc "expected a signed decimal i32 literal";
+  match Int32.of_string_opt digits with
+  | Some n -> Int32.to_string n
+  | None -> fail ~loc "integer literal outside signed i32 range"
+
+(* The names in scope come before the operations of the same name. *)
+let rec term scope e =
+  let loc = e.pexp_loc in
+  match e.pexp_desc with
+  | Pexp_ident {txt=Lident x;_} when List.mem x scope -> list ["var";x]
+  | Pexp_constant (Pconst_integer (digits,(None | Some 'l'))) ->
+    list ["int";integer ~loc digits]
+  | Pexp_let (Nonrecursive,[{pvb_pat;pvb_constraint=None;pvb_expr={pexp_desc=Pexp_function (params,None,Pfunction_body body);_};_}],rest) ->
+    let f = name pvb_pat and params = List.map parameter params in
+    list ["fun";f;list params;term (params @ scope) body;term (f :: scope) rest]
+  | Pexp_let (Nonrecursive,bindings,body) when List.for_all (fun b -> b.pvb_constraint = None) bindings ->
+    let names = List.map (fun b -> name b.pvb_pat) bindings in
+    list ["let";list (List.map (fun b -> list [name b.pvb_pat;term scope b.pvb_expr]) bindings);
+      term (names @ scope) body]
+  | Pexp_ident {txt=Lident x;_} -> fail ~loc ("not a name of the program: " ^ x)
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident f;_};_},args) ->
+    let args = List.map (function
+      | Nolabel,a -> a
+      | _,a -> fail ~loc:a.pexp_loc "a verified program has no labelled arguments") args in
+    (match f,args with
+     | _ when List.mem f scope -> list ("call" :: f :: List.map (term scope) args)
+     | "+",[a;b] -> list ["add";term scope a;term scope b]
+     | "-",[a;b] -> list ["sub";term scope a;term scope b]
+     | "*",[a;b] -> list ["mul";term scope a;term scope b]
+     | "sum",[a] -> list ["sum";term scope a]
+     | _ -> fail ~loc ("a verified program has +, -, *, sum and its own functions, not " ^ f))
+  | _ -> fail ~loc "a verified program consists of names, i32 literals, +, -, *, sum, let and local functions"
+
+let program e = match e.pexp_desc with
+  | Pexp_function (params,None,Pfunction_body body) when params <> [] ->
+    let params = List.map parameter params in
+    list ["program";list params;term params body]
+  | _ -> fail ~loc:e.pexp_loc "a verified program is a function of its inputs"

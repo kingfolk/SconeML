@@ -1,5 +1,6 @@
 import Scone.Host
 import Scone.Metal
+import Scone.Source
 
 /- A whole run. Metal stages run their shader, host stages the OCaml text. -/
 namespace Scone
@@ -122,17 +123,21 @@ theorem launch_refines (held : Nat → Held) (d : Schedule) (z : Sizes) (success
     · rfl
 
 -- The two verdicts of the checker, before a pipeline exists and after a run.
-def check (g : Graph) (p : Plan) (code sources : List String) : Bool :=
-  validate g p code && (compile g p).any (Metal.validateSources · sources)
+-- The graph of a plan can come without the program that it was written as.
+def check (q : Option Program) (g : Graph) (p : Plan) (code sources : List String) : Bool :=
+  q.all (checkSource g) && validate g p code &&
+    (compile g p).any (Metal.validateSources · sources)
 
-def checkRun (g : Graph) (p : Plan) (code sources : List String) (events : List Event) : Bool :=
-  validateRun g p code events && (compile g p).any (Metal.validateSources · sources)
+def checkRun (q : Option Program) (g : Graph) (p : Plan) (code sources : List String)
+    (events : List Event) : Bool :=
+  q.all (checkSource g) && validateRun g p code events &&
+    (compile g p).any (Metal.validateSources · sources)
 
 -- An accepted run computes the graph with the accepted Metal source and the
 -- OCaml executor, for every order of the threads, all data in reused buffers
 -- and all failures.
-theorem execution_sound (g : Graph) (p : Plan) (code sources : List String)
-    (events : List Event) (h : checkRun g p code sources events = true)
+theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code sources : List String)
+    (events : List Event) (h : checkRun q g p code sources events = true)
     (args : List Datum) (accepts : g.Accepts args)
     (mem : Memory) (loaded : Loaded g args mem) (success : Nat → Bool) :
     ∃ stages d, compile g p = some stages ∧ code = stages.map emit ∧
@@ -148,7 +153,7 @@ theorem execution_sound (g : Graph) (p : Plan) (code sources : List String)
           launch held schedule sizes success stages 1 mem p.slot = some d.elements) := by
   simp only [checkRun, Bool.and_eq_true] at h
   obtain ⟨stages, d, compiled, code, safe, grids, value, shape, sound⟩ :=
-    parallel_translation_sound g p code events h.1 args accepts mem loaded success
+    parallel_translation_sound g p code events h.1.2 args accepts mem loaded success
   have texts := h.2
   simp only [compiled, Option.any_some, Metal.validateSources, Bool.and_eq_true,
     decide_eq_true_eq, List.all_eq_true] at texts
@@ -157,5 +162,24 @@ theorem execution_sound (g : Graph) (p : Plan) (code sources : List String)
   rw [launch_refines held schedule sizes success stages 1 mem (plan_bounded g p stages compiled)
     texts.2 printed complete enough]
   exact sound schedule complete
+
+-- The same for a program: a result is the one that its text means.
+theorem program_sound (q : Program) (g : Graph) (p : Plan) (code sources : List String)
+    (events : List Event) (h : checkRun (some q) g p code sources events = true)
+    (args : List Datum) (accepts : g.Accepts args)
+    (mem : Memory) (loaded : Loaded g args mem) (success : Nat → Bool) :
+    ∃ stages d, compile g p = some stages ∧ q.Means args d ∧ d.shape = p.shape ∧
+      ∀ (held : Nat → Held) (schedule : Schedule) (sizes : Sizes),
+        Printed held stages 1 → schedule.Complete stages 1 → sizes.Enough stages 1 →
+        (∀ v, launch held schedule sizes success stages 1 mem p.slot = some v →
+          v = d.elements) ∧
+        (succeeds success stages 1 = true →
+          launch held schedule sizes success stages 1 mem p.slot = some d.elements) := by
+  obtain ⟨stages, d, compiled, _, _, _, _, value, shape, sound⟩ :=
+    execution_sound (some q) g p code sources events h args accepts mem loaded success
+  simp only [checkRun, Option.all_some, Bool.and_eq_true] at h
+  obtain ⟨e, means, same⟩ := source_sound g q h.1.1 args accepts
+  obtain rfl := Option.some.inj (value.symm.trans same)
+  exact ⟨stages, d, compiled, means, shape, sound⟩
 
 end Scone

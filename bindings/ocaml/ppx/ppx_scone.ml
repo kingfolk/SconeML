@@ -312,6 +312,11 @@ let expand ~loc:_ ~path:_ expression =
     (Some (B.pexp_tuple ~loc [B.elist ~loc (List.map declared names);
       B.pexp_fun ~loc Nolabel None (var ~loc builder) body]))
 
+(* [%verified ...]: the same definition, and its syntax tree for the checker. *)
+let expand_verified ~loc ~path e =
+  let source = B.estring ~loc (Ppx_source.program e) in
+  plain ~loc "Scone.Verified.source" [source;expand ~loc ~path e]
+
 (* let%tensor: an OCaml function over expressions. Labelled parameters are host
    values; the others are tensors or tuples of them. *)
 let tensor_function e = match e.pexp_desc with
@@ -352,6 +357,8 @@ let expand_tensor_structure ~loc ~path:_ flag bindings = match flag with
 let rules = List.map Context_free.Rule.extension [
   Extension.declare "scone" Extension.Context.expression
     Ast_pattern.(single_expr_payload __) expand;
+  Extension.declare "verified" Extension.Context.expression
+    Ast_pattern.(single_expr_payload __) expand_verified;
   Extension.declare "tensor" Extension.Context.expression
     Ast_pattern.(single_expr_payload __) expand_tensor;
   Extension.declare "tensor" Extension.Context.structure_item

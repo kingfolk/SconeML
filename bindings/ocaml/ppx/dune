@@ -2,7 +2,7 @@
  (name ppx_scone)
  (public_name sconeml.ppx)
  (kind ppx_rewriter)
- (modules ppx_scone ppx_kernel)
+ (modules ppx_scone ppx_kernel ppx_source)
  (libraries ppxlib))
 (executable
  (name ppx_driver)

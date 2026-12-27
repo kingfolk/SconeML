@@ -145,6 +145,8 @@ This does not attach a location map to native code or promise source locations
 for later device/driver execution failures.
 
 `let%kernel` and `let%cube` of the same PPX define [compute kernels](kernels.md).
+`[%verified ...]` accepts a smaller language and also keeps the text of the program, so that
+[Lean can compare it](verified-plans.md#source-programs) with the graph.
 
 ## Build and acceptance
 

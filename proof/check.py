@@ -117,8 +117,8 @@ def pair(n):
     return f'(add {at(left)} {at(f"(add {left} (u32 1))")})'
 
 
-def plan(graph, slot, shape, stages):
-    return ['scone4', graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+def plan(graph, slot, shape, stages, source=''):
+    return ['scone5', source, graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -142,20 +142,20 @@ for index, (stage, _) in enumerate(stages):
         for new in {int(old) + 1, max(int(old) - 1, 0)} - {int(old)}:
             changed = fields.copy()
             changed[position] = str(new)
-            mutate(good, 4+index, stage, ':'.join(changed))
+            mutate(good, 5+index, stage, ':'.join(changed))
 check(plan(graph, 3, 's', stages[:3] + [(stages[3][0].replace('1:5:1:2', '1:5:1:3'), stages[3][1])]))
 check(plan(graph, 2, 's', stages[:-1]), False)  # an unfinished sum
 check(plan(graph, 2, '1', stages), False)  # a vector of one element is no scalar
 check(plan(graph, 1, 's', stages), False)  # the slot of an intermediate sum
 check(good[:-1], False)
-check(['scone3'] + good[1:], False)
-check(['scone3'] + good[1:-len(stages)], False)  # without Metal sources
-check(good[:4], False)
+check(['scone4'] + good[1:], False)
+check(['scone4'] + good[2:], False)  # without a source
+check(good[:5], False)
 for old, new in [('3;5', '4;5'), ('3;5', 's;5'), ('3;5', '3;4'), ('3;5', '3,3;5'), ('0:0', '0:1'),
                  ('1:7', '1:6'), ('1:7', '1:4294967303'), ('4:0:1', '4:0:3'), ('4:0:1', '2:0:1'),
                  ('4:0:1', '3:0:1'), ('4:0:1', '4:2:1'), ('2:2:3', '2:2:1'), ('2:2:3', '2:5:3'),
                  ('6:4', '6:2'), ('6:4', '6:99'), ('6:4', '19:4'), (';0:0', ''), ('0:0', '0:0:0')]:
-    mutate(good, 1, old, new)
+    mutate(good, 2, old, new)
 for index, old, new in [(-4, 'host 3', 'host 2'), (-4, 'i32 7', 'i32 8'), (-4, 'x0', 'x1'),
                         (-3, 'add', 'mul'), (-3, 'add', 'sub'), (-2, '32 1 1', '64 1 1'),
                         (-2, 'global_id 0', 'global_id 1'), (-2, '(lt ', '(le '),
@@ -194,7 +194,7 @@ several = plan(graph, 5, '2', stages)
 check(several)
 for stage, old, new in [(0, '0:0:1:0', '1:0:0:0'), (2, '3:1:4:2', '4:2:3:1'), (2, ':2:0', ''),
                         (2, '3:1', '3:0'), (2, '3:1', '0:0'), (2, '4:2', '3:1')]:
-    mutate(several, 4+stage, old, new)
+    mutate(several, 5+stage, old, new)
 for old, new in [('(load x1 (u32 0))', load(1)), (load(), '(load x0 (u32 0))'), ('(sub', '(add')]:
     mutate(several, -1-len(stages), old, new)
 # The sum overwrites the difference that the last stage needs.
@@ -216,6 +216,43 @@ check(plan('2;0;0:0', 1, '2', []), False)
 check(plan(';0;1:4294967295', 0, 's', [('0:0:0:0:1:1:1', 'host 1 (i32 -1)')]))
 check(plan('2,2;0;0:0,0:1', 1, '2', []), False)
 
+# The same plans with the program that was written. Names, scopes and functions
+# must lead to the graph, and to nothing but the graph.
+total = '(program (x) (sum (add (mul (var x) (int 7)) (int 5))))'
+written = [total, '(program (y) (sum (add (mul (var y) (int 7)) (int 5))))',
+           '(program (x) (let ((k (int 7)) (x (var x))) (sum (add (mul (var x) (var k)) (int 5)))))',
+           '(program (x) (fun f (a b) (add (mul (var a) (var b)) (int 5)) (sum (call f (var x) (int 7)))))',
+           '(program (x) (let ((k (int 5))) (fun f (a) (add (var a) (var k)) (let ((k (int 7)))'
+           ' (sum (call f (mul (var x) (var k))))))))',
+           '(program (x) (let ((_ (mul (var x) (int 7)))) (sum (add (mul (var x) (int 7)) (int 5)))))']
+graph = '3;5;0:0,1:7,4:0:1,1:5,2:2:3,6:4'
+stages = list(zip(good[5:9], good[9:13]))
+for source in written:
+    check(plan(graph, 2, 's', stages, source))
+for old, new in [('int 7', 'int 6'), ('int 5', 'int 7'), ('mul', 'add'), ('add', 'sub'), ('(sum ', '('),
+                 ('var x', 'var y'), ('(x)', '(x y)'), ('(x)', '()'), ('program', 'function'),
+                 ('(mul (var x) (int 7))', '(mul (int 7) (var x))'), ('(int 5)', '(int 5) (int 5)'),
+                 ('int 7', 'int 4294967303'), ('(int 5))))', '(int 5)))'), ('(int 5))))', '(int 5)))))')]:
+    mutate(plan(graph, 2, 's', stages, total), 1, old, new)
+for source in ['(program (x) (let ((k (int 7))) (sum (add (mul (var x) (int 7)) (int 5)))) (int 1))',
+               # A function sees the names at its definition, not those at its call.
+               '(program (x) (let ((k (int 7))) (fun f (a) (add (var a) (var k)) (let ((k (int 5)))'
+               ' (sum (call f (mul (var x) (int 7))))))))',
+               # Names that are bound together do not see each other.
+               '(program (x) (let ((k (int 7)) (y (mul (var x) (var k)))) (sum (add (var y) (int 5)))))',
+               '(program (x) (fun f (a) (call f (var a)) (sum (call f (var x)))))',
+               '(program (x) (fun f (a) (add (var a) (int 5)) (sum (call f (mul (var x) (int 7)) (int 5)))))',
+               '(program (x) (fun f (a) (var a) (sum (add (mul (var f) (int 7)) (int 5)))))',
+               '(program (x) (sum (add (mul (call x) (int 7)) (int 5))))']:
+    check(plan(graph, 2, 's', stages, source), False)
+# A graph can compute a value twice. A dead node must have a meaning too.
+twice = '2;4;0:0,1:3,4:0:1,4:0:1,2:2:3'
+body = f'host 2 (add (mul {load()} (i32 3)) (mul {load()} (i32 3)))'
+source = '(program (x) (let ((y (mul (var x) (int 3)))) (add (var y) (var y))))'
+check(plan(twice, 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source))
+check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)]))
+check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source), False)
+
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.
 events = ('w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:1:1:1:1:32:1:1:2:0,g:9:2:1:1:1:32:1:1:1:4,'
           'c:4,c:9,r:2:4:9,s,d:0,d:1,d:2')
@@ -236,7 +273,7 @@ for shape in ['', ':2:1:1:16:1:1', ':1:1:1:16:2:1', ':1:1:1:16:1:2',
 for ticket in ['3', '4']:  # coordinated ticket and receipt changes
     check(['queue', events.replace(':9', ':' + ticket).replace('c:9', 'c:' + ticket)
            .replace('g:9', 'g:' + ticket)] + good, False)
-mutate(run, -1-len(good[4:])//3, 'load x0', 'load y')
+mutate(run, -1-len(good[5:])//3, 'load x0', 'load y')
 mutate(run, -1, '? a0', '? a1')
 check(['queue', 's,' * 2048 + 's'] + good, False)
 # Every source has its own producer.

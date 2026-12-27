@@ -68,12 +68,25 @@ cases = {
     'qualified_call': ('fun x -> Float.sin x', 'expected of type float'),
     'tensor_call': ('fun x -> x x', 'cannot be called as functions'),
     'integer_matmul': ('matmul 1l 1l', 'Scone.i32'),
+    'verified_free': ('[%verified fun x -> x + host]', 'not a name of the program: host'),
+    'verified_comptime': ('[%verified fun x -> x + [%comptime 1]]', 'a verified program consists of'),
+    'verified_operation': ('[%verified fun x -> min x 1]', 'its own functions, not min'),
+    'verified_float': ('[%verified fun x -> x + 1.0]', 'a verified program consists of'),
+    'verified_label': ('[%verified fun x -> sum ~keep:true x]', 'no labelled arguments'),
+    'verified_typed': ('[%verified fun (x : i32) -> x]', 'untyped, unlabelled parameters'),
+    'verified_tuple': ('[%verified fun x -> let (a,b) = x,x in a+b]', 'binds single names'),
+    'verified_condition': ('[%verified fun x -> if x < 1 then x else 1]', 'a verified program consists of'),
+    'verified_constant': ('[%verified 1]', 'a function of its inputs'),
+    'verified_literal': ('[%verified fun x -> x + 2147483648]', 'outside signed i32 range'),
+    'verified_hex': ('[%verified fun x -> x + 0xffffffff]', 'signed decimal i32 literal'),
+    'verified_annotated': ('[%verified fun x -> let y : i32 = x in y]', 'a verified program consists of'),
+    'verified_twice': ('[%verified fun x x -> x]', 'duplicate kernel input'),
     'mixed_float': ('fun x -> x + 1l + 1.0', 'Scone.i32'),
 }
 with tempfile.TemporaryDirectory(prefix='sconeml-ppx-') as directory:
     for name, (kernel, expected) in cases.items():
         path = pathlib.Path(directory) / (name + '.ml')
-        body = kernel if kernel.startswith('let%') else 'let kernel = [%scone ' + kernel + ']'
+        body = 'let kernel = ' + kernel if kernel.startswith('[%') else kernel if kernel.startswith('let%') else 'let kernel = [%scone ' + kernel + ']'
         path.write_text('let host = 1\n' + body + '\n')
         result = subprocess.run([a.ocamlc, '-I', a.cmi_dir, '-ppx',
             shlex.quote(a.driver) + ' -as-ppx', '-c', str(path)], text=True, capture_output=True)

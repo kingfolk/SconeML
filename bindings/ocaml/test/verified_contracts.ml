@@ -47,10 +47,13 @@ let replay_mutations plan ~exempt =
     args.(i) <- original) (Array.copy args)
 
 (* Runs all placements and all ways to share stages and buffers. *)
-let check ?(configs=configs) ?(options=options) name program inputs expected_shape expected =
+let check ?(configs=configs) ?(options=options) ?source name program inputs expected_shape expected =
   List.iter (fun (map,reduce) ->
     List.iter (fun (fuse,reuse) ->
-      let plan = V.compile ~checker ~map ~reduce ~fuse ~reuse program in
+      let plan = match source with
+        | None -> V.compile ~checker ~map ~reduce ~fuse ~reuse program
+        | Some source ->
+          V.compile_source ~checker ~map ~reduce ~fuse ~reuse (Array.map (fun (n,x) -> n,shape x) inputs) source in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
         let result = V.execute plan inputs in
         require (bits result = expected && shape result = expected_shape)
@@ -94,8 +97,9 @@ let programs half () =
      "unused work", [%scone fun x y s -> let _unused = sum (x*y) in x-s]];
   if half = 0 then wide_program ()
 
-(* Graphs of all operations with random sharing. The values are computed next
-   to the graph, not by a backend. *)
+(* Random programs with sharing. Their values are computed beside the graph, not
+   by a backend. Half of them come with a syntax tree, where each node has a name. *)
+type made = Word of int32 | Total of int | Pair of (int * int * int)
 let random_programs count =
   let state = Random.State.make [|64|] in
   let int = Random.State.int state in
@@ -103,40 +107,113 @@ let random_programs count =
     | 0 -> Int32.of_int (int 7 - 3)
     | 1 -> Int32.min_int
     | _ -> Random.State.bits32 state in
+  let operations = [|"add",add,Int32.add;"sub",sub,Int32.sub;"mul",mul,Int32.mul|] in
   for index = 1 to count do
     let n = [|0;1;2;31;32;33;64;65|].(int 8) in
     let shapes = Array.init (1 + int 4) (fun i -> if i = 0 || int 3 > 0 then Some n else None) in
     let extent = Option.value ~default:1 and dims = function None -> [||] | Some n -> [|n|] in
     let name i = Printf.sprintf "v%d" i in
     let data = Array.map (fun shape -> Array.init (extent shape) (fun _ -> word ())) shapes in
-    let b = create I32 (Array.mapi (fun i shape -> name i,dims shape) shapes) in
-    let pool = ref (Array.mapi (fun i shape -> input b i,shape,data.(i)) shapes) in
+    let pool = ref (Array.map2 (fun shape x -> shape,x) shapes data) and made = ref [] in
+    let append node shape values =
+      made := node :: !made; pool := Array.append !pool [|shape,values|] in
     for _ = 1 to 1 + int 14 do
-      let pick () = !pool.(int (Array.length !pool)) in
-      let made = match int 8 with
-        | 0 -> let k = word () in i32 b k,None,[|k|]
-        | 1 | 2 ->
-          (match pick () with
-           | a,Some _,x -> sum a,None,[|Array.fold_left Int32.add 0l x|]
-           | other -> other)
-        | op ->
-          let (a,sa,x),(b,sb,y) = pick (),pick () in
-          let node,f = match op mod 3 with
-            | 0 -> add a b,Int32.add | 1 -> sub a b,Int32.sub | _ -> mul a b,Int32.mul in
-          let shape = if sa = None then sb else sa in
-          let at x s i = x.(if s = None then 0 else i) in
-          node,shape,Array.init (extent shape) (fun i -> f (at x sa i) (at y sb i)) in
-      pool := Array.append !pool [|made|]
+      let a = int (Array.length !pool) in
+      match int 8,!pool.(a) with
+      | 0,_ -> let k = word () in append (Word k) None [|k|]
+      | (1 | 2),(Some _,x) -> append (Total a) None [|Array.fold_left Int32.add 0l x|]
+      | op,(sa,x) ->
+        let b = int (Array.length !pool) in
+        let sb,y = !pool.(b) and op = op mod 3 in
+        let _,_,f = operations.(op) and shape = if sa = None then sb else sa in
+        let at x s i = x.(if s = None then 0 else i) in
+        append (Pair (op,a,b)) shape (Array.init (extent shape) (fun i -> f (at x sa i) (at y sb i)))
     done;
-    let root,shape,expected = !pool.(Array.length !pool - 1) in
-    let p = finish root in
-    close_builder b;
+    let made = List.rev !made and shape,expected = !pool.(Array.length !pool - 1) in
+    let define builder =
+      let nodes = List.fold_left (fun nodes node -> Array.append nodes [|match node with
+        | Word k -> i32 builder k
+        | Total a -> sum nodes.(a)
+        | Pair (op,a,b) -> let _,f,_ = operations.(op) in f nodes.(a) nodes.(b)|])
+        (Array.mapi (fun i _ -> input builder i) shapes) made in
+      nodes.(Array.length nodes - 1) in
+    let names = Array.mapi (fun i _ -> name i) shapes in
+    let _,text = List.fold_left (fun (i,text) node ->
+      i+1,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" (name i) (match node with
+        | Word k -> Printf.sprintf "(int %ld)" k
+        | Total a -> Printf.sprintf "(sum (var %s))" (name a)
+        | Pair (op,a,b) -> let op,_,_ = operations.(op) in
+          Printf.sprintf "(%s (var %s) (var %s))" op (name a) (name b)) rest))
+      (Array.length shapes,Fun.id) made in
+    let last = name (Array.length !pool - 1) in
+    let text = Printf.sprintf "(program (%s) %s)" (String.concat " " (Array.to_list names))
+      (text (Printf.sprintf "(var %s)" last)) in
+    let definition = Kernel.make names define in
+    let p = Kernel.compile I32 (Array.mapi (fun i shape -> name i,dims shape) shapes) definition in
+    let source = if index mod 2 = 0 then Some (V.source text definition) else None in
     let configs = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
-    check ~configs ~options:[List.nth options (index mod 4)] (Printf.sprintf "random program %d" index)
+    check ~configs ~options:[List.nth options (index mod 4)] ?source (Printf.sprintf "random program %d" index)
       p (Array.mapi (fun i shape -> name i,tensor_i32 ~shape:(dims shape) data.(i)) shapes)
       (dims shape) expected;
     close_program p
   done
+
+(* Programs as they are written. The result is that of plain OCaml. *)
+let sources () =
+  let n = 5 in
+  let xs = Array.init n (fun i -> Int32.of_int (3*i-4)) and ys = Array.init n (fun i -> Int32.of_int (i*i)) in
+  let s = 9l in
+  let inputs = [|"x",vector xs;"y",vector ys;"s",scalar s|] in
+  let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+  let ( + ),( - ),( * ) = Int32.(add,sub,mul) in
+  let each f = Array.map2 f xs ys and total = Array.fold_left Int32.add 0l in
+  let accepted = [
+    "a formula", [%verified fun x y s -> (x+1)*3 - x*y*s], each (fun x y -> (x+1l)*3l - x*y*s);
+    "precedence", [%verified fun x y s -> x - y - s*x + y], each (fun x y -> x - y - s*x + y);
+    "a shared name", [%verified fun x y s -> let d = x-y in d*d + d*s],
+      each (fun x y -> let d = x-y in d*d + d*s);
+    "an inner name", [%verified fun x y s -> let x = x+1 in let y = let x = y*2 in x+s in x-y],
+      each (fun x y -> (x+1l) - (y*2l+s));
+    "names bound together", [%verified fun x y s -> let x = y and y = x in x*s - y], each (fun x y -> y*s - x);
+    "a local function", [%verified fun x y s -> let f a b = a*b - s in f x y + f y (f x 2)],
+      each (fun x y -> let f a b = a*b - s in f x y + f y (f x 2l));
+    "the scope of a function", [%verified fun x y s -> let k = s+1 in let f a = a*k in let k = y in f x - k],
+      each (fun x y -> x*(s+1l) - y);
+    "a function with the name of an operation", [%verified fun x y s -> let sum a = a+s in sum x * y],
+      each (fun x y -> (x+s)*y);
+    "sums", [%verified fun x y s -> x*sum y - sum (x*y) + s], each (fun x _ -> x*total ys - total (each ( * )) + s);
+    "unused work", [%verified fun x y s -> let _ = sum (x*y) in x + (-7)*s], each (fun x _ -> x - 7l*s);
+    "work written twice", [%verified fun x y s -> (x-y)*(x-y) + s], each (fun x y -> (x-y)*(x-y) + s);
+    "long literals", [%verified fun x y s -> x*1_000l + y*(-2147483648) - s],
+      each (fun x y -> x*1000l + y*Int32.min_int - s)] in
+  List.iter (fun (name,source,expected) ->
+    let configs = if metal then V.[Host,Host;GPU,Host] else V.[Host,Host] in
+    List.iter (fun (map,reduce) ->
+      let plan = V.compile_source ~checker ~map ~reduce signature source in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        require (bits (V.execute plan inputs) = expected) (name ^ " differs"))) configs) accepted;
+  (* The text must be that of the graph, whichever of them is wrong. *)
+  let honest = [%scone fun x y s -> let d = x-y in d*d + s] in
+  let compile text = V.close (V.compile_source ~checker signature (V.source text honest)) in
+  let text = "(program (x y s) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var d)) (var s))))" in
+  compile text;
+  List.iter (fun text -> reject text (fun () -> compile text)) [
+    "(program (x y s) (let ((d (sub (var y) (var x)))) (add (mul (var d) (var d)) (var s))))";
+    "(program (y x s) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var d)) (var s))))";
+    "(program (x y s) (let ((d (sub (var x) (var y)))) (add (var s) (mul (var d) (var d)))))";
+    "(program (x y s) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var e)) (var s))))";
+    "(program (x y s) (let ((d (sub (var x) (var y)))) (mul (var d) (var d))))";
+    "(program (x y) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var d)) (var s))))";
+    "(program (x y s) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var d)) (var s)))"];
+  (* The same graph, where the first input is called y. *)
+  reject "names in another order" (fun () ->
+    V.close (V.compile_source ~checker signature (V.source text (Kernel.make [|"y";"x";"s"|]
+      (fun b -> let d = sub (input b 0) (input b 1) in add (mul d d) (input b 2))))));
+  let plan = V.compile_source ~checker signature [%verified fun x y s -> x*3 - (y+21)*s] in
+  replay_mutations plan ~exempt:(fun i changed ->
+    (* Another free slot for the only stage would do as well. *)
+    i = 5 && List.nth (String.split_on_char ':' changed) 3 = "4");
+  V.close plan
 
 let evidence () =
   (* A shared difference, a product and a sum, over three inputs. *)
@@ -149,9 +226,9 @@ let evidence () =
     (* A slot that nothing uses yet is as good as the chosen one, if it is the
        last use of the slot. All other changes matter. *)
     let args = Array.of_list (V.evidence plan) in
-    let stages = (Array.length args - 4)/3 in
+    let stages = (Array.length args - 5)/3 in
     replay_mutations plan ~exempt:(fun i changed ->
-      i >= 4 && i < 4+stages && match String.split_on_char ':' args.(i),String.split_on_char ':' changed with
+      i >= 5 && i < 5+stages && match String.split_on_char ':' args.(i),String.split_on_char ':' changed with
         | _::_::_::before::_,_::_::_::after::_ -> before <> after
         | _ -> false);
     let swap i change =
@@ -159,7 +236,7 @@ let evidence () =
       args.(i) <- change original;
       if args.(i) <> original then replay ~what:"a changed operation" args false;
       args.(i) <- original in
-    for i = 4+stages to Array.length args - 1 do
+    for i = 5+stages to Array.length args - 1 do
       swap i (fun code -> String.map (function 'x' -> 'y' | c -> c) code);
       List.iter (fun (a,b) -> swap i (fun code -> String.concat b (String.split_on_char a code)))
         ['+',"-";'<',"<=";'\n'," ";'?',""]
@@ -247,7 +324,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone4 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone5 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -271,6 +348,7 @@ let repeated_runs () =
 let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1; "random",(fun () -> random_programs 160);
+    "sources",sources;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in
