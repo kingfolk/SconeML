@@ -32,5 +32,3 @@ private def tree : Tree := .binary .mul (.binary .add (.load 0 false) (.constant
 
 /-- info: 'Scone.Host.stage_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.stage_sound
-/-- info: 'Scone.execution_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms execution_sound

@@ -114,6 +114,7 @@ private def event (arg : String) : Option Event := do
   | "c", [ticket] => return .complete ticket
   | "s", [] => return .seal
   | "d", [slot] => return .retire slot
+  | "m", [slot, start, bytes, busy] => return .block slot start bytes busy
   | _, _ => none
 
 private def traceEvents (arg : String) : Option (List Event) := do

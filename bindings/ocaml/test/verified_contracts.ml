@@ -35,6 +35,15 @@ let mutations text =
       (String.sub text 0 i ^ changed ^ String.sub text j (String.length text - j)) :: numbers j
     end else numbers (i+1) in
   numbers 0
+(* Memory of a trace may be longer than it was. *)
+let longer events changed =
+  let rec pairs a b = match a,b with
+    | x :: a,y :: b -> (x = y || match String.split_on_char ':' x,String.split_on_char ':' y with
+        | ["m";slot;start;_;busy],["m";slot';start';_;busy'] -> (slot,start,busy) = (slot',start',busy')
+        | _ -> false) && pairs a b
+    | [],[] -> true
+    | _ -> false in
+  pairs (String.split_on_char ',' events) (String.split_on_char ',' changed)
 let replay_mutations plan ~exempt =
   let args = Array.of_list (V.evidence plan) in
   replay args true;
@@ -256,7 +265,23 @@ let evidence () =
     List.iter (fun changed -> replay ~what:("trace " ^ changed) (run changed) false)
       (("d:0," ^ events) :: List.filter (fun changed ->
         (* Another ticket is as good, if it is changed everywhere. *)
-        changed <> events) (mutations events));
+        changed <> events && not (longer events changed)) (mutations events));
+    (* Each slot needs its own memory, long enough and not in use. *)
+    let edit f = String.concat "," (List.concat_map (fun event ->
+      match String.split_on_char ':' event with
+      | ["m";slot;start;bytes;"0"] ->
+        List.map (fun (slot,start,bytes,busy) -> Printf.sprintf "m:%s:%d:%d:%d" slot start bytes busy)
+          (f slot (int_of_string start) (int_of_string bytes))
+      | "m" :: _ -> failwith ("a run got memory in use: " ^ event)
+      | _ -> [event]) (String.split_on_char ',' events)) in
+    replay (run (edit (fun slot start bytes -> [slot,start,bytes,0]))) true;
+    List.iter (fun (what,f) -> replay ~what (run (edit f)) false) [
+      "slots without memory",(fun _ _ _ -> []);
+      "one block for all slots",(fun slot _ bytes -> [slot,0,bytes,0]);
+      "short blocks",(fun slot start _ -> [slot,start,8,0]);
+      "unaligned blocks",(fun slot start bytes -> [slot,start+2,bytes-2,0]);
+      "blocks in use",(fun slot start bytes -> [slot,start,bytes,1]);
+      "blocks taken twice",(fun slot start bytes -> [slot,start,bytes,0;slot,start+bytes,bytes,0])];
     reject "a missing input" (fun () -> V.execute plan [|"x",x;"y",y|]);
     reject "an unknown input" (fun () -> V.execute plan [|"x",x;"y",y;"t",scalar 1l|]);
     reject "a repeated input" (fun () -> V.execute plan [|"x",x;"x",x;"s",scalar 1l|]);

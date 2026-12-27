@@ -29,6 +29,8 @@ struct Memory {
   Submissions readers = {}; // since the last write
   // Prepared for replacement by work that has not been submitted.
   bool undefined = false;
+  // The last unfinished submission that used it when a buffer took it, or 0.
+  uint64_t busy = 0;
 };
 namespace {
 struct Runtime {
@@ -121,6 +123,13 @@ bool idle(Memory &m) {
   std::erase_if(m.readers, [](const auto &s) { return poll(*s); });
   return m.readers.empty() && (!m.writer || poll(*m.writer));
 }
+uint64_t lastUse(const Memory &m) {
+  uint64_t last = m.writer && !m.writer->settled ? m.writer->order + 1 : 0;
+  for (const auto &s : m.readers)
+    if (!s->settled)
+      last = std::max(last, s->order + 1);
+  return last;
+}
 size_t capacityFor(size_t bytes) {
   // Eight sizes per power of two, so similar buffers share memory.
   const size_t size = std::max<size_t>(bytes, 256);
@@ -145,6 +154,7 @@ std::unique_ptr<Memory> acquire(Runtime &r, size_t bytes, bool forHost) {
       free.erase(std::next(chosen).base());
       r.statistics.pooledBytes -= capacity;
       r.statistics.liveBytes += capacity;
+      memory->busy = lastUse(*memory);
       if (forHost)
         memory->writer = nullptr;
       memory->undefined = false;
@@ -189,7 +199,7 @@ void waitForReaders(Memory &m, Lock &lock) {
 } // namespace
 
 // No allocation in the recorder during submission or destruction. The log has
-// room for 128 stages with up to 8 sources, 64 inputs and 65 retirements.
+// room for 128 stages with up to 8 sources, 64 inputs and 65 buffers.
 struct QueueTrace {
   static constexpr size_t MaxStages = 128, MaxSources = 8, MaxWords = 8192;
   std::vector<uint64_t> log; // kind, number of fields, fields
@@ -296,14 +306,20 @@ std::string queueEvents(const QueueTrace &trace) {
   Lock lock(runtime().mutex);
   if (trace.invalid || !trace.sealed || trace.live)
     throw std::runtime_error("incomplete verified queue trace");
+  // Memory positions relative to the lowest buffer of the run.
+  uint64_t lowest = UINT64_MAX;
+  for (size_t i = 0; i < trace.log.size(); i += 2 + trace.log[i + 1])
+    if (trace.log[i] == 'm')
+      lowest = std::min(lowest, trace.log[i + 3]);
   std::string out;
   for (size_t i = 0; i < trace.log.size();) {
     if (i)
       out += ',';
     out += char(trace.log[i]);
     const size_t end = i + 2 + trace.log[i + 1];
+    const size_t position = trace.log[i] == 'm' ? i + 3 : end;
     for (i += 2; i < end; ++i)
-      out += ":" + std::to_string(trace.log[i]);
+      out += ":" + std::to_string(trace.log[i] - (i == position ? lowest : 0));
   }
   return out;
 }
@@ -320,6 +336,13 @@ DeviceBuffer::~DeviceBuffer() {
     trace->record('d', {slot});
     --trace->live;
   }
+}
+// Requires the lock.
+void DeviceBuffer::take(bool forHost) {
+  memory = acquire(runtime(), bytes, forHost);
+  if (trace)
+    trace->record('m', {slot, uint64_t(uintptr_t(memory->native.contents)),
+                        memory->native.length, memory->busy});
 }
 void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
   Lock lock(runtime().mutex);
@@ -358,7 +381,7 @@ void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
       if (memory && !idle(*memory))
         release(r, std::move(memory));
       if (!memory)
-        memory = acquire(r, bytes, true);
+        take(true);
       memory->writer = nullptr;
       memory->undefined = false;
     }
@@ -390,7 +413,7 @@ std::span<std::byte> DeviceBuffer::writableContents() {
   auto &r = runtime();
   Lock lock(r.mutex);
   if (!memory) {
-    memory = acquire(r, bytes, true);
+    take(true);
     lock.unlock();
     std::memset(memory->native.contents, 0, bytes);
   } else {
@@ -408,7 +431,7 @@ void *DeviceBuffer::prepare(Access access) {
   if (trace && (replace || trace->sealed))
     throw std::runtime_error("unexpected verified queue device use");
   if (!memory) {
-    memory = acquire(r, bytes, !replace);
+    take(!replace);
     if (!replace)
       std::memset(memory->native.contents, 0, bytes);
   } else if (!replace && memory->undefined)

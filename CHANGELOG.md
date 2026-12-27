@@ -18,6 +18,9 @@
   behavior. `sconeml_kernel_source` returns the text that Metal compiled, not a second export.
 - Lean writes the OCaml source of the [host executor](docs/verified-plans.md#host-stages) for
   checked plans and proves that it computes the accepted instructions.
+- The trace of a run records the [memory of each buffer](docs/verified-plans.md#memory-of-a-run).
+  Lean checks that it is long enough, does not overlap and is not in use by earlier work, and
+  proves that the result does not depend on what the memory held before.
 - `Verified.run` checks the private queue trace with Lean before returning.
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the

@@ -168,7 +168,8 @@ proof that a shader has a result also shows that there is none.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
 - `run_sound` runs all threads of the grid in any order, for all buffers that are at least
-  as long as the checked lengths, and gets the output of the stage.
+  as long as the checked lengths, and gets the output of the stage. The
+  [memory of a run](#memory-of-a-run) meets this condition.
 
 The Metal compiler, its reading of these forms and the hardware remain assumptions.
 
@@ -189,8 +190,8 @@ index outside of an array, an overflow of a native integer or a wrong type has n
   it raises no exception if the sources have the checked lengths.
 
 [Execution.lean](../proof/Scone/Execution.lean) puts both kinds of stages together.
-`execution_sound` replaces each stage of a plan by its shader or by the executor. The result
-is the value of the graph.
+`execution_sound` replaces each stage of a plan by its shader or by the executor, in the
+[memory of the run](#memory-of-a-run). The result is the value of the graph.
 
 If you change the program in Host.lean, write the file again from the `proof` folder:
 
@@ -210,6 +211,7 @@ checker at the trusted path for the lifetime of the plan.
 
 | Event | Observation |
 | --- | --- |
+| `m:slot:start:bytes:busy` | The slot takes over memory: position relative to the lowest block of the run, length as the device reports it, and the last unfinished submission that uses it or 0 |
 | `w:slot:bytes` | Host write at offset zero |
 | `g:ticket:dst:gx:gy:gz:tx:ty:tz:slot:writer...` | Device submission: output, group counts and threads per group on each axis, then each source with its last producer |
 | `c:ticket` | Successful completion observed when draining the plan |
@@ -238,6 +240,26 @@ borrowed string from `sconeml_queue_trace_events` and keep the trace alive
 until done with it. Finally call `sconeml_queue_trace_release`. A failed
 device submission, early release or overflow prevents publication. Recording
 is specific to these private slots and adds no global device synchronization.
+
+## Memory of a run
+
+Buffers get their memory from a pool, with the data of earlier runs still in it. The trace
+records the memory of each slot, and the checker requires that
+
+- a slot takes its memory once, before its first data, and keeps it until the end of the run,
+- no unfinished submission still uses this memory,
+- the blocks of different slots do not overlap, and start at a multiple of 4 bytes,
+- each block has room for the longest data that the plan stores in its slot.
+
+[Execution.lean](../proof/Scone/Execution.lean) models all blocks as parts of one flat
+memory. `process` copies the inputs into it, runs each stage on it and reads the result. A
+store changes the words at an address, whichever slot they belong to, so slots that overlap
+would destroy each other's data. `execution_sound` proves that this does not happen in an
+accepted run. It holds **for any contents of the memory at the start**: no result depends on
+data that the run did not write, and clearing the memory is not needed for a correct result.
+
+Positions are relative, so a trace does not reveal addresses. It is still an assumption that
+the runtime reports the memory it uses, and that no other code writes to it during the run.
 
 ## Scope of the proofs
 
@@ -297,9 +319,9 @@ reassociation.
 ## Trust boundary
 
 These proofs assume that the syntax tree is written down as it is, faithful snapshots,
-event recording and completion reports, wire parsers and the checker binary. Offline replay checks consistency and
-cannot authenticate a log.
+event recording and completion reports, wire parsers and the checker binary. Offline
+replay checks consistency and cannot authenticate a log.
 Metal stages additionally pass [kernel verification](kernel-verification.md).
 The OCaml and Metal compilers, copies between arrays and buffers, the binding of buffers
-to a launch, physical queue ordering, allocation and pooling, drivers and hardware remain
-assumptions. This opt-in path uses no automatic tuning, fast math or implicit fallback.
+to a launch, physical queue ordering, drivers and hardware remain assumptions. So does the
+report of the memory that a run uses, and that nothing else writes to it. This opt-in path uses no automatic tuning, fast math or implicit fallback.

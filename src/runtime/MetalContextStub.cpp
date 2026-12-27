@@ -3,7 +3,7 @@
 namespace sconeml::runtime {
 NativeMemory allocateNative(size_t bytes) {
   std::shared_ptr<void> memory(std::malloc(bytes), std::free);
-  return {memory, static_cast<std::byte *>(memory.get()), nullptr};
+  return {memory, static_cast<std::byte *>(memory.get()), nullptr, bytes};
 }
 size_t maxNativeBytes() { return SIZE_MAX / 2; }
 bool deviceAvailable() { return false; }

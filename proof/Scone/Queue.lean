@@ -28,6 +28,7 @@ inductive Event
   | complete (ticket : Nat)
   | seal
   | retire (slot : Nat)
+  | block (slot start bytes busy : Nat) -- the slot takes over memory
   deriving DecidableEq, Repr
 
 def Event.grid : Event → Option Grid
@@ -156,7 +157,7 @@ def Event.finished : Event → Option Nat
   | _ => none
 
 def Event.active : Event → Bool
-  | .seal | .retire _ => false
+  | .seal | .retire _ | .block .. => false
   | _ => true
 
 -- In the entire run, and also at any continuation with outstanding work,
