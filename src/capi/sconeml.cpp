@@ -568,8 +568,8 @@ sconeml_status sconeml_program_affine_i32(const sconeml_program *p,
     *reduce = sum;
   });
 }
-// Serialize nodes in storage order, independently of the affine recognizer.
-// The checker reconstructs the result from the edges, including constants.
+// Serialize nodes in storage order. The independent checker derives the result
+// from these edges alone.
 sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
                                          size_t capacity,
                                          sconeml_error *e) noexcept {
@@ -579,30 +579,34 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
     require(p && out, "missing program or graph buffer");
     const auto &g = p->value;
     verifyTensorProgram(g);
-    require(g.arguments().size() == 1 && g.argumentType(0) == TensorDType::I32 &&
-                g.arguments()[0].shape.size() == 1 &&
-                g.arguments()[0].elementCount <= UINT32_MAX &&
-                g.results().size() == 1 && g.values().size() <= 6,
-            "expected a small one-input i32 vector graph");
-    std::string graph = std::to_string(g.arguments()[0].elementCount) + "," +
-                        std::to_string(g.result());
+    require(g.results().size() == 1 && g.arguments().size() <= 64 &&
+                g.values().size() <= 256,
+            "expected an i32 graph with one result, at most 64 inputs and at "
+            "most 256 nodes");
+    std::string graph;
+    for (const auto &input : g.arguments()) {
+      require(input.shape.size() <= 1 && input.elementCount <= UINT32_MAX,
+              "expected i32 vectors and scalars");
+      if (&input != &g.arguments().front())
+        graph += ",";
+      graph += input.shape.empty() ? "s" : std::to_string(input.elementCount);
+    }
+    graph += ";" + std::to_string(g.result()) + ";";
     for (const auto &node : g.values()) {
       require(node.dtype == TensorDType::I32, "expected only i32 nodes");
-      graph += "," + std::to_string(uint32_t(node.op));
+      if (&node != &g.values().front())
+        graph += ",";
+      graph += std::to_string(uint32_t(node.op));
       switch (node.op) {
       case TensorOp::Input:
         graph += ":" + std::to_string(node.input);
         break;
       case TensorOp::Constant:
-        require(node.shape.empty(), "expected a scalar constant");
         graph += ":" + std::to_string(node.literal);
         break;
       case TensorOp::Sum:
-        require(node.shape.empty() &&
-                    g.values()[node.operands[0]].shape.size() == 1,
-                "expected a vector sum");
-        [[fallthrough]];
       case TensorOp::Add:
+      case TensorOp::Subtract:
       case TensorOp::Multiply:
         for (auto id : node.operands)
           graph += ":" + std::to_string(id);

@@ -24,7 +24,7 @@ task_package="$(echo "$task_folder"/sconeml-*-macos-arm64)"
 task_library="$task_package/lib/libsconeml.1.dylib"
 fail() { printf 'package: %s\n' "$1" >&2; exit 1; }
 
-for task_source in Main.lean Scone.lean Scone/Parallel.lean Scone/Translation.lean Scone/Queue.lean Scone/Interleaving.lean lakefile.toml lake-manifest.json lean-toolchain check.py; do
+for task_source in Main.lean Scone.lean $(cd "$task_root/proof" && ls Scone/*.lean) lakefile.toml lake-manifest.json lean-toolchain check.py; do
   cmp "$task_root/proof/$task_source" "$task_package/share/doc/sconeml/proof/$task_source"
 done
 

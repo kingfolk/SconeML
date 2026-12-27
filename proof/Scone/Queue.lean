@@ -15,8 +15,8 @@ structure Grid where
 
 def Step.grid (t : Step) : Grid := ⟨t.groups, 1, 1, width t.gpu, 1, 1⟩
 
-def Step.dispatchGrid (t : Step) : Option Grid :=
-  if t.gpu ∧ t.groups ≠ 0 then some t.grid else none
+def Stage.dispatchGrid (s : Stage) : Option Grid :=
+  if s.step.gpu ∧ s.step.groups ≠ 0 then some s.step.grid else none
 
 -- Submission tickets are positive and process-wide. Zero denotes a host
 -- producer or a fresh zero buffer. Completions are successful observations
@@ -24,103 +24,131 @@ def Step.dispatchGrid (t : Step) : Option Grid :=
 inductive Event
   | write (slot bytes : Nat)
   | read (slot bytes writer : Nat)
-  | submit (ticket src dst writer : Nat) (grid : Grid)
+  | submit (ticket dst : Nat) (grid : Grid) (srcs : List (Nat × Nat)) -- slot, writer
   | complete (ticket : Nat)
   | seal
   | retire (slot : Nat)
   deriving DecidableEq, Repr
 
 def Event.grid : Event → Option Grid
-  | .submit _ _ _ _ grid => some grid
+  | .submit _ _ grid _ => some grid
   | _ => none
 
-def slotCount (ts : List Step) : Nat :=
-  1 + ts.foldl (fun m t => max m t.dst) 0
+def slotCount (g : Graph) (ss : List Stage) : Nat :=
+  ss.foldl (fun m s => max m (s.step.dst + 1)) g.inputs.length
 
--- A submission consumes the most recent producer. All earlier uses of a
--- reused slot precede it on the same ordered device queue. Host operations
--- require an empty queue. The terminal state retires every private slot once.
-inductive Safe (slots : Nat) : Nat → Nat → List Nat → List Event → Prop
-  | submit (later : last < ticket) (different : src ≠ dst)
-      (rest : Safe slots ticket ticket (pending ++ [ticket]) es) :
-      Safe slots last writer pending (.submit ticket src dst writer grid :: es)
-  | complete (rest : Safe slots last writer pending es) :
-      Safe slots last writer (ticket :: pending) (.complete ticket :: es)
-  | read (rest : Safe slots last writer [] es) :
-      Safe slots last writer [] (.read slot bytes writer :: es)
-  | write (rest : Safe slots last 0 [] es) :
-      Safe slots last writer [] (.write slot bytes :: es)
-  | seal : Safe slots last writer [] (.seal :: (List.range slots).map Event.retire)
+-- The last producer of each slot.
+abbrev Writers := Nat → Nat
+def Writers.set (w : Writers) (slot ticket : Nat) : Writers :=
+  fun i => if i = slot then ticket else w i
 
-theorem Safe.drain (pending : List Nat) (h : Safe slots last writer [] es) :
-    Safe slots last writer pending (pending.map Event.complete ++ es) := by
+-- A submission reads the most recent producer of each source. All earlier
+-- uses of a reused slot precede it on the same ordered device queue. Host
+-- operations require an empty queue. The terminal state retires every private
+-- slot once.
+inductive Safe (slots : Nat) : Nat → Writers → List Nat → List Event → Prop
+  | submit (later : last < ticket) (apart : ∀ s ∈ srcs, s.1 ≠ dst)
+      (current : ∀ s ∈ srcs, s.2 = writers s.1)
+      (rest : Safe slots ticket (writers.set dst ticket) (pending ++ [ticket]) es) :
+      Safe slots last writers pending (.submit ticket dst grid srcs :: es)
+  | complete (rest : Safe slots last writers pending es) :
+      Safe slots last writers (ticket :: pending) (.complete ticket :: es)
+  | read (current : writer = writers slot) (rest : Safe slots last writers [] es) :
+      Safe slots last writers [] (.read slot bytes writer :: es)
+  | write (rest : Safe slots last (writers.set slot 0) [] es) :
+      Safe slots last writers [] (.write slot bytes :: es)
+  | seal : Safe slots last writers [] (.seal :: (List.range slots).map Event.retire)
+
+theorem Safe.drain (pending : List Nat) (h : Safe slots last writers [] es) :
+    Safe slots last writers pending (pending.map Event.complete ++ es) := by
   induction pending with
   | nil => exact h
   | cons _ _ ih => exact .complete ih
 
+-- The host reads its sources in order.
+def Stage.reads (s : Stage) (writers : Writers) : List Event :=
+  (s.step.srcs.zip s.limits).map fun (src, n) => .read src.1 (4*n) (writers src.1)
+
+theorem Safe.reads (s : Stage) (h : Safe slots last writers [] es) :
+    Safe slots last writers [] (s.reads writers ++ es) := by
+  unfold Stage.reads
+  induction s.step.srcs.zip s.limits with
+  | nil => exact h
+  | cons _ _ ih => exact .read rfl ih
+
+theorem reads_grid (s : Stage) (writers : Writers) :
+    (s.reads writers).filterMap Event.grid = [] := by
+  unfold Stage.reads
+  induction s.step.srcs.zip s.limits with
+  | nil => rfl
+  | cons _ _ _ => simp [Event.grid]
+
 -- Regenerate every field except the actual ticket choices. Interleaved
 -- submissions from other plans may leave gaps. An empty grid issues none.
-def schedule (slots : Nat) : List Step → List Nat → Nat → Nat → Nat → Nat →
+def schedule (slots result size : Nat) : List Stage → List Nat → Nat → Writers →
     List Nat → Option (List Event)
-  | [], ids, slot, size, _, writer, pending =>
+  | [], ids, _, writers, pending =>
     if ids.isEmpty then
       some (pending.map Event.complete ++
-        .read slot (4*size) writer :: .seal :: (List.range slots).map Event.retire)
+        .read result (4*size) (writers result) :: .seal :: (List.range slots).map Event.retire)
     else none
-  | t :: ts, ids, _, _, last, writer, pending =>
+  | s :: ss, ids, last, writers, pending =>
+    let t := s.step
     if t.gpu then
-      if t.groups = 0 then schedule slots ts ids t.dst t.guard last writer pending
+      if t.groups = 0 then schedule slots result size ss ids last writers pending
       else match ids with
         | [] => none
         | ticket :: tail =>
-          if last < ticket ∧ t.src ≠ t.dst then
-            (schedule slots ts tail t.dst t.guard ticket ticket (pending ++ [ticket])).map
-              (fun es => .submit ticket t.src t.dst writer t.grid :: es)
+          if last < ticket ∧ ∀ s ∈ t.srcs, s.1 ≠ t.dst then
+            (schedule slots result size ss tail ticket (writers.set t.dst ticket)
+              (pending ++ [ticket])).map (fun es =>
+                .submit ticket t.dst t.grid (t.srcs.map fun s => (s.1, writers s.1)) :: es)
           else none
     else
-      (schedule slots ts ids t.dst t.guard last 0 []).map (fun es =>
-        pending.map Event.complete ++
-          .read t.src (4*t.count) writer :: .write t.dst (4*t.guard) :: es)
+      (schedule slots result size ss ids last (writers.set t.dst 0) []).map (fun es =>
+        pending.map Event.complete ++ (s.reads writers ++ .write t.dst (4*t.guard) :: es))
 
-theorem schedule_sound (ts : List Step)
-    (h : schedule slots ts ids slot size last writer pending = some events) :
-    Safe slots last writer pending events ∧
-    events.filterMap Event.grid = ts.filterMap Step.dispatchGrid := by
-  induction ts generalizing ids slot size last writer pending events with
+theorem schedule_sound (ss : List Stage)
+    (h : schedule slots result size ss ids last writers pending = some events) :
+    Safe slots last writers pending events ∧
+    events.filterMap Event.grid = ss.filterMap Stage.dispatchGrid := by
+  induction ss generalizing ids last writers pending events with
   | nil =>
     simp only [schedule] at h
     split at h
     · cases h
-      refine ⟨.drain pending (.read .seal), ?_⟩
+      refine ⟨.drain pending (.read rfl .seal), ?_⟩
       simp [Event.grid]
     · contradiction
-  | cons t ts ih =>
+  | cons s ss ih =>
     simp only [schedule] at h
     split at h
     · rename_i gpu
       split at h
       · rename_i empty
-        simpa [Step.dispatchGrid, empty] using ih h
+        simpa [Stage.dispatchGrid, empty] using ih h
       · split at h
         · contradiction
         · split at h
           · rename_i ok
             obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
             obtain ⟨safe, grids⟩ := ih step
-            refine ⟨.submit ok.1 ok.2 safe, ?_⟩
-            simp_all [Event.grid, Step.dispatchGrid]
+            refine ⟨.submit ok.1 ?_ ?_ safe, ?_⟩
+            · intro x hx
+              obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+              exact ok.2 y hy
+            · intro x hx
+              obtain ⟨y, _, rfl⟩ := List.mem_map.mp hx
+              rfl
+            · simp_all [Event.grid, Stage.dispatchGrid]
           · contradiction
     · obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨safe, grids⟩ := ih step
-      refine ⟨.drain pending (.read (.write safe)), ?_⟩
-      simp_all [Event.grid, Step.dispatchGrid]
-
-theorem schedule_safe (ts : List Step)
-    (h : schedule slots ts ids slot size last writer pending = some events) :
-    Safe slots last writer pending events := (schedule_sound ts h).1
+      refine ⟨.drain pending (.reads s (.write safe)), ?_⟩
+      simp_all [Event.grid, Stage.dispatchGrid, reads_grid]
 
 def Event.issued : Event → Option Nat
-  | .submit ticket _ _ _ _ => some ticket
+  | .submit ticket _ _ _ => some ticket
   | _ => none
 
 def Event.finished : Event → Option Nat
@@ -133,47 +161,74 @@ def Event.active : Event → Bool
 
 -- In the entire run, and also at any continuation with outstanding work,
 -- all obligations are discharged in order before the first retirement.
-theorem Safe.accounted (h : Safe slots last writer pending events) :
+theorem Safe.accounted (h : Safe slots last writers pending events) :
     ∃ body : List Event,
       events = body ++ .seal :: (List.range slots).map Event.retire ∧
       body.all Event.active = true ∧
       pending ++ body.filterMap Event.issued = body.filterMap Event.finished := by
   induction h with
   | «seal» => exact ⟨[], rfl, rfl, rfl⟩
-  | submit _ _ _ ih | complete _ ih | read _ ih | write _ ih =>
+  | submit _ _ _ _ ih | complete _ ih | read _ _ ih | write _ ih =>
     obtain ⟨body, rfl, live, balance⟩ := ih
     refine ⟨_ :: body, rfl, ?_, ?_⟩
     · simp [Event.active, live]
     · simpa [Event.issued, Event.finished] using balance
 
-def audit (s : Source) (ts : List Step) (events : List Event) : Bool :=
-  let ids := events.filterMap Event.issued
-  decide ((schedule (slotCount ts) ts ids 0 s.n 0 0 []).map
-    (fun es => .write 0 (4*s.n) :: es) = some events)
+-- The host fills the input slots first.
+def loads (g : Graph) : List Event :=
+  g.inputs.zipIdx.map fun (shape, i) => .write i (4*shape.extent)
 
-theorem audit_sound (h : audit s ts events = true) :
-    Safe (slotCount ts) 0 0 [] events ∧
-    events.filterMap Event.grid = ts.filterMap Step.dispatchGrid := by
+theorem Safe.loads (inputs : List (Shape × Nat)) (writers : Writers)
+    (h : ∀ w, (∀ i, writers i = 0 → w i = 0) → Safe slots last w [] es) :
+    Safe slots last writers []
+      (inputs.map (fun (shape, i) => Event.write i (4*shape.extent)) ++ es) := by
+  induction inputs generalizing writers with
+  | nil => exact h writers (fun _ e => e)
+  | cons x xs ih =>
+    refine .write (ih _ fun w hw => h w fun i e => hw i ?_)
+    simp only [Writers.set]
+    split
+    · rfl
+    · exact e
+
+def audit (g : Graph) (p : Plan) (ss : List Stage) (events : List Event) : Bool :=
+  let ids := events.filterMap Event.issued
+  decide ((schedule (slotCount g ss) p.slot p.shape.extent ss ids 0 (fun _ => 0) []).map
+    (fun es => loads g ++ es) = some events)
+
+theorem audit_sound (h : audit g p ss events = true) :
+    Safe (slotCount g ss) 0 (fun _ => 0) [] events ∧
+    events.filterMap Event.grid = ss.filterMap Stage.dispatchGrid := by
   simp only [audit, decide_eq_true_eq] at h
   obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
-  obtain ⟨safe, grids⟩ := schedule_sound ts step
-  exact ⟨.write safe, grids⟩
+  obtain ⟨safe, grids⟩ := schedule_sound ss step
+  constructor
+  · apply Safe.loads
+    intro w hw
+    have : w = fun _ => 0 := funext fun i => hw i rfl
+    rw [this]
+    exact safe
+  · have none_ : (loads g).filterMap Event.grid = [] := by
+      unfold loads
+      induction g.inputs.zipIdx with
+      | nil => rfl
+      | cons _ _ _ => simp [Event.grid]
+    rw [List.filterMap_append, none_, List.nil_append, grids]
 
-theorem audit_safe (h : audit s ts events = true) :
-    Safe (slotCount ts) 0 0 [] events := (audit_sound h).1
+def validateRun (g : Graph) (p : Plan) (code : List String) (events : List Event) : Bool :=
+  match compile g p with
+  | some stages => decide (code = stages.map emit) && audit g p stages events
+  | none => false
 
-def validateRun (g : Graph) (s : Source) (ts : List Step) (code : List String)
-    (events : List Event) : Bool :=
-  validate g s ts code && audit s ts events
-
-theorem audited_translation_sound (g : Graph) (s : Source) (ts : List Step)
-    (code : List String) (events : List Event) (mem : Pending) (xs : Vec)
-    (success : Nat → Bool) (input : mem 0 = some xs) (len : xs.length = g.n)
-    (h : validateRun g s ts code events = true) :
-    Safe (slotCount ts) 0 0 [] events ∧ code = ts.map emit ∧
-    executeCode success ts mem 0 =
-      (if ts.all (fun t => success t.version) then g.run xs else none) := by
-  obtain ⟨plan, trace⟩ := Bool.and_eq_true_iff.mp h
-  exact ⟨audit_safe trace, translation_sound g s ts code mem xs success input len plan⟩
+theorem validated_run (g : Graph) (p : Plan) (code : List String) (events : List Event)
+    (h : validateRun g p code events = true) :
+    ∃ stages, compile g p = some stages ∧ code = stages.map emit ∧
+      audit g p stages events = true := by
+  unfold validateRun at h
+  split at h
+  · rename_i stages e
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨stages, e, h⟩
+  · contradiction
 
 end Scone

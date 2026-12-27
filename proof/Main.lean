@@ -1,4 +1,4 @@
-import Scone.Interleaving
+import Scone
 open Scone
 
 private def flag : Nat → Option Bool
@@ -9,46 +9,57 @@ private def flag : Nat → Option Bool
 private def word (n : Nat) : Option Word :=
   if n < 2^32 then some (BitVec.ofNat 32 n) else none
 
-private def step (arg : String) : Option Step := do
-  let [op,a,b,gpu,src,dst,ver,wait,transfer,n,limit,offset,groups] ←
-    (arg.splitOn ":").mapM String.toNat? | none
-  let op ← match op, a, b with
-    | 0, a, 0 => pure (Op.mul (← word a))
-    | 1, 0, b => pure (Op.add (← word b))
-    | 2, a, b => pure (Op.affine (← word a) (← word b))
-    | 3, 0, 0 => pure Op.pair
-    | _, _, _ => none
-  return ⟨op, ← flag gpu, src, dst, ver, wait, ← flag transfer, n, limit, offset, groups⟩
+-- Lists are empty for an empty text, which splitOn does not give.
+private def fields (separator text : String) : List String :=
+  if text.isEmpty then [] else text.splitOn separator
+
+private def shape : String → Option Shape
+  | "s" => some .scalar
+  | n => n.toNat?.map .vector
 
 private def node (arg : String) : Option Node := do
   match ← (arg.splitOn ":").mapM String.toNat? with
-  | [0,0] => return .input
-  | [1,k] => return .constant (← word k)
-  | [2,a,b] => return .add a b
-  | [4,a,b] => return .mul a b
-  | [6,a] => return .sum a
+  | [0, i] => return .input i
+  | [1, k] => return .constant (← word k)
+  | [2, a, b] => return .binary .add a b
+  | [3, a, b] => return .binary .sub a b
+  | [4, a, b] => return .binary .mul a b
+  | [6, a] => return .sum a
   | _ => none
 
 private def graph (arg : String) : Option Graph := do
-  let n :: root :: nodes := arg.splitOn "," | none
-  guard (nodes.length ≤ 6)
-  return ⟨← n.toNat?, ← root.toNat?, ← nodes.mapM node⟩
+  let [inputs, root, nodes] := arg.splitOn ";" | none
+  let nodes := fields "," nodes
+  guard (nodes.length ≤ 256)
+  return ⟨← (fields "," inputs).mapM shape, ← root.toNat?, ← nodes.mapM node⟩
 
-private def parse (args : List String) : Option (Graph × Source × List Step × List String) := do
-  let "scone2" :: raw :: n :: a :: b :: reduce :: rest := args | none
-  guard (rest.length ≤ 128 && rest.length % 2 == 0)
-  let s := Source.mk (← n.toNat?) (← word (← a.toNat?)) (← word (← b.toNat?))
-    (← flag (← reduce.toNat?))
-  let (stages, code) := rest.splitAt (rest.length / 2)
-  return (← graph raw, s, ← stages.mapM step, code)
+private def pairsOf : List Nat → Option (List (Nat × Nat))
+  | [] => some []
+  | a :: b :: rest => (pairsOf rest).map ((a, b) :: ·)
+  | [_] => none
+
+private def step (arg : String) : Option Step := do
+  let kind :: node :: gpu :: dst :: count :: limit :: groups :: srcs ←
+    (arg.splitOn ":").mapM String.toNat? | none
+  let kind ← match kind with
+    | 0 => some Kind.map
+    | 1 => some Kind.reduce
+    | _ => none
+  return ⟨kind, node, ← flag gpu, dst, count, limit, groups, ← pairsOf srcs⟩
+
+private def parse (args : List String) : Option (Graph × Plan × List String) := do
+  let "scone3" :: raw :: slot :: result :: rest := args | none
+  guard (rest.length ≤ 256 && rest.length % 2 == 0)
+  let (steps, code) := rest.splitAt (rest.length / 2)
+  return (← graph raw, ⟨← steps.mapM step, ← slot.toNat?, ← shape result⟩, code)
 
 private def event (arg : String) : Option Event := do
   let kind :: fields := arg.splitOn ":" | none
   match kind, ← fields.mapM String.toNat? with
-  | "w", [slot,n] => return .write slot n
-  | "r", [slot,n,writer] => return .read slot n writer
-  | "g", [ticket,src,dst,writer,gx,gy,gz,tx,ty,tz] =>
-    return .submit ticket src dst writer ⟨gx,gy,gz,tx,ty,tz⟩
+  | "w", [slot, n] => return .write slot n
+  | "r", [slot, n, writer] => return .read slot n writer
+  | "g", ticket :: dst :: gx :: gy :: gz :: tx :: ty :: tz :: srcs =>
+    return .submit ticket dst ⟨gx, gy, gz, tx, ty, tz⟩ (← pairsOf srcs)
   | "c", [ticket] => return .complete ticket
   | "s", [] => return .seal
   | "d", [slot] => return .retire slot
@@ -56,7 +67,7 @@ private def event (arg : String) : Option Event := do
 
 private def traceEvents (arg : String) : Option (List Event) := do
   let events := arg.splitOn ","
-  guard (events.length ≤ 196)
+  guard (events.length ≤ 2048)
   events.mapM event
 
 def main (args : List String) : IO UInt32 := do
@@ -64,21 +75,21 @@ def main (args : List String) : IO UInt32 := do
     | "queue" :: raw :: rest => (some raw, rest)
     | _ => (none, args)
   match parse plan with
-  | some (g, s, ts, code) =>
+  | some (g, p, code) =>
     if let some raw := trace then
       let some events := traceEvents raw | do
         IO.eprintln "malformed queue evidence"
         return 2
-      if validateRun g s ts code events then
+      if validateRun g p code events then
         IO.println "queue accepted"
         return 0
       IO.eprintln "inconsistent plan or queue trace"
       return 3
-    if validate g s ts code then
-      IO.println "scone2 accepted"
+    if validate g p code then
+      IO.println "scone3 accepted"
       return 0
-    IO.eprintln "inconsistent graph, operations, launch geometry, data dependencies or emitted code"
+    IO.eprintln "inconsistent graph, stages, launch geometry, data dependencies or emitted code"
     return 3
   | none =>
-    IO.eprintln "malformed scone2 evidence"
+    IO.eprintln "malformed scone3 evidence"
     return 2

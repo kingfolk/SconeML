@@ -1,10 +1,10 @@
 # Checked OCaml plans
 
-`Scone.Verified` lowers a small, closed fragment of a real `[%scone]` graph.
-A separate Lean executable checks the generated instructions against the
-source before they can run and checks the queue trace before returning
-each result. Build it with Lean 4.24.0 and Lake. The checker
-has no third-party Lean dependencies.
+`Scone.Verified` runs i32 programs of `[%scone]` whose stages were checked one by one.
+A separate Lean executable derives every stage again from the graph of the program and
+compares the instructions before they can run. After a run it checks the queue trace
+before the result is returned. Build it with Lean 4.24.0 and Lake. The checker has no
+third-party Lean dependencies.
 
 ```sh
 (cd proof && lake build)
@@ -20,87 +20,113 @@ path runs without a GPU or solver. The GPU stages also need z3.
 
 ```ocaml
 open Scone
-let compute ~checker x =
-  let p = Kernel.compile I32 [|"x", shape x|] [%scone fun x -> sum (x*3+1)] in
+let residual ~checker x y =
+  let p = Kernel.compile I32 [|"x", shape x; "y", shape y|] [%scone fun x y ->
+    let d = x - y in
+    sum (d * d) - 3 * sum d] in
   let plan = Fun.protect ~finally:(fun () -> close_program p) (fun () ->
     Verified.compile ~checker ~map:GPU ~reduce:Host p) in
   Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
-    Verified.run plan x)
+    Verified.execute plan [|"x", x; "y", y|])
 
 let () =
   Option.iter (fun checker ->
-    let x = tensor_i32 ~shape:[|3|] [|1l;2l;3l|] in
-    assert (bits (compute ~checker x) = [|21l|]))
+    let vector = tensor_i32 ~shape:[|3|] in
+    assert (bits (residual ~checker (vector [|5l;7l;9l|]) (vector [|1l;2l;3l|])) = [|32l|]))
     (Sys.getenv_opt "SCONEML_METAL_CHECKER")
 ```
 
-Set `SCONEML_METAL_CHECKER` to the trusted executable path to run this example on Metal. For [1, 2, 3] the result is the
-scalar 21. No shell evaluates the path or the plan. Input must be a single
-rank-one i32 tensor. The accepted graph has a multiplication by an i32
-constant, addition of an i32 constant and optionally a sum to a scalar.
-Extra nodes, reordered arithmetic and implicit conversions are rejected.
-Both placements default to Host. Set `~fuse:false` to split the maps or
-`~reuse:false` to give each stage a new slot.
+Set `SCONEML_METAL_CHECKER` to the trusted executable path to run this example on Metal.
+The differences are 4, 5 and 6, so the result is the scalar 77 - 45 = 32. No shell
+evaluates the path or the plan. `Verified.run plan x` is short for a program with one input.
+
+## Programs
+
+| Part | Accepted |
+| --- | --- |
+| inputs | up to 64 vectors and scalars of i32, given by name |
+| operations | constants, `+`, `-`, `*` and `sum` of a vector, in any combination |
+| graph | up to 256 nodes with one result, a vector or a scalar |
+| plan | up to 128 stages and 65 buffers |
+
+Everything else is rejected when the plan is compiled: other element types and operations,
+tensors of rank two or more, and views. Vectors that meet in an operation need equal
+lengths. A vector of length one is not repeated, unlike in ordinary programs.
+
+`map` and `reduce` place the elementwise stages and the passes of the sums. Both default
+to `Host`. A value that is used once is computed in the stage that uses it, so
+`x * 3 + y` is one stage. A stage has at most 8 sources and 32 operations. Set
+`~fuse:false` to give each operation its own stage, or `~reuse:false` to give each stage
+a new buffer. No choice changes the result.
+
+## What a program means
+
+[Semantics.lean](../proof/Scone/Semantics.lean) defines the language
+without devices, buffers or plans. All theorems refer to it. A value is a scalar or a
+vector of 32-bit words. Arithmetic wraps. `Graph.eval` computes each node once from the
+nodes before it. Operands of unequal lengths have no value, and neither does a graph
+that uses a node before its definition. The empty sum is zero.
 
 ## Translation validation
 
 [The checker](../proof/Main.lean) parses exactly the arguments exposed by
 `Verified.evidence`. Pass the list as an argument vector. Some arguments contain
-spaces and newlines. The 0.8 protocol starts with `scone2 graph n a b reduce`.
-Use the matching checker for each binding. The 0.7 `scone1` format has no
-graph or emitted code, so the new checker rejects it.
+spaces and newlines. Use the matching checker for each binding: the protocols `scone1` of
+version 0.7 and `scone2` of earlier development builds are rejected.
 
-The binding takes two independent readings under the program lock.
-`sconeml_program_affine_i32` proposes the length, constant word bits and
-scalar result flag. `sconeml_program_i32_graph` exports the original nodes in
-storage order with operand IDs. Its output fits in `SCONEML_I32_GRAPH_CAPACITY`
-bytes. For example, `3,5,0:0,1:7,4:0:1,1:5,2:2:3,6:4` gives a vector length
-of three, result node five, and six nodes for `sum(x * 7 + 5)`. The first
-number of each node is its C operation code. The remaining numbers give the
-input ID, constant bits or operand IDs. Lean follows those edges and checks
-the resulting expression, length and rank against the proposal.
+| Argument | Meaning |
+| --- | --- |
+| `scone3` | the protocol |
+| graph | `3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the length of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs |
+| slot | the buffer that holds the result |
+| shape | the shape that the caller gets, a length or `s` |
+| stages | one argument for each stage, see below |
+| code | one text for each stage |
 
-The rest of the arguments are two lists of the same length. First come
-the stages, each with colon-separated decimal fields.
+The graph comes from `sconeml_program_i32_graph` and fits in
+`SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
+colons.
 
 | Fields | Meaning |
 | --- | --- |
-| op, a, b | multiply (0), add (1), affine (2), adjacent pair (3). Unused fields are zero |
-| gpu, src, dst | device bit, live input slot, distinct output slot |
-| version, waitFor, transfer | input version, dependency on that version, change of device |
-| count, guard, offset, groups | logical input length, output length, store offset, number of groups |
+| kind, node | elementwise stage (0) that computes the node, or pass (1) of the sum with this node ID |
+| gpu, dst | device bit, output slot |
+| count, guard, groups | length of the source of a pass (otherwise the output length), output length, number of groups |
+| slot, version, ... | for each source its slot and the stage that must have written it, counted from 1. Inputs have version 0 and stay in the first slots |
 
-Then comes one instruction string per stage. A host string gives the loop
-length, output offset and serialized expression tree. The host evaluates
-that same immutable tree. A Metal string is the exact kernel text passed
-to the C API. The binding builds the text once. Lean constructs the expected
-instructions independently and requires byte equality before the binding
-creates any pipeline. The checker can validate a GPU plan on a CPU-only
-machine. Actually running GPU stages requires Metal.
+**The plan is not trusted, and neither is the planner.** The checker follows which node of
+the graph each slot holds. For a stage it expands the node down to those that its sources
+hold, which gives the expression that the stage has to compute. Fusion, sharing, slot reuse
+and placement therefore need no rules of their own. A slot that was overwritten too early
+holds another node, and the expression cannot be built. At the end, the slot of the result
+must hold the result node.
 
-Width is 1 on the CPU and 32 on Metal. Each output has exactly one writer.
-A final odd element is added to zero. Empty sum yields one zero. Each
-pass halves the live prefix rounded up. Private slot capacities are the
-maximum lengths assigned to them. The serial plan can alternate two slots.
-The device queue orders dependent Metal operations. A host read waits for
-all outstanding submissions of the plan and a host write completes before
-the next launch. Reads and launches propagate errors. The binding attempts
-to drain outstanding work and closes the private buffers on exceptional
-exits too.
+From the expression Lean writes the instructions itself and requires equal bytes. A host
+text is `host`, the loop length and the expression. The host evaluates that same immutable
+tree. A Metal text is the exact kernel passed to the C API. No pipeline exists before the
+comparison. The checker can validate a GPU plan on a machine without a GPU.
+
+Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each
+pass of a sum halves the live prefix, rounded up. A final odd element is added to zero, and
+the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths
+assigned to them. The device queue orders dependent Metal stages. A host read waits for all
+outstanding submissions of the plan, and a host write completes before the next launch.
+Reads and launches propagate errors. The binding attempts to drain outstanding work and
+closes the private buffers on exceptional exits too.
 
 ## Queue evidence
 
-`Verified.run_with_evidence plan x` returns the tensor and a list of arguments
+`Verified.execute_with_evidence plan inputs` returns the tensor and a list of arguments
 for replay. The list starts with `queue`, followed by a comma-separated event
 stream as one argument, then the complete `Verified.evidence plan` list.
-The checker must exit successfully and print `queue accepted`. Both run
+The checker must exit successfully and print `queue accepted`. All run
 functions start a checker process on each successful execution. Keep the
 checker at the trusted path for the lifetime of the plan.
 
 | Event | Observation |
 | --- | --- |
 | `w:slot:bytes` | Host write at offset zero |
-| `g:ticket:src:dst:writer:gx:gy:gz:tx:ty:tz` | Device submission, group counts and threads per group on each axis |
+| `g:ticket:dst:gx:gy:gz:tx:ty:tz:slot:writer...` | Device submission: output, group counts and threads per group on each axis, then each source with its last producer |
 | `c:ticket` | Successful completion observed when draining the plan |
 | `r:slot:bytes:writer` | Host read at offset zero |
 | `s` | Queue finished |
@@ -115,13 +141,13 @@ no ticket. The log contains no tensor data.
 The runtime records both triples from the same grid it passes to Metal.
 A GPU event must match `(groups,1,1)` and `(32,1,1)` in the accepted plan.
 For example, a 65-element map launches three groups of 32 threads. Its first
-pair stage produces 33 values and launches two groups. Changing that stage
+pass produces 33 values and launches two groups. Changing that stage
 to four groups of 16 fails replay even though both grids have 64 threads.
-Earlier development traces that omit the six dimensions fail GPU replay.
 Rebuild the checker and runtime together.
 
 The C recorder attaches to 1–65 distinct fresh buffers in slot order via
-`sconeml_queue_trace_create`. Serialize all operations for a trace. Call
+`sconeml_queue_trace_create`. A recorded launch reads up to 8 of them and updates one
+other. Serialize all operations for a trace. Call
 `sconeml_queue_trace_finish` before releasing the buffers, then obtain the
 borrowed string from `sconeml_queue_trace_events` and keep the trace alive
 until done with it. Finally call `sconeml_queue_trace_release`. A failed
@@ -130,37 +156,30 @@ is specific to these private slots and adds no global device synchronization.
 
 ## Scope of the proofs
 
-[The Lean development](../proof/Scone.lean) proves the following for any
-accepted plan, any input of the given length and arbitrary old slot contents.
+[The plan proof](../proof/Scone/Plan.lean) holds for every accepted plan, all inputs of the
+declared shapes, arbitrary old contents of the other slots, and any stages that fail.
 
-- `accepted` relates the slot machine to the source with 32-bit modular arithmetic.
-  `pairs_sum` and `operations_sound` cover the tree and fused or separate maps.
-- `launch_sound`, `guarded` and `pair_indices` establish the thread-to-output
-  relation, unique writers, the guarded loads and the index arithmetic.
-- `ordered` gives a trace of the required dependencies and transfers.
-  `placement_independent` proves equal results across accepted placements.
-- `checked_dispatch` models an asynchronous failure as an invalid output.
-  For any initial contents of all other slots, a failed producer invalidates
-  the observable result, even across device transfers and slot reuse.
+- `lower_sound` is the central lemma: the expression that the checker builds for a stage
+  gives each element of its node, whatever is fused or shared.
+- `stage_sound` and `steps_sound` follow the slots through the plan.
+- `plan_sound` concludes that **a result that can be read is the value of the graph, and has
+  the shape that the caller gets. If no stage fails, there is a result.** A failed producer
+  invalidates everything that depends on it, across transfers and slot reuse.
+- `plans_agree` follows: any two accepted plans of a graph give the same result.
 
-[The translation proof](../proof/Scone/Translation.lean) extends this result.
-
-- `graph_result` proves agreement with a direct node-by-node evaluation,
-  distinguishing a one-element vector from a scalar.
-- `lower_sound` and `grid_sound` connect the lowered expression and its
-  guarded reads to each stage. `code_refines` composes the stages across
-  slot reuse, including invalid values from failed producers.
-- `translation_sound` proves that accepted instruction strings match the
-  reference emitter. Executing the corresponding lowered formulas returns
-  the input graph’s result if all stages succeed, and no value otherwise.
+[The translation proof](../proof/Scone/Translation.lean) adds in `translation_sound` that the
+accepted instruction texts are those of the reference emitter for exactly these stages.
 
 [The queue proof](../proof/Scone/Queue.lean) covers decoded runtime events.
 The checker reconstructs the expected slot accesses, byte counts and producer
-tickets from the plan and the observed submission IDs. `audit_safe` proves
-that each host access has no pending submissions. `Safe.accounted` proves
+tickets from the plan and the observed submission IDs. `audit_sound` proves
+that each launch and each host read sees the last producer of its source, and that no
+submission is pending at a host access. `Safe.accounted` proves
 that completion tickets match submissions in order before any retirement,
-then each private slot retires once. `audited_translation_sound` combines
-this property with the translation theorem.
+then each private slot retires once.
+
+[Tests](../proof/test/Semantics.lean) of the definition run it on small programs, and check that
+the theorems use only the three standard axioms of Lean.
 
 ## Parallel execution
 
@@ -172,20 +191,20 @@ requires neither a log of thread timings nor enumeration of the grid.
 - `audit_sound` matches all submitted grids in order to the nonempty GPU
   stages. `global_ids` maps the group and local coordinates to each global
   thread index exactly once.
-- `read_addresses` shows that selected loads stay within the live source
-  prefix and cannot alias the destination. `prefix_reads` permits arbitrary
-  stale data in the source tail. `stores_sound` proves that the active
+- `plan_bounded` and `read_addresses` show that selected loads stay within the live
+  prefixes of their sources and cannot alias the destination. `prefix_reads` permits
+  arbitrary stale data in the source tails. `stores_sound` proves that the active
   prefix gets the lowered values and all other destinations stay unchanged.
-- `reduction_order` relates compact pair passes to the fixed binary tree
+- `reduction_order` relates compact passes to the fixed binary tree
   and the [strided scratch model](../proof/Scone/Parallel.lean). Odd inputs
   have a zero right leaf. The empty sum produces one zero.
 - `parallel_translation_sound` ties the recorded grids, queue lifetime,
-  exact instruction strings and graph result together. The result is
+  exact instruction strings and the value of the graph together. The result is
   independent of the lane order even when slots are reused. A failed
   stage still invalidates the result.
 
-The model assumes each dispatched lane executes once, with an immutable
-source for that stage. It covers the generated i32 map and pair kernels.
+The model assumes each dispatched lane executes once, with immutable
+sources for that stage. It covers the generated i32 stages.
 It makes no claim about arbitrary kernels with barriers or floating-point
 reassociation.
 
