@@ -89,7 +89,7 @@ for n, gpu in [(0, True), (4294967295, True), (4294967295, False)]:
            f'2:0:0:{int(gpu)}:0:1:0:0:{int(gpu)}:{n}:{n}:0:{groups}',
            kernel(n, n, expr) if gpu else f'host {n} 0 {expr}'], not gpu or n == 0)
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.
-events = ('w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:2:1:0,g:9:1:2:4,'
+events = ('w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:2:1:0:1:1:1:32:1:1,g:9:1:2:4:1:1:1:32:1:1,'
           'c:4,c:9,r:2:4:9,s,d:0,d:1,d:2')
 run = ['queue', events] + plan
 check(run)
@@ -101,6 +101,10 @@ for old, new in [
     ('s,d:0', 'd:0,s'), ('d:1', 'd:0'), (',d:2', ''), ('d:2', 'd:2,w:1:4'),
 ]:
     mutate(run, 1, old, new)
+# The same total thread count with a different shape is not the same grid.
+for shape in ['', ':2:1:1:16:1:1', ':1:1:1:16:2:1', ':1:1:1:16:1:2',
+              ':1:2:1:32:1:1', ':1:1:2:32:1:1', ':0:1:1:32:1:1']:
+    mutate(run, 1, ':1:1:1:32:1:1,', shape + ',')
 for ticket in ['3', '4']:  # coordinated ticket and receipt changes
     check(['queue', events.replace(':9', ':' + ticket)] + plan, False)
 mutate(run, -1, 'load x', 'load y')
@@ -109,5 +113,14 @@ check(['queue', 's,' * 196 + 's'] + plan, False)
 empty = ['scone2', '0,4,0:0,1:0,4:0:1,1:0,2:2:3', '0', '0', '0', '0',
          '2:0:0:1:0:1:0:0:1:0:0:0:0', kernel(0, 0, expr)]
 check(['queue', 'w:0:0,r:1:0:0,s,d:0,d:1'] + empty)
-check(['queue', 'w:0:0,g:1:0:1:0,c:1,r:1:0:1,s,d:0,d:1'] + empty, False)
-print('Lean graph, plan, instructions, queue lifetimes and u32 boundaries passed')
+check(['queue', 'w:0:0,g:1:0:1:0:1:1:1:32:1:1,c:1,r:1:0:1,s,d:0,d:1'] + empty, False)
+# Large grids remain symbolic. The largest aligned grid fits u32, one
+# more active lane makes the rounded-up dispatch overflow.
+for n in [33, 2**32-32, 2**32-31]:
+    groups = (n+31)//32
+    affine = ['scone2', f'{n},4,0:0,1:0,4:0:1,1:0,2:2:3', str(n), '0', '0', '0',
+              f'2:0:0:1:0:1:0:0:1:{n}:{n}:0:{groups}', kernel(n, n, expr)]
+    log = f'w:0:{4*n},g:5:0:1:0:{groups}:1:1:32:1:1,c:5,r:1:{4*n}:5,s,d:0,d:1'
+    check(['queue', log] + affine, groups*32 < 2**32)
+    check(['queue', log.replace(f':{groups}:1:1:32', ':1:1:1:32')] + affine, False)
+print('Lean graph, code, dispatch geometry, queue lifetimes and u32 boundaries passed')

@@ -137,14 +137,16 @@ inductive Formula where
   | add (x y : Formula)
   | mul (x y : Formula)
 
-def Formula.eval (xs : Vec) (i : Nat) : Formula → Word
-  | .load => readZero xs i
+def Formula.evalAt (fetch : Nat → Word) (i : Nat) : Formula → Word
+  | .load => fetch i
   | .padded right n =>
     let j := if right then 2*i+1 else 2*i
-    if j < n then readZero xs j else 0
+    if j < n then fetch j else 0
   | .constant v => v
-  | .add x y => eval xs i x + eval xs i y
-  | .mul x y => eval xs i x * eval xs i y
+  | .add x y => evalAt fetch i x + evalAt fetch i y
+  | .mul x y => evalAt fetch i x * evalAt fetch i y
+
+def Formula.eval (xs : Vec) := Formula.evalAt (readZero xs)
 
 def lower (s : Step) : Formula :=
   match s.op with
@@ -167,7 +169,7 @@ theorem lower_sound (t : Step) (xs : Vec) (h : t.Valid xs.length slot ver gpu)
   rw [length_op] at hi
   rw [stage_read _ _ _ hi]
   cases op : t.op <;>
-    simp [lower, op, Formula.eval, count, laneValue]
+    simp [lower, op, Formula.eval, Formula.evalAt, count, laneValue]
   congr 1 <;> apply padded_read
 
 private def u32 (n : Nat) := s!"(u32 {n})"

@@ -54,12 +54,13 @@ struct FakeWork final : runtime::Work {
   std::pair<double, double> interval() const override { return ran; }
 };
 std::shared_ptr<FakeWork> launch(std::vector<BufferUse> uses,
-                                 std::string error = "") {
+                                 std::string error = "",
+                                 runtime::DispatchGrid grid = {}) {
   auto work = std::make_shared<FakeWork>();
   work->error = std::move(error);
   for (const auto &use : uses)
     use.buffer->prepare(use.access);
-  runtime::submit(work, uses);
+  runtime::submit(work, uses, grid);
   return work;
 }
 void contents() {
@@ -117,9 +118,11 @@ void queueTraces() {
   const auto trace = runtime::traceQueue(slots);
   auto events = [&] { return runtime::queueEvents(*trace); };
   write(*a, std::vector<uint32_t>{1, 2});
-  auto first = launch({{a.get(), Access::Read}, {b.get(), Access::ReadWrite}});
+  auto first = launch({{a.get(), Access::Read}, {b.get(), Access::ReadWrite}},
+                      "", {{2, 3, 4}, {8, 2, 1}});
   auto other = launch({{&unrelated, Access::ReadWrite}});
-  auto second = launch({{b.get(), Access::Read}, {a.get(), Access::ReadWrite}});
+  auto second = launch({{b.get(), Access::Read}, {a.get(), Access::ReadWrite}},
+                       "", {{1, 1, 1}, {32, 1, 1}});
   require(!first->waits && !second->waits, "serialized queue submissions");
   read<uint32_t>(*a);
   require(first->waits && second->waits && !outside->waits && !other->waits,
@@ -139,9 +142,9 @@ void queueTraces() {
           "wrong host access or retirement order");
   auto ticket = std::stoull(log.substr(8));
   auto one = std::to_string(ticket), two = std::to_string(ticket + 2);
-  require(log.find("g:" + one + ":0:1:0,g:" + two + ":1:0:" + one +
-                   ",c:" + one + ",c:" + two + ",r:0:8:" + two + ",") !=
-              std::string::npos,
+  require(log.find("g:" + one + ":0:1:0:2:3:4:8:2:1,g:" + two + ":1:0:" + one +
+                   ":1:1:1:32:1:1,c:" + one + ",c:" + two + ",r:0:8:" + two +
+                   ",") != std::string::npos,
           "missing writer or completion across unrelated work");
   runtime::synchronize();
 
@@ -311,7 +314,8 @@ void pooling() {
 }
 void timing() {
   DeviceBuffer a(64);
-  auto run = [&](double begin, double end, std::string error = "") {
+  auto run = [&](double begin, double end, std::string error = "",
+                 runtime::DispatchGrid grid = {}) {
     auto work = std::make_shared<FakeWork>();
     work->ran = {begin, end};
     work->error = std::move(error);

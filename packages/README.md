@@ -13,7 +13,7 @@ to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
   `(cd share/doc/sconeml/proof && lake build && python3 check.py)`.
   Pass the absolute path of `share/doc/sconeml/proof/.lake/build/bin/sconeml-proof`
   to `Scone.Verified.compile` as `~checker`. Keep the checker available for
-  each run to check queue completion and buffer retirement.
+  each run to check dispatch geometry, queue completion and buffer retirement.
 
 The folder can be moved. From this folder, try:
 

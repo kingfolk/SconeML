@@ -193,7 +193,7 @@ void waitForReaders(Memory &m, Lock &lock) {
 struct QueueTrace {
   struct Event {
     char kind;
-    std::array<uint64_t, 4> fields;
+    std::array<uint64_t, 10> fields;
     size_t count;
   };
   std::array<Event, 196> events;
@@ -202,7 +202,9 @@ struct QueueTrace {
   Submissions pending;
 
   void record(char kind, std::initializer_list<uint64_t> fields) {
-    if (count == events.size() || sealed != (kind == 'd')) {
+    if (count == events.size() ||
+        fields.size() > events.front().fields.size() ||
+        sealed != (kind == 'd')) {
       invalid = true;
       return;
     }
@@ -422,7 +424,8 @@ std::optional<double> DeviceTimer::finish() {
   }
   return busy * 1000;
 }
-void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
+void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses,
+            const DispatchGrid &grid) {
   auto &r = runtime();
   auto submission = std::make_shared<Submission>();
   Lock lock(r.mutex);
@@ -440,9 +443,12 @@ void submit(std::shared_ptr<Work> work, std::span<const BufferUse> uses) {
         if (trace->pending.size() == 64) {
           trace->invalid = true;
         } else {
+          const auto &[gx, gy, gz] = grid.groups;
+          const auto &[tx, ty, tz] = grid.threads;
           trace->record('g', {submission->order + 1, use.buffer->slot,
                               uses[1].buffer->slot,
-                              m.writer ? m.writer->order + 1 : 0});
+                              m.writer ? m.writer->order + 1 : 0, gx, gy, gz,
+                              tx, ty, tz});
           trace->pending.push_back(submission);
         }
       }

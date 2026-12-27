@@ -37,6 +37,24 @@ let replay plan =
     mutate i (fun code -> String.map (function 'x' -> 'y' | c -> c) code)
   done
 
+(* A fused 65-element map spans three threadgroups. The first reduction
+   spans two. Reshaping the first grid preserves the total number of lanes. *)
+let replay_grids = function
+  | "queue" :: events :: plan ->
+    let groups = ref [] in
+    let reshape event = match String.split_on_char ':' event with
+      | ["g";ticket;src;dst;writer;gx;"1";"1";"32";"1";"1"] ->
+        groups := int_of_string gx :: !groups;
+        if gx = "3" then
+          String.concat ":" ["g";ticket;src;dst;writer;"6";"1";"1";"16";"1";"1"]
+        else event
+      | "g" :: _ -> failwith "unexpected Metal geometry"
+      | _ -> event in
+    let altered = String.split_on_char ',' events |> List.map reshape |> String.concat "," in
+    require (List.rev !groups = [3;2;1;1;1;1;1;1]) "missing or reordered grid";
+    replay_args (Array.of_list ("queue" :: altered :: plan)) false
+  | _ -> failwith "missing queue evidence"
+
 let sample n =
   let values = Array.init n (fun i -> if i=0 then Int32.max_int
       else if i=1 then Int32.min_int else Int32.of_int (i*i-73)) in
@@ -52,6 +70,7 @@ let sample n =
         Fun.protect ~finally:(fun () -> V.close c) (fun () ->
           if scalar && n=3 then replay c;
           let y,record = V.run_with_evidence c x in
+          if scalar && n=65 && map=V.GPU && reduce=V.GPU then replay_grids record;
           if scalar && n=3 then begin
             match record with
             | "queue" :: events :: args when args = V.evidence c ->
@@ -74,7 +93,7 @@ let sample n =
 
 let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
-  List.iter sample [0;1;2;31;32;33;257];
+  List.iter sample [0;1;2;31;32;33;65;257];
   let compile = Kernel.compile I32 [|"x",[|5|]|] in
   List.iter (fun k ->
     let p = compile k in

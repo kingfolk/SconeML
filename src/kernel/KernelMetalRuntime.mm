@@ -90,9 +90,11 @@ void KernelMetal::launch(const KernelLaunch &launch) const {
                                              : runtime::Access::ReadWrite});
       buffers.push_back(runtime::prepareMetal(uses[i]));
     }
+    const runtime::DispatchGrid grid{groups, kernel.group};
     const double units = double(groups[0]) * groups[1] * groups[2];
     runtime::launchMetal(
-        impl->cost, units, uses, [&](id<MTLCommandBuffer> command) {
+        impl->cost, units, uses,
+        [&](id<MTLCommandBuffer> command) {
           auto encoder = [command computeCommandEncoder];
           if (!encoder)
             throw std::runtime_error("kernel encoder creation failed");
@@ -102,13 +104,14 @@ void KernelMetal::launch(const KernelLaunch &launch) const {
           [encoder setBytes:arguments.data()
                      length:arguments.size() * 4
                     atIndex:buffers.size()];
-          [encoder
-               dispatchThreadgroups:MTLSizeMake(groups[0], groups[1], groups[2])
-              threadsPerThreadgroup:MTLSizeMake(kernel.group[0],
-                                                kernel.group[1],
-                                                kernel.group[2])];
+          const auto size = [](const auto &dims) {
+            return MTLSizeMake(dims[0], dims[1], dims[2]);
+          };
+          [encoder dispatchThreadgroups:size(grid.groups)
+                  threadsPerThreadgroup:size(grid.threads)];
           [encoder endEncoding];
-        });
+        },
+        grid);
   }
 }
 } // namespace sconeml::kernel

@@ -11,6 +11,11 @@
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the
   `sconeml_queue_trace_*` functions for recording these events.
+- GPU traces include the Metal grid and threadgroup dimensions. The
+  [parallel execution proof](docs/verified-plans.md#parallel-execution)
+  covers arbitrary lane completion order, stale buffer tails and the
+  fixed i32 reduction tree. GPU traces from earlier development builds
+  lack the required geometry and must be regenerated.
 
 ## 0.7.0 (2026-12-26)
 

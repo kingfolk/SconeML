@@ -13,8 +13,10 @@ same i32 fragment as 0.7, with more of the compilation path covered.
 | M60 | Reconstruct expressions from the original node IDs and prove agreement with direct graph evaluation, including the output rank |
 | M61 | Verify the emitted host loop and kernel text, then relate execution of the lowered expressions to the graph in Lean |
 | M62 | Check [actual submissions and completions](verified-plans.md#queue-evidence) and prove that all private slots retire after the queue drains |
+| M63 | Match the actual dispatch grids to the plan and prove [lane order independence and the reduction tree](verified-plans.md#parallel-execution) |
 
-Next, connect the parallel order lemmas to generated kernels.
+Next, relate the checked kernel text to the expressions and addresses
+emitted by the Metal backend.
 Automatic placement and tuning remain outside the checked path.
 
 ## Version 0.7.0

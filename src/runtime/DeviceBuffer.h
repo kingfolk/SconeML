@@ -1,5 +1,6 @@
 #ifndef SCONEML_DEVICE_BUFFER_H
 #define SCONEML_DEVICE_BUFFER_H
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,6 +14,12 @@ enum class Access { Read, Write, ReadWrite };
 struct Memory;
 class Work;
 struct BufferUse;
+// Exactly the two triples encoded for a compute dispatch. Non-kernel work
+// (for example a blit) carries no grid and cannot certify a verified stage.
+struct DispatchGrid {
+  std::array<uint32_t, 3> groups{};
+  std::array<uint32_t, 3> threads{};
+};
 class DeviceBuffer;
 struct QueueTrace;
 // A serialized, private verified run. Attach once to distinct fresh buffers
@@ -49,7 +56,8 @@ public:
   void *prepare(Access);
 
 private:
-  friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
+  friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>,
+                     const DispatchGrid &);
   friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
   std::span<std::byte> writableContents();
   std::shared_ptr<QueueTrace> trace;
@@ -77,7 +85,8 @@ struct BufferUse {
 };
 // Records work that uses the memory given by prepare. If it fails, or if work
 // that produced its operands failed, so do later reads of its results.
-void submit(std::shared_ptr<Work>, std::span<const BufferUse>);
+void submit(std::shared_ptr<Work>, std::span<const BufferUse>,
+            const DispatchGrid &grid = {});
 // Observes the work that this thread submits until finish or destruction. A
 // later timer of the thread replaces it.
 class DeviceTimer {

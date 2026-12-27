@@ -78,7 +78,7 @@ jobs:
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
           tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/lean-4.24.0-linux/bin:$PATH"
-          (cd proof && lake build)
+          (cd proof && lake build && lake env lean test/Interleaving.lean)
           python3 proof/check.py
           bindings/ocaml/_build/default/test/verified_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
 
