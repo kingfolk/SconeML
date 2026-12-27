@@ -161,9 +161,11 @@ interpreter replay can refute the property.
   that is still running, do not count for `reads`.
 - Invariants over loops other than the one above are not found. Copy the fact into
   a condition, or index by loop counters.
-- A query stops after `~timeout` seconds, 5 by default, and what is left after five
-  times as long stays `Unproven`. A slower machine may therefore prove less, but
-  never something wrong.
+- A query stops after `~timeout` seconds, 5 by default. The linear pass
+  reserves half of this budget to retry inconclusive queries with Z3’s
+  default arithmetic engine. Only an `unsat` answer proves that the
+  violation is impossible. The exact pass leaves unresolved
+  obligations `Unproven` after five times the query limit.
 
 A proof assumes that the device and the Metal compiler run the kernel as its text
 says, that equal floating-point operations on equal operands give equal results,

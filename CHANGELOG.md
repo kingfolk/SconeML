@@ -11,6 +11,14 @@
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the
   `sconeml_queue_trace_*` functions for recording these events.
+- GPU traces include the Metal grid and threadgroup dimensions. The
+  [parallel execution proof](docs/verified-plans.md#parallel-execution)
+  covers arbitrary lane completion order, stale buffer tails and the
+  fixed i32 reduction tree. GPU traces from earlier development builds
+  lack the required geometry and must be regenerated.
+- The kernel verifier retries inconclusive linear queries with Z3’s default
+  arithmetic engine within the original solver budget. This helps with
+  bounds checks on unrolled matrix loads in Z3 5.5.0.
 
 ## 0.7.0 (2026-12-26)
 

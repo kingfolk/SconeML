@@ -100,7 +100,7 @@ checker at the trusted path for the lifetime of the plan.
 | Event | Observation |
 | --- | --- |
 | `w:slot:bytes` | Host write at offset zero |
-| `g:ticket:src:dst:writer` | Device submission reading src and updating dst |
+| `g:ticket:src:dst:writer:gx:gy:gz:tx:ty:tz` | Device submission, group counts and threads per group on each axis |
 | `c:ticket` | Successful completion observed when draining the plan |
 | `r:slot:bytes:writer` | Host read at offset zero |
 | `s` | Queue finished |
@@ -111,6 +111,14 @@ Writer zero means a host-produced prefix or a fresh zero buffer. Completion
 events report checks in submission order. Hardware may have finished earlier
 and multiple submissions can share one Metal command. An empty grid issues
 no ticket. The log contains no tensor data.
+
+The runtime records both triples from the same grid it passes to Metal.
+A GPU event must match `(groups,1,1)` and `(32,1,1)` in the accepted plan.
+For example, a 65-element map launches three groups of 32 threads. Its first
+pair stage produces 33 values and launches two groups. Changing that stage
+to four groups of 16 fails replay even though both grids have 64 threads.
+Earlier development traces that omit the six dimensions fail GPU replay.
+Rebuild the checker and runtime together.
 
 The C recorder attaches to 1–65 distinct fresh buffers in slot order via
 `sconeml_queue_trace_create`. Serialize all operations for a trace. Call
@@ -153,6 +161,35 @@ that each host access has no pending submissions. `Safe.accounted` proves
 that completion tickets match submissions in order before any retirement,
 then each private slot retires once. `audited_translation_sound` combines
 this property with the translation theorem.
+
+## Parallel execution
+
+[The lane model](../proof/Scone/Interleaving.lean) allows each stage to
+finish its lanes in any permutation of the complete grid. This includes
+the inactive lanes of a partial last group. The check is symbolic. It
+requires neither a log of thread timings nor enumeration of the grid.
+
+- `audit_sound` matches all submitted grids in order to the nonempty GPU
+  stages. `global_ids` maps the group and local coordinates to each global
+  thread index exactly once.
+- `read_addresses` shows that selected loads stay within the live source
+  prefix and cannot alias the destination. `prefix_reads` permits arbitrary
+  stale data in the source tail. `stores_sound` proves that the active
+  prefix gets the lowered values and all other destinations stay unchanged.
+- `reduction_order` relates compact pair passes to the fixed binary tree
+  and the [strided scratch model](../proof/Scone/Parallel.lean). Odd inputs
+  have a zero right leaf. The empty sum produces one zero.
+- `parallel_translation_sound` ties the recorded grids, queue lifetime,
+  exact instruction strings and graph result together. The result is
+  independent of the lane order even when slots are reused. A failed
+  stage still invalidates the result.
+
+The model assumes each dispatched lane executes once, with an immutable
+source for that stage. It covers the generated i32 map and pair kernels.
+It makes no claim about arbitrary kernels with barriers or floating-point
+reassociation.
+
+## Trust boundary
 
 These proofs assume faithful snapshots, event recording and completion
 reports, wire parsers, the checker binary, the host interpreter and C kernel

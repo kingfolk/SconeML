@@ -126,7 +126,8 @@ const MetalContext &metalContext(bool *created) {
 }
 bool launchMetal(const std::shared_ptr<LaunchCost> &cost, double units,
                  std::span<const BufferUse> uses,
-                 const std::function<void(id<MTLCommandBuffer>)> &encode) {
+                 const std::function<void(id<MTLCommandBuffer>)> &encode,
+                 const DispatchGrid &grid) {
   auto &l = launches();
   std::unique_lock lock(l.mutex);
   l.completed.wait(lock, [&] { return l.inFlight < MaxCommands; });
@@ -158,7 +159,7 @@ bool launchMetal(const std::shared_ptr<LaunchCost> &cost, double units,
   if (!known || work->ms >= CommandMs || l.inFlight < BusyCommands)
     commitOpen(l);
   lock.unlock();
-  submit(work, uses);
+  submit(work, uses, grid);
   return create;
 }
 void flushMetal() {

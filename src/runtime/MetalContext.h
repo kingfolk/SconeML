@@ -30,7 +30,8 @@ struct LaunchCost {
 // launch created a command.
 bool launchMetal(const std::shared_ptr<LaunchCost> &, double units,
                  std::span<const BufferUse>,
-                 const std::function<void(id<MTLCommandBuffer>)> &encode);
+                 const std::function<void(id<MTLCommandBuffer>)> &encode,
+                 const DispatchGrid &grid = {});
 // Commits the launches so far, before a command that bypasses launchMetal.
 void flushMetal();
 } // namespace sconeml::runtime

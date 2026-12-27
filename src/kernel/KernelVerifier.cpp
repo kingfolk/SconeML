@@ -33,6 +33,7 @@
 #include "src/kernel/KernelTerms.h"
 #include "src/kernel/Solver.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -1082,23 +1083,41 @@ private:
       const auto begin = chunk * Chunk,
                  end = std::min(begin + Chunk, queries.size());
       // Each one has only the facts that it needs, and the solver simplifies
-      // them, which it does not between (push) and (pop). Its older solver for
-      // linear arithmetic decides these questions several times faster.
+      // them, which it does not between (push) and (pop). The older
+      // arithmetic engine is usually faster, but can time out on a single
+      // unrolled access. Reserve half the per-query budget for retrying
+      // that same formula with the default engine in a fresh process.
+      const auto retryMs = timeoutMs / 2;
       std::string text;
+      std::array<std::pair<size_t, size_t>, Chunk> formulas;
       for (auto q = begin; q < end; ++q) {
         std::vector<Term> roots{sizes};
         for (auto o : queries[q])
           roots.push_back(obligations[o].formula);
         const Script script(t, Encoding::Linear, roots);
-        text += "(set-option :smt.arith.solver 2)\n" + script.text() +
-                "(assert " + script.name(sizes) + ")\n(assert (or false";
+        text += "(set-option :smt.arith.solver 2)\n";
+        const auto start = text.size();
+        text += script.text() + "(assert " + script.name(sizes) +
+                ")\n(assert (or false";
         for (auto o : queries[q])
           text += " " + script.name(obligations[o].formula);
-        text += "))\n(check-sat)\n(reset)\n";
+        text += "))\n(check-sat)\n";
+        formulas[q - begin] = {start, text.size() - start};
+        text += "(reset)\n";
       }
-      const auto results = answers(solve(text, timeoutMs, end - begin));
-      for (size_t i = 0; i < results.size() && begin + i < end; ++i)
-        proven[begin + i] = results[i] == "unsat";
+      const auto results =
+          answers(solve(text, timeoutMs - retryMs, end - begin));
+      if (results.size() != end - begin)
+        return; // An incomplete batch cannot identify the proven obligations.
+      for (size_t i = 0; i < results.size(); ++i) {
+        if (retryMs && (results[i] == "unknown" || results[i] == "timeout")) {
+          const auto [start, size] = formulas[i];
+          const auto retry = answers(solve(text.substr(start, size), retryMs));
+          proven[begin + i] = retry.size() == 1 && retry.front() == "unsat";
+        } else {
+          proven[begin + i] = results[i] == "unsat";
+        }
+      }
     });
     std::vector<std::vector<size_t>> result;
     for (size_t q = 0; q < queries.size(); ++q)

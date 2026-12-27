@@ -1,4 +1,4 @@
-import Scone.Queue
+import Scone.Interleaving
 open Scone
 
 private def flag : Nat → Option Bool
@@ -47,7 +47,8 @@ private def event (arg : String) : Option Event := do
   match kind, ← fields.mapM String.toNat? with
   | "w", [slot,n] => return .write slot n
   | "r", [slot,n,writer] => return .read slot n writer
-  | "g", [ticket,src,dst,writer] => return .submit ticket src dst writer
+  | "g", [ticket,src,dst,writer,gx,gy,gz,tx,ty,tz] =>
+    return .submit ticket src dst writer ⟨gx,gy,gz,tx,ty,tz⟩
   | "c", [ticket] => return .complete ticket
   | "s", [] => return .seal
   | "d", [slot] => return .retire slot

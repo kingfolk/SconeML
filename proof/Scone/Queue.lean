@@ -2,17 +2,37 @@ import Scone.Translation
 
 namespace Scone
 
+-- The two triples passed to dispatchThreadgroups. Keep all six dimensions
+-- so a change of layout cannot pass by preserving just the total lane count.
+structure Grid where
+  gx : Nat
+  gy : Nat
+  gz : Nat
+  tx : Nat
+  ty : Nat
+  tz : Nat
+  deriving DecidableEq, Repr
+
+def Step.grid (t : Step) : Grid := ⟨t.groups, 1, 1, width t.gpu, 1, 1⟩
+
+def Step.dispatchGrid (t : Step) : Option Grid :=
+  if t.gpu ∧ t.groups ≠ 0 then some t.grid else none
+
 -- Submission tickets are positive and process-wide. Zero denotes a host
 -- producer or a fresh zero buffer. Completions are successful observations
 -- in submission order, not timestamps of hardware interrupts.
 inductive Event
   | write (slot bytes : Nat)
   | read (slot bytes writer : Nat)
-  | submit (ticket src dst writer : Nat)
+  | submit (ticket src dst writer : Nat) (grid : Grid)
   | complete (ticket : Nat)
   | seal
   | retire (slot : Nat)
   deriving DecidableEq, Repr
+
+def Event.grid : Event → Option Grid
+  | .submit _ _ _ _ grid => some grid
+  | _ => none
 
 def slotCount (ts : List Step) : Nat :=
   1 + ts.foldl (fun m t => max m t.dst) 0
@@ -23,7 +43,7 @@ def slotCount (ts : List Step) : Nat :=
 inductive Safe (slots : Nat) : Nat → Nat → List Nat → List Event → Prop
   | submit (later : last < ticket) (different : src ≠ dst)
       (rest : Safe slots ticket ticket (pending ++ [ticket]) es) :
-      Safe slots last writer pending (.submit ticket src dst writer :: es)
+      Safe slots last writer pending (.submit ticket src dst writer grid :: es)
   | complete (rest : Safe slots last writer pending es) :
       Safe slots last writer (ticket :: pending) (.complete ticket :: es)
   | read (rest : Safe slots last writer [] es) :
@@ -55,40 +75,52 @@ def schedule (slots : Nat) : List Step → List Nat → Nat → Nat → Nat → 
         | ticket :: tail =>
           if last < ticket ∧ t.src ≠ t.dst then
             (schedule slots ts tail t.dst t.guard ticket ticket (pending ++ [ticket])).map
-              (fun es => .submit ticket t.src t.dst writer :: es)
+              (fun es => .submit ticket t.src t.dst writer t.grid :: es)
           else none
     else
       (schedule slots ts ids t.dst t.guard last 0 []).map (fun es =>
         pending.map Event.complete ++
           .read t.src (4*t.count) writer :: .write t.dst (4*t.guard) :: es)
 
-theorem schedule_safe (ts : List Step)
+theorem schedule_sound (ts : List Step)
     (h : schedule slots ts ids slot size last writer pending = some events) :
-    Safe slots last writer pending events := by
+    Safe slots last writer pending events ∧
+    events.filterMap Event.grid = ts.filterMap Step.dispatchGrid := by
   induction ts generalizing ids slot size last writer pending events with
   | nil =>
     simp only [schedule] at h
     split at h
     · cases h
-      exact .drain pending (.read .seal)
+      refine ⟨.drain pending (.read .seal), ?_⟩
+      simp [Event.grid]
     · contradiction
   | cons t ts ih =>
     simp only [schedule] at h
     split at h
-    · split at h
-      · exact ih h
+    · rename_i gpu
+      split at h
+      · rename_i empty
+        simpa [Step.dispatchGrid, empty] using ih h
       · split at h
         · contradiction
         · split at h
           · rename_i ok
             obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
-            exact .submit ok.1 ok.2 (ih step)
+            obtain ⟨safe, grids⟩ := ih step
+            refine ⟨.submit ok.1 ok.2 safe, ?_⟩
+            simp_all [Event.grid, Step.dispatchGrid]
           · contradiction
     · obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
-      exact .drain pending (.read (.write (ih step)))
+      obtain ⟨safe, grids⟩ := ih step
+      refine ⟨.drain pending (.read (.write safe)), ?_⟩
+      simp_all [Event.grid, Step.dispatchGrid]
+
+theorem schedule_safe (ts : List Step)
+    (h : schedule slots ts ids slot size last writer pending = some events) :
+    Safe slots last writer pending events := (schedule_sound ts h).1
 
 def Event.issued : Event → Option Nat
-  | .submit ticket _ _ _ => some ticket
+  | .submit ticket _ _ _ _ => some ticket
   | _ => none
 
 def Event.finished : Event → Option Nat
@@ -119,11 +151,16 @@ def audit (s : Source) (ts : List Step) (events : List Event) : Bool :=
   decide ((schedule (slotCount ts) ts ids 0 s.n 0 0 []).map
     (fun es => .write 0 (4*s.n) :: es) = some events)
 
-theorem audit_safe (h : audit s ts events = true) :
-    Safe (slotCount ts) 0 0 [] events := by
+theorem audit_sound (h : audit s ts events = true) :
+    Safe (slotCount ts) 0 0 [] events ∧
+    events.filterMap Event.grid = ts.filterMap Step.dispatchGrid := by
   simp only [audit, decide_eq_true_eq] at h
   obtain ⟨_, step, rfl⟩ := Option.map_eq_some_iff.mp h
-  exact .write (schedule_safe ts step)
+  obtain ⟨safe, grids⟩ := schedule_sound ts step
+  exact ⟨.write safe, grids⟩
+
+theorem audit_safe (h : audit s ts events = true) :
+    Safe (slotCount ts) 0 0 [] events := (audit_sound h).1
 
 def validateRun (g : Graph) (s : Source) (ts : List Step) (code : List String)
     (events : List Event) : Bool :=
