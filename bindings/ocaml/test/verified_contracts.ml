@@ -149,7 +149,7 @@ let evidence () =
     (* A slot that nothing uses yet is as good as the chosen one, if it is the
        last use of the slot. All other changes matter. *)
     let args = Array.of_list (V.evidence plan) in
-    let stages = (Array.length args - 4)/2 in
+    let stages = (Array.length args - 4)/3 in
     replay_mutations plan ~exempt:(fun i changed ->
       i >= 4 && i < 4+stages && match String.split_on_char ':' args.(i),String.split_on_char ':' changed with
         | _::_::_::before::_,_::_::_::after::_ -> before <> after
@@ -162,7 +162,7 @@ let evidence () =
     for i = 4+stages to Array.length args - 1 do
       swap i (fun code -> String.map (function 'x' -> 'y' | c -> c) code);
       List.iter (fun (a,b) -> swap i (fun code -> String.concat b (String.split_on_char a code)))
-        ['+',"-";'<',"<=";'\n'," "]
+        ['+',"-";'<',"<=";'\n'," ";'?',""]
     done) [host;device];
   let x = vector [|1l;2l;3l|] and y = vector [|4l;4l;4l|] in
   let inputs = [|"s",scalar 10l;"y",y;"x",x|] in
@@ -247,7 +247,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone3 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone4 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->

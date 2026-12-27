@@ -1,5 +1,5 @@
 import Scone
-open Scone
+open Scone Scone.Metal
 
 private def flag : Nat → Option Bool
   | 0 => some false
@@ -47,11 +47,14 @@ private def step (arg : String) : Option Step := do
     | _ => none
   return ⟨kind, node, ← flag gpu, dst, count, limit, groups, ← pairsOf srcs⟩
 
-private def parse (args : List String) : Option (Graph × Plan × List String) := do
-  let "scone3" :: raw :: slot :: result :: rest := args | none
-  guard (rest.length ≤ 256 && rest.length % 2 == 0)
-  let (steps, code) := rest.splitAt (rest.length / 2)
-  return (← graph raw, ⟨← steps.mapM step, ← slot.toNat?, ← shape result⟩, code)
+-- For each stage its description, its instructions and its Metal source.
+private def parse (args : List String) : Option (Graph × Plan × List String × List String) := do
+  let "scone4" :: raw :: slot :: result :: rest := args | none
+  let count := rest.length / 3
+  guard (count ≤ 128 && rest.length % 3 == 0)
+  let (steps, texts) := rest.splitAt count
+  let (code, sources) := texts.splitAt count
+  return (← graph raw, ⟨← steps.mapM step, ← slot.toNat?, ← shape result⟩, code, sources)
 
 private def event (arg : String) : Option Event := do
   let kind :: fields := arg.splitOn ":" | none
@@ -75,21 +78,21 @@ def main (args : List String) : IO UInt32 := do
     | "queue" :: raw :: rest => (some raw, rest)
     | _ => (none, args)
   match parse plan with
-  | some (g, p, code) =>
+  | some (g, p, code, sources) =>
     if let some raw := trace then
       let some events := traceEvents raw | do
         IO.eprintln "malformed queue evidence"
         return 2
-      if validateRun g p code events then
+      if checkRun g p code sources events then
         IO.println "queue accepted"
         return 0
       IO.eprintln "inconsistent plan or queue trace"
       return 3
-    if validate g p code then
-      IO.println "scone3 accepted"
+    if check g p code sources then
+      IO.println "scone4 accepted"
       return 0
     IO.eprintln "inconsistent graph, stages, launch geometry, data dependencies or emitted code"
     return 3
   | none =>
-    IO.eprintln "malformed scone3 evidence"
+    IO.eprintln "malformed scone4 evidence"
     return 2

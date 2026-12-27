@@ -10,4 +10,7 @@ KernelMetal::KernelMetal(KernelMetal &&) noexcept = default;
 KernelMetal &KernelMetal::operator=(KernelMetal &&) noexcept = default;
 void KernelMetal::launch(const KernelLaunch &) const {}
 size_t KernelMetal::laneCount() const { return 0; }
+const std::string &KernelMetal::source() const {
+  throw std::logic_error("no Metal kernel");
+}
 } // namespace sconeml::kernel

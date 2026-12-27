@@ -1093,9 +1093,10 @@ sconeml_status sconeml_kernel_create(const char *text, uint32_t backend,
     require(checked == 0 || checked == 1, "checked must be 0 or 1");
     auto result = std::make_unique<sconeml_kernel>();
     result->program = parseKernel(text);
-    result->source = exportKernelMetal(result->program, checked).source;
     if (backend == SCONEML_METAL)
       result->metal.emplace(result->program, checked);
+    else
+      result->source = exportKernelMetal(result->program, checked).source;
     *out = result.release();
   });
 }
@@ -1161,9 +1162,10 @@ sconeml_status sconeml_kernel_create_verified(
       }
     }
     handle->verified = true;
-    handle->source = kernel::exportKernelMetal(program, false).source;
     if (backend == SCONEML_METAL)
       handle->metal.emplace(program, false);
+    else
+      handle->source = kernel::exportKernelMetal(program, false).source;
     *out = handle.release();
   });
 }
@@ -1185,7 +1187,7 @@ sconeml_status sconeml_kernel_source(const sconeml_kernel *kernel,
     *out = nullptr;
   return call(e, [&] {
     require(kernel && out, "kernel handle or output pointer is null");
-    *out = kernel->source.c_str();
+    *out = (kernel->metal ? kernel->metal->source() : kernel->source).c_str();
   });
 }
 sconeml_status

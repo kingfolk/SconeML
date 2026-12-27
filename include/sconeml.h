@@ -543,7 +543,8 @@ sconeml_status sconeml_kernel_launch_verified(
     sconeml_buffer *const *buffers, size_t buffer_count,
     const uint32_t *parameters, size_t parameter_count, const uint32_t groups[3],
     sconeml_error *) SCONEML_NOEXCEPT;
-/* The Metal source, for either backend. Borrowed until kernel_release. */
+/* The Metal source: what Metal compiled, or for the CPU backend what it would
+ * get. Borrowed until kernel_release. */
 sconeml_status sconeml_kernel_source(const sconeml_kernel *, const char **out,
                                      sconeml_error *) SCONEML_NOEXCEPT;
 /* Buffers and parameter bits follow the kernel's declarations. A buffer bound

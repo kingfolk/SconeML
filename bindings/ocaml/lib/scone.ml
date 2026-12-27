@@ -1187,6 +1187,13 @@ module Verified = struct
         Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" s.guard;
         Printf.sprintf "(store y (global_id 0) %s)\n))\n)" (text s.formula)]
 
+  (* What the backend makes of a kernel, without a pipeline. *)
+  let metal_source s text = match s.device with
+    | Host -> ""
+    | GPU ->
+      let kernel = C.create_raw text 0 false in
+      Fun.protect ~finally:(fun () -> C.close_raw kernel) (fun () -> C.source_raw kernel)
+
   let check checker mode args =
     let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
     let answer = try In_channel.input_all channel with exn ->
@@ -1201,18 +1208,24 @@ module Verified = struct
     let graph = parse snapshot in
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
     let texts = List.map code steps in
-    let arguments = ["scone3";snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
-      @ List.map encode steps @ texts in
+    let sources = List.map2 metal_source steps texts in
+    let arguments = ["scone4";snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+      @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone3" arguments;
+    check checker "scone4" arguments;
     let code = ref [] in
     try
-      List.iter2 (fun s text ->
+      List.iter2 (fun s (text,source) ->
         let run = match s.device with
           | Host -> Host_loop
           | GPU when s.groups = 0 -> Empty_grid
           | GPU -> Metal_grid (C.verified_raw text 1 None (C.milliseconds 5.)) in
-        code := (s,run) :: !code) steps texts;
+        code := (s,run) :: !code;
+        (* The text that Metal compiled must be the one that was checked. *)
+        match run with
+        | Metal_grid kernel when C.source_raw kernel <> source ->
+          invalid_arg "the compiled Metal source was not checked"
+        | _ -> ()) steps (List.combine texts sources);
       { names=Array.map fst p.signature;graph;slot;checker;arguments;code=List.rev !code;
         lock=Mutex.create ();closed=false }
     with exn -> release !code; raise exn

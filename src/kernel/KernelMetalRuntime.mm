@@ -11,6 +11,7 @@ std::runtime_error failure(const char *stage, NSError *error) {
 } // namespace
 struct KernelMetal::Impl {
   Kernel kernel;
+  std::string source;
   __strong id<MTLComputePipelineState> pipeline = nil;
   std::shared_ptr<runtime::LaunchCost> cost =
       std::make_shared<runtime::LaunchCost>();
@@ -21,7 +22,8 @@ KernelMetal::KernelMetal(const Kernel &kernel, bool checked)
     auto device = runtime::metalContext().device;
     if (!device)
       throw std::runtime_error("no Metal GPU for compute kernel");
-    const auto text = exportKernelMetal(kernel, checked);
+    auto text = exportKernelMetal(kernel, checked);
+    impl->source = std::move(text.source);
     auto options = [MTLCompileOptions new];
     if (@available(macOS 15.0, *)) {
       options.mathMode = MTLMathModeSafe;
@@ -29,7 +31,7 @@ KernelMetal::KernelMetal(const Kernel &kernel, bool checked)
     } else
       options.fastMathEnabled = NO;
     NSError *error = nil;
-    auto library = [device newLibraryWithSource:@(text.source.c_str())
+    auto library = [device newLibraryWithSource:@(impl->source.c_str())
                                         options:options
                                           error:&error];
     if (!library)
@@ -66,6 +68,7 @@ KernelMetal &KernelMetal::operator=(KernelMetal &&) noexcept = default;
 size_t KernelMetal::laneCount() const {
   return impl->pipeline.threadExecutionWidth;
 }
+const std::string &KernelMetal::source() const { return impl->source; }
 void KernelMetal::launch(const KernelLaunch &launch) const {
   if (!impl)
     throw std::logic_error("moved-from kernel");
