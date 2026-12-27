@@ -62,6 +62,35 @@ assert answer == check(scale.read_text(), 0) and answer == {
     'digests': {'kernel': hashlib.sha256(scale.read_bytes()).hexdigest()},
     'properties': {p: 'proven' for p in PROPERTIES}, 'diagnostics': []}, answer
 
+# Force an inconclusive fast pass. The real solver must receive each
+# original formula unchanged, using only the remaining per-query budget.
+probe = Path(folder.name) / 'probe'
+probe.write_text("""#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+text = sys.stdin.read()
+Path(__file__).with_suffix(f'.{os.getpid()}.smt2').write_text(text)
+if '(set-option :smt.arith.solver 2)' in text:
+    for _ in range(text.count('(check-sat)')):
+        print('unknown')
+else:
+    sys.exit(subprocess.run([os.environ['REAL_Z3'], *sys.argv[1:]], input=text, text=True).returncode)
+""")
+probe.chmod(0o700)
+env = dict(SCONEML_Z3=str(probe), REAL_Z3=os.environ.get('SCONEML_Z3') or 'z3')
+assert json.loads(run([str(scale), '--timeout', '4001'], 0, **env)) == answer
+fast, retried = [], []
+for script in Path(folder.name).glob('probe.*.smt2'):
+    budget, text = script.read_text().split('\n', 1)
+    if budget == '(set-option :timeout 2001)':
+        fast.extend(q.removeprefix('(set-option :smt.arith.solver 2)\n')
+                    for q in text.split('(reset)\n') if q)
+    elif budget == '(set-option :timeout 2000)':
+        retried.append(text)
+assert fast and sorted(fast) == sorted(retried)
+unsafe = kernel('(store s (add (local_index) (u32 5)) n)')
+assert json.loads(run(['-'], 3, unsafe, **env))['properties']['bounds'] == 'refuted'
+
 # Each error has a code, places and a launch, on which it happens again.
 ERRORS = [
     ('races', '(store s (local_index) n)\n(let r (load s (u32 0)))', [4, 3],
