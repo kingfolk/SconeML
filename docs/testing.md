@@ -24,6 +24,12 @@ default.
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with
 the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers).
 
+If a test on macOS fails there, the last step of the job prints the crash reports of the system.
+One abort is not explained yet: `matmul_kernel_family_contracts` stopped once without a message
+on 2026-12-27, in a repeated run for [#121](https://github.com/kingfolk/SconeML/pull/121). The same
+test passed in all other runs that we looked at, also with sanitizers. If it happens again, the
+report says where.
+
 ## Kinds of tests
 
 - [Source tests](#source-tests) are files with a program, its inputs and what is expected of it.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 (in development)
+
+Nothing yet.
+
 ## 0.8.0 (2026-12-27)
 
 The [checked path](docs/verified-plans.md) for i32 programs of vectors and scalars is now closed:
