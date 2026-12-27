@@ -1,5 +1,6 @@
-"""Replay and change graphs, plans, emitted instructions and queue traces."""
+"""Replay and change graphs, plans, instructions, Metal sources and queue traces."""
 from pathlib import Path
+import re
 import subprocess
 
 binary = Path(__file__).resolve().parent / '.lake/build/bin/sconeml-proof'
@@ -42,6 +43,66 @@ def kernel(limits, guard, body):
 )"""
 
 
+def metal(code):
+    """The Metal source of a stage, from its kernel text. A host stage has none."""
+    if code.startswith('host '):
+        return ''
+    tokens = re.findall(r'[()]|[^\s()]+', code)
+    symbols = dict(add='+', sub='-', mul='*')
+
+    def tree(position):
+        if tokens[position] != '(':
+            return tokens[position], position+1
+        items, position = [], position+1
+        while tokens[position] != ')':
+            item, position = tree(position)
+            items.append(item)
+        return items, position+1
+
+    def value(e):  # type and text
+        match e:
+            case ['global_id', '0']:
+                return 'uint', 'global_id.x'
+            case ['u32', n]:
+                return 'uint', f'{n}u'
+            case ['i32', n]:
+                return 'int', f'as_type<int>({int(n) % 2**32}u)'
+            case ['load', name, at]:
+                return 'int', f'a{name[1:]}[{value(at)[1]}]'
+            case ['lt', a, b]:
+                return 'bool', f'({value(a)[1]} < {value(b)[1]})'
+            case ['select', c, a, b]:
+                return 'int', f'({value(c)[1]} ? {value(a)[1]} : {value(b)[1]})'
+            case [op, a, b]:
+                (kind, a), (_, b) = value(a), value(b)
+                return (kind, f'k_int(k_uint({a}) {symbols[op]} k_uint({b}))' if kind == 'int'
+                        else f'({a} {symbols[op]} {b})')
+
+    items = tree(0)[0]
+    sources = sum(item[0] == 'input' for item in items)
+    _, condition, (_, (_, _, at, stored)) = items[-1]
+    stored = value(stored)[1]
+    helpers = ('inline int k_int(uint x) { return as_type<int>(x); }\n'
+               'inline uint k_uint(int x) { return as_type<uint>(x); }\n') if 'k_int' in stored else ''
+    inputs = ''.join(f'    device const int *a{k} [[buffer({k})]],\n' for k in range(sources))
+    return f"""#include <metal_stdlib>
+using namespace metal;
+#pragma STDC FP_CONTRACT OFF
+{helpers}kernel void compute_kernel(
+{inputs}    device int *a{sources} [[buffer({sources})]],
+    constant uint *arguments [[buffer({sources+1})]],
+    uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id [[thread_position_in_threadgroup]],
+    uint3 group_id [[threadgroup_position_in_grid]],
+    uint3 group_count [[threadgroups_per_grid]],
+    uint local_index [[thread_index_in_threadgroup]]) {{
+  if ({value(condition)[1]}) {{
+    a{sources}[{value(at)[1]}] = {stored};
+  }}
+}}
+"""
+
+
 def pair(n):
     def at(j):
         return f'(select (lt {j} (u32 {n})) (load x0 {j}) (i32 0))'
@@ -50,7 +111,8 @@ def pair(n):
 
 
 def plan(graph, slot, shape, stages):
-    return ['scone3', graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages)]
+    return ['scone4', graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+            *(metal(c) for _, c in stages)]
 
 
 # sum (x * 7 + 5) of three elements. The host multiplies and adds in two
@@ -79,7 +141,8 @@ check(plan(graph, 2, 's', stages[:-1]), False)  # an unfinished sum
 check(plan(graph, 2, '1', stages), False)  # a vector of one element is no scalar
 check(plan(graph, 1, 's', stages), False)  # the slot of an intermediate sum
 check(good[:-1], False)
-check(['scone2'] + good[1:], False)
+check(['scone3'] + good[1:], False)
+check(['scone3'] + good[1:-len(stages)], False)  # without Metal sources
 check(good[:4], False)
 for old, new in [('3;5', '4;5'), ('3;5', 's;5'), ('3;5', '3;4'), ('3;5', '3,3;5'), ('0:0', '0:1'),
                  ('1:7', '1:6'), ('1:7', '1:4294967303'), ('4:0:1', '4:0:3'), ('4:0:1', '2:0:1'),
@@ -92,7 +155,20 @@ for index, old, new in [(-4, 'host 3', 'host 2'), (-4, 'i32 7', 'i32 8'), (-4, '
                         (-2, 'store y', 'store x0'), (-2, 'i32 0', 'i32 1'),
                         (-2, '(u32 1)) (u32 3)', '(u32 0)) (u32 3)'), (-2, '\n)', '\n) '),
                         (-1, 'load x0', 'load y'), (-1, '(le (u32 2)', '(le (u32 1)')]:
+    mutate(good, index-len(stages), old, new)
+# The Metal source of both passes. A stage of the host has none.
+for index, old, new in [
+        (-1, 'k_uint(', 'k_int('), (-1, ' + k_uint', ' - k_uint'), (-1, '< 1u', '< 2u'), (-1, '< 1u', '<= 1u'),
+        (-1, 'a1[global_id.x]', 'a0[global_id.x]'), (-1, 'a1[global_id.x]', 'a1[local_id.x]'),
+        (-1, 'a1[global_id.x]', 'a1[global_id.y]'), (-1, '* 2u', '* 3u'), (-1, ' + 1u', ' + 0u'),
+        (-1, '? a0', '? a1'), (-1, 'as_type<int>(0u)', 'as_type<int>(1u)'), (-1, ' < 2u) ?', ' <= 2u) ?'),
+        (-1, 'as_type<int>(x)', 'int(x)'), (-1, 'as_type<uint>(x)', 'as_type<uint>(x + 1)'),
+        (-1, 'const int *a0', 'const uint *a0'), (-1, '[[buffer(0)]]', '[[buffer(1)]]'),
+        (-1, 'thread_position_in_grid', 'thread_position_in_threadgroup'), (-1, ';\n  }', ';\n\n  }'),
+        (-1, 'FP_CONTRACT OFF', 'FP_CONTRACT OFF\n#define k_int k_uint'), (-2, '< 3u', '< 2u')]:
     mutate(good, index, old, new)
+check(good[:-1] + [''], False)
+check(good[:-3] + [good[-1]] + good[-2:], False)
 # A change of both constants and all instructions must still agree with the graph.
 wrong = f'(sub (mul {load()} (i32 7)) (i32 5))'
 fused = f'(add (mul {load()} (i32 7)) (i32 5))'
@@ -113,7 +189,7 @@ for stage, old, new in [(0, '0:0:1:0', '1:0:0:0'), (2, '3:1:4:2', '4:2:3:1'), (2
                         (2, '3:1', '3:0'), (2, '3:1', '0:0'), (2, '4:2', '3:1')]:
     mutate(several, 4+stage, old, new)
 for old, new in [('(load x1 (u32 0))', load(1)), (load(), '(load x0 (u32 0))'), ('(sub', '(add')]:
-    mutate(several, -1, old, new)
+    mutate(several, -1-len(stages), old, new)
 # The sum overwrites the difference that the last stage needs.
 overwritten = [stages[0], (stages[1][0].replace('1:5:1:4', '1:5:1:3'), stages[1][1]),
                (stages[2][0].replace('4:2:2:0', '3:2:2:0'), stages[2][1])]
@@ -153,7 +229,8 @@ for shape in ['', ':2:1:1:16:1:1', ':1:1:1:16:2:1', ':1:1:1:16:1:2',
 for ticket in ['3', '4']:  # coordinated ticket and receipt changes
     check(['queue', events.replace(':9', ':' + ticket).replace('c:9', 'c:' + ticket)
            .replace('g:9', 'g:' + ticket)] + good, False)
-mutate(run, -1, 'load x0', 'load y')
+mutate(run, -1-len(good[4:])//3, 'load x0', 'load y')
+mutate(run, -1, '? a0', '? a1')
 check(['queue', 's,' * 2048 + 's'] + good, False)
 # Every source has its own producer.
 events = ('w:0:8,w:1:8,w:2:4,g:1:3:1:1:1:32:1:1:0:0:1:0,g:2:4:1:1:1:32:1:1:0:0,'
@@ -182,4 +259,14 @@ for n, gpu in [(0, True), (0, False), (33, True), (2**32-32, True), (2**32-31, T
     if gpu and n:
         check(['queue', log.replace(f':{groups}:1:1:32', f':{groups+1}:1:1:32')] + one, False)
         check(['queue', log.replace('g:5:1', 'g:5:0')] + one, False)
-print(f'Lean graph, plan, code, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')
+# Lengths are 32-bit words in Metal, and so are the indices 2i and 2i+1 of a pass.
+for n, fits in [(2**32-65, True), (2**32-1, True), (2**32, False), (2**32+6, False)]:
+    stages, length = [], n
+    while length > 1:
+        guard, gpu, slot = (length+1)//2, not stages, 1 + len(stages) % 2
+        text = kernel([length], guard, pair(length)) if gpu else f'host {guard} {pair(length)}'
+        stages.append((f'1:1:{int(gpu)}:{slot}:{length}:{guard}:{(guard+31)//32 if gpu else guard}:'
+                       f'{3-slot if stages else 0}:{len(stages)}', text))
+        length = guard
+    check(plan(f'{n};1;0:0,6:0', slot, 's', stages), fits)
+print(f'Lean graph, plan, code, Metal source, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')

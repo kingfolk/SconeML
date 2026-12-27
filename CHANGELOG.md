@@ -10,6 +10,9 @@
   input to the Metal kernel parser. The checker derives them again and rejects any
   difference. Rebuild the checker with the binding. Version 0.7 evidence uses an older
   protocol and must be replayed with the 0.7 checker.
+- Plans include the [Metal source](docs/verified-plans.md#metal-source) of their stages.
+  Lean derives the shader again and proves that it computes the stage without undefined
+  behavior. `sconeml_kernel_source` returns the text that Metal compiled, not a second export.
 - `Verified.run` checks the private queue trace with Lean before returning.
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the

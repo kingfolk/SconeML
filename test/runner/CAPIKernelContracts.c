@@ -242,6 +242,22 @@ int main(int argc, char **argv) {
   sconeml_kernel_release(kernel);
   sconeml_buffer_release(target);
   if (metal) {
+    /* The text that Metal compiled is the one that a CPU handle shows. */
+    for (int32_t verified = 0; verified < 2; ++verified) {
+      sconeml_kernel *pair[2];
+      const char *sources[2];
+      for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t backend = i ? SCONEML_METAL : SCONEML_CPU;
+        assert(!(verified ? sconeml_kernel_create_verified(safe, backend, NULL,
+                                                           0, &pair[i], &e)
+                          : sconeml_kernel_create(safe, backend, 0, &pair[i],
+                                                  &e)));
+        assert(!sconeml_kernel_source(pair[i], &sources[i], &e));
+      }
+      assert(!strcmp(sources[0], sources[1]));
+      sconeml_kernel_release(pair[0]);
+      sconeml_kernel_release(pair[1]);
+    }
     run(SCONEML_METAL);
     elements(SCONEML_METAL);
     tuning(SCONEML_METAL);

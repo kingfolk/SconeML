@@ -72,16 +72,17 @@ that uses a node before its definition. The empty sum is zero.
 [The checker](../proof/Main.lean) parses exactly the arguments exposed by
 `Verified.evidence`. Pass the list as an argument vector. Some arguments contain
 spaces and newlines. Use the matching checker for each binding: the protocols `scone1` of
-version 0.7 and `scone2` of earlier development builds are rejected.
+version 0.7 and those of earlier development builds are rejected.
 
 | Argument | Meaning |
 | --- | --- |
-| `scone3` | the protocol |
+| `scone4` | the protocol |
 | graph | `3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the length of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, a length or `s` |
 | stages | one argument for each stage, see below |
-| code | one text for each stage |
+| code | one text for each stage, for the host or for the kernel parser |
+| sources | the Metal source of each stage, empty for a host stage |
 
 The graph comes from `sconeml_program_i32_graph` and fits in
 `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
@@ -103,8 +104,8 @@ must hold the result node.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host
 text is `host`, the loop length and the expression. The host evaluates that same immutable
-tree. A Metal text is the exact kernel passed to the C API. No pipeline exists before the
-comparison. The checker can validate a GPU plan on a machine without a GPU.
+tree. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
+plan on a machine without a GPU.
 
 Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each
 pass of a sum halves the live prefix, rounded up. A final odd element is added to zero, and
@@ -113,6 +114,29 @@ assigned to them. The device queue orders dependent Metal stages. A host read wa
 outstanding submissions of the plan, and a host write completes before the next launch.
 Reads and launches propagate errors. The binding attempts to drain outstanding work and
 closes the private buffers on exceptional exits too.
+
+## Metal source
+
+The checker also writes the complete shader of each Metal stage and requires equal bytes,
+before a pipeline exists. The kernel parser and the exporter of the backend are therefore
+not trusted. After a pipeline was created, `sconeml_kernel_source` returns the text that
+Metal compiled, and the plan is rejected if it is not the checked one.
+
+[Metal.lean](../proof/Scone/Metal.lean) says what this text means, for the few forms that
+stages use. An `int` is a signed number and a `uint` is a word whose arithmetic wraps.
+`as_type` converts between them without a change of the bits. The operator `?:` evaluates
+only the operand that it selects. A load or store outside of a buffer has no meaning, so a
+proof that a shader has a result also shows that there is none.
+
+- `translate_sound` relates each expression to the checked one. Signed overflow does not
+  occur, since the text computes on unsigned words.
+- `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
+  past the output length. Indices do not wrap for all lengths that the checker accepts.
+- `metal_translation_sound` replaces the stages of a plan by their shaders. The result is
+  the value of the graph for every order of the threads and all buffers that are at least
+  as long as the checked lengths.
+
+The Metal compiler, its reading of these forms and the hardware remain assumptions.
 
 ## Queue evidence
 
@@ -211,9 +235,9 @@ reassociation.
 ## Trust boundary
 
 These proofs assume faithful snapshots, event recording and completion
-reports, wire parsers, the checker binary, the host interpreter and C kernel
-parser. Offline replay checks consistency and cannot authenticate a log.
+reports, wire parsers, the checker binary and the host interpreter. Offline replay
+checks consistency and cannot authenticate a log.
 Metal stages additionally pass [kernel verification](kernel-verification.md).
-Native code generation, physical queue ordering, allocation and pooling,
-drivers and hardware remain assumptions. This opt-in path uses no automatic tuning,
-fast math or implicit fallback.
+The Metal compiler, the binding of buffers to a launch, physical queue ordering,
+allocation and pooling, drivers and hardware remain assumptions. This opt-in path uses
+no automatic tuning, fast math or implicit fallback.

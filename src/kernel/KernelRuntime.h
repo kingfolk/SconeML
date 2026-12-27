@@ -104,6 +104,7 @@ public:
   KernelMetal &operator=(KernelMetal &&) noexcept;
   void launch(const KernelLaunch &) const;
   size_t laneCount() const;
+  const std::string &source() const; // the text that Metal compiled
 
 private:
   struct Impl;
