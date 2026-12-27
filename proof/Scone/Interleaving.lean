@@ -240,7 +240,7 @@ theorem read_addresses (s : Stage) (i k j : Nat) (bounded : s.Bounded)
   ⟨bounded.inside i k j active reads,
    fun x hx _ eq => bounded.apart x hx (congrArg Prod.fst eq)⟩
 
-private theorem fetch_congr (a b : Nat → Storage) (i : Nat) (f : Formula)
+theorem fetch_congr (a b : Nat → Storage) (i : Nat) (f : Formula)
     (agree : ∀ k j, Formula.reads i k j f → a k j = b k j) :
     Formula.evalAt a i f = Formula.evalAt b i f := by
   induction f with

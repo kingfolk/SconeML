@@ -103,8 +103,7 @@ holds another node, and the expression cannot be built. At the end, the slot of 
 must hold the result node.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host
-text is `host`, the loop length and the expression. The host evaluates that same immutable
-tree. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
+text is `host`, the loop length and the expression. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
 plan on a machine without a GPU.
 
 Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each
@@ -132,11 +131,37 @@ proof that a shader has a result also shows that there is none.
   occur, since the text computes on unsigned words.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
-- `metal_translation_sound` replaces the stages of a plan by their shaders. The result is
-  the value of the graph for every order of the threads and all buffers that are at least
-  as long as the checked lengths.
+- `run_sound` runs all threads of the grid in any order, for all buffers that are at least
+  as long as the checked lengths, and gets the output of the stage.
 
 The Metal compiler, its reading of these forms and the hardware remain assumptions.
+
+## Host stages
+
+Host stages run in OCaml. Lean writes the source of this executor,
+[host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has
+four short functions: `text` and `code` print the instructions of a stage for the checker,
+and `eval` and `stage` execute them. CPU programs outside of `Verified` use LLVM and are
+not part of these proofs.
+
+[Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
+index outside of an array, an overflow of a native integer or a wrong type has no meaning.
+
+- `code_unique` shows that no two stages have the same text. The tree that the binding
+  holds is therefore the one that was accepted, and the printer is not trusted.
+- `stage_sound` shows that the executor returns the output of the accepted stage, and that
+  it raises no exception if the sources have the checked lengths.
+
+[Execution.lean](../proof/Scone/Execution.lean) puts both kinds of stages together.
+`execution_sound` replaces each stage of a plan by its shader or by the executor. The result
+is the value of the graph.
+
+If you change the program in Host.lean, write the file again from the `proof` folder:
+
+```sh
+lake build
+.lake/build/bin/sconeml-proof executor > ../bindings/ocaml/lib/host_stage.ml
+```
 
 ## Queue evidence
 
@@ -235,9 +260,9 @@ reassociation.
 ## Trust boundary
 
 These proofs assume faithful snapshots, event recording and completion
-reports, wire parsers, the checker binary and the host interpreter. Offline replay
-checks consistency and cannot authenticate a log.
+reports, wire parsers and the checker binary. Offline replay checks consistency and
+cannot authenticate a log.
 Metal stages additionally pass [kernel verification](kernel-verification.md).
-The Metal compiler, the binding of buffers to a launch, physical queue ordering,
-allocation and pooling, drivers and hardware remain assumptions. This opt-in path uses
-no automatic tuning, fast math or implicit fallback.
+The OCaml and Metal compilers, copies between arrays and buffers, the binding of buffers
+to a launch, physical queue ordering, allocation and pooling, drivers and hardware remain
+assumptions. This opt-in path uses no automatic tuning, fast math or implicit fallback.

@@ -1000,20 +1000,15 @@ end
 module Verified = struct
   module C = Compute
   module B = C.Buffer
+  module H = Host_stage (* written and proven by Lean *)
   type device = Host | GPU
-  type arithmetic = Plus | Minus | Times
-  type node = Input of int | Constant of int32 | Binary of arithmetic * int * int | Sum of int
+  type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
   (* A shape is the length of a vector, or None for a scalar. *)
   type graph = { inputs : int option array; root : int; nodes : node array; shapes : int option array }
-  type formula =
-    | Load of int * bool (* element i of a source, or its only one if it is a scalar *)
-    | Word of int32
-    | Apply of arithmetic * formula * formula
-    | Padded of bool * int
   type step = {
     reduce : bool; node : int; device : device; dst : int; count : int; guard : int; groups : int;
     sources : (int * int) list; (* slot and version *)
-    limits : int list; formula : formula
+    limits : int list; formula : H.formula
   }
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
   type t = {
@@ -1040,9 +1035,9 @@ module Verified = struct
         match Array.map int_of_string (fields ':' node) with
         | [|0;i|] -> Input i
         | [|1;bits|] -> Constant (Int32.of_int bits)
-        | [|2;a;b|] -> Binary (Plus,a,b)
-        | [|3;a;b|] -> Binary (Minus,a,b)
-        | [|4;a;b|] -> Binary (Times,a,b)
+        | [|2;a;b|] -> Binary (H.Plus,a,b)
+        | [|3;a;b|] -> Binary (H.Minus,a,b)
+        | [|4;a;b|] -> Binary (H.Times,a,b)
         | [|6;a|] -> Sum a
         | _ -> invalid_arg "unsupported node in a verified graph") (fields ',' nodes) in
       let shapes = Array.make (Array.length nodes) None in
@@ -1099,10 +1094,10 @@ module Verified = struct
       | [] -> None
       | x :: rest -> if x = r then Some k else position (k+1) r rest in
     let rec build r = match position 0 r sources with
-      | Some k -> Load (k,g.shapes.(r) = None)
+      | Some k -> H.Load (k,g.shapes.(r) = None)
       | None -> match g.nodes.(r) with
-        | Constant bits -> Word bits
-        | Binary (op,a,b) -> let x = build a in Apply (op,x,build b)
+        | Constant bits -> H.Word bits
+        | Binary (op,a,b) -> let x = build a in H.Apply (op,x,build b)
         | Input _ | Sum _ -> assert false in
     build
 
@@ -1148,7 +1143,7 @@ module Verified = struct
            let guard = max 1 ((count+1)/2) in
            let result = stage ~reduce:true ~device:reduce ~node:i ~count ~guard
              ~sources:[source] ~limits:[count]
-             (Apply (Plus,Padded (false,count),Padded (true,count))) in
+             (H.Apply (H.Plus,H.Padded (false,count),H.Padded (true,count))) in
            if source <> place.(a) then release (fst source);
            if guard = 1 then result else passes result guard in
          place.(i) <- passes place.(a) (extent g.shapes.(a)));
@@ -1161,20 +1156,9 @@ module Verified = struct
       ([Bool.to_int s.reduce;s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
        @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
 
-  let rec text = function
-    | Load (k,scalar) -> Printf.sprintf "(load x%d %s)" k (if scalar then "(u32 0)" else "(global_id 0)")
-    | Word x -> Printf.sprintf "(i32 %ld)" x
-    | Apply (op,a,b) ->
-      let name = match op with Plus -> "add" | Minus -> "sub" | Times -> "mul" in
-      Printf.sprintf "(%s %s %s)" name (text a) (text b)
-    | Padded (right,n) ->
-      let base = "(mul (global_id 0) (u32 2))" in
-      let j = if right then "(add " ^ base ^ " (u32 1))" else base in
-      Printf.sprintf "(select (lt %s (u32 %d)) (load x0 %s) (i32 0))" j n j
-
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
   let code s = match s.device with
-    | Host -> Printf.sprintf "host %d %s" s.guard (text s.formula)
+    | Host -> H.code s.guard s.formula
     | GPU ->
       let each f = String.concat "" (List.mapi f s.limits) in
       String.concat "" [
@@ -1185,7 +1169,7 @@ module Verified = struct
         each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
         Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
         Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" s.guard;
-        Printf.sprintf "(store y (global_id 0) %s)\n))\n)" (text s.formula)]
+        Printf.sprintf "(store y (global_id 0) %s)\n))\n)" (H.text s.formula)]
 
   (* What the backend makes of a kernel, without a pipeline. *)
   let metal_source s text = match s.device with
@@ -1234,22 +1218,11 @@ module Verified = struct
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  (* The interpreter executes the same immutable tree that was serialized. It
-     reads the sources in order. *)
+  (* Executes the same immutable tree that was serialized. It reads the
+     sources in order. *)
   let host s sources output =
-    let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources
-      |> List.rev |> Array.of_list in
-    let rec eval i = function
-      | Load (k,scalar) -> xs.(k).(if scalar then 0 else i)
-      | Word bits -> bits
-      | Apply (op,a,b) ->
-        let a = eval i a in
-        let b = eval i b in
-        (match op with Plus -> Int32.add a b | Minus -> Int32.sub a b | Times -> Int32.mul a b)
-      | Padded (right,n) ->
-        let j = 2*i + Bool.to_int right in
-        if j < n then xs.(0).(j) else 0l in
-    B.write C.I32 output (Array.init s.guard (fun i -> eval i s.formula))
+    let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources in
+    B.write C.I32 output (H.stage (Array.of_list (List.rev xs)) s.guard s.formula)
 
   let dimensions = function None -> [||] | Some n -> [|n|]
   let execute_with_evidence p inputs = with_lock p.lock (fun () ->

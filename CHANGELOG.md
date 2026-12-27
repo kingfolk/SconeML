@@ -13,6 +13,8 @@
 - Plans include the [Metal source](docs/verified-plans.md#metal-source) of their stages.
   Lean derives the shader again and proves that it computes the stage without undefined
   behavior. `sconeml_kernel_source` returns the text that Metal compiled, not a second export.
+- Lean writes the OCaml source of the [host executor](docs/verified-plans.md#host-stages) for
+  checked plans and proves that it computes the accepted instructions.
 - `Verified.run` checks the private queue trace with Lean before returning.
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the

@@ -22,6 +22,13 @@ def mutate(args, index, old, new):
     check(changed, False)
 
 
+# The binding must contain the executor that the proofs are about. The package has
+# the checker without the binding.
+executor = Path(__file__).resolve().parent.parent / 'bindings/ocaml/lib/host_stage.ml'
+if executor.exists():
+    source = subprocess.run([binary, 'executor'], text=True, capture_output=True, check=True).stdout
+    assert source == executor.read_text(), f'{executor} differs from the proven text'
+
 # The reference texts are written again here, not taken from Lean or OCaml.
 i = '(global_id 0)'
 

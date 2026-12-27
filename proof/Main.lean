@@ -1,5 +1,5 @@
 import Scone
-open Scone Scone.Metal
+open Scone
 
 private def flag : Nat → Option Bool
   | 0 => some false
@@ -74,6 +74,10 @@ private def traceEvents (arg : String) : Option (List Event) := do
   events.mapM event
 
 def main (args : List String) : IO UInt32 := do
+  -- The source of the host executor, for bindings/ocaml/lib/host_stage.ml.
+  if args == ["executor"] then
+    IO.print Host.program
+    return 0
   let (trace, plan) := match args with
     | "queue" :: raw :: rest => (some raw, rest)
     | _ => (none, args)

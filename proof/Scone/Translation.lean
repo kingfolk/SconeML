@@ -1,14 +1,14 @@
+import Scone.Decimal
 import Scone.Plan
 
 /- The instructions of a plan. The checker writes each host loop and each
 Metal kernel text itself, from the graph and the plan, and compares bytes. -/
 namespace Scone
 
-private def u32 (n : Nat) := s!"(u32 {n})"
-private def gid := "(global_id 0)"
-private def signed (k : Word) : Int := k.toInt
+def u32 (n : Nat) := s!"(u32 {n})"
+def gid := "(global_id 0)"
 
-private def Arith.name : Arith → String
+def Arith.name : Arith → String
   | .add => "add"
   | .sub => "sub"
   | .mul => "mul"
@@ -17,7 +17,7 @@ private def Arith.name : Arith → String
 -- the bytes below as input to the kernel parser. No whitespace is ignored.
 def Formula.text : Formula → String
   | .load k scalar => s!"(load x{k} " ++ (if scalar then u32 0 else gid) ++ ")"
-  | .constant k => s!"(i32 {signed k})"
+  | .constant k => "(i32 " ++ decimal k.toInt ++ ")"
   | .binary op x y => s!"({op.name} " ++ text x ++ " " ++ text y ++ ")"
   | .padded right n =>
     let base := "(mul " ++ gid ++ " (u32 2))"
