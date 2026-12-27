@@ -203,117 +203,29 @@ theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) 
     funext j
     simp [storeLane, active]
 
--- A stage on its device. The host evaluates the formula, the device runs the
--- threads of the shader in the given order.
-def device (s : Stage) (order : List Lane) (b : Buffers) (capacity : Nat) (old : Storage) :
+-- All threads of a grid, one after another in the given order.
+def Shader.run (s : Shader) (b : Buffers) (capacity : Nat) (ids : List Nat) (old : Storage) :
     Option Storage :=
-  if s.step.gpu then
-    (order.map s.step.grid.globalId).foldlM ((shader s).thread b capacity) old
-  else some (stores s b.data order old)
+  ids.foldlM (s.thread b capacity) old
 
-theorem device_sound (s : Stage) (order : List Lane) (b : Buffers) (capacity : Nat)
-    (old : Storage) (bounded : s.Bounded)
-    (fits : (!s.step.gpu || fitsWords s.step.guard s.formula) = true)
+theorem run_sound (s : Stage) (order : List Lane) (b : Buffers) (capacity : Nat)
+    (old : Storage) (bounded : s.Bounded) (fits : fitsWords s.step.guard s.formula = true)
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (perm : order.Perm s.step.grid.lanes) :
-    device s order b capacity old = some (stores s b.data order old) := by
-  unfold device stores
-  split
-  · rename_i gpu
-    have fits : fitsWords s.step.guard s.formula = true := by simpa [gpu] using fits
-    have launched : ∀ id ∈ order.map s.step.grid.globalId,
-        id < s.step.groups * width s.step.gpu := fun id member =>
-      List.mem_range.mp ((global_ids s.step order perm).mem_iff.mp member)
-    revert launched old
-    generalize order.map s.step.grid.globalId = ids
-    intro old launched
-    induction ids generalizing old with
-    | nil => rfl
-    | cons id ids ih =>
-      rw [List.foldlM_cons, thread_sound s b capacity old id bounded fits sources output
-        (launched id (by simp))]
-      exact ih _ fun x hx => launched x (List.mem_cons_of_mem _ hx)
-  · rfl
-
-/-! ## Plans -/
-
--- What else a run may choose for each version: the number of elements that the
--- sources and the output have.
-structure Sizes where
-  sources : Nat → Nat → Nat
-  output : Nat → Nat
-
-def Sizes.Enough (z : Sizes) : List Stage → Nat → Prop
-  | [], _ => True
-  | s :: ss, version =>
-    (∀ k, s.limit k ≤ z.sources version k) ∧ s.step.guard ≤ z.output version ∧
-      z.Enough ss (version+1)
-
--- As `interleave`, but Metal stages run their source text.
-def launch (d : Schedule) (z : Sizes) (success : Nat → Bool) :
-    List Stage → Nat → Memory → Memory
-  | [], _, mem => mem
-  | s :: ss, version, mem =>
-    let value := if success version then do
-      let vs ← s.sources mem
-      let out ← device s (d.order version) ⟨z.sources version, backing s vs (d.stale version)⟩
-        (z.output version) (d.old version)
-      return List.ofFn fun i : Fin s.step.guard => out i.val
-      else none
-    launch d z success ss (version+1) (mem.set s.step.dst value)
-
-theorem launch_refines (d : Schedule) (z : Sizes) (success : Nat → Bool) (ss : List Stage)
-    (version : Nat) (mem : Memory) (bounded : ∀ s ∈ ss, s.Bounded)
-    (fits : ∀ s ∈ ss, (!s.step.gpu || fitsWords s.step.guard s.formula) = true)
-    (complete : d.Complete ss version) (enough : z.Enough ss version) :
-    launch d z success ss version mem = interleave d success ss version mem := by
-  induction ss generalizing version mem with
+    (shader s).run b capacity (order.map s.step.grid.globalId) old =
+      some (stores s b.data order old) := by
+  unfold Shader.run stores
+  have launched : ∀ id ∈ order.map s.step.grid.globalId,
+      id < s.step.groups * width s.step.gpu := fun id member =>
+    List.mem_range.mp ((global_ids s.step order perm).mem_iff.mp member)
+  revert launched
+  generalize order.map s.step.grid.globalId = ids
+  intro launched
+  induction ids generalizing old with
   | nil => rfl
-  | cons s ss ih =>
-    obtain ⟨sources, output, rest⟩ := enough
-    rw [launch, interleave]
-    simp only [device_sound s _ ⟨z.sources version, _⟩ _ _ (bounded s (by simp))
-      (fits s (by simp)) sources output complete.1]
-    rw [ih _ _ (fun u hu => bounded u (List.mem_cons_of_mem _ hu))
-      (fun u hu => fits u (List.mem_cons_of_mem _ hu)) complete.2 rest]
-    congr 2
-    split
-    · cases s.sources mem <;> rfl
-    · rfl
-
--- The two verdicts of the checker, before a pipeline exists and after a run.
-def check (g : Graph) (p : Plan) (code sources : List String) : Bool :=
-  validate g p code && (compile g p).any (validateSources · sources)
-
-def checkRun (g : Graph) (p : Plan) (code sources : List String) (events : List Event) : Bool :=
-  validateRun g p code events && (compile g p).any (validateSources · sources)
-
--- An accepted run computes the graph with the accepted Metal source, for every
--- order of the threads, all data in reused buffers and all failures.
-theorem metal_translation_sound (g : Graph) (p : Plan) (code sources : List String)
-    (events : List Event) (h : checkRun g p code sources events = true)
-    (args : List Datum) (accepts : g.Accepts args)
-    (mem : Memory) (loaded : Loaded g args mem) (success : Nat → Bool) :
-    ∃ stages d, compile g p = some stages ∧ code = stages.map emit ∧
-      sources = stages.map source ∧
-      Safe (slotCount g stages) 0 (fun _ => 0) [] events ∧
-      events.filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
-      g.eval args = some d ∧ d.shape = p.shape ∧
-      ∀ (schedule : Schedule) (sizes : Sizes), schedule.Complete stages 1 →
-        sizes.Enough stages 1 →
-        (∀ v, launch schedule sizes success stages 1 mem p.slot = some v → v = d.elements) ∧
-        (succeeds success stages 1 = true →
-          launch schedule sizes success stages 1 mem p.slot = some d.elements) := by
-  simp only [checkRun, Bool.and_eq_true] at h
-  obtain ⟨stages, d, compiled, code, safe, grids, value, shape, sound⟩ :=
-    parallel_translation_sound g p code events h.1 args accepts mem loaded success
-  have texts := h.2
-  simp only [compiled, Option.any_some, validateSources, Bool.and_eq_true, decide_eq_true_eq,
-    List.all_eq_true] at texts
-  refine ⟨stages, d, compiled, code, texts.1, safe, grids, value, shape,
-    fun schedule sizes complete enough => ?_⟩
-  rw [launch_refines schedule sizes success stages 1 mem (plan_bounded g p stages compiled)
-    texts.2 complete enough]
-  exact sound schedule complete
+  | cons id ids ih =>
+    rw [List.foldlM_cons, thread_sound s b capacity old id bounded fits sources output
+      (launched id (by simp))]
+    exact ih _ fun x hx => launched x (List.mem_cons_of_mem _ hx)
 
 end Scone.Metal
