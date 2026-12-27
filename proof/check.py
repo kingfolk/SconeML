@@ -11,8 +11,8 @@ def check(args, accept=True):
     global count
     count += 1
     run = subprocess.run([binary, *args], text=True, capture_output=True, timeout=10)
-    assert run.returncode in ((0,) if accept else (2, 3)), (args, run)
-    assert run.stdout == (f'{args[0]} accepted\n' if accept else ''), run
+    assert run.returncode in ((0,) if accept else (2, 3)), (str(args)[:4000], run.returncode, run.stderr)
+    assert run.stdout == (f'{args[0]} accepted\n' if accept else ''), run.stdout
 
 
 def mutate(args, index, old, new):
@@ -253,8 +253,13 @@ check(plan(twice, 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source))
 check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)]))
 check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source), False)
 
+# Each slot has its own block of memory. The blocks can come in any order.
+def memory(slots, room=4096):
+    return ''.join(f'm:{slot}:{slot*room}:{room}:0,' for slot in range(slots))
+
+
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.
-events = ('w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:1:1:1:1:32:1:1:2:0,g:9:2:1:1:1:32:1:1:1:4,'
+events = (memory(3) + 'w:0:12,r:0:12:0,w:1:12,r:1:12:0,w:2:12,g:4:1:1:1:1:32:1:1:2:0,g:9:2:1:1:1:32:1:1:1:4,'
           'c:4,c:9,r:2:4:9,s,d:0,d:1,d:2')
 run = ['queue', events] + good
 check(run)
@@ -266,6 +271,25 @@ for old, new in [
     ('s,d:0', 'd:0,s'), ('d:1', 'd:0'), (',d:2', ''), ('d:2', 'd:2,w:1:4'), ('1:1:2:0', '1:1:2'),
 ]:
     mutate(run, 1, old, new)
+for old, new in [
+    ('m:1:4096:4096:0,', ''),                     # a slot without memory
+    ('m:1:4096:4096:0,', 'm:1:4096:4096:0,m:1:12288:4096:0,'),  # or with two
+    ('m:1:4096:4096:0,', 'm:1:4096:4096:0,' * 2),
+    ('m:1:4096', 'm:1:0'), ('m:1:4096', 'm:1:4092'), ('m:0:0', 'm:0:4'), ('m:2:8192', 'm:2:8188'),
+    ('m:1:4096:4096', 'm:1:4096:4100'), ('m:0:0:4096', 'm:0:0:12288'),   # overlaps
+    ('m:1:4096:4096', 'm:1:4096:8'), ('m:2:8192:4096', 'm:2:8192:3'), ('m:0:0:4096', 'm:0:0:11'),
+    ('m:2:8192:', 'm:2:8193:'), ('m:1:4096:4096:0', 'm:1:4096:4096:3'),
+    ('m:1:4096:4096:0', 'm:1:4096:4096'), ('m:1:4096:4096:0', 'm:3:4096:4096:0'),
+    (',s,', ',s,m:3:12288:4096:0,'), (',d:0', ',d:0,m:3:12288:4096:0'),
+]:
+    mutate(run, 1, old, new)
+# The runtime takes memory just before the first use, and in the order of use.
+first = events.replace(memory(3), '')
+for before, block in [('w:0:12', 'm:0:8192:12:0'), ('w:1:12', 'm:1:0:8192:0'), ('w:2:12', 'm:2:8204:4096:0')]:
+    first = first.replace(before, block + ',' + before)
+check(['queue', first] + good)
+for block, use in [('m:0:8192:12:0', 'w:0:12'), ('m:1:0:8192:0', 'w:1:12'), ('m:2:8204:4096:0', 'w:2:12')]:
+    mutate(['queue', first] + good, 1, block + ',' + use, use + ',' + block)
 # The same total thread count with a different shape is not the same grid.
 for shape in ['', ':2:1:1:16:1:1', ':1:1:1:16:2:1', ':1:1:1:16:1:2',
               ':1:2:1:32:1:1', ':1:1:2:32:1:1', ':0:1:1:32:1:1']:
@@ -277,13 +301,29 @@ mutate(run, -1-len(good[5:])//3, 'load x0', 'load y')
 mutate(run, -1, '? a0', '? a1')
 check(['queue', 's,' * 2048 + 's'] + good, False)
 # Every source has its own producer.
-events = ('w:0:8,w:1:8,w:2:4,g:1:3:1:1:1:32:1:1:0:0:1:0,g:2:4:1:1:1:32:1:1:0:0,'
+events = (memory(6) + 'w:0:8,w:1:8,w:2:4,g:1:3:1:1:1:32:1:1:0:0:1:0,g:2:4:1:1:1:32:1:1:0:0,'
           'g:3:5:1:1:1:32:1:1:3:1:4:2:2:0,c:1,c:2,c:3,r:5:8:3,s,d:0,d:1,d:2,d:3,d:4,d:5')
 run = ['queue', events] + several
 check(run)
 for old, new in [('3:1:4:2:2:0', '3:2:4:1:2:0'), ('3:1:4:2:2:0', '4:2:3:1:2:0'), ('3:1:4:2:2:0', '3:1:4:2'),
                  ('w:1:8,w:2:4', 'w:2:4,w:1:8'), ('w:2:4', 'w:2:8'), ('w:2:4,', '')]:
     mutate(run, 1, old, new)
+
+# The longest plan with the most slots: x + 1 + ... + 1. The check of a long trace
+# must not take long (see the time limit in check).
+length = 128
+nodes = ['0:0', '1:1'] + [f'2:{k+1 if k else 0}:1' for k in range(length)]
+stages, trace, writers = [], 'w:0:12,', {0: 0}
+for k in range(length):
+    source, slot = (k-1) % 64 + 1 if k else 0, k % 64 + 1
+    stages.append((f'0:{k+2}:0:{slot}:3:3:3:{source}:{k}', f'host 3 (add {load()} (i32 1))'))
+    trace += f'r:{source}:12:0,w:{slot}:12,'
+slots = 65
+long = plan(f'3;{length+1};' + ','.join(nodes), (length-1) % 64 + 1, '3', stages)
+trace = memory(slots) + trace + f'r:{(length-1) % 64 + 1}:12:0,s,' + ','.join(f'd:{i}' for i in range(slots))
+check(long)
+check(['queue', trace] + long)
+mutate(['queue', trace] + long, 1, 'm:64:262144:', 'm:64:258048:')
 
 # Large grids remain symbolic. The largest aligned grid fits u32, one more
 # active lane makes the rounded-up dispatch overflow. Empty maps have no
@@ -298,7 +338,7 @@ for n, gpu in [(0, True), (0, False), (33, True), (2**32-32, True), (2**32-31, T
     check(one, fits)
     work = (f'g:5:1:{groups}:1:1:32:1:1:0:0,c:5,r:1:{4*n}:5' if gpu and n else
             f'r:1:{4*n}:0' if gpu else f'r:0:{4*n}:0,w:1:{4*n},r:1:{4*n}:0')
-    log = f'w:0:{4*n},{work},s,d:0,d:1'
+    log = (memory(2, 2**34+4) if n else '') + f'w:0:{4*n},{work},s,d:0,d:1'
     check(['queue', log] + one, fits)
     if gpu and n:
         check(['queue', log.replace(f':{groups}:1:1:32', f':{groups+1}:1:1:32')] + one, False)

@@ -109,6 +109,28 @@ void waiting() {
   require(!fifth->waits, "host memory waited for unrelated work");
   runtime::synchronize();
 }
+// The memory events of a trace, and the other events.
+std::pair<std::vector<std::array<uint64_t, 4>>, std::string>
+split(const std::string &log) {
+  std::vector<std::array<uint64_t, 4>> blocks;
+  std::string rest;
+  std::stringstream events(log);
+  for (std::string event; std::getline(events, event, ',');) {
+    if (event.starts_with("m:")) {
+      std::array<uint64_t, 4> block{}; // slot, start, bytes, busy
+      std::stringstream fields(event.substr(2));
+      std::string field;
+      for (auto &number : block) {
+        require(bool(std::getline(fields, field, ':')), "short memory event");
+        number = std::stoull(field);
+      }
+      blocks.push_back(block);
+    } else {
+      rest += (rest.empty() ? "" : ",") + event;
+    }
+  }
+  return {blocks, rest};
+}
 void queueTraces() {
   DeviceBuffer unrelated(4);
   auto outside = launch({{&unrelated, Access::ReadWrite}});
@@ -136,7 +158,16 @@ void queueTraces() {
           "read from finished queue");
   a.reset();
   b.reset();
-  const auto log = events();
+  require(events().starts_with("m:0:") &&
+              events().find(",w:0:8,m:1:") != std::string::npos,
+          "memory is recorded before its first use");
+  const auto [blocks, log] = split(events());
+  require(blocks.size() == 2 && blocks[0][2] >= 8 && blocks[1][2] >= 8 &&
+              !blocks[0][3] && !blocks[1][3] &&
+              std::min(blocks[0][1], blocks[1][1]) == 0 &&
+              (blocks[0][1] + blocks[0][2] <= blocks[1][1] ||
+               blocks[1][1] + blocks[1][2] <= blocks[0][1]),
+          "wrong or overlapping memory");
   require(log.starts_with("w:0:8,g:") &&
               log.ends_with(",w:1:4,r:1:8:0,s,d:0,d:1"),
           "wrong host access or retirement order");
@@ -164,12 +195,30 @@ void queueTraces() {
            "", {{1, 1, 1}, {32, 1, 1}});
     runtime::finishQueue(*several);
     owners.clear();
-    const auto text = runtime::queueEvents(*several);
+    const auto [memory, text] = split(runtime::queueEvents(*several));
+    require(memory.size() == 3, "one block for each slot");
     const auto start = std::to_string(std::stoull(text.substr(8)));
     require(text.starts_with("w:0:4,g:" + start + ":1:1:1:1:32:1:1,g:") &&
                 text.find(":2:1:1:1:32:1:1:1:" + start + ":0:0,c:") !=
                     std::string::npos,
             "wrong producers of several sources");
+  }
+  // Memory that a dropped buffer leaves in use is not given to a run.
+  {
+    auto dropped = std::make_unique<DeviceBuffer>(4096);
+    auto busy = launch({{dropped.get(), Access::ReadWrite}});
+    dropped = nullptr;
+    auto output = std::make_unique<DeviceBuffer>(4096);
+    DeviceBuffer *only[] = {output.get()};
+    const auto reuse = runtime::traceQueue(only);
+    launch({{output.get(), Access::ReadWrite}}, "", {{1, 1, 1}, {32, 1, 1}});
+    runtime::finishQueue(*reuse);
+    output = nullptr;
+    const auto memory = split(runtime::queueEvents(*reuse)).first;
+    require(memory.size() == 1 && memory[0][2] >= 4096 && !memory[0][3] &&
+                !busy->waits,
+            "a run got memory that is still in use");
+    runtime::synchronize();
   }
   for (const int kind : {0, 1, 2}) {
     DeviceBuffer x(4), y(4), z(4);

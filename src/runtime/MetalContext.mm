@@ -173,7 +173,7 @@ NativeMemory allocateNative(size_t bytes) {
     auto device = metalContext().device;
     if (!device) {
       std::shared_ptr<void> memory(std::malloc(bytes), std::free);
-      return {memory, static_cast<std::byte *>(memory.get()), nullptr};
+      return {memory, static_cast<std::byte *>(memory.get()), nullptr, bytes};
     }
     auto buffer = [device newBufferWithLength:bytes
                                       options:MTLResourceStorageModeShared];
@@ -186,7 +186,7 @@ NativeMemory allocateNative(size_t bytes) {
                                       (void)(__bridge_transfer id<MTLBuffer>)p;
                                     }
                                   }),
-            static_cast<std::byte *>(buffer.contents), native};
+            static_cast<std::byte *>(buffer.contents), native, buffer.length};
   }
 }
 size_t maxNativeBytes() {

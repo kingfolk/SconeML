@@ -61,6 +61,7 @@ private:
   friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
   friend struct QueueTrace;
   std::span<std::byte> writableContents();
+  void take(bool forHost);
   std::shared_ptr<QueueTrace> trace;
   size_t slot = 0;
   size_t bytes;
@@ -125,6 +126,7 @@ struct NativeMemory {
   std::shared_ptr<void> handle; // null on failure
   std::byte *contents = nullptr;
   void *native = nullptr; // id<MTLBuffer>, or null
+  size_t length = 0;      // as the device reports it
 };
 NativeMemory allocateNative(size_t bytes);
 size_t maxNativeBytes();

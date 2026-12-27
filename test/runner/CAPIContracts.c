@@ -32,7 +32,11 @@ static void queue_trace(void) {
          !events);
   sconeml_buffer_release(b);
   ok(sconeml_queue_trace_events(trace, &events, &e));
-  assert(!strcmp(events, "w:0:4,r:0:4:0,s,d:0"));
+  /* The only buffer starts at 0. Its memory can be longer than the buffer. */
+  unsigned long bytes = 0;
+  int length = 0;
+  assert(sscanf(events, "m:0:0:%lu:0,%n", &bytes, &length) == 1 && length);
+  assert(bytes >= 4 && !strcmp(events + length, "w:0:4,r:0:4:0,s,d:0"));
   sconeml_queue_trace_release(trace);
   sconeml_queue_trace_release(NULL);
 }
