@@ -6,8 +6,11 @@
   scalars made of constants, `+`, `-`, `*` and `sum`, with up to 64 inputs. Before, the
   only program was `x * a + b` with an optional sum. `Verified.execute` takes inputs by
   name. Lean has a [definition of what a program means](docs/verified-plans.md#what-a-program-means).
-- The evidence of a plan includes the original graph, the host instructions and the exact
-  input to the Metal kernel parser. The checker derives them again and rejects any
+- `[%verified fun x y -> ...]` with `Verified.compile_source` also checks that the graph has
+  the [meaning of the program text](docs/verified-plans.md#source-programs). The translation
+  of the PPX is no longer trusted for these programs.
+- The evidence of a plan includes the program text, the original graph, the host
+  instructions and the exact input to the Metal kernel parser. The checker derives them again and rejects any
   difference. Rebuild the checker with the binding. Version 0.7 evidence uses an older
   protocol and must be replayed with the 0.7 checker.
 - Plans include the [Metal source](docs/verified-plans.md#metal-source) of their stages.

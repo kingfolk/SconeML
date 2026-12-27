@@ -1187,16 +1187,19 @@ module Verified = struct
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
-  let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) (p : i32 program) =
+  type source = { text : string; definition : i32 Kernel.t }
+  let source text definition = { text;definition }
+
+  let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : i32 program) =
     let snapshot = with_lock p.mutex (fun () -> snapshot p.program) in
     let graph = parse snapshot in
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
     let texts = List.map code steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone4";snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone5";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone4" arguments;
+    check checker "scone5" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->
@@ -1213,6 +1216,17 @@ module Verified = struct
       { names=Array.map fst p.signature;graph;slot;checker;arguments;code=List.rev !code;
         lock=Mutex.create ();closed=false }
     with exn -> release !code; raise exn
+
+  let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
+    compile_text "" ~checker ~map ~reduce ~fuse ~reuse p
+  let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) signature source =
+    let p = Kernel.compile I32 signature source.definition in
+    Fun.protect ~finally:(fun () -> close_program p) (fun () ->
+      (* Inputs are found by name, so the checked text must have the same names. *)
+      let names = String.concat " " (Array.to_list (Array.map fst p.signature)) in
+      if not (String.starts_with ~prefix:("(program (" ^ names ^ ") ") source.text) then
+        invalid_arg "the inputs of the plan are not those of the program text";
+      compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p)
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->

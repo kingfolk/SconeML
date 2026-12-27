@@ -1,4 +1,5 @@
 import Scone.Semantics
+import Scone.Source
 import Scone.Plan
 import Scone.Translation
 import Scone.Queue

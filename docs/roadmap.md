@@ -17,12 +17,12 @@ closed: from the source text to the result, with a list of what is still assumed
 | Expressions | Define the [meaning of i32 programs](verified-plans.md#what-a-program-means), and check plans for any graph of `+`, `-`, `*` and `sum` with several inputs instead of one formula |
 | M64 | Check the [Metal source](verified-plans.md#metal-source) that is compiled, and prove that it computes the checked stages without undefined behavior |
 | M65 | Generate the [host executor](verified-plans.md#host-stages) of checked plans from Lean, with a proof that it computes the accepted stages |
+| M66 | Check that the graph of a [program](verified-plans.md#source-programs) has the meaning of its text, without trust in the PPX |
 
 These steps remain, in this order:
 
-1. M66: check for each program that the graph agrees with the source text that the PPX saw.
-2. M67: check buffer capacities, initialization and reuse of pooled memory.
-3. M68: one theorem for the whole path, a list of all assumptions with a test for each, and a
+1. M67: check buffer capacities, initialization and reuse of pooled memory.
+2. M68: one theorem for the whole path, a list of all assumptions with a test for each, and a
    mode that runs nothing without a proof.
 
 Placement, fusion and tuning need no proofs of their own. Whatever chooses a plan is not

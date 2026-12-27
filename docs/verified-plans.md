@@ -1,10 +1,10 @@
 # Checked OCaml plans
 
-`Scone.Verified` runs i32 programs of `[%scone]` whose stages were checked one by one.
-A separate Lean executable derives every stage again from the graph of the program and
-compares the instructions before they can run. After a run it checks the queue trace
-before the result is returned. Build it with Lean 4.24.0 and Lake. The checker has no
-third-party Lean dependencies.
+`Scone.Verified` runs i32 programs whose stages were checked one by one. A program is
+written as `[%verified ...]`. A separate Lean executable compares its graph with this text,
+derives every stage again from the graph and compares the instructions before they can run.
+After a run it checks the queue trace before the result is returned. Build it with
+Lean 4.24.0 and Lake. The checker has no third-party Lean dependencies.
 
 ```sh
 (cd proof && lake build)
@@ -21,11 +21,10 @@ path runs without a GPU or solver. The GPU stages also need z3.
 ```ocaml
 open Scone
 let residual ~checker x y =
-  let p = Kernel.compile I32 [|"x", shape x; "y", shape y|] [%scone fun x y ->
-    let d = x - y in
-    sum (d * d) - 3 * sum d] in
-  let plan = Fun.protect ~finally:(fun () -> close_program p) (fun () ->
-    Verified.compile ~checker ~map:GPU ~reduce:Host p) in
+  let plan = Verified.compile_source ~checker ~map:GPU ~reduce:Host
+    [|"x", shape x; "y", shape y|] [%verified fun x y ->
+      let d = x - y in
+      sum (d * d) - 3 * sum d] in
   Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
     Verified.execute plan [|"x", x; "y", y|])
 
@@ -61,11 +60,45 @@ a new buffer. No choice changes the result.
 
 ## What a program means
 
-[Semantics.lean](../proof/Scone/Semantics.lean) defines the language
-without devices, buffers or plans. All theorems refer to it. A value is a scalar or a
+[Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
+[Semantics.lean](../proof/Scone/Semantics.lean) does it for graphs. Neither mentions
+devices, buffers or plans, and all theorems refer to them. A value is a scalar or a
 vector of 32-bit words. Arithmetic wraps. `Graph.eval` computes each node once from the
 nodes before it. Operands of unequal lengths have no value, and neither does a graph
 that uses a node before its definition. The empty sum is zero.
+
+`[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): i32 literals,
+`+`, `-`, `*`, `sum`, `let ... and ... in` with single names, and local functions of
+unlabelled parameters. Names follow the rules of OCaml:
+
+- The innermost name counts, also before `sum` or an operator of the same name.
+- Names that are bound together do not see each other, and they differ.
+- A function sees the names at its definition, not those at its call. It cannot call itself.
+- A value that is bound must exist even if nothing uses it. `let _ = sum 1 in x` has no value.
+
+Values of the surrounding OCaml code and `[%comptime]` are rejected, since the text would
+not say what they are. Write an input instead.
+
+## Source programs
+
+The PPX writes the syntax tree of the program down as text, next to the usual construction
+of the graph. `Verified.compile_source` builds the graph and passes both to the checker.
+The checker evaluates the text over the nodes of the graph: each operation must be a node
+with this operation and these operands, and the whole program must give the result node.
+A graph may share work that the text repeats, or repeat work that the text shares. It may
+not use algebra: `x + y` does not match a node for `y + x`.
+
+`source_sound` proves for each accepted pair that **the text has a value for all inputs of
+the declared shapes, and that the graph has the same one**. `program_sound` joins this with
+the theorems below: a result that the plan returns is the value of the text. So the
+translation of the PPX, `Kernel.compile` and the graph builder are not trusted. An error in
+them leads to a rejection. The binding also requires that the inputs of the plan have the
+names of the text in the same order, since `Verified.execute` finds inputs by name.
+
+What remains trusted is the OCaml parser and
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 60 lines that write each form
+of the syntax tree down and change nothing. `Verified.compile` takes a graph that was built
+in another way. Its evidence has an empty source, and its results are those of the graph.
 
 ## Translation validation
 
@@ -76,7 +109,8 @@ version 0.7 and those of earlier development builds are rejected.
 
 | Argument | Meaning |
 | --- | --- |
-| `scone4` | the protocol |
+| `scone5` | the protocol |
+| source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the length of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, a length or `s` |
@@ -84,6 +118,8 @@ version 0.7 and those of earlier development builds are rejected.
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
+Other forms of the source are `(sub a b)`, `(sum a)`, `(let ((x a) (y b)) body)`,
+`(fun f (x y) body rest)` and `(call f a b)`.
 The graph comes from `sconeml_program_i32_graph` and fits in
 `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
 colons.
@@ -227,8 +263,9 @@ submission is pending at a host access. `Safe.accounted` proves
 that completion tickets match submissions in order before any retirement,
 then each private slot retires once.
 
-[Tests](../proof/test/Semantics.lean) of the definition run it on small programs, and check that
-the theorems use only the three standard axioms of Lean.
+Tests of the definitions for [graphs](../proof/test/Semantics.lean) and
+[texts](../proof/test/Source.lean) run them on small programs, and check that the theorems
+use only the three standard axioms of Lean.
 
 ## Parallel execution
 
@@ -259,8 +296,8 @@ reassociation.
 
 ## Trust boundary
 
-These proofs assume faithful snapshots, event recording and completion
-reports, wire parsers and the checker binary. Offline replay checks consistency and
+These proofs assume that the syntax tree is written down as it is, faithful snapshots,
+event recording and completion reports, wire parsers and the checker binary. Offline replay checks consistency and
 cannot authenticate a log.
 Metal stages additionally pass [kernel verification](kernel-verification.md).
 The OCaml and Metal compilers, copies between arrays and buffers, the binding of buffers

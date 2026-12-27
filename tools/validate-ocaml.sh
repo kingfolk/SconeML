@@ -66,7 +66,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
   run_verified sizes random &
   run_verified programs-1 &
   run_verified programs-2 &
-  run_verified evidence &
+  run_verified evidence sources &
   finish_checks
 else
   printf 'SCONEML_METAL_CHECKER is not set, so no verified plan was checked\n'

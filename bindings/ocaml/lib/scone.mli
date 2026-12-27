@@ -663,6 +663,19 @@ module Verified : sig
   val compile : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> i32 program -> t
 
+  (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
+      It has [+], [-], [*], [sum], i32 literals, [let] and local functions. *)
+  type source
+
+  (** Compiles a program for inputs of the given shapes. The checker also
+      derives the meaning of the program from the syntax tree, so that neither
+      the PPX nor the graph that it builds is trusted. *)
+  val compile_source : checker:string -> ?map:device -> ?reduce:device ->
+    ?fuse:bool -> ?reuse:bool -> (string * int array) array -> source -> t
+
+  (** PPX support: the text of the syntax tree, and the definition. *)
+  val source : string -> i32 Kernel.t -> source
+
   (** The complete list of checker arguments, including the original graph
       and emitted instructions. Preserve argument boundaries and newlines. *)
   val evidence : t -> string list
