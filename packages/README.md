@@ -12,7 +12,8 @@ to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
   sources of the optional plan checker. With Lean 4.24.0, run
   `(cd share/doc/sconeml/proof && lake build && python3 check.py)`.
   Pass the absolute path of `share/doc/sconeml/proof/.lake/build/bin/sconeml-proof`
-  to `Scone.Verified.compile` as `~checker`.
+  to `Scone.Verified.compile` as `~checker`. Keep the checker available for
+  each run to check queue completion and buffer retirement.
 
 The folder can be moved. From this folder, try:
 

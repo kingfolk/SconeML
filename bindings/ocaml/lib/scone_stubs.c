@@ -35,6 +35,10 @@ static void buffer_final(value v) {
   sconeml_buffer_release(OWNER(v));
   OWNER(v) = NULL;
 }
+static void trace_final(value v) {
+  sconeml_queue_trace_release(OWNER(v));
+  OWNER(v) = NULL;
+}
 static void tuner_final(value v) {
   sconeml_tuner_release(OWNER(v));
   OWNER(v) = NULL;
@@ -51,6 +55,7 @@ OPS(result_ops, result_final);
 OPS(session_ops, session_final);
 OPS(kernel_ops, kernel_final);
 OPS(buffer_ops, buffer_final);
+OPS(trace_ops, trace_final);
 OPS(tuner_ops, tuner_final);
 static value new_owner(struct custom_operations *ops) {
   value v = caml_alloc_custom_mem(ops, sizeof(void *), 1024);
@@ -654,6 +659,40 @@ CAMLprim value scone_buffer_read(value v, value at, value data) {
   caml_leave_blocking_section();
   check(s, &e);
   CAMLreturn(Val_unit);
+}
+CAMLprim value scone_trace_create(value buffers) {
+  CAMLparam1(buffers);
+  CAMLlocal1(out);
+  size_t count = Wosize_val(buffers);
+  if (!count || count > 65)
+    caml_invalid_argument("invalid queue slots");
+  sconeml_buffer *slots[65];
+  for (size_t i = 0; i < count; ++i)
+    slots[i] = owner(Field(buffers, i), &buffer_ops);
+  out = new_owner(&trace_ops);
+  sconeml_queue_trace *raw = NULL;
+  sconeml_error e;
+  sconeml_status s = sconeml_queue_trace_create(slots, count, &raw, &e);
+  OWNER(out) = raw;
+  check(s, &e);
+  CAMLreturn(out);
+}
+CAMLprim value scone_trace_finish(value v) {
+  CAMLparam1(v);
+  sconeml_queue_trace *trace = owner(v, &trace_ops);
+  sconeml_error e;
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_queue_trace_finish(trace, &e);
+  caml_leave_blocking_section();
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_trace_events(value v) {
+  CAMLparam1(v);
+  const char *events = NULL;
+  sconeml_error e;
+  check(sconeml_queue_trace_events(owner(v, &trace_ops), &events, &e), &e);
+  CAMLreturn(caml_copy_string(events));
 }
 CAMLprim value scone_kernel_create(value text, value backend, value checked) {
   CAMLparam3(text, backend, checked);

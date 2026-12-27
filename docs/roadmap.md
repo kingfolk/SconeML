@@ -12,9 +12,9 @@ same i32 fragment as 0.7, with more of the compilation path covered.
 | --- | --- |
 | M60 | Reconstruct expressions from the original node IDs and prove agreement with direct graph evaluation, including the output rank |
 | M61 | Verify the emitted host loop and kernel text, then relate execution of the lowered expressions to the graph in Lean |
+| M62 | Check [actual submissions and completions](verified-plans.md#queue-evidence) and prove that all private slots retire after the queue drains |
 
-Next, relate queue events and buffer retirement to the device memory
-model, and connect the parallel order lemmas to generated kernels.
+Next, connect the parallel order lemmas to generated kernels.
 Automatic placement and tuning remain outside the checked path.
 
 ## Version 0.7.0

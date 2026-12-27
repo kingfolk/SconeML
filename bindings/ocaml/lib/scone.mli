@@ -651,13 +651,21 @@ module Verified : sig
   type t
 
   (** [checker] is the trusted path to the built sconeml-proof executable.
-      The program can be closed after compilation. *)
+      The program can be closed after compilation. Keep the checker
+      available and trusted for the lifetime of the plan. *)
   val compile : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> i32 program -> t
 
   (** The complete list of checker arguments, including the original graph
       and emitted instructions. Preserve argument boundaries and newlines. *)
   val evidence : t -> string list
+
+  (** The checker also validates each run before its result is returned. *)
   val run : t -> i32 tensor -> i32 tensor
+
+  (** Returns the same result and the complete replay arguments for this
+      run, including device completions and buffer releases. *)
+  val run_with_evidence : t -> i32 tensor -> i32 tensor * string list
+
   val close : t -> unit
 end

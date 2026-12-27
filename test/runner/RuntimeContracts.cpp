@@ -108,6 +108,76 @@ void waiting() {
   require(!fifth->waits, "host memory waited for unrelated work");
   runtime::synchronize();
 }
+void queueTraces() {
+  DeviceBuffer unrelated(4);
+  auto outside = launch({{&unrelated, Access::ReadWrite}});
+  auto a = std::make_unique<DeviceBuffer>(8);
+  auto b = std::make_unique<DeviceBuffer>(8);
+  DeviceBuffer *slots[] = {a.get(), b.get()};
+  const auto trace = runtime::traceQueue(slots);
+  auto events = [&] { return runtime::queueEvents(*trace); };
+  write(*a, std::vector<uint32_t>{1, 2});
+  auto first = launch({{a.get(), Access::Read}, {b.get(), Access::ReadWrite}});
+  auto other = launch({{&unrelated, Access::ReadWrite}});
+  auto second = launch({{b.get(), Access::Read}, {a.get(), Access::ReadWrite}});
+  require(!first->waits && !second->waits, "serialized queue submissions");
+  read<uint32_t>(*a);
+  require(first->waits && second->waits && !outside->waits && !other->waits,
+          "verified read must drain only the plan");
+  // A partial host write to a previously device-produced slot.
+  write(*b, std::vector<uint32_t>{7});
+  read<uint32_t>(*b);
+  runtime::finishQueue(*trace);
+  require(!message(events).empty(), "published while buffers still live");
+  require(!message([&] { read<uint32_t>(*b); }).empty(),
+          "read from finished queue");
+  a.reset();
+  b.reset();
+  const auto log = events();
+  require(log.starts_with("w:0:8,g:") &&
+              log.ends_with(",w:1:4,r:1:8:0,s,d:0,d:1"),
+          "wrong host access or retirement order");
+  auto ticket = std::stoull(log.substr(8));
+  auto one = std::to_string(ticket), two = std::to_string(ticket + 2);
+  require(log.find("g:" + one + ":0:1:0,g:" + two + ":1:0:" + one +
+                   ",c:" + one + ",c:" + two + ",r:0:8:" + two + ",") !=
+              std::string::npos,
+          "missing writer or completion across unrelated work");
+  runtime::synchronize();
+
+  // No final read on an exceptional exit. Finishing still waits for every
+  // recorded command and the failed producer prevents publication.
+  {
+    DeviceBuffer x(4), y(4);
+    DeviceBuffer *pair[] = {&x, &y};
+    auto failed = runtime::traceQueue(pair);
+    auto bad = launch({{&x, Access::Read}, {&y, Access::ReadWrite}}, "lost");
+    auto after = launch({{&y, Access::Read}, {&x, Access::ReadWrite}});
+    require(message([&] { runtime::finishQueue(*failed); }) == "lost" &&
+                bad->waits && after->waits,
+            "finish lost asynchronous failure or skipped dependent work");
+    require(message([&] { read<uint32_t>(x); }) == "lost" &&
+                !message([&] { runtime::queueEvents(*failed); }).empty(),
+            "published a failed run");
+    require(message([] { runtime::synchronize(); }) == "lost",
+            "verified run consumed global failure");
+  }
+  auto early = std::make_unique<DeviceBuffer>(4);
+  DeviceBuffer *only[] = {early.get()};
+  auto incomplete = runtime::traceQueue(only);
+  early.reset();
+  require(!message([&] { runtime::finishQueue(*incomplete); }).empty() &&
+              !message([&] { runtime::queueEvents(*incomplete); }).empty(),
+          "accepted retirement before finish");
+
+  DeviceBuffer full(4);
+  DeviceBuffer *single[] = {&full};
+  auto overflow = runtime::traceQueue(single);
+  for (unsigned i = 0; i != 197; ++i)
+    read<uint32_t>(full);
+  require(!message([&] { runtime::finishQueue(*overflow); }).empty(),
+          "accepted a truncated log");
+}
 void failures() {
   DeviceBuffer a(64), b(64), c(64), d(64);
   auto bad = launch({{&a, Access::Read}, {&b, Access::Write}}, "device lost");
@@ -662,6 +732,7 @@ int main(int argc, char **argv) {
     require(metal || !strict, "real Metal required");
     contents();
     waiting();
+    queueTraces();
     failures();
     pooling();
     timing();
