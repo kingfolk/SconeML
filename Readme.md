@@ -33,9 +33,7 @@ let () =
 
 The [tutorial](docs/tutorial.md) goes from here to a trained network and a kernel of your own.
 
-Development version: `0.8.0-dev`. The latest release is
-[0.7.0](https://github.com/kingfolk/SconeML/releases/tag/v0.7.0); see the
-[changelog](CHANGELOG.md).
+Version: `0.8.0`; see the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -55,8 +53,9 @@ Development version: `0.8.0-dev`. The latest release is
   program, for all inputs at given sizes, and for many kernels at all sizes. `sconeml check` does
   this [on the command line](docs/kernel-check.md) and answers in JSON, so that
   [agents](docs/agents.md) can write kernels that nobody has to read.
-- **[Checked OCaml plans](docs/verified-plans.md)** use Lean to check i32 programs of vectors
-  and scalars from the graph through emitted CPU and Metal kernel instructions.
+- **[Checked OCaml plans](docs/verified-plans.md)** use Lean to check small i32 programs from
+  their text to the result, on the CPU and Metal, with a [list of what is
+  assumed](docs/trusted-base.md).
 - **Work that stays on the device**: [sessions](docs/metal-sessions.md) compile once, and
   [device tensors](docs/device-tensors.md) pass results on without copies or waiting.
 - **[Step times](docs/step-times.md)** show which lines of the source take how long on the GPU.

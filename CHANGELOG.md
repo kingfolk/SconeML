@@ -1,41 +1,41 @@
 # Changelog
 
-## 0.8.0 (in development)
+## 0.8.0 (2026-12-27)
 
-- [Verified OCaml plans](docs/verified-plans.md) accept all i32 programs of vectors and
-  scalars made of constants, `+`, `-`, `*` and `sum`, with up to 64 inputs. Before, the
-  only program was `x * a + b` with an optional sum. `Verified.execute` takes inputs by
-  name. Lean has a [definition of what a program means](docs/verified-plans.md#what-a-program-means).
-- `[%verified fun x y -> ...]` with `Verified.compile_source` also checks that the graph has
-  the [meaning of the program text](docs/verified-plans.md#source-programs). The translation
-  of the PPX is no longer trusted for these programs.
-- The evidence of a plan includes the program text, the original graph, the host
-  instructions and the exact input to the Metal kernel parser. The checker derives them again and rejects any
-  difference. Rebuild the checker with the binding. Version 0.7 evidence uses an older
-  protocol and must be replayed with the 0.7 checker.
-- Plans include the [Metal source](docs/verified-plans.md#metal-source) of their stages.
-  Lean derives the shader again and proves that it computes the stage without undefined
-  behavior. `sconeml_kernel_source` returns the text that Metal compiled, not a second export.
-- Lean writes the OCaml source of the [host executor](docs/verified-plans.md#host-stages) for
-  checked plans and proves that it computes the accepted instructions.
-- The trace of a run records the [memory of each buffer](docs/verified-plans.md#memory-of-a-run).
-  Lean checks that it is long enough, does not overlap and is not in use by earlier work, and
-  proves that the result does not depend on what the memory held before.
+The [checked path](docs/verified-plans.md) for i32 programs of vectors and scalars is now closed:
+Lean checks it from the program text to the result, and one page says what is still assumed. It
+is a small language of constants, `+`, `-`, `*` and `sum`. Programs of f32, sessions and kernels
+of your own run as before, without this proof.
+
 - [One theorem](docs/trusted-base.md) covers the path from the program text to the result,
   as a statement about everything that the binding gives to the checker. The document lists
-  all assumptions, with a test for each. The readers of the arguments are no longer trusted.
+  the 12 assumptions that are left, with a test for each. The planner, the PPX, the kernel
+  parser and the readers of the arguments are not among them.
 - `Verified.require_proofs ()` limits a process to programs with such a proof.
-- `Verified.run` checks the private queue trace with Lean before returning.
-  `Verified.run_with_evidence` also returns the replay arguments. Keep the
-  matching checker available for each run. The C ABI adds the
-  `sconeml_queue_trace_*` functions for recording these events, including the Metal grid
-  and threadgroup dimensions.
-- The [parallel execution proof](docs/verified-plans.md#parallel-execution)
-  covers arbitrary lane completion order, stale buffer tails and the
-  fixed i32 reduction tree.
-- The kernel verifier retries inconclusive linear queries with Z3’s default
-  arithmetic engine within the original solver budget. This helps with
-  bounds checks on unrolled matrix loads in Z3 5.5.0.
+- `[%verified fun x y -> ...]` with `Verified.compile_source` also checks that the graph has
+  the [meaning of the program text](docs/verified-plans.md#source-programs).
+- [Verified plans](docs/verified-plans.md) accept all i32 programs made of constants, `+`, `-`,
+  `*` and `sum`, with up to 64 inputs. Before, the only program was `x * a + b` with an
+  optional sum. `Verified.execute` takes inputs by name; `Verified.run` still takes the only
+  input. Lean has a [definition of what a program means](docs/verified-plans.md#what-a-program-means).
+- Plans include the [Metal source](docs/verified-plans.md#metal-source) of their stages.
+  Lean derives the shader again and proves that it computes the stage without undefined
+  behavior. In C, `sconeml_kernel_source` returns the text that Metal compiled.
+- Lean writes the OCaml source of the [host executor](docs/verified-plans.md#host-stages) for
+  checked plans and proves that it computes the accepted instructions.
+- The checker also accepts or rejects each run before its result is returned. It checks the
+  [order and completion of the device work](docs/verified-plans.md#queue-evidence), the sizes of the
+  launches and the [memory of each buffer](docs/verified-plans.md#memory-of-a-run). Keep the
+  checker available while a plan is in use. `Verified.execute_with_evidence` also returns the
+  arguments of the checker, to check the run again elsewhere. C has the functions
+  `sconeml_queue_trace_*` for these events.
+- The [proof for parallel execution](docs/verified-plans.md#parallel-execution) holds for every
+  order of the threads, whatever the memory held before.
+- The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
+  for 0.8.0. Evidence of version 0.7 can only be replayed with the checker of 0.7.
+- The kernel verifier tries linear questions that stay open again with the default arithmetic
+  engine of Z3, within the same budget. This helps with bounds of unrolled matrix loads in
+  Z3 5.5.0.
 
 ## 0.7.0 (2026-12-26)
 
