@@ -510,11 +510,29 @@ void tuning() {
   }
   require(failures == 1 && failing.choice() == 0, "tuning after a failure");
   require(!message([] { runtime::synchronize(); }).empty(), "reported");
-  // Host time counts without device work.
-  runtime::Tuner host("host", {"slow", "fast"});
-  while (auto candidate = host.next())
-    std::this_thread::sleep_for(std::chrono::milliseconds(*candidate ? 1 : 8));
-  require(host.choice() == 1, "host time");
+  // Host time counts without device work. A busy machine may sleep far longer
+  // than asked, so the choice counts only if the fast one was fast enough.
+  for (int slow = 8;; slow *= 4) {
+    require(slow < 10000, "the machine is too busy to compare times");
+    using Clock = std::chrono::steady_clock;
+    runtime::Tuner host("host " + std::to_string(slow), {"slow", "fast"});
+    Clock::duration longest{}; // turn of the fast one, with all of the tuner
+    auto begin = Clock::now();
+    for (auto candidate = host.next(); candidate;) {
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(*candidate ? 1 : slow));
+      const bool fast = *candidate;
+      const auto before = Clock::now();
+      candidate = host.next();
+      if (fast)
+        longest = std::max(longest, Clock::now() - begin);
+      begin = before;
+    }
+    if (longest * 3 < std::chrono::milliseconds(slow)) {
+      require(host.choice() == 1, "host time");
+      break;
+    }
+  }
   for (auto [key, names] :
        {std::pair<std::string, std::vector<std::string>>{"", {"a"}},
         {"a\tb", {"a"}},
