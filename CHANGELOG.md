@@ -21,6 +21,10 @@
 - The trace of a run records the [memory of each buffer](docs/verified-plans.md#memory-of-a-run).
   Lean checks that it is long enough, does not overlap and is not in use by earlier work, and
   proves that the result does not depend on what the memory held before.
+- [One theorem](docs/trusted-base.md) covers the path from the program text to the result,
+  as a statement about everything that the binding gives to the checker. The document lists
+  all assumptions, with a test for each. The readers of the arguments are no longer trusted.
+- `Verified.require_proofs ()` limits a process to programs with such a proof.
 - `Verified.run` checks the private queue trace with Lean before returning.
   `Verified.run_with_evidence` also returns the replay arguments. Keep the
   matching checker available for each run. The C ABI adds the

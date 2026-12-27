@@ -32,6 +32,7 @@ New here? Begin with the [tutorial](tutorial.md).
 | Guide | Subject |
 | --- | --- |
 | [Checked OCaml plans](verified-plans.md) | i32 programs with Lean proofs of every plan, for the CPU and Metal |
+| [What the proofs assume](trusted-base.md) | the statement about checked plans, all assumptions with their tests, and how to run nothing else |
 | [Sessions](metal-sessions.md) | compile once, run often |
 | [Device tensors](device-tensors.md) | results that stay on the device, and work without waiting |
 | [Step times](step-times.md) | the device time of each step, by source line |

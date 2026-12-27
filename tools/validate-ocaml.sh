@@ -68,6 +68,10 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
   run_verified programs-2 &
   run_verified evidence sources &
   finish_checks
+  run_check trust python3 "$task_root/bindings/ocaml/test/check_trust.py" \
+    --tests "$task_tests/test/trust_contracts.exe" "$SCONEML_METAL_CHECKER" \
+    ${task_mode:+"$task_mode"}
+  finish_checks
 else
   printf 'SCONEML_METAL_CHECKER is not set, so no verified plan was checked\n'
 fi

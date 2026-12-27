@@ -1,0 +1,197 @@
+import Scone.Text
+
+/- The verdict of the checker. It reads the arguments and accepts them only if
+they are the text of what it read, so a mistake in a reader can reject evidence
+but not change what the evidence says. -/
+namespace Scone
+
+/-! ## Readers -/
+
+-- Lists are empty for an empty text, which splitOn does not give.
+private def fields (separator text : String) : List String :=
+  if text.isEmpty then [] else text.splitOn separator
+
+private def readShape : String → Option Shape
+  | "s" => some .scalar
+  | n => n.toNat?.map .vector
+
+private def readNode (arg : String) : Option Node := do
+  match ← (arg.splitOn ":").mapM String.toNat? with
+  | [0, i] => return .input i
+  | [1, k] => if k < 2^32 then return .constant (BitVec.ofNat 32 k) else none
+  | [2, a, b] => return .binary .add a b
+  | [3, a, b] => return .binary .sub a b
+  | [4, a, b] => return .binary .mul a b
+  | [6, a] => return .sum a
+  | _ => none
+
+private def readGraph (arg : String) : Option Graph := do
+  let [inputs, root, nodes] := arg.splitOn ";" | none
+  let nodes := fields "," nodes
+  guard (nodes.length ≤ 256)
+  return ⟨← (fields "," inputs).mapM readShape, ← root.toNat?, ← nodes.mapM readNode⟩
+
+private def readPairs : List Nat → Option (List (Nat × Nat))
+  | [] => some []
+  | a :: b :: rest => (readPairs rest).map ((a, b) :: ·)
+  | [_] => none
+
+private def readStep (arg : String) : Option Step := do
+  let kind :: node :: gpu :: dst :: count :: limit :: groups :: srcs ←
+    (arg.splitOn ":").mapM String.toNat? | none
+  let kind ← match kind with
+    | 0 => some Kind.map
+    | 1 => some Kind.reduce
+    | _ => none
+  return ⟨kind, node, gpu == 1, dst, count, limit, groups, ← readPairs srcs⟩
+
+private def readSexp (text : String) : Option Sexp := do
+  let tokens := ((text.replace "(" " ( ").replace ")" " ) ").splitOn " "
+  let step (stack : List (List Sexp)) (token : String) := match token, stack with
+    | "(", _ => some ([] :: stack)
+    | ")", top :: below :: rest => some ((.list top.reverse :: below) :: rest)
+    | ")", _ => none
+    | a, top :: rest => some ((.atom a :: top) :: rest)
+    | _, [] => none
+  match ← (tokens.filter (!·.isEmpty)).foldlM step [[]] with
+  | [[t]] => some t
+  | _ => none
+
+private def readName : Sexp → Option String
+  | .atom s => some s
+  | .list _ => none
+
+private def readTerm : Nat → Sexp → Option Term
+  | 0, _ => none
+  | n+1, t => match t with
+    | .list [.atom "var", .atom x] => some (.var x)
+    | .list [.atom "int", .atom k] => do return .int (BitVec.ofInt 32 (← k.toInt?))
+    | .list [.atom "add", a, b] => return .binary .add (← readTerm n a) (← readTerm n b)
+    | .list [.atom "sub", a, b] => return .binary .sub (← readTerm n a) (← readTerm n b)
+    | .list [.atom "mul", a, b] => return .binary .mul (← readTerm n a) (← readTerm n b)
+    | .list [.atom "sum", a] => return .sum (← readTerm n a)
+    | .list [.atom "let", .list bindings, body] => do
+      let bindings ← bindings.mapM fun
+        | .list [.atom x, a] => return (x, ← readTerm n a)
+        | _ => none
+      return .bind bindings (← readTerm n body)
+    | .list [.atom "fun", .atom f, .list params, body, rest] =>
+      return .define f (← params.mapM readName) (← readTerm n body) (← readTerm n rest)
+    | .list (.atom "call" :: .atom f :: args) => return .call f (← args.mapM (readTerm n))
+    | _ => none
+
+private def readProgram (arg : String) : Option (Option Program) := do
+  if arg.isEmpty then return none
+  let .list [.atom "program", .list params, body] ← readSexp arg | none
+  return some ⟨← params.mapM readName, ← readTerm depth body⟩
+
+def readEvidence (args : List String) : Option Evidence := do
+  let _ :: source :: graph :: slot :: result :: rest := args | none
+  let count := rest.length / 3
+  guard (count ≤ 128)
+  let (steps, texts) := rest.splitAt count
+  let (code, sources) := texts.splitAt count
+  return ⟨← readProgram source, ← readGraph graph,
+    ⟨← steps.mapM readStep, ← slot.toNat?, ← readShape result⟩, code, sources⟩
+
+private def readEvent (arg : String) : Option Event := do
+  let kind :: fields := arg.splitOn ":" | none
+  match kind, ← fields.mapM String.toNat? with
+  | "w", [slot, n] => return .write slot n
+  | "r", [slot, n, writer] => return .read slot n writer
+  | "g", ticket :: dst :: gx :: gy :: gz :: tx :: ty :: tz :: srcs =>
+    return .submit ticket dst ⟨gx, gy, gz, tx, ty, tz⟩ (← readPairs srcs)
+  | "c", [ticket] => return .complete ticket
+  | "s", [] => return .seal
+  | "d", [slot] => return .retire slot
+  | "m", [slot, start, bytes, busy] => return .block slot start bytes busy
+  | _, _ => none
+
+def readTrace (arg : String) : Option (List Event) := do
+  let events := arg.splitOn ","
+  guard (events.length ≤ 2048)
+  events.mapM readEvent
+
+/-! ## The verdict -/
+
+inductive Verdict where
+  | malformed
+  | inconsistent
+  | accepted
+  deriving DecidableEq
+
+-- Of a plan before its pipelines exist, or of a run if a trace comes first.
+def judge (args : List String) : Verdict :=
+  match args with
+  | "queue" :: trace :: rest =>
+    match readEvidence rest, readTrace trace with
+    | some e, some events =>
+      if e.plain ∧ e.arguments = rest ∧ traceText events = trace then
+        if checkRun e.program e.graph e.plan e.code e.sources events then .accepted
+        else .inconsistent
+      else .malformed
+    | _, _ => .malformed
+  | _ =>
+    match readEvidence args with
+    | some e =>
+      if e.plain ∧ e.arguments = args then
+        if check e.program e.graph e.plan e.code e.sources then .accepted else .inconsistent
+      else .malformed
+    | none => .malformed
+
+/-- An accepted command line is the text of evidence and events. By
+`Evidence.unique` and `trace_unique` there are no others with this text. -/
+theorem accepted_text (trace : String) (rest : List String)
+    (accepted : judge ("queue" :: trace :: rest) = .accepted) :
+    ∃ (e : Evidence) (events : List Event), e.plain = true ∧ e.arguments = rest ∧
+      traceText events = trace ∧
+      checkRun e.program e.graph e.plan e.code e.sources events = true := by
+  simp only [judge] at accepted
+  split at accepted
+  · rename_i e events _ _
+    split at accepted
+    · rename_i same
+      split at accepted
+      · rename_i valid
+        exact ⟨e, events, same.1, same.2.1, same.2.2, valid⟩
+      · contradiction
+    · contradiction
+  · contradiction
+
+/-- The theorem about the whole path. The binding has a program, a graph, a plan
+with its code, and the events of a run, and gives their text to the checker. If
+the checker accepts it, the program has a value for all inputs of the declared
+shapes, and a result that such a run returns is this value: for every order of
+the threads, whatever the memory held before, and also if some stages may fail.
+
+The hypotheses `Printed` and `Complete` say that the binding holds the trees that
+it printed and that the device runs each thread of a grid once. What else is
+assumed is not visible here: see docs/trusted-base.md. -/
+theorem verified (program : Program) (e : Evidence) (events : List Event)
+    (source : e.program = some program) (plain : e.plain = true)
+    (accepted : judge ("queue" :: traceText events :: e.arguments) = .accepted) :
+    ∃ stages, compile e.graph e.plan = some stages ∧
+      ∀ inputs : List Datum, inputs.map Datum.shape = e.graph.inputs →
+        ∃ value, program.Means inputs value ∧ value.shape = e.plan.shape ∧
+          ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (memory : Flat),
+            Printed held stages 1 → Complete order stages 1 →
+            let result := process e.plan stages held order (layout (blocks events)) success
+              inputs memory
+            (∀ v, result = some v → v = value.elements) ∧
+            (succeeds success stages 1 = true → result = some value.elements) := by
+  obtain ⟨f, events', plain', text, trace, valid⟩ := accepted_text _ _ accepted
+  obtain rfl := Evidence.unique f e plain' plain text
+  obtain rfl := trace_unique events' events trace
+  rw [source] at valid
+  have compiled : ∃ stages, compile f.graph f.plan = some stages := by
+    simp only [checkRun, Bool.and_eq_true] at valid
+    obtain ⟨stages, compiled, _⟩ := validated_run _ _ _ _ valid.1.1.2
+    exact ⟨stages, compiled⟩
+  obtain ⟨stages, compiled⟩ := compiled
+  refine ⟨stages, compiled, fun inputs shapes => ?_⟩
+  obtain ⟨stages', d, compiled', means, shape, sound⟩ :=
+    program_sound program f.graph f.plan f.code f.sources events' valid inputs shapes
+  obtain rfl := Option.some.inj (compiled.symm.trans compiled')
+  exact ⟨d, means, shape, sound⟩
+
+end Scone

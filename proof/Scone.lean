@@ -8,3 +8,5 @@ import Scone.Interleaving
 import Scone.Metal
 import Scone.Host
 import Scone.Execution
+import Scone.Text
+import Scone.Evidence

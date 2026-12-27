@@ -1,0 +1,227 @@
+(* A test for each assumption of docs/trusted-base.md. The proofs do not cover
+   these points, so the tests compare results with plain OCaml. *)
+open Scone
+module V = Verified
+
+let require ok what = if not ok then failwith what
+let reject what f = match f () with
+  | exception (Invalid_argument _ | Error _ | Unix.Unix_error _) -> ()
+  | _ -> failwith ("accepted " ^ what)
+let checker = Sys.argv.(1)
+let metal = metal_available ()
+let devices = if metal then V.[Host;GPU] else V.[Host]
+let vector values = tensor_i32 ~shape:[|Array.length values|] values
+let scalar value = tensor_i32 ~shape:[||] [|value|]
+let signature inputs = Array.map (fun (name,x) -> name,shape x) inputs
+let run ?fuse ?reuse ?(device=V.Host) source inputs =
+  let plan = V.compile_source ~checker ~map:device ~reduce:device ?fuse ?reuse (signature inputs) source in
+  Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (V.execute plan inputs))
+
+(* What the checker reads is what was written, for each form of the language. *)
+let text () =
+  let ones = [|"x",vector [|1l;1l|];"y",vector [|1l;1l|]|] in
+  List.iter (fun (source,expected) ->
+    let plan = V.compile_source ~checker (signature ones) source in
+    let found = List.nth (V.evidence plan) 1 in
+    V.close plan;
+    require (found = expected) (Printf.sprintf "the text is %s, not %s" found expected)) [
+    [%verified fun x y -> x + y*2 - 3], "(program (x y) (sub (add (var x) (mul (var y) (int 2))) (int 3)))";
+    [%verified fun x y -> x - (y - x)], "(program (x y) (sub (var x) (sub (var y) (var x))))";
+    [%verified fun x y -> (* no * y *) x*1_000l + y*(-2147483648)],
+      "(program (x y) (add (mul (var x) (int 1000)) (mul (var y) (int -2147483648))))";
+    [%verified fun x y -> let a = y and b = x in a - b],
+      "(program (x y) (let ((a (var y)) (b (var x))) (sub (var a) (var b))))";
+    [%verified fun x y -> let _ = y in let x = x*x in x],
+      "(program (x y) (let ((_ (var y))) (let ((x (mul (var x) (var x)))) (var x))))";
+    [%verified fun x y -> let f a b = a*b - x in f y (f x y)],
+      "(program (x y) (fun f (a b) (sub (mul (var a) (var b)) (var x)) (call f (var y) (call f (var x) (var y)))))";
+    [%verified fun x y -> sum x * y], "(program (x y) (mul (sum (var x)) (var y)))";
+    [%verified fun x y -> let sum a = a + y in sum x],
+      "(program (x y) (fun sum (a) (add (var a) (var y)) (call sum (var x))))";
+    [%verified fun x y -> let ( + ) a b = a - b in x + y],
+      "(program (x y) (fun + (a b) (sub (var a) (var b)) (call + (var x) (var y))))"]
+
+(* Only exit status 0 together with the exact words is an acceptance. *)
+let checkers () =
+  let source = [%verified fun x -> x + 1] in
+  let compile checker = V.close (V.compile_source ~checker [|"x",[|2|]|] source) in
+  compile checker;
+  reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
+  List.iter (fun script ->
+    let path = Filename.temp_file "scone-checker" ".sh" in
+    Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
+      Unix.chmod path 0o700;
+      reject script (fun () -> compile path)))
+    ["echo 'scone5 accepted'; exit 1"; "echo 'scone5 accepted'; kill -9 $$"; "echo 'queue accepted'";
+     "echo 'scone5 accepted.'"; "echo 'scone5 accepted' >&2"; "exit 0"]
+
+(* All operations on all pairs of critical words, alone and nested in one stage,
+   and passes over odd lengths. *)
+let edges = [|0l;1l;-1l;2l;-2l;3l;Int32.max_int;Int32.min_int;Int32.add Int32.min_int 1l;
+  65535l;65536l;46341l;-46341l|]
+let forms device () =
+  let n = Array.length edges in
+  let xs = Array.init (n*n) (fun i -> edges.(i/n)) and ys = Array.init (n*n) (fun i -> edges.(i mod n)) in
+  let ( + ),( - ),( * ) = Int32.(add,sub,mul) in
+  Array.iter (fun s ->
+    let inputs = [|"x",vector xs;"y",vector ys;"s",scalar s|] in
+    List.iter (fun (what,source,expected) ->
+      require (run ~device source inputs = Array.map2 expected xs ys) (what ^ " differs from Int32")) [
+      "addition", [%verified fun x y s -> let _ = s in x + y], (fun x y -> x + y);
+      "subtraction", [%verified fun x y s -> let _ = s in x - y], (fun x y -> x - y);
+      "multiplication", [%verified fun x y s -> let _ = s in x * y], (fun x y -> x * y);
+      "a nested expression", [%verified fun x y s -> (x*s - y)*(-2147483648) + (s - x*2147483647)*(y + (-1))],
+        (fun x y -> (x*s - y)*Int32.min_int + (s - x*Int32.max_int)*(y + (-1l)))])
+    [|0l;-1l;Int32.max_int;Int32.min_int|];
+  List.iter (fun length ->
+    let xs = Array.init length (fun i -> edges.(i mod n)) in
+    require (run ~device [%verified fun x -> sum x] [|"x",vector xs|] = [|Array.fold_left Int32.add 0l xs|])
+      (Printf.sprintf "the sum of %d elements" length)) [0;1;2;3;5;31;33;63;65;1025]
+
+(* No two of eight sources can be exchanged, and a scalar is not a vector. *)
+let sources () =
+  let value k i = Int32.of_int ((k+1)*1009 + i*i*(k+3)) in
+  let data = Array.init 8 (fun k -> Array.init 40 (value k)) in
+  let inputs = Array.mapi (fun k name -> name,if k = 3 then scalar (value k 0) else vector data.(k))
+    [|"a";"b";"c";"d";"e";"f";"g";"h"|] in
+  let at k i = if k = 3 then value k 0 else value k i in
+  let expected = Array.init 40 (fun i ->
+    let result = ref (at 0 i) in
+    for k = 1 to 7 do result := Int32.sub (Int32.mul !result 3l) (at k i) done;
+    !result) in
+  List.iter (fun device ->
+    require (run ~device [%verified fun a b c d e f g h ->
+      let next x y = x*3 - y in next (next (next (next (next (next (next a b) c) d) e) f) g) h] inputs = expected)
+      "exchanged sources") devices
+
+(* A long chain in which each stage needs the one before, in few buffers. The
+   order of the stages and every thread of them matter. *)
+let order () =
+  let steps = 60 and n = 50_003 in
+  let xs = Array.init n Int32.of_int and ys = Array.init n (fun i -> Int32.of_int (7*i+1)) in
+  let expected =
+    let a = ref (Array.copy xs) and b = ref (Array.copy ys) in
+    for _ = 1 to steps do
+      let next = Array.map2 (fun a b -> Int32.sub (Int32.mul b 3l) a) !a !b in
+      a := !b; b := next
+    done;
+    !b in
+  let define builder =
+    let a = ref (input builder 0) and b = ref (input builder 1) in
+    for _ = 1 to steps do
+      let next = sub (mul !b (i32 builder 3l)) !a in
+      a := !b; b := next
+    done;
+    !b in
+  let rec chain k a b =
+    if k = steps then Printf.sprintf "(var %s)" b
+    else Printf.sprintf "(let ((v%d (sub (mul (var %s) (int 3)) (var %s)))) %s)" k b a
+      (chain (k+1) b (Printf.sprintf "v%d" k)) in
+  let source = V.source ("(program (x y) " ^ chain 0 "x" "y" ^ ")") (Kernel.make [|"x";"y"|] define) in
+  let inputs = [|"x",vector xs;"y",vector ys|] in
+  List.iter (fun device ->
+    let plan = V.compile_source ~checker ~map:device ~fuse:false (signature inputs) source in
+    for _ = 1 to 3 do
+      require (bits (V.execute plan inputs) = expected) "a chain of dependent stages"
+    done;
+    V.close plan) devices
+
+(* Copies keep every bit, for all lengths. *)
+let copies () =
+  let state = Random.State.make [|68|] in
+  List.iter (fun n ->
+    let xs = Array.init n (fun _ -> Random.State.bits32 state) in
+    List.iter (fun device ->
+      require (run ~device [%verified fun x -> x + 0] [|"x",vector xs|] = xs)
+        (Printf.sprintf "a copy of %d elements" n)) devices) [0;1;3;64;1023;65_537]
+
+(* Runs at the same time do not disturb each other, nor does other work that
+   takes and returns memory of the same size. *)
+let isolation () =
+  let n = 1000 in
+  let verified k device = Domain.spawn (fun () ->
+    let source = [%verified fun x s -> let y = x*s in sum (y*y) - y] in
+    let xs = Array.init n (fun i -> Int32.of_int (i*k-300)) and s = Int32.of_int (k+2) in
+    let inputs = [|"x",vector xs;"s",scalar s|] in
+    let ys = Array.map (Int32.mul s) xs in
+    let total = Array.fold_left (fun t y -> Int32.add t (Int32.mul y y)) 0l ys in
+    let expected = Array.map (Int32.sub total) ys in
+    let plan = V.compile_source ~checker ~map:device ~reduce:device ~fuse:false (signature inputs) source in
+    for _ = 1 to 12 do
+      require (bits (V.execute plan inputs) = expected) "a run disturbed by another"
+    done;
+    V.close plan) in
+  let stop = Atomic.make false in
+  let other = Domain.spawn (fun () ->
+    let p = Kernel.compile I32 [|"x",[|n|]|] [%scone fun x -> x*5 + 1] in
+    let x = vector (Array.make n 9l) in
+    let run,close = if metal then begin
+        let session = Session.create p in
+        (fun () -> Device.to_tensor (Session.launch session [|"x",Device.of_tensor x|])),
+        (fun () -> Session.close session)
+      end else (fun () -> execute p [|"x",x|]),ignore in
+    while not (Atomic.get stop) do
+      require (bits (run ()) = Array.make n 46l) "other work disturbed by a run"
+    done;
+    close (); close_program p) in
+  let runs = List.concat_map (fun device -> [verified 1 device;verified 5 device]) devices in
+  Fun.protect ~finally:(fun () -> Atomic.set stop true; Domain.join other) (fun () -> List.iter Domain.join runs)
+
+let%kernel double (x : i32 input) (y : i32 output) =
+  requires (group_count.y = 1 && group_count.z = 1);
+  let i = global_id.x in
+  if i < Array.length x && i < Array.length y then y.(i) <- x.(i) + x.(i)
+
+(* Must be last, since a process cannot go back. *)
+let only_proofs () =
+  let x = vector [|1l;2l;3l|] in
+  let inputs = [|"x",x|] in
+  let p = Kernel.compile I32 [|"x",[|3|]|] [%scone fun x -> x + 1] in
+  let graph = V.compile ~checker p in
+  let kernel = Compute.compile ~backend:CPU double in
+  let safe = Compute.compile_verified ~backend:CPU double in
+  let source = [%verified fun x -> x + 1] in
+  let plan = V.compile_source ~checker [|"x",[|3|]|] source in
+  let buffers () = Compute.Buffer.(of_array I32 [|1l|],create I32 1) in
+  let entries = [
+    "execute",(fun () -> ignore (execute p inputs));
+    "execute_all",(fun () -> ignore (execute_all p inputs));
+    "Compute.launch",(fun () -> let a,b = buffers () in Compute.launch kernel ~groups:(1,1,1) a b);
+    "Compute.launch_verified",(fun () -> let a,b = buffers () in Compute.launch_verified safe ~groups:(1,1,1) a b);
+    "Verified.compile",(fun () -> V.close (V.compile ~checker p));
+    "a plan of a graph",(fun () -> ignore (V.execute graph inputs))] in
+  (* Sessions need Metal. *)
+  let sessions,close = if not metal then [],ignore else begin
+      let session = Session.create p and device = [|"x",Device.of_tensor x|] in
+      ["Session.create",(fun () -> Session.close (Session.create p));
+       "Session.run",(fun () -> ignore (Session.run session inputs));
+       "Session.run_with_statistics",(fun () -> ignore (Session.run_with_statistics session inputs));
+       "Session.run_all",(fun () -> ignore (Session.run_all session inputs));
+       "Session.launch",(fun () -> ignore (Session.launch session device));
+       "Session.launch_all",(fun () -> ignore (Session.launch_all session device));
+       "Session.profile",(fun () -> ignore (Session.profile ~runs:1 session device))],
+      (fun () -> Session.close session)
+    end in
+  let entries = entries @ sessions in
+  List.iter (fun (_,run) -> run ()) entries;
+  require (not (V.proofs_required ())) "proofs were required too early";
+  V.require_proofs ();
+  V.require_proofs ();
+  require (V.proofs_required ()) "proofs are not required";
+  List.iter (fun (name,run) -> match run () with
+    | exception Invalid_argument message when message = "this process runs only programs with a proof" -> ()
+    | exception e -> failwith (name ^ " failed with " ^ Printexc.to_string e)
+    | () -> failwith (name ^ " ran without a proof")) entries;
+  require (bits (V.execute plan inputs) = [|2l;3l;4l|] && run source inputs = [|2l;3l;4l|])
+    "a proven program was stopped";
+  List.iter V.close [graph;plan];
+  close (); Compute.close kernel; Compute.close_verified safe; close_program p
+
+let () =
+  if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
+  List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
+    "text",text; "checkers",checkers; "host_forms",forms V.Host]
+    @ (if metal then ["metal_forms",forms V.GPU] else [])
+    @ ["sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
+  Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")
