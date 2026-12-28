@@ -245,7 +245,7 @@ in another way. Its evidence has an empty source, and its results are those of t
 spaces and newlines. Every value has one spelling, and arguments with another one, such as
 a leading zero, are rejected. Use the matching checker for each binding: the protocols
 `scone1` of version 0.7, `scone9` of version 0.9, `scone10` of version 0.10 and all others are
-rejected.
+[rejected](#versions-of-the-evidence).
 
 | Argument | Meaning |
 | --- | --- |
@@ -379,6 +379,21 @@ without separators. The answer is one line, the number and then the words that t
 for the same arguments on a command line, such as `7 queue accepted`. Everything else is a
 rejection: other words, another number, or an end without an answer. The checker keeps nothing
 from one request to the next.
+
+## Versions of the evidence
+
+The first argument names the protocol, such as `scone11`. It says how the rest is written and
+what an acceptance means, and a checker knows only its own.
+
+- The binding and the checker come from the same release. The package has the sources of its
+  checker, and a binding rejects another one with the first plan.
+- Releases that differ only in the last number, such as 1.0.0 and 1.0.1, have the same protocol.
+  A checker of either accepts the same evidence, unless an error in it was corrected.
+- Every other release can have a new protocol, also if only the meaning of a field changed.
+- Evidence that is kept needs the release next to it. Old evidence is checked with the checker
+  of its release, built from the [tag](https://github.com/kingfolk/SconeML/tags) or the package. A
+  newer checker rejects it, which says nothing about the old run.
+- A new version of Lean can build the same protocol. The proofs are checked again when it does.
 
 ## Queue evidence
 
