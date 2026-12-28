@@ -884,6 +884,20 @@ set_target_properties(c_api_contracts PROPERTIES C_STANDARD 11)
 target_link_libraries(c_api_contracts PRIVATE SconeMLCAPI)
 add_test(NAME c_api_contracts COMMAND c_api_contracts)
 target_compile_options(c_api_contracts PRIVATE -UNDEBUG)
+# Programs that were written and compiled for the first release of ABI 1, with its header.
+foreach(client programs sessions kernels)
+  add_executable(c_abi_0_3_0_${client} test/abi/0.3.0/${client}.c)
+  # CMake finds this path by itself only if the library was built before.
+  set_target_properties(c_abi_0_3_0_${client} PROPERTIES C_STANDARD 11
+    BUILD_RPATH $<TARGET_FILE_DIR:SconeMLCAPI>)
+  target_compile_options(c_abi_0_3_0_${client} PRIVATE -UNDEBUG)
+  target_include_directories(c_abi_0_3_0_${client} BEFORE PRIVATE test/abi/0.3.0)
+  target_link_libraries(c_abi_0_3_0_${client} PRIVATE $<TARGET_LINKER_FILE:SconeMLCAPI>)
+  add_dependencies(c_abi_0_3_0_${client} SconeMLCAPI)
+  add_test(NAME c_abi_0_3_0_${client} COMMAND c_abi_0_3_0_${client})
+endforeach()
+add_test(NAME c_abi_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/ABIChecks.py --library $<TARGET_FILE:SconeMLCAPI>)
 find_package(Threads REQUIRED)
 add_executable(c_api_concurrent_contracts test/runner/CAPIConcurrentContracts.cpp)
 target_compile_options(c_api_concurrent_contracts PRIVATE -fexceptions)

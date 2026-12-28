@@ -30,7 +30,7 @@ run(root, 'check', '--tag', 'v9.9.9', message='does not belong to version ' + ve
 
 with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     folder = pathlib.Path(name)
-    for file in files:
+    for file in [*files, 'include/sconeml.h', 'test/abi/released.h']:
         (folder / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(root / file, folder / file)
     # Start from a known state, whichever the checkout has.
@@ -49,7 +49,13 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     changes.write_text(before['CHANGELOG.md'].replace(
         'Nothing yet.', '- [New](docs/new.md#part), [web](https://example.com), [here](#x).'), encoding='utf-8')
 
+    header, kept = folder / 'include/sconeml.h', folder / 'test/abi/released.h'
+    header.write_text(header.read_text(encoding='utf-8') + '/* new */\n', encoding='utf-8')
     assert run(folder, 'release', '--date', '2030-01-02') == number
+    assert kept.read_text(encoding='utf-8').endswith('/* new */\n')
+    kept.write_text('', encoding='utf-8')
+    run(folder, 'check', message='test/abi/released.h')
+    shutil.copy(header, kept)
     released = state(folder)
     assert f'## {number} (2030-01-02)' in released['CHANGELOG.md']
     assert f'(version {number})' in released['bindings/ocaml/dune-project']

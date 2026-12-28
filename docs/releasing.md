@@ -23,7 +23,8 @@ file comes from the machine of a developer.
 
    It writes the date into the [changelog](../CHANGELOG.md) and the number into all files that
    name it. The changelog becomes the text of the release; `tools/version.py notes 0.10.0`
-   shows it.
+   shows it. The C header is copied to `test/abi/released.h`, so that [later versions keep its
+   declarations](c-api.md#compatibility).
 
 3. Tag the merged commit:
 
