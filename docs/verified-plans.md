@@ -127,13 +127,16 @@ result copied, against an ordinary [session](metal-sessions.md) that gives the s
 
 | `x` times `w` | Ordinary session | Checked plan, GPU | Checked plan, host |
 | --- | --- | --- | --- |
-| 64x784 times 784x10 | 0.3 ms | 5 ms | 28 ms |
-| 256x256 times 256x256 | 0.5 ms | 6 ms | 790 ms |
-| 784x784 times 784x100 | 1 ms | 8 ms | not measured |
-| 1024x1024 times 1024x1024 | 10 ms | 50 ms | not measured |
+| 1x1 times 1x1 | 0.2 ms | 0.3 ms | 0.1 ms |
+| 64x784 times 784x10 | 0.4 ms | 0.4 ms | 24 ms |
+| 256x256 times 256x256 | 0.5 ms | 2 ms | 810 ms |
+| 784x784 times 784x100 | 2 ms | 3 ms | not measured |
+| 1024x1024 times 1024x1024 | 7 ms | 42 ms | not measured |
 
-A run on the GPU takes about 5 ms even for small matrices. For large ones the simple loop is slower
-than the kernels of ordinary programs. The host stages are for tests and small inputs.
+The check of a run takes about 0.1 ms. For large matrices the simple loop is slower than the
+kernels of ordinary programs. The host stages are for tests and small inputs. Compiling the plan
+for the GPU takes about 60 ms, and more for the first one of a process.
+`bindings/ocaml/bench/verified_bench.ml` measures all of this.
 
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.
@@ -308,14 +311,27 @@ lake build
 .lake/build/bin/sconeml-proof executor > ../bindings/ocaml/lib/host_stage.ml
 ```
 
+## The checker process
+
+Starting a process takes about 5 ms, longer than most checks. So the binding starts
+`sconeml-proof serve` once and keeps it for later plans and runs. Runs at the same time have a
+process each. They end with the process of the program, or when one of them fails. One that
+was stopped between two runs is replaced.
+
+A request is a line with a number and the sizes of the arguments in bytes, and then the arguments
+without separators. The answer is one line, the number and then the words that the checker prints
+for the same arguments on a command line, such as `7 queue accepted`. Everything else is a
+rejection: other words, another number, or an end without an answer. The checker keeps nothing
+from one request to the next.
+
 ## Queue evidence
 
 `Verified.execute_with_evidence plan inputs` returns the tensor and a list of arguments
 for replay. The list starts with `queue`, followed by a comma-separated event
 stream as one argument, then the complete `Verified.evidence plan` list.
-The checker must exit successfully and print `queue accepted`. All run
-functions start a checker process on each successful execution. Keep the
-checker at the trusted path for the lifetime of the plan.
+With these arguments the checker must exit successfully and print `queue accepted`. All run
+functions ask the checker before they return a result. [One process](#the-checker-process) answers
+many runs. Keep the checker at the trusted path for the lifetime of the plan.
 
 | Event | Observation |
 | --- | --- |

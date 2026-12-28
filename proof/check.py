@@ -5,6 +5,7 @@ import subprocess
 
 binary = Path(__file__).resolve().parent / '.lake/build/bin/sconeml-proof'
 count = 0
+seen = []
 
 
 def check(args, accept=True):
@@ -12,6 +13,7 @@ def check(args, accept=True):
     count += 1
     run = subprocess.run([binary, *args], text=True, capture_output=True, timeout=10)
     assert run.returncode in ((0,) if accept else (2, 3)), (str(args)[:4000], run.returncode, run.stderr)
+    seen.append((args, run.stdout or run.stderr))
     assert run.stdout == (f'{args[0]} accepted\n' if accept else ''), run.stdout
 
 
@@ -701,4 +703,28 @@ for n, fits in [(2**32-65, True), (2**32-1, True), (2**32, False), (2**32+6, Fal
                        f'{3-slot if stages else 0}:{len(stages)}', text))
         length = guard
     check(plan(f'{n};1;0:0,6:0', slot, 's', stages), fits)
+
+
+def request(number, args):
+    args = [arg.encode() for arg in args]
+    return ' '.join(map(str, [number, *map(len, args)])).encode() + b'\n' + b''.join(args)
+
+
+def serve(text):
+    return subprocess.run([binary, 'serve'], input=text, capture_output=True, timeout=60)
+
+
+# One process that gets all of these requests says the same as one process for each.
+run = serve(b''.join(request(k, args) for k, (args, _) in enumerate(seen)))
+assert (run.returncode, run.stderr) == (0, b''), run.stderr
+answers = run.stdout.decode().splitlines(keepends=True)
+assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
+# After an answer to a good request, a bad one ends the process without another answer.
+good, words = next((args, words) for args, words in seen if words == 'scone9 accepted\n')
+for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
+    run = serve(request(1, good) + bad)
+    if bad == b'2':  # the last line needs no end, and this one has no arguments
+        assert run.stdout.decode() == f'1 {words}2 malformed evidence\n', run
+    else:
+        assert run.returncode and run.stdout.decode() == f'1 {words}', (bad, run)
 print(f'Lean graph, plan, code, Metal source, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')

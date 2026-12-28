@@ -7,8 +7,11 @@
 #include <caml/mlvalues.h>
 #include <caml/signals.h>
 #include <sconeml.h>
+#include <caml/unixsupport.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #define MAX_VALUES 1024 /* inputs, or results, of a program */
 #define OWNER(v) (*(void **)Data_custom_val(v))
 static void builder_final(value v) {
@@ -970,5 +973,33 @@ CAMLprim value scone_tuning_save(value path) {
   sconeml_error e;
   sconeml_status s = sconeml_tuning_save(name(path), &e);
   check(s, &e);
+  CAMLreturn(Val_unit);
+}
+/* Sends the whole text. If the reader is gone this is an error, and not the
+   signal SIGPIPE, which would end the process. */
+CAMLprim value scone_send(value socket, value text) {
+  CAMLparam2(socket, text);
+  int fd = Int_val(socket), flags = 0, error = 0;
+  size_t size = caml_string_length(text), sent = 0;
+  char *copy = caml_stat_alloc(size + 1);
+  memcpy(copy, String_val(text), size);
+#ifdef SO_NOSIGPIPE
+  int on = 1;
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#else
+  flags = MSG_NOSIGNAL;
+#endif
+  caml_enter_blocking_section();
+  while (sent < size && !error) {
+    ssize_t n = send(fd, copy + sent, size - sent, flags);
+    if (n >= 0)
+      sent += (size_t)n;
+    else if (errno != EINTR)
+      error = errno;
+  }
+  caml_leave_blocking_section();
+  caml_stat_free(copy);
+  if (error)
+    caml_unix_error(error, "send", Nothing);
   CAMLreturn(Val_unit);
 }

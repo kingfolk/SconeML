@@ -36,7 +36,7 @@ checker requires.
 | --- | --- | --- |
 | A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file, with f32 literals rounded to the nearest number | `text` in `bindings/ocaml/test/trust_contracts.ml` |
 | A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
-| A3 | The path given as `checker` leads to the checker built from these files, and its answer arrives unchanged | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
+| A3 | The path given as `checker` leads to the checker built from these files. Each of its answers arrives unchanged, and is for the request with its number | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
 | A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slot of the result | `evidence` in `bindings/ocaml/test/verified_contracts.ml` |
 | A5 | OCaml runs the few forms of `host_stage.ml` as `Host.lean` says | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |
 | A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |

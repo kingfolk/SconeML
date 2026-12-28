@@ -2,7 +2,10 @@
 
 ## 0.10.0 (in development)
 
-Nothing yet.
+- Checked plans keep [one checker process](docs/verified-plans.md#the-checker-process) for many
+  plans and runs instead of starting one each time. A small run on the GPU takes 0.3 ms instead of
+  5 ms. `sconeml-proof serve` answers requests on its standard input, with the same words as
+  a single check. A rejection now names the reason that the checker gave.
 
 ## 0.9.0 (2026-12-28)
 
