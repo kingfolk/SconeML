@@ -18,3 +18,8 @@
  (name gpt2_generate)
  (modules gpt2_generate)
  (libraries scone gpt2 unix))
+(library
+ (name digits)
+ (modules digits)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))

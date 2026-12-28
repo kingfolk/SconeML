@@ -319,7 +319,8 @@ allocate.
 
 The binding has its own programs in `bindings/ocaml/test`: `contracts`, `session_contracts`,
 `device_contracts`, `tune_contracts`, `kernel_contracts`, `mixed_contracts`, `file_contracts`,
-the examples `transformer_contracts`, `training_contracts` and `gpt2_contracts`, and Python
+the examples `transformer_contracts`, `training_contracts`, `gpt2_contracts` and
+[`digits_contracts`](verified-plans.md#a-trained-network), and Python
 scripts that check the messages of the compiler for wrong programs. `gpt2_check` compares with
 the published weights if `SCONEML_GPT2_DIR` names a folder that has them; see [model
 files](model-files.md).

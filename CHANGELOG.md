@@ -10,7 +10,8 @@
   instead of 42 ms on an Apple M1, and an ordinary session takes 9 ms. The bits of the results
   stay the same. The protocol of the evidence is `scone11`, so evidence of 0.10.0 needs its own checker.
 - [Checked plans](docs/verified-plans.md#programs) take `min` and `max` of two tensors, so a network can have
-  the layer `max x 0.` between two products.
+  the layer `max x 0.` between two products. [An example](docs/verified-plans.md#a-trained-network) trains
+  a network that reads digits and runs it in a checked plan.
 - The [kernel language](docs/kernels.md) has `minimum` and `maximum`, which order `-0.` before `0.` and give a
   NaN for a NaN, as `min` and `max` in tensor programs do. The other ones, `min` and `max`, are a comparison
   and a selection as before. The [proof of results](docs/kernel-equality.md) now covers tensor programs

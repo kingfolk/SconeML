@@ -162,6 +162,29 @@ longer. The host stages are for tests and small inputs. Compiling the plan for t
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.
 
+## A trained network
+
+[`bindings/ocaml/examples/digits.ml`](../bindings/ocaml/examples/digits.ml) trains a network that reads
+digits, and then uses it in a checked plan:
+
+```ocaml
+let network = [%verified fun x v c w b -> matmul (max (matmul x v + c) 0.) w + b]
+```
+
+A row of `x` is an image of 16x16 pixels, and a row of the result has ten scores, one for each
+digit. The example draws its images itself: a digit from a small font is turned, slanted,
+stretched and moved, and each pixel gets noise. Training takes 600 steps with
+[gradients](gradients.md) in an ordinary session. Of 1000 new images, the network then reads 966 correctly.
+The test `digits_contracts` compares all scores of the checked plan with those of the
+ordinary program, bit by bit, on the host and on Metal.
+
+On an Apple M1 a run takes 0.4 ms for one image and 0.8 ms for 1000, against 0.2 ms and 0.4 ms
+in a session.
+
+The proof says that the plan computes this formula for the weights and images that it gets. It says
+nothing about how good the weights are, and training is not part of it. The step from the
+scores to a digit is the OCaml function `read` of the example.
+
 ## What a program means
 
 [Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
@@ -179,8 +202,8 @@ at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
-`let ... and ... in` with single names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
-they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
+`let ... and ... in` with single names, and local functions of unlabelled parameters. Axes and
+shapes are part of the text, so they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
 shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
 element where the sum was. Names follow the rules of OCaml:

@@ -81,6 +81,7 @@ jobs:
           (cd proof && lake build && for test in test/*.lean; do lake env lean "$test" || exit 1; done)
           python3 proof/check.py
           bindings/ocaml/_build/default/test/verified_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
+          bindings/ocaml/_build/default/test/digits_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
           python3 bindings/ocaml/test/check_trust.py --tests bindings/ocaml/_build/default/test/trust_contracts.exe \
             "$PWD/proof/.lake/build/bin/sconeml-proof"
 
