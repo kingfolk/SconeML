@@ -4,7 +4,8 @@ import Scone.Plan
 import Scone.Translation
 import Scone.Queue
 import Scone.Parallel
-import Scone.Interleaving
+import Scone.Accesses
+import Scone.Threads
 import Scone.Metal
 import Scone.Host
 import Scone.Execution

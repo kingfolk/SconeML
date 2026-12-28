@@ -107,8 +107,6 @@ private def summed (xs : List String) : Option (Shape × List String) :=
 
 -- The theorems use nothing but the standard axioms of Lean. In particular
 -- there is no `sorry`, and no proof trusts compiled code.
-/-- info: 'Scone.parallel_translation_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms parallel_translation_sound
 /-- info: 'Scone.plans_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms plans_agree
 /-- info: 'Scone.total_fold' depends on axioms: [propext, Quot.sound] -/

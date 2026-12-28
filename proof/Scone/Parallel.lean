@@ -1,4 +1,4 @@
-import Std
+import Scone.Plan
 
 /- Arithmetic and scheduling lemmas. A combine can include rounding, FTZ
 and NaN classification. No algebraic law about it is required. -/
@@ -63,3 +63,51 @@ theorem low_word (p : Nat) (near :
   omega
 
 end Scone.Parallel
+
+namespace Scone
+
+variable {α : Type} [Arithmetic α]
+
+omit [Arithmetic α] in
+private theorem tree_pass (combine : α → α → α) (leaf : Nat → α) (d i : Nat) :
+    Parallel.tree combine (fun k => combine (leaf (2*k)) (leaf (2*k+1))) d i =
+      Parallel.tree combine leaf (d+1) (2*i) := by
+  induction d generalizing i with
+  | zero => rfl
+  | succ d ih =>
+    rw [Parallel.tree, ih, ih, Nat.mul_add, ← Nat.pow_succ']
+    rfl
+
+-- The passes of a sum, the fixed tree with zero for the missing leaves, and the
+-- strided rounds with barriers of M59 agree without reassociation. They need
+-- only that zero and zero are zero.
+theorem total_tree (zeros : Arith.add.apply (zero : α) zero = zero) (n : Nat) (term : Nat → α) :
+    let leaf (k : Nat) := if k < n then term k else zero
+    ∃ d, n ≤ 2^d ∧
+      total n term = Arith.add.apply (Parallel.tree Arith.add.apply leaf d 0) zero ∧
+      total n term = Arith.add.apply (Parallel.scratch Arith.add.apply leaf d 0) zero := by
+  have same : ∀ (leaf : Nat → α) (d : Nat),
+      Parallel.scratch Arith.add.apply leaf d 0 = Parallel.tree Arith.add.apply leaf d 0 := by
+    intro leaf d
+    simpa using Parallel.fixed_tree Arith.add.apply leaf d 0
+  simp only [same, and_self]
+  induction n using Nat.strongRecOn generalizing term with
+  | ind n ih =>
+    rw [total]
+    split
+    · rename_i small
+      exact ⟨1, small, rfl⟩
+    · obtain ⟨d, enough, tree⟩ := ih (half n) (by unfold half; omega) (neighbours n term)
+      refine ⟨d+1, by rw [Nat.pow_succ]; unfold half at enough; omega, ?_⟩
+      have leaves : (fun k => if k < half n then neighbours n term k else zero) = fun k =>
+          Arith.add.apply (if 2*k < n then term (2*k) else zero)
+            (if 2*k+1 < n then term (2*k+1) else zero) := by
+        funext k
+        split
+        · rfl
+        · have : half n ≤ k := by omega
+          unfold half at this
+          rw [if_neg (by omega), if_neg (by omega), zeros]
+      rw [tree, leaves, tree_pass Arith.add.apply (fun k => if k < n then term k else zero)]
+
+end Scone

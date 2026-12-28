@@ -2,7 +2,9 @@
 
 ## 0.11.0 (in development)
 
-Nothing yet.
+- Lean proves that the threads of a stage of a [checked plan](docs/verified-plans.md#parallel-execution)
+  have no data race, and that the result is the same for every order of their loads and stores. Before,
+  the proof was about threads that run one after another, in any order.
 
 ## 0.10.0 (2026-12-28)
 
