@@ -32,11 +32,24 @@ belongs to the checker of its release. The C++ interface is not stable: use the 
   use 4.16.
 - An error is corrected, even if a program relied on it. The [changelog](../CHANGELOG.md) says so.
 
+## How the tests compare versions
+
+Each release copies the C header and the OCaml interfaces to `test/abi`. The tests compare
+
+- this version with the latest release,
+- the latest release with the one before, so that a function that a release loses is still noticed when
+  the copies are new,
+- this version with 0.3.0, for C, and with 1.0, from its first candidate on.
+
+New functions, and new cases and fields of the types above, are accepted. What is changed or missing is
+an error. After the release of 1.0 the files in `test/abi/1.0`, and the programs and commands below, do not change any
+more. `tools/version.py frozen` compares them with the tag `v1.0.0`, and no version is published
+without it.
+
 ## Programs that 1.0 accepts
 
 [`programs_1_0.ml`](../bindings/ocaml/test/programs_1_0.ml) uses every form of the syntax. Each
-program runs on the CPU and on Metal, and its results are written down beside it. After the release of 1.0
-this file does not change any more.
+program runs on the CPU and on Metal, and its results are written down beside it.
 
 | Program | What it uses |
 | --- | --- |
@@ -63,7 +76,7 @@ this file does not change any more.
 ## Commands that 1.0 accepts
 
 [`answers-1.0.json`](../test/abi/answers-1.0.json) has commands with their files, exit status and
-answers. Programs run on all backends. This file does not change after the release of 1.0 either.
+answers. Programs run on all backends.
 
 | Command | What it shows |
 | --- | --- |

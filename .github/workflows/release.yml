@@ -11,6 +11,9 @@ on:
       - CMakeLists.txt
       - examples/ocaml-consumer/**
       - packages/**
+      - test/abi/1.0/**
+      - test/abi/answers-1.0.json
+      - bindings/ocaml/test/programs_1_0.ml
       - tools/package.sh
       - tools/validate-package.sh
       - tools/version.py
@@ -37,6 +40,9 @@ jobs:
 
       - name: Compare all places that name the version
         run: tools/version.py check
+
+      - name: Compare what version 1.0 fixed with its tag
+        run: tools/version.py frozen
 
       - name: Check the tag and write the notes
         if: github.event_name == 'push'

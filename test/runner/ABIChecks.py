@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compares the C header with that of the latest release. ABI 1 only grows: every declaration
+"""Compares the C header with those of earlier releases. ABI 1 only grows: every declaration
 and constant of a release stays, and the library has all functions.
 
-`tools/version.py release` copies the header to test/abi/released.h."""
+`tools/version.py release` copies the header to test/abi/released.h, and the header that was there
+to previous.h. A declaration that a release loses is missing in one of them."""
 import argparse
 import pathlib
 import re
@@ -49,10 +50,14 @@ def changes(old, new):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--library', required=True)
 a = parser.parse_args()
-header = (root / 'include/sconeml.h').read_text(encoding='utf-8')
-released = (root / 'test/abi/released.h').read_text(encoding='utf-8')
-first = (root / 'test/abi/0.3.0/sconeml.h').read_text(encoding='utf-8')
-for name, old, new in [('0.3.0 to the latest release', first, released), ('the latest release to this one', released, header)]:
+header, released, previous, first = [(root / name).read_text(encoding='utf-8') for name in (
+    'include/sconeml.h', 'test/abi/released.h', 'test/abi/previous.h', 'test/abi/0.3.0/sconeml.h')]
+pairs = [('version 0.3.0 to this one', first, header), ('the release before to the latest one', previous, released),
+         ('the latest release to this version', released, header)]
+stable = root / 'test/abi/1.0/sconeml.h'  # from the first candidate of 1.0 on
+if stable.exists():
+    pairs.append(('version 1.0 to this one', stable.read_text(encoding='utf-8'), header))
+for name, old, new in pairs:
     found = changes(old, new)
     if found:
         sys.exit(f'ABI 1 changed from {name}:\n' + '\n'.join(found))

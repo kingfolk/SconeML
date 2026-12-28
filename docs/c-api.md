@@ -17,8 +17,9 @@ with each newer library, without compiling it again:
   passes the value that it was compiled with, and gets as many entries as before.
 - An operation that was rejected can be accepted by a later version.
 
-The test `c_abi_contracts` compares [the header](../include/sconeml.h) with those of version 0.3.0 and of the latest
-release, and checks that the library exports each function. The tests `c_abi_0_3_0_*` are
+The test `c_abi_contracts` compares [the header](../include/sconeml.h) with those of version 0.3.0 and of the
+[latest releases](compatibility.md#how-the-tests-compare-versions), and checks that the library exports
+each function. The tests `c_abi_0_3_0_*` are
 [programs of version 0.3.0](../test/abi/0.3.0), which are built with its header.
 
 ## Graphs and execution

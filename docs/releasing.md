@@ -23,8 +23,9 @@ file comes from the machine of a developer.
 
    It writes the date into the [changelog](../CHANGELOG.md) and the number into all files that
    name it. The changelog becomes the text of the release; `tools/version.py notes 0.10.0`
-   shows it. The C header and the OCaml interfaces are copied to `test/abi`, so that [later
-   versions keep them](compatibility.md).
+   shows it. The C header and the OCaml interfaces are copied to `test/abi/released*`, and the copies of
+   the release before to `test/abi/previous*`. The tests compare all of them, so they fail if the
+   release has [lost a function](compatibility.md#how-the-tests-compare-versions).
 
 3. Tag the merged commit:
 
@@ -55,7 +56,8 @@ This makes `1.0.0-rc.1` from `1.0.0-dev`, and `1.0.0-rc.2` the next time. In opa
 `1.0.0~rc.1`, which comes before `1.0.0`. The section of the changelog belongs to the candidate, and step 4
 begins `1.0.0` again. GitHub shows it as a prerelease. The install guide and the Readme keep naming the
 latest release, and the text of the candidate has the address of its package. The tests of
-[compatibility](compatibility.md) compare with the candidate from then on.
+[compatibility](compatibility.md) compare with the candidate from then on. Candidates of 1.0.0, and then 1.0.0
+itself, also write the interfaces to `test/abi/1.0`. No later version changes these files.
 
 ## What the tag starts
 
@@ -63,7 +65,7 @@ The workflow `Release` has four jobs. Nothing is public before the last one:
 
 | Job | Work |
 | --- | --- |
-| Version and notes | The tag belongs to the version, all files agree, the commit is part of `main`, and the version is not released yet |
+| Version and notes | The tag belongs to the version, all files agree, what [version 1.0 fixed](compatibility.md#how-the-tests-compare-versions) is as in its tag, the commit is part of `main`, and the version is not released yet |
 | Linux | All [Linux tests](tensor-program-cli.md#linux), also with [sanitizers](testing.md#sanitizers) |
 | Package for Apple silicon | `tools/package.sh`, then `tools/validate-package.sh` with Metal and Lean, which also builds the checker of the package and replays the evidence of a run, then the [checked plans](verified-plans.md) with the library of the package |
 | Publish | The release with the package, its SHA-256 and the notes; then a download from its public address |
