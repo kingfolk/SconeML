@@ -3,7 +3,7 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 0.9.0 (in development)
+## Version 0.9.0
 
 The aim of this version is a checked path for `matmul x w + b` of f32, the smallest layer of a
 network, from the source text to the result.
