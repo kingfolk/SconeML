@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Keep the version number in one state across the repository.
 
-The version is "X.Y.Z-dev" during development and "X.Y.Z" in the commit of a release.
+The version is "X.Y.Z-dev" during development, "X.Y.Z" in the commit of a release, and
+"X.Y.Z-rc.N" in that of a release candidate.
 """
 import argparse
 import datetime
@@ -12,7 +13,8 @@ import sys
 REPOSITORY = 'https://github.com/kingfolk/SconeML'
 FIRST_PACKAGE = (0, 4, 0)
 NUMBER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
-HEADING = re.compile(rf'^## ({NUMBER}) \((in development|\d{{4}}-\d\d-\d\d)\)$', re.M)
+CANDIDATE = r'-rc\.[1-9]\d*'
+HEADING = re.compile(rf'^## ({NUMBER}(?:{CANDIDATE})?) \((in development|\d{{4}}-\d\d-\d\d)\)$', re.M)
 UNWRITTEN = 'Nothing yet.'
 # Later versions keep what these declare, see docs/compatibility.md.
 INTERFACES = {'include/sconeml.h': 'test/abi/released.h',
@@ -26,7 +28,9 @@ class Problem(Exception):
 
 
 def parts(version):
-    return tuple(int(n) for n in version.split('.'))
+    """What versions are ordered by. A release comes after its candidates."""
+    number, _, candidate = version.partition('-rc.')
+    return *(int(n) for n in number.split('.')), int(candidate) if candidate else float('inf')
 
 
 class Repository:
@@ -44,24 +48,32 @@ class Repository:
         text = self.read('CHANGELOG.md')
         found = list(HEADING.finditer(text))
         if len(found) != len(re.findall(r'^## ', text, re.M)) or not found:
-            raise Problem('CHANGELOG.md: headings are "## X.Y.Z (YYYY-MM-DD)" or "(in development)"')
+            raise Problem('CHANGELOG.md: headings are "## X.Y.Z (YYYY-MM-DD)" or "(in development)", '
+                          'or have X.Y.Z-rc.N')
         ends = [m.start() for m in found[1:]] + [len(text)]
         return [(m[1], m[2], text[m.end():end].strip()) for m, end in zip(found, ends)]
+
+    def latest(self):
+        """The latest release that is no candidate. The guides name its package."""
+        for number, date, _ in self.sections():
+            if date != 'in development' and '-rc.' not in number:
+                return number
+        raise Problem('CHANGELOG.md: no version was released')
 
     def version(self):
         found = re.findall(r'TensorProgramVersion\[\] = "(.*)";',
                            self.read('src/tensor/TensorProgramAPI.h'))
-        if len(found) != 1 or not re.fullmatch(NUMBER + '(-dev)?', found[0]):
-            raise Problem('src/tensor/TensorProgramAPI.h: expected one version X.Y.Z or X.Y.Z-dev')
+        if len(found) != 1 or not re.fullmatch(f'{NUMBER}(-dev|{CANDIDATE})?', found[0]):
+            raise Problem('src/tensor/TensorProgramAPI.h: expected one version X.Y.Z, X.Y.Z-dev or X.Y.Z-rc.N')
         return found[0]
 
     def places(self, version, released):
         """Each file that names a version: a pattern, its text, and how often it occurs."""
-        number = version.removesuffix('-dev')
-        if version == number:
-            state = f'Version: `{number}`; see the [changelog](CHANGELOG.md).'
+        if '-' not in version:
+            state = f'Version: `{version}`; see the [changelog](CHANGELOG.md).'
         else:
-            state = (f'Development version: `{version}`. The latest release is\n'
+            kind = 'Development version' if version.endswith('-dev') else 'Release candidate'
+            state = (f'{kind}: `{version}`. The latest release is\n'
                      f'[{released}]({REPOSITORY}/releases/tag/v{released}); see the\n'
                      '[changelog](CHANGELOG.md).')
         return [
@@ -71,7 +83,7 @@ class Repository:
             ('bindings/ocaml/dune-project', r'^\(version .*\)$',
              f'(version {version.replace("-", "~")})', 1),
             ('test/runner/CLIChecks.py', r"\['SconeML','.*?'\]", f"['SconeML','{version}']", 1),
-            ('Readme.md', r'^(?:Version|Development version): (?:.+\n)+?.*\(CHANGELOG\.md\)\.$'
+            ('Readme.md', r'^(?:Version|Development version|Release candidate): (?:.+\n)+?.*\(CHANGELOG\.md\)\.$'
              r'|^Version: .*\(CHANGELOG\.md\)\.$', state, 1),
             ('docs/install.md', rf'/v{NUMBER}/', f'/v{released}/', 2),
             ('docs/install.md', rf'sconeml-{NUMBER}-macos', f'sconeml-{released}-macos', 4),
@@ -93,30 +105,29 @@ class Repository:
         for name, copy in INTERFACES.items():
             if version == number and self.read(name) != self.read(copy):
                 raise Problem(f'{copy}: differs from {name} of the release')
-        released = [s[0] for s in sections if s[1] != 'in development']
-        if not released:
-            raise Problem('CHANGELOG.md: no version was released')
-        for name, pattern, expected, count in self.places(version, released[0]):
+        for name, pattern, expected, count in self.places(version, self.latest()):
             found = re.findall(pattern, self.read(name), re.M)
             if found != [expected] * count:
                 raise Problem(f'{name}: expected {count} times {expected!r}, found {found}')
         return version
 
-    def change(self, version, released):
-        for name, pattern, text, _ in self.places(version, released):
+    def change(self, version):
+        for name, pattern, text, _ in self.places(version, self.latest()):
             self.write(name, re.sub(pattern, lambda _: text, self.read(name), flags=re.M))
 
-    def release(self, date):
+    def release(self, date, candidate=False):
         version = self.check()
         number = version.removesuffix('-dev')
         if version == number:
             raise Problem(f'{number} is no version in development')
         if self.sections()[0][2] in ('', UNWRITTEN):
             raise Problem(f'CHANGELOG.md: {number} says nothing')
-        text = self.read('CHANGELOG.md')
+        text, new = self.read('CHANGELOG.md'), number
+        if candidate:
+            new += f'-rc.{1 + sum(s[0].startswith(number + "-rc.") for s in self.sections())}'
         self.write('CHANGELOG.md', text.replace(
-            f'## {number} (in development)', f'## {number} ({date.isoformat()})', 1))
-        self.change(number, number)
+            f'## {number} (in development)', f'## {new} ({date.isoformat()})', 1))
+        self.change(new)
         for name, copy in INTERFACES.items():
             self.write(copy, self.read(name))
         return self.check()
@@ -130,7 +141,7 @@ class Repository:
         text = self.read('CHANGELOG.md')
         self.write('CHANGELOG.md', text.replace(
             f'## {version} (', f'## {number} (in development)\n\n{UNWRITTEN}\n\n## {version} (', 1))
-        self.change(number + '-dev', version)
+        self.change(number + '-dev')
         return self.check()
 
     def notes(self, number):
@@ -166,6 +177,7 @@ def main():
     check.add_argument('--tag', help='also require this tag of a release, such as v0.4.0')
     release = commands.add_parser('release', help='turn the version in development into a release')
     release.add_argument('--date', type=datetime.date.fromisoformat, default=datetime.date.today())
+    release.add_argument('--candidate', action='store_true', help='make the next release candidate X.Y.Z-rc.N')
     develop = commands.add_parser('develop', help='begin the next version')
     develop.add_argument('number')
     notes = commands.add_parser('notes', help='print the text of a release')
@@ -179,7 +191,7 @@ def main():
                 raise Problem(f'the tag {a.tag} does not belong to version {version}')
             print(version)
         elif a.command == 'release':
-            print(repository.release(a.date))
+            print(repository.release(a.date, a.candidate))
         elif a.command == 'develop':
             print(repository.develop(a.number))
         else:

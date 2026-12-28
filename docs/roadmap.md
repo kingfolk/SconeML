@@ -39,6 +39,7 @@ comes first. What it needs is in place:
    notices changes of the OCaml interface.
 4. [x] M83: The package is [installed and used](install.md#making-a-package) in a sandbox, with its own
    checker and the replay of evidence.
+5. [x] M84: The tools can publish [candidates](releasing.md#release-candidates) such as `1.0.0-rc.1`.
 
 ## Version 0.9.0
 
