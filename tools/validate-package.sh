@@ -107,6 +107,28 @@ server.serve_forever()' "$task_folder/served" > "$task_folder/port" 2> "$task_fo
   cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/examples/ocaml" "$task_folder/consumer"
   opam exec -- dune build --root "$task_folder/consumer" ./main.exe
   clean "$task_folder/consumer/_build/default/main.exe" ${task_mode:+"$task_mode"}
+  # The checker from the sources in the package, as the install guide builds it, then a checked
+  # plan, and its evidence once more. A changed one is rejected.
+  if [[ -n "${SCONEML_LEAN:-}" ]]; then
+    cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/proof" "$task_folder/proof"
+    clean env PATH="$SCONEML_LEAN/bin:/usr/bin:/bin" sh -c "cd '$task_folder/proof' && lake build" \
+      > "$task_folder/lake.log" 2>&1 || { cat "$task_folder/lake.log"; fail "the checker cannot be built"; }
+    clean python3 "$task_folder/proof/check.py"
+    task_checker="$task_folder/proof/.lake/build/bin/sconeml-proof"
+    opam exec -- dune build --root "$task_folder/consumer" ./checked.exe
+    clean "$task_folder/consumer/_build/default/checked.exe" "$task_checker" "$task_folder/evidence"
+    clean xargs -0 "$task_checker" < "$task_folder/evidence"
+    python3 -c 'import sys
+arguments = open(sys.argv[1], "rb").read().split(b"\0")
+arguments[-2] = arguments[-2].replace(b"1", b"2", 1)
+open(sys.argv[2], "wb").write(b"\0".join(arguments))' "$task_folder/evidence" "$task_folder/changed"
+    if cmp -s "$task_folder/evidence" "$task_folder/changed" ||
+      clean xargs -0 "$task_checker" < "$task_folder/changed"; then
+      fail "the checker accepts changed evidence"
+    fi
+  else
+    printf 'Skipped the checker: SCONEML_LEAN names no folder of Lean 4.24.0\n'
+  fi
   opam remove -y sconeml libsconeml > "$task_folder/opam.log" 2>&1
   if [[ -e "$(opam var lib)/libsconeml" || -e "$(opam var bin)/sconeml" ]]; then
     fail "opam leaves files behind"

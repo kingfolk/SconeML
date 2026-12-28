@@ -101,6 +101,12 @@ dune install --root "$task_root/bindings/ocaml" --prefix "$task_install"
 export OCAMLPATH="$task_install/lib${OCAMLPATH:+:$OCAMLPATH}"
 dune exec --root "$task_root/examples/ocaml-consumer" --build-dir "$task_build/ocaml-consumer" \
   ./main.exe -- ${task_mode:+"$task_mode"}
+# A checked plan, whose evidence is then checked again without OCaml.
+if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
+  dune exec --root "$task_root/examples/ocaml-consumer" --build-dir "$task_build/ocaml-consumer" \
+    ./checked.exe -- "$SCONEML_METAL_CHECKER" "$task_logs/evidence"
+  xargs -0 "$SCONEML_METAL_CHECKER" <"$task_logs/evidence"
+fi
 # So do the programs in the documents.
 python3 "$task_root/bindings/ocaml/test/check_examples.py" --build "$task_build/ocaml-examples" \
   ${task_mode:+"$task_mode"} "$task_root"/*.md "$task_root"/docs/*.md

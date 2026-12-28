@@ -21,6 +21,11 @@
 - [One page](docs/compatibility.md) says what will stay the same from version 1.0 on, and lists OCaml
   programs and commands that every later version has to accept. Tests run them, and compare the
   interface of the library with that of the latest release.
+- The package has [a program](docs/install.md#optional-verified-plans) that runs a checked plan and keeps the
+  evidence, which the checker can read again later. The check of a package builds the checker from
+  the sources in it, and runs this program without access to Homebrew and the checkout.
+- Fixed: `check.py` of the plan checker, which the [install guide](docs/install.md#optional-verified-plans)
+  runs, stopped with a syntax error in Python 3.9, the version of macOS. The checker itself was not affected.
 
 ## 0.10.0 (2026-12-28)
 
