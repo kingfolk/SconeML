@@ -49,7 +49,7 @@ version of the ABI, whose number alone does not tell whether a library has them.
 | `run_options_default` | the options of a run: the CPU, unless changed |
 | `session_create`, `session_execute`, `session_execute_into`, `session_compilation_statistics`, `session_release` | [sessions](metal-sessions.md), which compile once; NULL options select Resident |
 | `buffer_create`, `_write`, `_read`, `_release`, also with `_bytes` for f16 and vectors | device memory |
-| `queue_trace_create`, `_finish`, `_events`, `_release` | [recording the private queue of a verified i32 plan](verified-plans.md#queue-evidence) |
+| `queue_trace_create`, `_finish`, `_events`, `_release` | [recording the private queue of a verified plan](verified-plans.md#queue-evidence) |
 | `session_launch`, `synchronize`, `memory_get_statistics`, `memory_trim` | [device tensors](device-tensors.md): work without waiting |
 | `kernel_create`, `kernel_source`, `kernel_launch`, `kernel_release` | [compute kernels](kernels.md#text-form-and-c-abi) as text |
 | `kernel_create_verified`, `kernel_launch_verified` | [launching only proven kernels](kernel-verification.md#proof-gated-execution) |

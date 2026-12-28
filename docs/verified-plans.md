@@ -95,19 +95,42 @@ test](trusted-base.md#the-assumptions) compares both with ordinary programs. So 
 returns the bits of the ordinary program. All NaNs count as one number, and their bits can differ.
 A view keeps subnormal numbers.
 
+This is a layer of a network, checked from its text to the bits of the result:
+
 ```ocaml
 open Scone
-let line ~checker x =
-  let plan = Verified.compile_source ~checker F32 [|"x", shape x|]
-    [%verified fun x -> x * 0.5 + 2.5] in
-  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () -> Verified.run plan x)
+let layer ~checker x w b =
+  let plan = Verified.compile_source ~checker ~map:GPU ~reduce:GPU
+    F32 [|"x", shape x; "w", shape w; "b", shape b|]
+    [%verified fun x w b -> matmul x w + b] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute plan [|"x", x; "w", w; "b", b|])
 
 let () =
   Option.iter (fun checker ->
-    let x = tensor_f32 ~shape:[|2|] [|1.; -25.|] in
-    assert (values_f32 (line ~checker x) = [|3.; -10.|]))
+    let x = tensor_f32 ~shape:[|2;3|] [|1.; 2.; 3.; 4.; 5.; 6.|]
+    and w = tensor_f32 ~shape:[|3;2|] [|0.5; 0.; 0.; 0.5; 1.; -1.|]
+    and b = tensor_f32 ~shape:[|2|] [|0.25; -0.25|] in
+    assert (values_f32 (layer ~checker x w b) = [|3.75; -2.25; 8.25; -3.75|]))
     (Sys.getenv_opt "SCONEML_METAL_CHECKER")
 ```
+
+Its plan has two stages, the product and the sum with `b`. Lean proves for all inputs of these
+shapes that each element of the result is `((0 + x[i;0]*w[0;j]) + x[i;1]*w[1;j] + ...) + 0 + b[j]`
+in this order, and [A13](trusted-base.md#the-assumptions) says what each `+` and `*` gives.
+
+The proof costs speed. These are medians of whole runs on an Apple M1, with all inputs and the
+result copied, against an ordinary [session](metal-sessions.md) that gives the same bits:
+
+| `x` times `w` | Ordinary session | Checked plan, GPU | Checked plan, host |
+| --- | --- | --- | --- |
+| 64x784 times 784x10 | 0.3 ms | 5 ms | 28 ms |
+| 256x256 times 256x256 | 0.5 ms | 6 ms | 790 ms |
+| 784x784 times 784x100 | 1 ms | 8 ms | not measured |
+| 1024x1024 times 1024x1024 | 10 ms | 50 ms | not measured |
+
+A run on the GPU takes about 5 ms even for small matrices. For large ones the simple loop is slower
+than the kernels of ordinary programs. The host stages are for tests and small inputs.
 
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.

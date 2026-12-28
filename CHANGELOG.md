@@ -8,9 +8,9 @@
   an axis computes its terms in one loop. `sconeml_program_i32_graph` writes these nodes and shapes
   such as `2x3`, and needs a larger `SCONEML_I32_GRAPH_CAPACITY`.
 - Checked plans also take [programs of f32](docs/verified-plans.md#f32) with `+`, `-`, `*`, `matmul` of
-  two matrices and views. A matrix product has one thread for each element, which adds the
-  products in ascending order.
-  Lean proves that a plan has the operations of the program in its order. The rounding of a single
+  two matrices and views, so [a layer `matmul x w + b`](docs/verified-plans.md#f32) is checked from
+  its text to the bits of the result. A matrix product has one thread for each element, which adds
+  the products in ascending order, and is slower than in ordinary programs. Lean proves that a plan has the operations of the program in its order. The rounding of a single
   one is an [assumption with a test](docs/trusted-base.md#the-assumptions). In OCaml, `Verified.t` and
   `Verified.source` have the type of the elements as a parameter, and `Verified.compile_source`
   takes it before the shapes, as `Kernel.compile` does. C has `sconeml_program_f32_graph`.
