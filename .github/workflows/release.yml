@@ -106,8 +106,8 @@ jobs:
             https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-darwin_aarch64.tar.zst
           echo "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf  $RUNNER_TEMP/lean.tar.zst" | shasum -a 256 -c -
           zstd -dc "$RUNNER_TEMP/lean.tar.zst" | tar -xf - -C "$RUNNER_TEMP"
-          export PATH="$RUNNER_TEMP/lean-4.24.0-darwin_aarch64/bin:$PATH"
-          (cd proof && lake build)
+          # Lean has its own clang, which cannot link OCaml programs. So only lake gets this path.
+          (cd proof && PATH="$RUNNER_TEMP/lean-4.24.0-darwin_aarch64/bin:$PATH" lake build)
           python3 proof/check.py
           mkdir "$RUNNER_TEMP/package"
           tar -xf dist/sconeml-*-macos-arm64.tar.xz -C "$RUNNER_TEMP/package" --strip-components 1

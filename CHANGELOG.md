@@ -1,19 +1,31 @@
 # Changelog
 
-## 0.9.0 (in development)
+## 0.9.0 (2026-12-28)
 
-- [Checked plans](docs/verified-plans.md#programs) accept tensors with up to 8 axes, repeated axes
-  of extent one, `transpose`, `reshape`, `broadcast` and `sum` along one axis. A view is another
-  index in the stage that reads it, and Lean proves that it reads the right element. A sum along
-  an axis computes its terms in one loop. `sconeml_program_i32_graph` writes these nodes and shapes
-  such as `2x3`, and needs a larger `SCONEML_I32_GRAPH_CAPACITY`.
-- Checked plans also take [programs of f32](docs/verified-plans.md#f32) with `+`, `-`, `*`, `matmul` of
-  two matrices and views, so [a layer `matmul x w + b`](docs/verified-plans.md#f32) is checked from
-  its text to the bits of the result. A matrix product has one thread for each element, which adds
-  the products in ascending order, and is slower than in ordinary programs. Lean proves that a plan
-  has the operations of the program in its order. The rounding of a single one is an [assumption with a test](docs/trusted-base.md#the-assumptions). In OCaml, `Verified.t` and
-  `Verified.source` have the type of the elements as a parameter, and `Verified.compile_source`
-  takes it before the shapes, as `Kernel.compile` does. C has `sconeml_program_f32_graph`.
+The [checked path](docs/verified-plans.md) now reaches the smallest layer of a network:
+[`matmul x w + b`](docs/verified-plans.md#f32) of f32. Lean checks it from the program text to the
+result, which has the bits of the ordinary program. How a single `+`, `-` or `*` of f32 rounds
+is not proven, but one of the 13 [assumptions with a test](docs/trusted-base.md#the-assumptions).
+
+- [Checked plans](docs/verified-plans.md#programs) take programs of f32 with `+`, `-`, `*`, `matmul` of
+  two matrices and views. Lean proves that a plan has the operations of the program in its order.
+  The first plan with a GPU stage for f32 compares the device with the host, and is rejected if
+  they round differently. Stages on the host need the usual rounding mode, to nearest. There is no
+  `sum` of f32 yet.
+- They also take tensors with up to 8 axes, `transpose`, `reshape`, `broadcast`, and shapes that
+  repeat along axes of extent one. Lean proves that each stage reads the right elements. `sum`
+  along one axis works for i32.
+- Checked plans are slower than [sessions](docs/metal-sessions.md). A run on the GPU takes about 5 ms
+  even for small matrices, and a product of two 1024x1024 matrices 50 ms instead of 10 ms on
+  an Apple M1.
+- `Verified.t` and `Verified.source` now have the type of the elements as a parameter, as in
+  `i32 Verified.t`. `Verified.compile_source` takes that type before the shapes, as
+  `Kernel.compile` does: `Verified.compile_source ~checker I32 [|"x", [|3|]|] program`.
+- In C, `sconeml_program_f32_graph` writes the graph of an f32 program for the checker.
+  `sconeml_program_i32_graph` also writes views and shapes such as `2x3`, and
+  `SCONEML_I32_GRAPH_CAPACITY` is larger.
+- The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
+  for 0.9.0. Evidence of version 0.8 can only be replayed with the checker of 0.8.
 - `tools/validate-ocaml.sh --require-metal` fails without `SCONEML_METAL_CHECKER`. Before, it left
   out all tests of checked plans. The package for a release is now checked with them too.
 
