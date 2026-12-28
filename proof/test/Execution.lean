@@ -8,7 +8,7 @@ private def stages : List Stage :=
   [⟨⟨.map, 0, false, 1, 3, 3, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3]⟩,
    ⟨⟨.map, 0, false, 2, 3, 3, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
     [3, 3]⟩]
-private def held (version : Nat) : Held := (3, if version = 1 then double else total)
+private def held (version : Nat) : Held := (3, none, if version = 1 then double else total)
 private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true) :=
   process ⟨[], 2, [3]⟩ stages held (fun _ => []) (layout bs) success
     [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun _ => old)

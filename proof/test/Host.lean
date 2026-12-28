@@ -26,23 +26,37 @@ private def run (e : Exp) (env : Env := []) := e.eval none none none env
 -- (x + -5) * s, for two elements.
 private def tree : Tree := .binary .mul (.binary .add (.load 0 .thread) (.constant 0xfffffffb))
   (.load 1 (.number 0))
-#guard code 2 tree ==
+#guard code 2 none tree ==
   some "host 2 (mul (add (load x0 (global_id 0)) (i32 -5)) (load x1 (u32 0)))"
-#guard stage [[7, 8], [3]] 2 tree == some [6, 9]
-#guard stage [[7], [3]] 2 tree == none
-#guard stage [[7, 8]] 2 tree == none
-#guard stage [] (-1) (.constant 0) == none
-#guard stage [] 0 tree == some []
-#guard stage [[1, 2, 3]] 2 (embed (.pair 3)) == some [3, 3]
+#guard stage [[7, 8], [3]] 2 none tree == some [6, 9]
+#guard stage [[7], [3]] 2 none tree == none
+#guard stage [[7, 8]] 2 none tree == none
+#guard stage [] (-1) none (.constant 0) == none
+#guard stage [] 0 none tree == some []
+#guard stage [[1, 2, 3]] 2 none (embed (.pair 3)) == some [3, 3]
 
 -- The transpose of a matrix with two rows, and an index that is outside.
 private def turned : Tree :=
   .load 0 (.sum (.quotient .thread 2) (.product (.remainder .thread 2) 3))
-#guard code 6 turned == some
+#guard code 6 none turned == some
   "host 6 (load x0 (add (div (global_id 0) (u32 2)) (mul (rem (global_id 0) (u32 2)) (u32 3))))"
-#guard stage [[1, 2, 3, 4, 5, 6]] 6 turned == some [1, 4, 2, 5, 3, 6]
-#guard stage [[1, 2, 3, 4, 5]] 6 turned == none
-#guard stage [[1, 2]] 2 (.load 0 (.quotient .thread 0)) == none
+#guard stage [[1, 2, 3, 4, 5, 6]] 6 none turned == some [1, 4, 2, 5, 3, 6]
+#guard stage [[1, 2, 3, 4, 5]] 6 none turned == none
+#guard stage [[1, 2]] 2 none (.load 0 (.quotient .thread 0)) == none
+
+-- The sums of two rows, and those of three columns.
+private def rows : Tree := .load 0 (.sum (.product .thread 3) .term)
+private def columns : Tree := .load 0 (.sum .thread (.product .term 3))
+#guard code 2 (some 3) rows ==
+  some "host 2 sum 3 (load x0 (add (mul (global_id 0) (u32 3)) term))"
+#guard stage [[1, 2, 3, 4, 5, 6]] 2 (some 3) rows == some [6, 15]
+#guard stage [[1, 2, 3, 4, 5, 6]] 3 (some 2) columns == some [5, 7, 9]
+#guard stage [[1, 2, 3, 4, 5]] 2 (some 3) rows == none
+#guard stage [[]] 2 (some 0) rows == some [0, 0]
+#guard stage [[]] 2 (some (-1)) rows == some [0, 0]
+#guard stage [[0x7fffffff, 1]] 1 (some 2) (.load 0 .term) == some [0x80000000]
+-- Without a sum the position is 0.
+#guard stage [[4, 5]] 2 none (.load 0 .term) == some [4, 4]
 
 /-- info: 'Scone.Host.stage_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.stage_sound

@@ -3,9 +3,10 @@
 ## 0.9.0 (in development)
 
 - [Checked plans](docs/verified-plans.md#programs) accept tensors with up to 8 axes, repeated axes
-  of extent one, `transpose`, `reshape` and `broadcast`. A view is another index in the stage that
-  reads it, and Lean proves that it reads the right element. `sconeml_program_i32_graph` writes
-  these nodes and shapes such as `2x3`, and needs a larger `SCONEML_I32_GRAPH_CAPACITY`.
+  of extent one, `transpose`, `reshape`, `broadcast` and `sum` along one axis. A view is another
+  index in the stage that reads it, and Lean proves that it reads the right element. A sum along
+  an axis computes its terms in one loop. `sconeml_program_i32_graph` writes these nodes and shapes
+  such as `2x3`, and needs a larger `SCONEML_I32_GRAPH_CAPACITY`.
 
 ## 0.8.0 (2026-12-27)
 

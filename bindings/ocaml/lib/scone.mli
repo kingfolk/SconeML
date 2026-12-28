@@ -645,9 +645,9 @@ module Session : sig
 end
 
 (** Plans checked by the independent Lean executable. The program has i32
-    scalars and vectors as inputs, one result, and consists of constants,
-    [+], [-], [*] and [sum]. Vectors that meet in an operation have equal
-    lengths. *)
+    tensors as inputs, one result, and consists of constants, [+], [-], [*],
+    [sum], [transpose], [reshape] and [broadcast]. Tensors have at most 8
+    axes. *)
 module Verified : sig
   type device = Host | GPU
   type t
@@ -656,7 +656,7 @@ module Verified : sig
       The program can be closed after compilation. Keep the checker
       available and trusted for the lifetime of the plan.
 
-      [map] and [reduce] place elementwise stages and the passes of sums.
+      [map] and [reduce] place elementwise stages and those of sums.
       [fuse] computes values that are used once within the stage that uses
       them. [reuse] assigns buffers again whose contents are no longer
       needed. No choice changes the result. *)
@@ -664,7 +664,9 @@ module Verified : sig
     ?fuse:bool -> ?reuse:bool -> i32 program -> t
 
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
-      It has [+], [-], [*], [sum], i32 literals, [let] and local functions. *)
+      It has [+], [-], [*], [sum ?axis ?keep], [transpose ?axes],
+      [reshape ~shape], [broadcast ~shape], i32 literals, [let] and local
+      functions. Axes and shapes are literals. *)
   type source
 
   (** Compiles a program for inputs of the given shapes. The checker also

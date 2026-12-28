@@ -16,6 +16,7 @@ inductive Ty where
 -- No rule of precedence is needed to read it.
 inductive Expr : Ty → Type where
   | thread : Expr .uint                                 -- global_id.x
+  | term : Expr .uint                                   -- v1, the counter of the loop
   | number (n : Word) : Expr .uint                      -- 65u
   | binary (op : Arith) (a b : Expr .uint) : Expr .uint -- (a + b)
   | quotient (a b : Expr .uint) : Expr .uint            -- k_div(a, b)
@@ -61,35 +62,60 @@ structure Buffers where
   capacity : Nat → Nat
   data : Nat → Storage
 
+-- What a thread knows when it evaluates an expression. Only the body of a loop
+-- has a counter.
+structure Registers where
+  thread : Word
+  term : Option Word
+
 -- None is undefined behavior, here a load outside of a buffer. The operator
 -- ?: evaluates only the operand that it selects. Unsigned arithmetic wraps.
-def Expr.eval (b : Buffers) (thread : Word) : {t : Ty} → Expr t → Option t.Value
-  | _, .thread => some thread
+def Expr.eval (b : Buffers) (r : Registers) : {t : Ty} → Expr t → Option t.Value
+  | _, .thread => some r.thread
+  | _, .term => r.term
   | _, .number n => some n
-  | _, .binary op x y => do return op.apply (← x.eval b thread) (← y.eval b thread)
-  | _, .quotient x y => do kDiv (← x.eval b thread) (← y.eval b thread)
-  | _, .remainder x y => do kRem (← x.eval b thread) (← y.eval b thread)
+  | _, .binary op x y => do return op.apply (← x.eval b r) (← y.eval b r)
+  | _, .quotient x y => do kDiv (← x.eval b r) (← y.eval b r)
+  | _, .remainder x y => do kRem (← x.eval b r) (← y.eval b r)
   | _, .signed n => some (asInt n)
-  | _, .wrap op x y => do
-    return asInt (op.apply (asUint (← x.eval b thread)) (asUint (← y.eval b thread)))
+  | _, .wrap op x y => do return asInt (op.apply (asUint (← x.eval b r)) (asUint (← y.eval b r)))
   | _, .load k i => do
-    let j ← i.eval b thread
+    let j ← i.eval b r
     if j.toNat < b.capacity k then some (asInt (b.data k j.toNat)) else none
-  | _, .less x y => do return decide ((← x.eval b thread).toNat < (← y.eval b thread).toNat)
-  | _, .choose c x y => do
-    if (← c.eval b thread) then x.eval b thread else y.eval b thread
+  | _, .less x y => do return decide ((← x.eval b r).toNat < (← y.eval b r).toNat)
+  | _, .choose c x y => do if (← c.eval b r) then x.eval b r else y.eval b r
 
 structure Shader where
   sources : Nat
   guard : Word
+  terms : Option Word                                   -- the end of the loop
   value : Expr .int
 
--- One thread of the grid: if (global_id.x < guard) output[global_id.x] = value;
+-- The loop, from any value of its counter:
+--   for (; v1 < end; ++v1) v0 = k_int(k_uint(v0) + k_uint(value));
+def loop (b : Buffers) (thread : Word) (value : Expr .int) (last : Word) (v0 : Int) (v1 : Word) :
+    Option Int :=
+  if v1.toNat < last.toNat then do
+    let v ← value.eval b ⟨thread, some v1⟩
+    loop b thread value last (asInt (asUint v0 + asUint v)) (v1 + 1)
+  else some v0
+termination_by last.toNat - v1.toNat
+decreasing_by
+  have := last.isLt
+  have : (v1 + 1).toNat = v1.toNat + 1 := by
+    rw [BitVec.toNat_add]; exact Nat.mod_eq_of_lt (by simp; omega)
+  omega
+
+def Shader.result (s : Shader) (b : Buffers) (thread : Word) : Option Int := match s.terms with
+  | none => s.value.eval b ⟨thread, none⟩
+  | some last => loop b thread s.value last (asInt 0) 0
+
+-- One thread of the grid: if (global_id.x < guard) output[global_id.x] = result;
 def Shader.thread (s : Shader) (b : Buffers) (capacity : Nat) (out : Storage) (id : Nat) :
     Option Storage := do
   let thread : Word := BitVec.ofNat 32 id
   if thread.toNat < s.guard.toNat then
-    let v ← s.value.eval b thread
+    let v ← s.result b thread
     if thread.toNat < capacity then
       some fun i => if i = thread.toNat then asUint v else out i
     else none
@@ -104,6 +130,7 @@ def symbol : Arith → String
 
 def Expr.text : {t : Ty} → Expr t → String
   | _, .thread => "global_id.x"
+  | _, .term => "v1"
   | _, .number n => s!"{n.toNat}u"
   | _, .binary op a b => "(" ++ a.text ++ symbol op ++ b.text ++ ")"
   | _, .quotient a b => "k_div(" ++ a.text ++ ", " ++ b.text ++ ")"
@@ -123,7 +150,7 @@ inductive Helper where
   deriving DecidableEq
 
 def Expr.calls : {t : Ty} → Expr t → List Helper
-  | _, .thread | _, .number _ | _, .signed _ => []
+  | _, .thread | _, .term | _, .number _ | _, .signed _ => []
   | _, .binary _ a b | _, .less a b => a.calls ++ b.calls
   | _, .quotient a b => .quotient :: (a.calls ++ b.calls)
   | _, .remainder a b => .remainder :: (a.calls ++ b.calls)
@@ -158,9 +185,23 @@ def helpers (calls : List Helper) : String :=
   (if remainder then
     "inline int k_rem(int a, int b) { return a % k_divisor(b); }\n" else "")
 
+def Shader.calls (s : Shader) : List Helper := match s.terms with
+  | none => s.value.calls
+  | some _ => .convert :: s.value.calls
+
+-- The statements of an active thread.
+def Shader.body (s : Shader) : String := match s.terms with
+  | none => s!"    a{s.sources}[global_id.x] = " ++ s.value.text ++ ";\n"
+  | some last =>
+    "    int v0 = as_type<int>(0u);\n" ++
+    s!"    const uint v1_end = {last.toNat}u;\n" ++
+    "    for (uint v1 = 0u; v1 < v1_end; ++v1) {\n" ++
+    "      v0 = k_int(k_uint(v0) + k_uint(" ++ s.value.text ++ "));\n    }\n" ++
+    s!"    a{s.sources}[global_id.x] = v0;\n"
+
 def Shader.text (s : Shader) : String :=
   "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC FP_CONTRACT OFF\n" ++
-  helpers s.value.calls ++
+  helpers s.calls ++
   "kernel void compute_kernel(\n" ++
   String.join ((List.range s.sources).map fun k =>
     s!"    device const int *a{k} [[buffer({k})]],\n") ++
@@ -172,12 +213,13 @@ def Shader.text (s : Shader) : String :=
   "    uint3 group_count [[threadgroups_per_grid]],\n" ++
   "    uint local_index [[thread_index_in_threadgroup]]) {\n" ++
   s!"  if ((global_id.x < {s.guard.toNat}u)) " ++ "{\n" ++
-  s!"    a{s.sources}[global_id.x] = " ++ s.value.text ++ ";\n  }\n}\n"
+  s.body ++ "  }\n}\n"
 
 /-! ## The shader of a stage -/
 
 def index : Index → Expr .uint
   | .thread => .thread
+  | .term => .term
   | .number n => .number (BitVec.ofNat 32 n)
   | .plus a b => .binary .add (index a) (index b)
   | .times a n => .binary .mul (index a) (.number (BitVec.ofNat 32 n))
@@ -192,7 +234,8 @@ def translate : Formula → Expr .int
     .choose (.less (index e) (.number (BitVec.ofNat 32 n))) (.load 0 (index e)) (.signed 0)
 
 def shader (s : Stage) : Shader :=
-  ⟨s.limits.length, BitVec.ofNat 32 s.step.guard, translate s.formula⟩
+  ⟨s.limits.length, BitVec.ofNat 32 s.step.guard, s.step.terms.map (BitVec.ofNat 32),
+    translate s.formula⟩
 
 -- Host stages have no Metal source.
 def source (s : Stage) : String := if s.step.gpu then (shader s).text else ""
@@ -211,64 +254,116 @@ private theorem not_zero {n : Nat} (some_ : 0 < n) (h : n < 2^32) : BitVec.ofNat
   rw [toNat_small h] at this
   exact absurd this (by simp; omega)
 
+-- The registers of a thread at a point. A shader without a loop has no counter.
+def Registers.At (r : Registers) (p : Point) (counts : Bool) : Prop :=
+  r.thread = BitVec.ofNat 32 p.thread ∧ (counts = true → r.term = some (BitVec.ofNat 32 p.term))
+
+private theorem at_left {r : Registers} {p : Point} {x y : Bool} (h : r.At p (x || y)) :
+    r.At p x := ⟨h.1, fun e => h.2 (by simp [e])⟩
+
+private theorem at_right {r : Registers} {p : Point} {x y : Bool} (h : r.At p (x || y)) :
+    r.At p y := ⟨h.1, fun e => h.2 (by simp [e])⟩
+
 -- Nothing wraps, since all parts of an index that fits are 32-bit words.
-theorem index_sound (b : Buffers) (limit i : Nat) (active : i < limit) (e : Index)
-    (fits : e.fits limit = true) :
-    (index e).eval b (BitVec.ofNat 32 i) = some (BitVec.ofNat 32 (e.eval i)) := by
+theorem index_sound (b : Buffers) (r : Registers) (limit p : Point) (active : p.Below limit)
+    (e : Index) (fits : e.fits limit = true) (known : r.At p e.counts) :
+    (index e).eval b r = some (BitVec.ofNat 32 (e.eval p)) := by
   induction e with
-  | thread => rfl
+  | thread => exact congrArg some known.1
+  | term => exact known.2 rfl
   | number n => rfl
   | plus x y hx hy =>
     simp only [Index.fits, Bool.and_eq_true] at fits
-    simp only [index, Expr.eval, hx fits.2.1, hy fits.2.2, Arith.apply, Index.eval,
+    simp only [index, Expr.eval, hx fits.2.1 (at_left known), hy fits.2.2 (at_right known), Arith.apply, Index.eval,
       Option.bind_eq_bind, Option.bind_some, Option.pure_def, BitVec.ofNat_add]
   | times x n hx =>
     simp only [Index.fits, Bool.and_eq_true] at fits
-    simp only [index, Expr.eval, hx fits.2.1, Arith.apply, Index.eval,
+    simp only [index, Expr.eval, hx fits.2.1 known, Arith.apply, Index.eval,
       Option.bind_eq_bind, Option.bind_some, Option.pure_def, BitVec.ofNat_mul]
   | quotient x n hx =>
     simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
-    have small := x.eval_small limit i active fits.2.1
-    have result := Nat.lt_of_le_of_lt (Nat.div_le_self (x.eval i) n) small
-    simp only [index, Expr.eval, hx fits.2.1, Index.eval, Option.bind_eq_bind, Option.bind_some,
+    have small := x.eval_small limit p active fits.2.1
+    have result := Nat.lt_of_le_of_lt (Nat.div_le_self (x.eval p) n) small
+    simp only [index, Expr.eval, hx fits.2.1 known, Index.eval, Option.bind_eq_bind, Option.bind_some,
       kDiv_eq _ _ (not_zero fits.2.2.1 fits.2.2.2), Option.some.injEq]
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_udiv, toNat_small small, toNat_small fits.2.2.2, toNat_small result]
   | remainder x n hx =>
     simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
-    have small := x.eval_small limit i active fits.2.1
-    have result := Nat.lt_of_le_of_lt (Nat.mod_le (x.eval i) n) small
-    simp only [index, Expr.eval, hx fits.2.1, Index.eval, Option.bind_eq_bind, Option.bind_some,
+    have small := x.eval_small limit p active fits.2.1
+    have result := Nat.lt_of_le_of_lt (Nat.mod_le (x.eval p) n) small
+    simp only [index, Expr.eval, hx fits.2.1 known, Index.eval, Option.bind_eq_bind, Option.bind_some,
       kRem_eq _ _ (not_zero fits.2.2.1 fits.2.2.2), Option.some.injEq]
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_umod, toNat_small small, toNat_small fits.2.2.2, toNat_small result]
 
 -- Wrapping on the unsigned bits is the arithmetic of the source language, and
 -- every load that a selected branch performs is inside of its buffer.
-theorem translate_sound (b : Buffers) (limit i : Nat) (f : Formula) (active : i < limit)
-    (fits : f.fits limit = true) (inside : ∀ k j, f.reads i k j → j < b.capacity k) :
-    (translate f).eval b (BitVec.ofNat 32 i) = some (asInt (f.evalAt b.data i)) := by
+theorem translate_sound (b : Buffers) (r : Registers) (limit p : Point) (f : Formula)
+    (active : p.Below limit) (fits : f.fits limit = true) (known : r.At p f.counts)
+    (inside : ∀ k j, f.reads p k j → j < b.capacity k) :
+    (translate f).eval b r = some (asInt (f.evalAt b.data p)) := by
   induction f with
   | load k e =>
     have bound := inside k _ ⟨rfl, rfl⟩
     simp only [Formula.fits] at fits
-    simp [translate, Expr.eval, index_sound b limit i active e fits,
-      Nat.mod_eq_of_lt (e.eval_small limit i active fits), bound, Formula.evalAt]
+    simp [translate, Expr.eval, index_sound b r limit p active e fits known,
+      Nat.mod_eq_of_lt (e.eval_small limit p active fits), bound, Formula.evalAt]
   | constant v => rfl
   | binary op x y hx hy =>
     simp only [Formula.fits, Bool.and_eq_true] at fits
-    simp only [translate, Expr.eval, hx fits.1 (fun k j h => inside k j (.inl h)),
-      hy fits.2 (fun k j h => inside k j (.inr h)), Formula.evalAt, Option.bind_eq_bind,
+    simp only [translate, Expr.eval, hx fits.1 (at_left known) (fun k j h => inside k j (.inl h)),
+      hy fits.2 (at_right known) (fun k j h => inside k j (.inr h)), Formula.evalAt, Option.bind_eq_bind,
       Option.bind_some, Option.pure_def, asUint_asInt]
   | padded e n =>
     simp only [Formula.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
-    have small := e.eval_small limit i active fits.1
+    have small := e.eval_small limit p active fits.1
     have bound := fun live => inside 0 _ ⟨rfl, rfl, live⟩
-    simp only [translate, Expr.eval, index_sound b limit i active e fits.1, toNat_small small,
+    simp only [translate, Expr.eval, index_sound b r limit p active e fits.1 known, toNat_small small,
       toNat_small fits.2, Formula.evalAt, Option.bind_eq_bind, Option.bind_some, Option.pure_def]
-    by_cases live : e.eval i < n
+    by_cases live : e.eval p < n
     · simp [live, bound live]
     · simp [live]
+
+-- The loop adds the terms from its counter up to the end.
+theorem loop_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (n i : Nat)
+    (terms : s.step.terms = some n) (active : i < s.step.guard)
+    (sources : ∀ k, s.limit k ≤ b.capacity k) (k : Nat) (below : k ≤ n) (total : Word) :
+    loop b (BitVec.ofNat 32 i) (translate s.formula) (BitVec.ofNat 32 n) (asInt total)
+        (BitVec.ofNat 32 k) =
+      some (asInt ((List.range' k (n - k)).foldl
+        (fun total k => total + s.formula.evalAt b.data ⟨i, k⟩) total)) := by
+  have small : n < 2^31 := by simpa [terms] using bounded.sized.2.1
+  generalize left : n - k = m
+  induction m generalizing k total with
+  | zero =>
+    rw [loop, toNat_small (by omega), toNat_small (by omega), if_neg (by omega)]
+    rfl
+  | succ m ih =>
+    have point := (s.step.below i active).2 n terms k (by omega)
+    rw [loop, toNat_small (by omega), toNat_small (by omega), if_pos (by omega),
+      translate_sound b _ s.step.limit ⟨i, k⟩ s.formula point bounded.sized.1
+        ⟨rfl, fun _ => rfl⟩ fun k' j h => Nat.lt_of_lt_of_le (bounded.inside _ k' j point h)
+          (sources k')]
+    have next : BitVec.ofNat 32 k + 1 = BitVec.ofNat 32 (k+1) := (BitVec.ofNat_add k 1).symm
+    simp only [Option.bind_eq_bind, Option.bind_some, asUint_asInt, next]
+    rw [ih (k+1) (by omega) _ (by omega), List.range'_succ, List.foldl_cons]
+
+theorem result_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (i : Nat)
+    (active : i < s.step.guard) (sources : ∀ k, s.limit k ≤ b.capacity k) :
+    (shader s).result b (BitVec.ofNat 32 i) = some (asInt (s.value b.data i)) := by
+  unfold Shader.result Stage.value
+  simp only [shader]
+  cases terms : s.step.terms with
+  | none =>
+    have point := (s.step.below i active).1 terms
+    simp only [Option.map_none]
+    exact translate_sound b _ s.step.limit ⟨i, 0⟩ s.formula point bounded.sized.1
+      ⟨rfl, fun counts => absurd counts (by simp [bounded.sized.2.2 terms])⟩
+      fun k j h => Nat.lt_of_lt_of_le (bounded.inside _ k j point h) (sources k)
+  | some n =>
+    simp only [Option.map_some, fold, List.range_eq_range']
+    exact loop_sound s b bounded n i terms active sources 0 (by omega) 0
 
 theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) (id : Nat)
     (bounded : s.Bounded)
@@ -277,10 +372,10 @@ theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) 
     (shader s).thread b capacity out id = some (storeLane s b.data out id) := by
   have word := Nat.lt_trans launched bounded.indexed
   have guard := Nat.lt_of_le_of_lt bounded.covered bounded.indexed
-  simp only [Shader.thread, shader, toNat_small word, toNat_small guard]
+  have same : (shader s).guard = BitVec.ofNat 32 s.step.guard := rfl
+  simp only [Shader.thread, same, toNat_small word, toNat_small guard]
   by_cases active : id < s.step.guard
-  · rw [if_pos active, translate_sound b s.step.guard id s.formula active bounded.fits
-      fun k j h => Nat.lt_of_lt_of_le (bounded.inside id k j active h) (sources k)]
+  · rw [if_pos active, result_sound s b bounded id active sources]
     simp only [Option.bind_eq_bind, Option.bind_some, if_pos (Nat.lt_of_lt_of_le active output),
       asUint_asInt]
     congr 1

@@ -612,10 +612,11 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
         graph += ":" + std::to_string(node.literal);
         break;
       case TensorOp::Sum:
-        // The text has no axis. The only one of a vector is all of them.
-        require(!node.axis || g.values()[node.operands[0]].shape.size() == 1,
-                "unsupported sum along one axis in checked graph");
-        [[fallthrough]];
+        // The sum along the only axis of a vector is that of all its elements.
+        graph += ":" + std::to_string(node.operands[0]);
+        if (node.axis && g.values()[node.operands[0]].shape.size() != 1)
+          graph += ":" + std::to_string(*node.axis);
+        break;
       case TensorOp::Add:
       case TensorOp::Subtract:
       case TensorOp::Multiply:

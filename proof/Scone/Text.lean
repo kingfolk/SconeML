@@ -320,7 +320,8 @@ end
 def integers (ns : List Int) : Sexp := .list (ns.map fun n => .atom (decimal n))
 
 def Form.sexps : Form → List Sexp
-  | .sum => [.atom "sum"]
+  | .sum axis keep => .atom "sum" :: (axis.toList.map fun a => integers [a]) ++
+    if keep then [.atom "keep"] else []
   | .transpose axes => .atom "transpose" :: axes.toList.map integers
   | .reshape shape => [.atom "reshape", integers shape]
   | .broadcast shape => [.atom "broadcast", integers shape]
@@ -371,6 +372,12 @@ private theorem integers_unique (ms ns : List Int) (h : integers ms = integers n
 
 private theorem form_unique (f g : Form) (h : f.sexps = g.sexps) : f = g := by
   cases f <;> cases g <;> simp [Form.sexps] at h <;> try rfl
+  case sum.sum a k b l =>
+    have axis : a = b := by
+      cases a <;> cases b <;> cases k <;> cases l <;> simp [integers] at h <;>
+        first | rfl | exact congrArg some (int_unique _ _ [] [] trivial trivial (by rw [h])).1
+    subst axis
+    cases k <;> cases l <;> simp at h <;> rfl
   case transpose.transpose a b =>
     cases a <;> cases b <;> simp at h
     · rfl
@@ -489,6 +496,7 @@ def Node.code : Node → List Nat
   | .binary .sub a b => [3, a, b]
   | .binary .mul a b => [4, a, b]
   | .unary .sum a => [6, a]
+  | .unary (.sumAxis axis) a => [6, a, axis]
   | .unary (.transpose axes) a => 13 :: a :: axes
   | .unary (.reshape shape) a => 14 :: a :: shape
   | .unary (.broadcast shape) a => 25 :: a :: shape
@@ -499,7 +507,7 @@ def Graph.text (g : Graph) : String :=
     joined ',' (g.nodes.map Node.text))))
 
 def Step.code (t : Step) : List Nat :=
-  [match t.kind with | .map => 0 | .reduce => 1, t.node, t.gpu.toNat, t.dst, t.count, t.guard,
+  [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2, t.node, t.gpu.toNat, t.dst, t.count, t.guard,
     t.groups] ++ flat t.srcs
 def Step.text (t : Step) : String := numbers t.code
 
@@ -699,7 +707,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone6", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone7", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

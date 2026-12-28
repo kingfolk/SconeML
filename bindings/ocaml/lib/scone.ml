@@ -1019,10 +1019,13 @@ module Verified = struct
   type device = Host | GPU
   type view = Transpose of int array | Reshape | Broadcast
   type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
-    | View of view * int
+    | Fold of int * int (* axis and operand *) | View of view * int
   type graph = { inputs : int array array; root : int; nodes : node array; shapes : int array array }
+  (* An elementwise stage, a pass of a sum of all elements, or a sum along an
+     axis. Each thread of the last one adds [count] terms. *)
+  type kind = Map | Pass | Along
   type step = {
-    reduce : bool; node : int; device : device; dst : int; count : int; guard : int; groups : int;
+    kind : kind; node : int; device : device; dst : int; count : int; guard : int; groups : int;
     sources : (int * int) list; (* slot and version *)
     limits : int list; formula : H.formula
   }
@@ -1055,6 +1058,9 @@ module Verified = struct
       | 1,n -> n
       | _ -> invalid_arg "verified operands must broadcast")
 
+  let without axis items =
+    Array.init (Array.length items-1) (fun i -> items.(if i < axis then i else i+1))
+
   let parse text =
     let fields c text = if text = "" then [||] else Array.of_list (String.split_on_char c text) in
     match String.split_on_char ';' text with
@@ -1072,6 +1078,7 @@ module Verified = struct
           | [3;a;b] -> Binary (H.Minus,a,b),broadcast shapes.(a) shapes.(b)
           | [4;a;b] -> Binary (H.Times,a,b),broadcast shapes.(a) shapes.(b)
           | [6;a] -> Sum a,[||]
+          | [6;a;axis] -> Fold (axis,a),without axis shapes.(a)
           | 13 :: a :: axes ->
             let axes = Array.of_list axes in
             View (Transpose axes,a),Array.map (fun axis -> shapes.(a).(axis)) axes
@@ -1115,12 +1122,19 @@ module Verified = struct
     strided shape (Array.mapi (fun i _ ->
       if i < missing || operand.(i-missing) = 1 then 0 else steps.(i-missing)) shape)
 
-  (* The element of operand [a] that element [e] of node [i] needs. *)
+  (* The element of operand [a] that element [e] of node [i] needs. A sum along
+     an axis needs one for each of its terms. *)
   let locate g i a e = match g.nodes.(i) with
     | View (Reshape,_) -> e
     | View (Transpose axes,_) ->
       let steps = strides g.shapes.(a) in
       strided g.shapes.(i) (Array.map (fun axis -> steps.(axis)) axes) e
+    | Fold (axis,_) ->
+      let steps = strides g.shapes.(a) in
+      let rest = if steps.(axis) = 1 then H.Term else H.Product (H.Term,steps.(axis)) in
+      (match strided g.shapes.(i) (without axis steps) e with
+       | H.Number 0 -> rest
+       | first -> H.Sum (first,rest))
     | _ -> repeated g.shapes.(a) g.shapes.(i) e
 
   (* Which nodes get a slot, and the slots that the stage of each node reads.
@@ -1138,11 +1152,12 @@ module Verified = struct
       if live.(i) then match g.nodes.(i) with
         | Binary (_,a,b) -> use 1 a; use 1 b
         | Sum a -> use 1 a; whole.(a) <- true
+        | Fold (_,a) -> use 1 a
         | View (_,a) -> use (if whole.(i) then 1 else uses.(i)) a
         | Input _ | Constant _ -> ()
     done;
     let stored = Array.mapi (fun i node -> match node with
-      | Input _ | Sum _ -> true
+      | Input _ | Sum _ | Fold _ -> true
       | Constant _ -> i = g.root
       | View _ -> whole.(i)
       | Binary _ -> whole.(i) || uses.(i) > 1) g.nodes in
@@ -1160,19 +1175,20 @@ module Verified = struct
       | Binary _ | View _ -> stored.(a) <- true
       | _ -> () in
     Array.iteri (fun i node -> if live.(i) then
-      let compute operations operands =
+      let compute ?(nested=1) operations operands =
         let collect () =
           reads.(i) <- List.fold_left (fun known a ->
             known @ List.filter (fun x -> not (List.mem x known)) (leaves a)) [] operands;
           size.(i) <- List.fold_left (fun n a -> n + cost size a) operations operands;
           views.(i) <- List.fold_left (fun n a -> max n (cost views a + moves i a)) 0 operands in
-        List.iter (fun a -> if repeats i a then keep a) operands;
+        List.iter (fun a -> if nested = 1 && repeats i a then keep a) operands;
         collect ();
-        if List.length reads.(i) > max_sources || size.(i) > max_operations || views.(i) > 1
+        if List.length reads.(i) > max_sources || size.(i) > max_operations || views.(i) > nested
         then (List.iter keep operands; collect ()) in
       match node with
       | Input _ | Constant _ -> ()
       | Sum a -> reads.(i) <- [a]
+      | Fold (_,a) -> compute ~nested:2 0 [a] (* one view, and its own index *)
       | Binary (_,a,b) -> compute 1 [a;b]
       | View (_,a) -> compute 0 [a]) g.nodes;
     Array.map2 (&&) live stored,reads
@@ -1189,8 +1205,10 @@ module Verified = struct
         | Constant bits -> H.Word bits
         | Binary (op,a,b) -> let x = operand a in H.Apply (op,x,operand b)
         | View (_,a) -> operand a
-        | Input _ | Sum _ -> assert false in
-    build r H.Thread
+        | Input _ | Sum _ | Fold _ -> assert false in
+    match g.nodes.(r) with
+    | Fold (_,a) -> build a (locate g r a H.Thread)
+    | _ -> build r H.Thread
 
   let max_slots = 65 and max_steps = 128
   let plan g ~map ~reduce ~fuse ~reuse =
@@ -1214,26 +1232,29 @@ module Verified = struct
     let release slot = if slot >= inputs then used.(slot) <- false in
     let place = Array.make count (0,0) in
     let steps = ref [] and version = ref 0 in
-    let stage ~reduce:pass ~device ~node ~count ~guard ~sources ~limits formula =
+    let stage kind ~device ~node ~count ~guard ~sources ~limits formula =
       let dst = acquire () and width = if device = GPU then 32 else 1 in
       incr version;
       if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
-      steps := { reduce=pass;node;device;dst;count;guard;groups=(guard+width-1)/width;
+      steps := { kind;node;device;dst;count;guard;groups=(guard+width-1)/width;
                  sources;limits;formula } :: !steps;
       dst,!version in
     Array.iteri (fun i node -> if stored.(i) then begin
       (match node with
        | Input k -> place.(i) <- k,0
-       | Constant _ | Binary _ | View _ ->
+       | Constant _ | Binary _ | View _ | Fold _ ->
          let guard = elements g.shapes.(i) in
-         place.(i) <- stage ~reduce:false ~device:map ~node:i ~count:guard ~guard
+         let kind,device,count = match node with
+           | Fold (axis,a) -> Along,reduce,g.shapes.(a).(axis)
+           | _ -> Map,map,guard in
+         place.(i) <- stage kind ~device ~node:i ~count ~guard
            ~sources:(List.map (fun a -> place.(a)) reads.(i))
            ~limits:(List.map (fun a -> elements g.shapes.(a)) reads.(i)) (lower g reads.(i) i)
        | Sum a ->
          let rec passes source count =
            let guard = max 1 ((count+1)/2) in
            let left = H.Product (H.Thread,2) in
-           let result = stage ~reduce:true ~device:reduce ~node:i ~count ~guard
+           let result = stage Pass ~device:reduce ~node:i ~count ~guard
              ~sources:[source] ~limits:[count]
              (H.Apply (H.Plus,H.Padded (left,count),H.Padded (H.Sum (left,H.Number 1),count))) in
            if source <> place.(a) then release (fst source);
@@ -1245,13 +1266,19 @@ module Verified = struct
 
   let encode s =
     String.concat ":" (List.map string_of_int
-      ([Bool.to_int s.reduce;s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
+      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
        @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
+  let terms s = if s.kind = Along then Some s.count else None
   let code s = match s.device with
-    | Host -> H.code s.guard s.formula
+    | Host -> H.code s.guard (terms s) s.formula
     | GPU ->
+      let store = match terms s with
+        | None -> Printf.sprintf "(store y (global_id 0) %s)\n" (H.text s.formula)
+        | Some n -> Printf.sprintf
+          "(var total (i32 0))\n(for term (u32 0) (sub (u32 %d) (u32 1))\n\
+           (set total (add total %s))\n)\n(store y (global_id 0) total)\n" n (H.text s.formula) in
       let each f = String.concat "" (List.mapi f s.limits) in
       String.concat "" [
         "(kernel stage (group 32 1 1)\n";
@@ -1261,7 +1288,8 @@ module Verified = struct
         each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
         Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
         Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" s.guard;
-        Printf.sprintf "(store y (global_id 0) %s)\n))\n)" (H.text s.formula)]
+        store;
+        "))\n)"]
 
   (* What the backend makes of a kernel, without a pipeline. *)
   let metal_source s text = match s.device with
@@ -1294,10 +1322,10 @@ module Verified = struct
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
     let texts = List.map code steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone6";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone7";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone6" arguments;
+    check checker "scone7" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->
@@ -1334,7 +1362,7 @@ module Verified = struct
      sources in order. *)
   let host s sources output =
     let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources in
-    B.write C.I32 output (H.stage (Array.of_list (List.rev xs)) s.guard s.formula)
+    B.write C.I32 output (H.stage (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
 
   let execute_with_evidence p inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";

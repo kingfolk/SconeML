@@ -45,7 +45,10 @@ let text () =
     [%verified fun x y -> reshape ~shape:[|2;-1|] x * broadcast ~shape:[|2;2|] (reshape ~shape:[||] (sum y))],
       "(program (x y) (mul (reshape (2 -1) (var x)) (broadcast (2 2) (reshape () (sum (var y))))))";
     [%verified fun x y -> let reshape a = a + y in reshape x],
-      "(program (x y) (fun reshape (a) (add (var a) (var y)) (call reshape (var x))))"]
+      "(program (x y) (fun reshape (a) (add (var a) (var y)) (call reshape (var x))))";
+    [%verified fun x y -> sum ~axis:0 x - sum ~keep:false y], "(program (x y) (sub (sum (0) (var x)) (sum (var y))))";
+    [%verified fun x y -> sum ~keep:true ~axis:(-1) x * sum ~keep:true (let _ = y in x)],
+      "(program (x y) (mul (sum (-1) keep (var x)) (sum keep (let ((_ (var y))) (var x)))))"]
 
 (* Only exit status 0 together with the exact words is an acceptance. *)
 let checkers () =
@@ -59,8 +62,8 @@ let checkers () =
       Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
       Unix.chmod path 0o700;
       reject script (fun () -> compile path)))
-    ["echo 'scone6 accepted'; exit 1"; "echo 'scone6 accepted'; kill -9 $$"; "echo 'queue accepted'";
-     "echo 'scone6 accepted.'"; "echo 'scone6 accepted' >&2"; "exit 0"]
+    ["echo 'scone7 accepted'; exit 1"; "echo 'scone7 accepted'; kill -9 $$"; "echo 'queue accepted'";
+     "echo 'scone7 accepted.'"; "echo 'scone7 accepted' >&2"; "exit 0"]
 
 (* All operations on all pairs of critical words, alone and nested in one stage,
    and passes over odd lengths. *)
@@ -121,7 +124,35 @@ let views () =
       (fun b -> sub (input b 0) (input b 1)) "(program (x y) (sub (var x) (var y)))"
       (tensor n (fun at -> value at - value (Array.mapi (fun axis i -> if one axis then 0 else i) at)))
   done;
+  (* Sums along each axis, of the tensor and of all of its transposes. *)
+  let sums shape axis f = tensor (Array.of_list (List.filteri (fun i _ -> i <> axis) (Array.to_list shape))) (fun at ->
+    let total = ref 0 in
+    for k = 0 to shape.(axis)-1 do
+      total := !total + f (Array.init (Array.length shape) (fun i ->
+        if i < axis then at.(i) else if i = axis then k else at.(i-1)))
+    done;
+    !total) in
+  for axis = 0 to 3 do
+    compile (Printf.sprintf "the sum along axis %d" axis) [|"x",tensor n value|] (fun b -> sum ~axis (input b 0))
+      (Printf.sprintf "(program (x) (sum (%d) (var x)))" axis) (sums n axis value);
+    List.iteri (fun i order -> if i mod 4 = axis then
+      let axes = Array.of_list order in
+      compile (Printf.sprintf "the sum along axis %d of a transpose" axis) [|"x",tensor n value|]
+        (fun b -> sum ~axis (transpose ~axes (input b 0)))
+        (Printf.sprintf "(program (x) (sum (%d) (transpose (%s) (var x))))" axis
+          (String.concat " " (List.map string_of_int order)))
+        (sums (Array.map (Array.get n) axes) axis (fun at ->
+          let from = Array.make 4 0 in
+          Array.iteri (fun i axis -> from.(axis) <- at.(i)) axes;
+          value from))) (orders [0;1;2;3])
+  done;
   let rows = 257 and columns = 1031 in
+  for axis = 0 to 1 do
+    let value at = (at.(0)*100_003 + at.(1)*7) land 0xffff in
+    compile (Printf.sprintf "many terms along axis %d" axis) [|"x",tensor [|rows;columns|] value|]
+      (fun b -> sum ~axis (input b 0)) (Printf.sprintf "(program (x) (sum (%d) (var x)))" axis)
+      (sums [|rows;columns|] axis value)
+  done;
   compile "a large transpose" [|"x",tensor [|rows;columns|] (fun at -> at.(0)*100_000 + at.(1))|]
     (fun b -> transpose (input b 0)) "(program (x) (transpose (var x)))"
     (tensor [|columns;rows|] (fun at -> at.(1)*100_000 + at.(0)))

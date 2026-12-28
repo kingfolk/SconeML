@@ -80,8 +80,13 @@ def Datum.binary (op : Arith) (x y : Datum) : Option Datum :=
   (broadcast x.shape y.shape).map fun s =>
     tabulate s fun cs => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
 
+-- The sum of n terms from left to right, starting with zero.
+def fold (n : Nat) (term : Nat → Word) : Word :=
+  (List.range n).foldl (fun total k => total + term k) 0
+
 inductive Unary where
   | sum                         -- of all elements
+  | sumAxis (axis : Nat)        -- one axis less
   | transpose (axes : List Nat) -- axis i of the result is this axis of the operand
   | reshape (shape : Shape)     -- the same elements in the same order
   | broadcast (shape : Shape)
@@ -89,6 +94,7 @@ inductive Unary where
 
 def Unary.shape : Unary → Shape → Option Shape
   | .sum, s => if s = [] then none else some []
+  | .sumAxis axis, s => if axis < s.length then some (s.eraseIdx axis) else none
   | .transpose axes, s =>
     if axes.Perm (List.range s.length) then some (axes.map fun a => s.getD a 0) else none
   | .reshape t, s => if size t = size s then some t else none
@@ -97,6 +103,7 @@ def Unary.shape : Unary → Shape → Option Shape
 -- The element at cs of the result, which has shape s.
 def Unary.element (x : Datum) (s : Shape) (cs : List Nat) : Unary → Word
   | .sum => Scone.sum x.elements
+  | .sumAxis axis => fold (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)
   | .transpose axes => x.at ((List.range axes.length).map fun a => cs.getD (axes.idxOf a) 0)
   | .reshape _ => readZero x.elements (position s cs)
   | .broadcast _ => x.at (align x.shape cs)

@@ -34,6 +34,13 @@ let integers e = match e.pexp_desc with
     | _ -> fail ~loc:item.pexp_loc "expected an integer literal") items)
   | _ -> fail ~loc:e.pexp_loc "expected an array of integer literals, such as [|2;3|]"
 
+let sum_label ~loc axis keep = function
+  | Labelled "axis",({pexp_desc=Pexp_constant (Pconst_integer (digits,None));_}) when axis = None ->
+    Some (integer ~loc digits),keep
+  | Labelled "keep",({pexp_desc=Pexp_construct ({txt=Lident ("true" | "false" as b);_},None);_})
+    when keep = None -> axis,Some (b = "true")
+  | _,e -> fail ~loc:e.pexp_loc "expected ~axis with an integer literal, or ~keep with true or false"
+
 (* The names in scope come before the operations of the same name. *)
 let rec term scope e =
   let loc = e.pexp_loc in
@@ -54,6 +61,15 @@ let rec term scope e =
     if label <> (if f = "transpose" then "axes" else "shape") then
       fail ~loc:numbers.pexp_loc ("not an argument of " ^ f ^ ": " ^ label);
     list [f;integers numbers;term scope a]
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident "sum";_};_},args)
+    when not (List.mem "sum" scope) && List.length args > 1 ->
+    let labels,operands = List.partition (fun (label,_) -> label <> Nolabel) args in
+    let axis,keep = List.fold_left (fun (axis,keep) label -> sum_label ~loc axis keep label)
+      (None,None) labels in
+    (match operands with
+     | [_,a] -> list ("sum" :: Option.fold ~none:[] ~some:(fun n -> [list [n]]) axis
+         @ (if keep = Some true then ["keep"] else []) @ [term scope a])
+     | _ -> fail ~loc "sum has one operand")
   | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident f;_};_},args) ->
     let args = List.map (function
       | Nolabel,a -> a

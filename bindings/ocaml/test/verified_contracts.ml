@@ -39,6 +39,18 @@ let transposed axes (shape,elements) =
     Array.iteri (fun i axis -> source.(axis) <- place.(i)) axes;
     at (shape,elements) source)
 
+let without axis items =
+  Array.of_list (List.filteri (fun i _ -> i <> axis) (Array.to_list items))
+let along axis (shape,elements) =
+  tabulate (without axis shape) (fun place ->
+    let rest = Array.to_list place in
+    let before = List.filteri (fun i _ -> i < axis) rest and after = List.filteri (fun i _ -> i >= axis) rest in
+    let total = ref 0l in
+    for k = 0 to shape.(axis)-1 do
+      total := Int32.add !total (at (shape,elements) (Array.of_list (before @ k :: after)))
+    done;
+    !total)
+
 (* Replay the exact arguments captured by the implementation, or a change of
    them that must be rejected. *)
 let replay ?(what="evidence") args good =
@@ -135,7 +147,7 @@ let programs half () =
 
 (* Random programs with sharing. Their values are computed beside the graph, not
    by a backend. Half of them come with a syntax tree, where each node has a name. *)
-type made = Word of int32 | Total of int | Pair of int * int * int
+type made = Word of int32 | Total of int | Along of int * bool * int | Pair of int * int * int
   | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
 let random_programs total =
   let state = Random.State.make [|64|] in
@@ -171,9 +183,14 @@ let random_programs total =
       let a = int (Array.length !pool) in
       let (shape,x) as value = !pool.(a) in
       let rank = Array.length shape in
-      match int 14 with
+      match int 17 with
       | 0 -> let k = word () in append (Word k) ([||],[|k|])
       | (1 | 2) when rank > 0 -> append (Total a) ([||],[|Array.fold_left Int32.add 0l x|])
+      | (14 | 15 | 16) when rank > 0 ->
+        let axis = int rank and keep = int 3 = 0 in
+        let summed,elements = along axis value in
+        let summed = if keep then Array.mapi (fun i n -> if i = axis then 1 else n) shape else summed in
+        append (Along ((if int 3 = 0 then axis-rank else axis),keep,a)) (summed,elements)
       | 3 when rank > 0 ->
         let axes = shuffled rank in
         let written = Array.map (fun axis -> if int 3 = 0 then axis-rank else axis) axes in
@@ -210,6 +227,7 @@ let random_programs total =
       let nodes = List.fold_left (fun nodes node -> Array.append nodes [|match node with
         | Word k -> i32 builder k
         | Total a -> sum nodes.(a)
+        | Along (axis,keep,a) -> sum ~axis ~keep nodes.(a)
         | Pair (op,a,b) -> let _,f,_ = operations.(op) in f nodes.(a) nodes.(b)
         | Transposed (axes,a) -> transpose ?axes nodes.(a)
         | Reshaped (shape,a) -> reshape ~shape nodes.(a)
@@ -222,6 +240,8 @@ let random_programs total =
       i+1,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" (name i) (match node with
         | Word k -> Printf.sprintf "(int %ld)" k
         | Total a -> Printf.sprintf "(sum (var %s))" (name a)
+        | Along (axis,keep,a) ->
+          Printf.sprintf "(sum (%d) %s(var %s))" axis (if keep then "keep " else "") (name a)
         | Pair (op,a,b) -> let op,_,_ = operations.(op) in
           Printf.sprintf "(%s (var %s) (var %s))" op (name a) (name b)
         | Transposed (None,a) -> Printf.sprintf "(transpose (var %s))" (name a)
@@ -308,13 +328,29 @@ let sources () =
       table columns columns (fun i j -> xs.(i) * (xs.(j) + s));
     "the sum of a view", [%verified fun m x s -> sum (transpose m * 3) - sum (broadcast ~shape:[|2;5|] x) + s], [||],
       [|total (table rows columns m) * 3l - 2l * total xs + s|];
+    "the sums of rows", [%verified fun m x s -> let _ = x in sum ~axis:1 m - s], [|rows|],
+      Array.init rows (fun i -> total (Array.init columns (m i)) - s);
+    "the sums of columns", [%verified fun m x s -> x - sum ~axis:0 (m*s)], [|columns|],
+      Array.init columns (fun j -> xs.(j) - total (Array.init rows (fun i -> m i j)) * s);
+    "a matrix times a vector", [%verified fun m x s -> sum ~axis:(-1) (m*x) + s], [|rows|],
+      Array.init rows (fun i -> total (Array.init columns (fun j -> m i j * xs.(j))) + s);
+    "rows without their sum", [%verified fun m x s -> m*x - s*sum ~axis:1 ~keep:true m], [|rows;columns|],
+      table rows columns (fun i j -> m i j * xs.(j) - s*total (Array.init columns (m i)));
+    "a sum of sums", [%verified fun m x s ->
+        let a = sum ~keep:true ~axis:0 (transpose m) in sum ~axis:(-1) (a*s) + sum ~axis:0 x], [|1|],
+      [|total (table rows columns m) * s + total xs|];
+    "all of a matrix", [%verified fun m x s -> let _ = x in sum ~keep:true m - s], [|1;1|],
+      [|total (table rows columns m) - s|];
     "a function of views", [%verified fun m x s ->
         let t a = transpose ~axes:[|-1;0|] a in t (t (t m) + x) * s], [|columns;rows|],
       table columns rows (fun j i -> (m i j + xs.(j)) * s)];
-  let plan = V.compile_source ~checker ~map:(if metal then GPU else Host) signature
-    [%verified fun m x s -> transpose (m*x) - s] in
-  replay_mutations plan ~exempt:(fun i changed -> i = 5 && List.nth (String.split_on_char ':' changed) 3 = "4");
-  V.close plan;
+  let device = if metal then V.GPU else V.Host in
+  List.iter (fun source ->
+    let plan = V.compile_source ~checker ~map:device ~reduce:device signature source in
+    replay_mutations plan ~exempt:(fun i changed -> i = 5 && List.nth (String.split_on_char ':' changed) 3 = "4");
+    V.close plan)
+    [[%verified fun m x s -> transpose (m*x) - s];
+     [%verified fun m x s -> let _ = s in sum ~axis:1 (m*x)]];
   (* The text must be that of the graph, whichever of them is wrong. *)
   let signature = [|"x",[|n|];"y",[|n|];"s",[||]|] in
   let honest = [%scone fun x y s -> let d = x-y in d*d + s] in
@@ -454,13 +490,13 @@ let rejections () =
     ["a comparison", [%scone fun x y -> let _ = y in if x < 3 then x else 0];
      "a minimum", [%scone fun x y -> let _ = y in min x 3];
      "a slice", [%scone fun x y -> let _ = y in slice ~axis:0 ~stop:2 x];
-     "a sum along one axis", [%scone fun x y -> let _ = y in sum ~axis:0 (reshape ~shape:[|5;1|] x)]];
+     "a maximum along one axis", [%scone fun x y -> let _ = y in max ~axis:0 (reshape ~shape:[|5;1|] x)]];
   let p = Kernel.compile I32 [|"x",[|5|]|] [%scone fun x -> x * (-7) + (-3)] in
   (* A compile-time verdict alone cannot authorize a returned tensor. *)
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone6 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone7 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->

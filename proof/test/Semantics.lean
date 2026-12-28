@@ -36,6 +36,13 @@ private def m := tensor [2, 3] [1, 2, 3, 4, 5, 6]
 #guard show_ ((vector [1, 2]).binary .sub (tensor [2, 1] [0, 1])) == some ([2, 2], [1, 2, 0, 1])
 
 #guard show_ (m.unary .sum) == some ([], [21])
+#guard show_ (m.unary (.sumAxis 0)) == some ([3], [5, 7, 9])
+#guard show_ (m.unary (.sumAxis 1)) == some ([2], [6, 15])
+#guard show_ (m.unary (.sumAxis 2)) == none
+#guard show_ ((vector [1, 2]).unary (.sumAxis 0)) == some ([], [3])
+#guard show_ ((scalar 1).unary (.sumAxis 0)) == none
+#guard show_ ((tensor [2, 0, 3] []).unary (.sumAxis 1)) == some ([2, 3], [0, 0, 0, 0, 0, 0])
+#guard show_ ((tensor [2, 0, 3] []).unary (.sumAxis 2)) == some ([2, 0], [])
 #guard show_ (m.unary (.transpose [1, 0])) == some ([3, 2], [1, 4, 2, 5, 3, 6])
 #guard show_ (m.unary (.transpose [0, 1])) == some ([2, 3], m.elements)
 #guard show_ (m.unary (.transpose [0])) == none

@@ -14,15 +14,16 @@ def hostReads (s : Stage) (b : Buffers) : Option (List (List Word)) :=
     if s.limit k ≤ b.capacity k then some (List.ofFn fun j : Fin (s.limit k) => b.data k j)
     else none
 
--- What the binding holds for a host stage: the output length and the tree.
-abbrev Held := Int × Host.Tree
+-- What the binding holds for a host stage: the output length, the number of
+-- terms of a sum, and the tree.
+abbrev Held := Int × Option Int × Host.Tree
 
 def Stage.device (s : Stage) (held : Held) (order : List Lane) (b : Buffers) (capacity : Nat)
     (old : Storage) : Option Storage :=
   if s.step.gpu then
     (Metal.shader s).run b capacity (order.map s.step.grid.globalId) old
   else do
-    let out ← Host.stage (← hostReads s b) held.1 held.2
+    let out ← Host.stage (← hostReads s b) held.1 held.2.1 held.2.2
     if out.length ≤ capacity then some fun i => out[i]?.getD (old i) else none
 
 private theorem reads_sound (s : Stage) (b : Buffers) (sources : ∀ k, s.limit k ≤ b.capacity k) :
@@ -32,7 +33,7 @@ private theorem reads_sound (s : Stage) (b : Buffers) (sources : ∀ k, s.limit 
 
 theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers) (capacity : Nat)
     (old : Storage) (bounded : s.Bounded)
-    (text : s.step.gpu = false → Host.code held.1 held.2 = some (emit s))
+    (text : s.step.gpu = false → Host.code held.1 held.2.1 held.2.2 = some (emit s))
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (perm : order.Perm s.step.grid.lanes) :
     s.device held order b capacity old = some (stores s b.data order old) := by
@@ -54,16 +55,16 @@ theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers)
       · have : s.limit k = 0 := by simp [Stage.limit, inside]
         simp [inside, this]
     simp only [Option.bind_eq_bind, Option.bind_some]
-    rw [Host.stage_sound s gpu bounded xss (fun k => by simp [source k]) held.1 held.2 (text gpu)]
+    rw [Host.stage_sound s gpu bounded xss (fun k => by simp [source k]) held.1 held.2.1 held.2.2 (text gpu)]
     simp only [Option.bind_some, Stage.output, List.length_ofFn, if_pos output]
     congr 1
     funext i
     rw [(stores_sound s b.data order old bounded perm).2 i]
     by_cases active : i < s.step.guard
     · simp only [active, List.getElem?_ofFn, dif_pos, Option.getD_some, if_true]
-      apply fetch_congr
-      intro k j reads
-      have inside := bounded.inside i k j active reads
+      apply value_congr s _ _ i active
+      intro p k j below _ reads
+      have inside := bounded.inside p k j below reads
       simp [fetchFrom, readZero, source k, inside]
     · simp [active]
 
@@ -127,7 +128,7 @@ def process (p : Plan) (stages : List Stage) (held : Nat → Held) (order : Nat 
 def Printed (held : Nat → Held) : List Stage → Nat → Prop
   | [], _ => True
   | s :: ss, version =>
-    (s.step.gpu = false → Host.code (held version).1 (held version).2 = some (emit s)) ∧
+    (s.step.gpu = false → Host.code (held version).1 (held version).2.1 (held version).2.2 = some (emit s)) ∧
       Printed held ss (version+1)
 
 def Complete (order : Nat → List Lane) : List Stage → Nat → Prop
@@ -213,7 +214,7 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     (h : checkStep g shapes env t = some (s, c)) (l : Layout) (apart : l.Apart) (m : Flat)
     (stored : Stored g vals env l m) (held : Held) (order : List Lane)
     (room : s.step.guard ≤ l.capacity s.step.dst)
-    (text : s.step.gpu = false → Host.code held.1 held.2 = some (emit s))
+    (text : s.step.gpu = false → Host.code held.1 held.2.1 held.2.2 = some (emit s))
     (perm : order.Perm s.step.grid.lanes) :
     ∃ out, s.device held order ⟨fun k => l.capacity (s.slot k), fun k => m.view l (s.slot k)⟩
         (l.capacity s.step.dst) (m.view l s.step.dst) = some out ∧
@@ -257,9 +258,9 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     intro i active
     rw [(stores_sound s _ order _ bounded perm).2 i, if_pos active]
     simp only [Stage.output, readZero, List.getElem?_ofFn, dif_pos active, Option.getD_some]
-    apply fetch_congr
-    intro k j reads
-    have inside := bounded.inside i k j active reads
+    apply value_congr s _ _ i active
+    intro p k j below _ reads
+    have inside := bounded.inside p k j below reads
     cases hk : t.srcs[k]? with
     | none => rw [none_ k hk] at inside; omega
     | some x =>

@@ -7,6 +7,7 @@ namespace Scone
 
 def u32 (n : Nat) := s!"(u32 {n})"
 def gid := "(global_id 0)"
+def counter := "term"
 
 def Arith.name : Arith → String
   | .add => "add"
@@ -15,6 +16,7 @@ def Arith.name : Arith → String
 
 def Index.text : Index → String
   | .thread => gid
+  | .term => counter
   | .number n => u32 n
   | .plus a b => "(add " ++ a.text ++ " " ++ b.text ++ ")"
   | .times a n => "(mul " ++ a.text ++ " " ++ u32 n ++ ")"
@@ -30,12 +32,27 @@ def Formula.text : Formula → String
   | .padded e n =>
     "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") (i32 0))"
 
+-- A host stage names the number of terms before the formula of one term.
+def terms : Option Nat → String
+  | none => ""
+  | some n => s!"sum {n} "
+
+-- The statements of an active thread. The last term has the number n-1. For no
+-- terms this is -1, since the bounds of a loop are signed, and nothing runs.
+def store (s : Stage) : String := match s.step.terms with
+  | none => "(store y " ++ gid ++ " " ++ s.formula.text ++ ")\n"
+  | some n =>
+    "(var total (i32 0))\n" ++
+    "(for " ++ counter ++ " (u32 0) (sub " ++ u32 n ++ " (u32 1))\n" ++
+    "(set total (add total " ++ s.formula.text ++ "))\n)\n" ++
+    "(store y " ++ gid ++ " total)\n"
+
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 
 def emit (s : Stage) : String :=
   let guard := u32 s.step.guard
   let sources := s.limits.zipIdx
-  if !s.step.gpu then s!"host {s.step.guard} " ++ s.formula.text else
+  if !s.step.gpu then s!"host {s.step.guard} " ++ terms s.step.terms ++ s.formula.text else
     "(kernel stage (group 32 1 1)\n" ++
     lines (sources.map fun (_, k) => s!"(input x{k} i32)") ++
     "(output y i32)\n" ++
@@ -43,7 +60,7 @@ def emit (s : Stage) : String :=
     lines (sources.map fun (n, k) => "(requires (le " ++ u32 n ++ s!" (length x{k})))") ++
     "(requires (le " ++ guard ++ " (length y)))\n" ++
     "(if (lt " ++ gid ++ " " ++ guard ++ ") (then\n" ++
-    "(store y " ++ gid ++ " " ++ s.formula.text ++ ")\n))\n)"
+    store s ++ "))\n)"
 
 def validate (g : Graph) (p : Plan) (code : List String) : Bool :=
   match compile g p with

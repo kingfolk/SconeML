@@ -275,6 +275,12 @@ static void checked_graph(void) {
   sconeml_program_release(p);
   ok(sconeml_builder_sum(b, m, 1, 0, &rows, &e));
   ok(sconeml_builder_finish(b, rows, &p, &e));
+  ok(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(strncmp(graph, "2x3,s;6;", 8) == 0);
+  assert(strcmp(strrchr(graph, ','), ",6:0:0") == 0);
+  sconeml_program_release(p);
+  ok(sconeml_builder_reduce(b, SCONEML_REDUCE_MAX, m, 1, 0, &rows, &e));
+  ok(sconeml_builder_finish(b, rows, &p, &e));
   bad(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
   assert(graph[0] == 0);
   sconeml_program_release(p);

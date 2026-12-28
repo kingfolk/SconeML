@@ -44,15 +44,15 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors of i32 with up to 8 axes, given by name |
-| operations | constants, `+`, `-`, `*`, `sum` of all elements, `transpose`, `reshape` and `broadcast`, in any combination |
+| operations | constants, `+`, `-`, `*`, `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled: other element types and operations,
-slices, and sums along one axis of several. Shapes that meet in an operation are compared from
-the last axis, and extents of one are repeated, as in ordinary programs.
+Everything else is rejected when the plan is compiled, such as other element types, extrema and
+slices. Shapes that meet in an operation are compared from the last axis, and extents of one
+are repeated, as in ordinary programs.
 
-`map` and `reduce` place the elementwise stages and the passes of the sums. Both default
+`map` and `reduce` place the elementwise stages and those of the sums. Both default
 to `Host`. A value that is used once is computed in the stage that uses it, so
 `x * 3 + y` is one stage. A stage has at most 8 sources and 32 operations. Set
 `~fuse:false` to give each operation its own stage, or `~reuse:false` to give each stage
@@ -60,9 +60,15 @@ a new buffer. No choice changes the result.
 
 A view copies nothing. The stage that uses it reads the operand at another index, such as
 `i / 3 + i mod 3 * 5` for the transpose of a matrix with three rows and five columns. The
-result and the operand of a sum need a slot, so a view in their place is copied. A stage goes
-through one view that changes the index at most, and the operand of a second one gets a stage
-of its own. So do values that would be computed again for each repetition.
+result and the operand of a sum of all elements need a slot, so a view in their place is copied.
+A stage goes through one view that changes the index at most, and the operand of a second one
+gets a stage of its own. So do values that would be computed again for each repetition.
+
+The sum of all elements halves its operand in passes, and each thread adds one pair. A sum
+along an axis is one stage, where each thread adds all terms of its element one after
+another. It computes the terms itself, so `sum ~axis:1 (m * x)` for a matrix and a vector has no
+buffer for the products. An axis can have up to 2<sup>31</sup>-1 elements. One thread for many
+terms is slow on a GPU, so prefer `sum` of all elements if the result has only one.
 
 ## What a program means
 
@@ -73,14 +79,16 @@ elements, which are 32-bit words in row-major order. Arithmetic wraps. Each oper
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
-value, and neither does a graph that uses a node before its definition. The empty sum is zero.
+value, and neither does a graph that uses a node before its definition. A sum starts at zero, so
+the empty sum is zero, and adds its terms in ascending order.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): i32 literals,
 `+`, `-`, `*`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
 names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
-they are written as arrays of literals: `transpose ~axes:[|1;0|] x`, `reshape ~shape:[|2;-1|] x`.
-As in `[%scone]`, axes can count from the end, one extent of a new shape can be `-1`, and
-`transpose x` reverses all axes. Names follow the rules of OCaml:
+they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
+`reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
+shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
+element where the sum was. Names follow the rules of OCaml:
 
 - The innermost name counts, also before `sum` or an operator of the same name.
 - Names that are bound together do not see each other, and they differ.
@@ -107,7 +115,7 @@ them leads to a rejection. The binding also requires that the inputs of the plan
 names of the text in the same order, since `Verified.execute` finds inputs by name.
 
 What remains trusted is the OCaml parser and
-[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 80 lines that write each form
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 90 lines that write each form
 of the syntax tree down and change nothing. `Verified.compile` takes a graph that was built
 in another way. Its evidence has an empty source, and its results are those of the graph.
 
@@ -121,27 +129,27 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone6` | the protocol |
+| `scone7` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose |
+| graph | `2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1` |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, such as `2x3` or `s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(sub a b)`, `(sum a)`, `(transpose a)`, `(transpose (1 0) a)`,
-`(reshape (2 -1) a)`, `(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`
-and `(call f a b)`.
+Other forms of the source are `(sub a b)`, `(sum a)`, `(sum (1) a)`, `(sum (1) keep a)`,
+`(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`, `(broadcast (2 3) a)`,
+`(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
 The graph comes from `sconeml_program_i32_graph` and fits in
 `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
 colons.
 
 | Fields | Meaning |
 | --- | --- |
-| kind, node | elementwise stage (0) that computes the node, or pass (1) of the sum with this node ID |
+| kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, or sum along an axis (2) |
 | gpu, dst | device bit, output slot |
-| count, guard, groups | length of the source of a pass (otherwise the output length), output length, number of groups |
+| count, guard, groups | length of the source of a pass, number of terms of a sum along an axis, or output length again; output length; number of groups |
 | slot, version, ... | for each source its slot and the stage that must have written it, counted from 1. Inputs have version 0 and stay in the first slots |
 
 **The plan is not trusted, and neither is the planner.** The checker follows which node of
@@ -155,11 +163,12 @@ holds another node, and the expression cannot be built. At the end, the slot of 
 must hold the result node.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host
-text is `host`, the loop length and the expression. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
+text is `host`, the loop length, `sum` with the number of terms for a sum along an axis, and the
+expression. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
 plan on a machine without a GPU.
 
 Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each
-pass of a sum halves the live prefix, rounded up. A final odd element is added to zero, and
+pass of a sum of all elements halves the live prefix, rounded up. A final odd element is added to zero, and
 the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths
 assigned to them. The device queue orders dependent Metal stages. A host read waits for all
 outstanding submissions of the plan, and a host write completes before the next launch.
@@ -185,6 +194,8 @@ proof that a shader has a result also shows that there is none.
   occur, since the text computes on unsigned words.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
+- `loop_sound` shows that the loop of a sum along an axis ends, that its counter names each term
+  once, and that the terms are added in ascending order.
 - `run_sound` runs all threads of the grid in any order, for all buffers that are at least
   as long as the checked lengths, and gets the output of the stage. The
   [memory of a run](#memory-of-a-run) meets this condition.
@@ -195,9 +206,9 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 
 Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has
-six short functions: `place`, `text` and `code` print the instructions of a stage for the
-checker, and `index`, `eval` and `stage` execute them. CPU programs outside of `Verified` use LLVM and are
-not part of these proofs.
+seven short functions: `place`, `text` and `code` print the instructions of a stage for the
+checker, and `index`, `eval`, `sum` and `stage` execute them. CPU programs outside of `Verified`
+use LLVM and are not part of these proofs.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of
@@ -288,7 +299,8 @@ declared shapes, arbitrary old contents of the other slots, and any stages that 
 - `lower_sound` is the central lemma: the expression that the checker builds for a stage
   gives each element of its node, whatever is fused or shared. For views it uses
   `unary_index` and `repeated_sound` from [Index.lean](../proof/Scone/Index.lean): the index
-  names the element of the operand that the definition of the view takes.
+  names the element of the operand that the definition of the view takes. `along_sound` says
+  this for each term of a sum along an axis.
 - `stage_sound` and `steps_sound` follow the slots through the plan.
 - `plan_sound` concludes that **a result that can be read is the value of the graph, and has
   the shape that the caller gets. If no stage fails, there is a result.** A failed producer
