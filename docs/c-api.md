@@ -7,6 +7,20 @@ from the development compiler version; incompatible layouts require a new ABI
 major. The [package](install.md#c-and-the-command-line) for Apple silicon holds the
 header and a library that needs no LLVM.
 
+## Compatibility
+
+ABI 1 only grows. A program that was compiled with the header of version 0.3.0 or a later one runs
+with each newer library, without compiling it again:
+
+- No function, structure or constant is changed or removed. New functions are added.
+- Only counts and capacities, `SCONEML_..._COUNT` and `SCONEML_..._CAPACITY`, can become larger. A program
+  passes the value that it was compiled with, and gets as many entries as before.
+- An operation that was rejected can be accepted by a later version.
+
+The test `c_abi_contracts` compares [the header](../include/sconeml.h) with those of version 0.3.0 and of the latest
+release, and checks that the library exports each function. The tests `c_abi_0_3_0_*` are
+[programs of version 0.3.0](../test/abi/0.3.0), which are built with its header.
+
 ## Graphs and execution
 
 Construct a builder with a homogeneous I32/F32 signature, obtain input IDs and

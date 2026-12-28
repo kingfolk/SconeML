@@ -14,6 +14,8 @@ FIRST_PACKAGE = (0, 4, 0)
 NUMBER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 HEADING = re.compile(rf'^## ({NUMBER}) \((in development|\d{{4}}-\d\d-\d\d)\)$', re.M)
 UNWRITTEN = 'Nothing yet.'
+# Later versions keep the declarations of the header, see test/runner/ABIChecks.py.
+HEADER, RELEASED_HEADER = 'include/sconeml.h', 'test/abi/released.h'
 
 
 class Problem(Exception):
@@ -85,6 +87,8 @@ class Repository:
             raise Problem('CHANGELOG.md: only the first version can be in development')
         if version == number and text in ('', UNWRITTEN):
             raise Problem(f'CHANGELOG.md: {number} says nothing')
+        if version == number and self.read(HEADER) != self.read(RELEASED_HEADER):
+            raise Problem(f'{RELEASED_HEADER}: differs from {HEADER} of the release')
         released = [s[0] for s in sections if s[1] != 'in development']
         if not released:
             raise Problem('CHANGELOG.md: no version was released')
@@ -109,6 +113,7 @@ class Repository:
         self.write('CHANGELOG.md', text.replace(
             f'## {number} (in development)', f'## {number} ({date.isoformat()})', 1))
         self.change(number, number)
+        self.write(RELEASED_HEADER, self.read(HEADER))
         return self.check()
 
     def develop(self, number):

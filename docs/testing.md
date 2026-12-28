@@ -311,6 +311,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `runner_contracts`, `*_runner_contracts`, `grouped_spec_contracts` | `tester` itself: wrong tests must fail, with the expected reason |
 | `*_observations` | the data of older measurements in `docs/benchmarks` is complete |
 | `version_contracts`, `documentation_links` | [versions](releasing.md) and documents agree |
+| `c_abi_contracts`, `c_abi_0_3_0_*` | the C header only grows, and [programs of version 0.3.0](c-api.md#compatibility) still run |
 
 The other names belong to the functions for a single expression. They check in particular that
 inputs may overlap and stay as they are, that results outlive inputs and compiled objects, that

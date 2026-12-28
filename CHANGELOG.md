@@ -16,6 +16,8 @@
   NaN for a NaN, as `min` and `max` in tensor programs do. The other ones, `min` and `max`, are a comparison
   and a selection as before. The [proof of results](docs/kernel-equality.md) now covers tensor programs
   with `min` and `max` of f32 and f16.
+- C programs that were compiled with the header of version 0.3.0 or a later one [run with this
+  library](docs/c-api.md#compatibility). This was true for all releases, and is now tested.
 
 ## 0.10.0 (2026-12-28)
 
