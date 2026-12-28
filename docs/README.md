@@ -7,6 +7,7 @@ New here? Begin with the [tutorial](tutorial.md).
 | Guide | Subject |
 | --- | --- |
 | [Tutorial](tutorial.md) | from the first tensor expression to a trained network and a verified kernel |
+| [Guarantees](guarantees.md) | what ordinary programs, kernels with a proof and checked plans each promise |
 | [Installing](install.md) | the package for Apple silicon, for OCaml, C and the command line |
 | [Self-test](self-test.md) | whether a machine and its GPU give the right results |
 | [OCaml binding](ocaml-binding.md) | graphs, programs, owners and errors in OCaml |
