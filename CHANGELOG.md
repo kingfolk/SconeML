@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 (2026-12-27)
+## 0.9.0 (2026-12-28)
 
 The [checked path](docs/verified-plans.md) now reaches the smallest layer of a network:
 [`matmul x w + b`](docs/verified-plans.md#f32) of f32. Lean checks it from the program text to the
