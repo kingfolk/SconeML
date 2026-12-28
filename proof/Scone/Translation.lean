@@ -44,13 +44,13 @@ def Index.text : Index → String
 
 -- The host executes a typed expression tree. The GPU receives exactly
 -- the bytes below as input to the kernel parser. No whitespace is ignored. Only
--- the passes of a sum have padded loads, and only i32 has these passes.
+-- the passes of a sum have padded loads.
 def Formula.text (t : Element) (gpu : Bool) : Formula → String
   | .load k e => s!"(load x{k} " ++ e.text ++ ")"
   | .constant k => t.constant gpu k
   | .binary op x y => s!"({op.name} " ++ text t gpu x ++ " " ++ text t gpu y ++ ")"
   | .padded e n =>
-    "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") (i32 0))"
+    "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") " ++ t.constant gpu 0 ++ ")"
 
 -- A host stage names the number of terms before the formula of one term.
 def terms : Option Nat → String

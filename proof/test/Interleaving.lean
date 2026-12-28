@@ -4,7 +4,7 @@ open Scone
 -- The padded grid can finish in reverse order, including the inactive
 -- lanes of its second group. An omitted active lane leaves a stale word.
 private def stage : Stage :=
-  ⟨⟨.reduce, 1, true, 2, 65, 33, 2, [(1, 1)]⟩, .pair 65, [65]⟩
+  ⟨⟨.reduce, 1, true, 2, 65, 33, 2, [(1, 1)]⟩, .pair 65 1, [65]⟩
 private def xs : List Word := List.replicate 65 1
 private def runOrder (order : List Lane) :=
   stage.interleaved order (fun _ _ => 99) (fun _ => 77) [xs]
@@ -14,7 +14,7 @@ private def runOrder (order : List Lane) :=
 #guard stores stage (backing stage [xs] (fun _ _ => 99)) stage.step.grid.lanes (fun _ => 77) 33 == 77
 
 private def emptyPair : Stage :=
-  ⟨⟨.reduce, 1, true, 2, 0, 1, 1, [(1, 1)]⟩, .pair 0, [0]⟩
+  ⟨⟨.reduce, 1, true, 2, 0, 1, 1, [(1, 1)]⟩, .pair 0 1, [0]⟩
 #guard emptyPair.interleaved emptyPair.step.grid.lanes (fun _ _ => 99) (fun _ => 77) [[]] == [(0 : Word)]
 
 -- The order assumption is inhabited independently of any concrete size.

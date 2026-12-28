@@ -2,6 +2,9 @@
 
 ## 0.10.0 (in development)
 
+- Checked plans of f32 can have [`sum`](docs/verified-plans.md#f32), of all elements or along one axis.
+  Lean proves the order of the additions, and the results have the bits of ordinary programs.
+  The protocol of the evidence is `scone10`, so evidence of 0.9.0 needs its own checker.
 - Checked plans keep [one checker process](docs/verified-plans.md#the-checker-process) for many
   plans and runs instead of starting one each time. A small run on the GPU takes 0.3 ms instead of
   5 ms. `sconeml-proof serve` answers requests on its standard input, with the same words as

@@ -35,7 +35,14 @@ private def tree : Tree := .binary .mul (.binary .add (.load 0 .thread) (.consta
 #guard stage .i32 (α := Word) [[7, 8]] 2 none tree == none
 #guard stage .i32 (α := Word) [] (-1) none (.constant 0) == none
 #guard stage .i32 (α := Word) [] 0 none tree == some []
-#guard stage .i32 (α := Word) [[1, 2, 3]] 2 none (embed (.pair 3)) == some [3, 3]
+#guard stage .i32 (α := Word) [[1, 2, 3]] 2 none (embed (.pair 3 1)) == some [3, 3]
+-- Two sums of three terms each.
+#guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 4 none (embed (.pair 3 2)) == some [4, 6, 5, 6]
+#guard code .i32 1 none (embed (.pair 1 1)) ==
+  some ("host i32 1 (add (select (lt (mul (global_id 0) (u32 2)) (u32 1)) (load x0 (mul (global_id 0) (u32 2))) (i32 0)) " ++
+    "(select (lt (add (mul (global_id 0) (u32 2)) (u32 1)) (u32 1)) (load x0 (add (mul (global_id 0) (u32 2)) (u32 1))) (i32 0)))")
+#guard (code .f32 1 none (.padded .thread 1)) ==
+  some "host f32 1 (select (lt (global_id 0) (u32 1)) (load x0 (global_id 0)) (f32 0x00000000))"
 
 -- The transpose of a matrix with two rows, and an index that is outside.
 private def turned : Tree :=

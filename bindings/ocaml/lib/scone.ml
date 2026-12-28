@@ -1019,12 +1019,15 @@ module Verified = struct
   module H = Host_stage (* written and proven by Lean *)
   type device = Host | GPU
   type view = Transpose of int array | Reshape | Broadcast
+  (* Passes add all elements or, for a result with axes, those along the first
+     axis. The other sums name their axis: a fold adds its terms one by one, and
+     a tall sum first moves them into the order of a pass. *)
   type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
-    | Fold of int * int (* axis and operand *) | Matmul of int * int | View of view * int
+    | Fold of int * int | Tall of int * int | Matmul of int * int | View of view * int
   type graph = { inputs : int array array; root : int; nodes : node array; shapes : int array array }
-  (* An elementwise stage, a pass of a sum of all elements, or a sum along an
-     axis. Each thread of the last one adds [count] terms. *)
-  type kind = Map | Pass | Along
+  (* An elementwise stage, a pass of a sum, a loop over the [count] terms of each
+     element, or the terms of sums in the order of a pass. *)
+  type kind = Map | Pass | Along | Arrange
   type step = {
     kind : kind; node : int; device : device; dst : int; count : int; guard : int; groups : int;
     sources : (int * int) list; (* slot and version *)
@@ -1104,9 +1107,11 @@ module Verified = struct
           | [5;a;b] -> (match shapes.(a),shapes.(b) with
             | [|m;_|],[|_;n|] -> Matmul (a,b),[|m;n|]
             | _ -> invalid_arg "a verified matmul has two operands of rank 2")
-          | 6 :: _ when float -> invalid_arg "a verified f32 program cannot have a sum yet"
           | [6;a] -> Sum a,[||]
-          | [6;a;axis] -> Fold (axis,a),without axis shapes.(a)
+          (* The terms of f32 have the order of passes. Those of i32 can have any. *)
+          | [6;a;axis] ->
+            (if not float then Fold (axis,a) else if axis = 0 then Sum a else Tall (axis,a)),
+            without axis shapes.(a)
           | 13 :: a :: axes ->
             let axes = Array.of_list axes in
             View (Transpose axes,a),Array.map (fun axis -> shapes.(a).(axis)) axes
@@ -1150,19 +1155,24 @@ module Verified = struct
     strided shape (Array.mapi (fun i _ ->
       if i < missing || operand.(i-missing) = 1 then 0 else steps.(i-missing)) shape)
 
-  (* What term k of element [e] of a sum along an axis reads. *)
-  let along operand axis e =
+  (* What term [k] of element [e] of a sum along an axis reads. *)
+  let along operand axis e k =
     let steps = strides operand in
-    let rest = if steps.(axis) = 1 then H.Term else H.Product (H.Term,steps.(axis)) in
+    let rest = if steps.(axis) = 1 then k else H.Product (k,steps.(axis)) in
     match strided (without axis operand) (without axis steps) e with
     | H.Number 0 -> rest
     | first -> H.Sum (first,rest)
+  (* Term 0 of all sums along the axis, then term 1 of all, and so on. *)
+  let arranged operand axis =
+    let width = elements (without axis operand) in
+    if width <= 1 then along operand axis (H.Number 0) H.Thread
+    else along operand axis (H.Remainder (H.Thread,width)) (H.Quotient (H.Thread,width))
   (* The same for a matrix product, whose term k multiplies element k of a row
      of [a] by element k of a column of [b]. *)
   let factors g a b e =
     let left = g.shapes.(a) and right = g.shapes.(b) in
     let shape = [|left.(0);right.(1)|] in
-    along left 1 (strided shape [|1;0|] e),along right 0 (strided shape [|0;1|] e)
+    along left 1 (strided shape [|1;0|] e) H.Term,along right 0 (strided shape [|0;1|] e) H.Term
 
   (* The element of operand [a] that element [e] of node [i] needs. *)
   let locate g i a e = match g.nodes.(i) with
@@ -1170,7 +1180,8 @@ module Verified = struct
     | View (Transpose axes,_) ->
       let steps = strides g.shapes.(a) in
       strided g.shapes.(i) (Array.map (fun axis -> steps.(axis)) axes) e
-    | Fold (axis,_) -> along g.shapes.(a) axis e
+    | Fold (axis,_) -> along g.shapes.(a) axis e H.Term
+    | Tall (axis,_) -> arranged g.shapes.(a) axis
     | _ -> repeated g.shapes.(a) g.shapes.(i) e
 
   (* Which nodes get a slot, and the slots that the stage of each node reads.
@@ -1188,12 +1199,12 @@ module Verified = struct
       if live.(i) then match g.nodes.(i) with
         | Binary (_,a,b) | Matmul (a,b) -> use 1 a; use 1 b
         | Sum a -> use 1 a; whole.(a) <- true
-        | Fold (_,a) -> use 1 a
+        | Fold (_,a) | Tall (_,a) -> use 1 a
         | View (_,a) -> use (if whole.(i) then 1 else uses.(i)) a
         | Input _ | Constant _ -> ()
     done;
     let stored = Array.mapi (fun i node -> match node with
-      | Input _ | Sum _ | Fold _ | Matmul _ -> true
+      | Input _ | Sum _ | Fold _ | Tall _ | Matmul _ -> true
       | Constant _ -> i = g.root
       | View _ -> whole.(i)
       | Binary _ -> whole.(i) || uses.(i) > 1) g.nodes in
@@ -1224,7 +1235,7 @@ module Verified = struct
       match node with
       | Input _ | Constant _ -> ()
       | Sum a -> reads.(i) <- [a]
-      | Fold (_,a) -> compute ~nested:2 0 [a] (* one view, and its own index *)
+      | Fold (_,a) | Tall (_,a) -> compute ~nested:2 0 [a] (* one view, and its own index *)
       | Matmul (a,b) ->
         (* The product reads an element many times, so it computes none again. *)
         List.iter (fun a -> if cost size a > 0 then keep a) [a;b];
@@ -1245,9 +1256,9 @@ module Verified = struct
         | Constant bits -> H.Word bits
         | Binary (op,a,b) -> let x = operand a in H.Apply (op,x,operand b)
         | View (_,a) -> operand a
-        | Input _ | Sum _ | Fold _ | Matmul _ -> assert false in
+        | Input _ | Sum _ | Fold _ | Tall _ | Matmul _ -> assert false in
     match g.nodes.(r) with
-    | Fold (_,a) -> build a (locate g r a H.Thread)
+    | Fold (_,a) | Tall (_,a) -> build a (locate g r a H.Thread)
     | Matmul (a,b) ->
       let left,right = factors g a b H.Thread in
       let x = build a left in H.Apply (H.Times,x,build b right)
@@ -1282,7 +1293,21 @@ module Verified = struct
       steps := { kind;node;device;dst;count;guard;groups=(guard+width-1)/width;
                  sources;limits;formula } :: !steps;
       dst,!version in
+    (* A pass adds neighbours among the terms of [width] sums. The last one also
+       adds zero, which changes only -0. *)
+    let rec passes node width source count =
+      let last = count <= 2 and length = count*width in
+      let left = if width <= 1 then H.Product (H.Thread,2)
+        else H.Sum (H.Thread,H.Product (H.Quotient (H.Thread,width),width)) in
+      let pair = H.Apply (H.Plus,H.Padded (left,length),H.Padded (H.Sum (left,H.Number width),length)) in
+      let half = max 1 ((count+1)/2) in
+      let result = stage Pass ~device:reduce ~node ~count ~guard:(half*width)
+        ~sources:[source] ~limits:[length] (if last then H.Apply (H.Plus,pair,H.Word 0l) else pair) in
+      if snd source <> 0 && not (Array.mem source place) then release (fst source);
+      if last then result else passes node width result half in
     Array.iteri (fun i node -> if stored.(i) then begin
+      let read () = List.map (fun a -> place.(a)) reads.(i)
+      and limits () = List.map (fun a -> elements g.shapes.(a)) reads.(i) in
       (match node with
        | Input k -> place.(i) <- k,0
        | Constant _ | Binary _ | View _ | Fold _ | Matmul _ ->
@@ -1292,25 +1317,23 @@ module Verified = struct
            | Matmul (_,b) -> Along,reduce,g.shapes.(b).(0)
            | _ -> Map,map,guard in
          place.(i) <- stage kind ~device ~node:i ~count ~guard
-           ~sources:(List.map (fun a -> place.(a)) reads.(i))
-           ~limits:(List.map (fun a -> elements g.shapes.(a)) reads.(i)) (lower g reads.(i) i)
+           ~sources:(read ()) ~limits:(limits ()) (lower g reads.(i) i)
        | Sum a ->
-         let rec passes source count =
-           let guard = max 1 ((count+1)/2) in
-           let left = H.Product (H.Thread,2) in
-           let result = stage Pass ~device:reduce ~node:i ~count ~guard
-             ~sources:[source] ~limits:[count]
-             (H.Apply (H.Plus,H.Padded (left,count),H.Padded (H.Sum (left,H.Number 1),count))) in
-           if source <> place.(a) then release (fst source);
-           if guard = 1 then result else passes result guard in
-         place.(i) <- passes place.(a) (elements g.shapes.(a)));
+         let shape = g.shapes.(a) in
+         place.(i) <- passes i (elements g.shapes.(i)) place.(a)
+           (if g.shapes.(i) = [||] then elements shape else shape.(0))
+       | Tall (axis,a) ->
+         let count = g.shapes.(a).(axis) in
+         let terms = stage Arrange ~device:reduce ~node:i ~count ~guard:(elements g.shapes.(a))
+           ~sources:(read ()) ~limits:(limits ()) (lower g reads.(i) i) in
+         place.(i) <- passes i (elements g.shapes.(i)) terms count);
       List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
     end) g.nodes;
     List.rev !steps,fst place.(g.root)
 
   let encode s =
     String.concat ":" (List.map string_of_int
-      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
+      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2 | Arrange -> 3);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
        @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
@@ -1488,10 +1511,10 @@ module Verified = struct
     if float && List.exists (fun s -> s.device = GPU) steps then require_device ();
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone9";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone10";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone9" arguments;
+    check checker "scone10" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->

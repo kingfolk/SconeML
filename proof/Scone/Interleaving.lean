@@ -122,37 +122,22 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t
       · contradiction
     · simp only [checkReduce] at result
       split at result
-      · rename_i a c'' node held
+      · rename_i shape c'' _ held
         split at result
-        · rename_i n len
-          split at result
-          · simp only [Option.some.injEq, Prod.mk.injEq] at result
-            obtain ⟨formula, _⟩ := result
-            rw [← formula] at reads
-            have length : live shapes (some c'') = some n := by
-              cases c'' with
-              | node r =>
-                simp only [passLength] at len
-                split at len
-                · split at len
-                  · rename_i shape
-                    split at len
-                    · contradiction
-                    · simpa [live, shape] using len
-                  · contradiction
-                · contradiction
-              | pass s' n' =>
-                simp only [passLength] at len
-                split at len
-                · simpa [live] using len
-                · contradiction
-            have at_ : (heldBy env t)[0]? = some (some c'') := by rw [held]; rfl
-            have : k = 0 ∧ j < n := by
-              rcases reads with ⟨rfl, _, h⟩ | ⟨rfl, _, h⟩ <;> exact ⟨rfl, h⟩
-            obtain ⟨rfl, inside⟩ := this
-            rw [limit_get _ _ _ _ at_, length]
-            exact inside
-          · contradiction
+        · rename_i ok
+          obtain ⟨_, length, _⟩ := ok
+          have at_ : (heldBy env t)[0]? = some (some c'') := by rw [held]; rfl
+          have : k = 0 ∧ j < t.count * size shape := by
+            split at result <;> simp only [Option.some.injEq, Prod.mk.injEq] at result <;>
+              rw [← result.1] at reads
+            · rcases reads with (⟨rfl, _, h⟩ | ⟨rfl, _, h⟩) | h
+              · exact ⟨rfl, h⟩
+              · exact ⟨rfl, h⟩
+              · exact h.elim
+            · rcases reads with ⟨rfl, _, h⟩ | ⟨rfl, _, h⟩ <;> exact ⟨rfl, h⟩
+          obtain ⟨rfl, inside⟩ := this
+          rw [limit_get _ _ _ _ at_, length]
+          exact inside
         · contradiction
       · contradiction
     · simp only [checkFold] at result
@@ -186,6 +171,22 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t
                   active reads
                 rw [limit_get _ _ _ _ held]
                 simpa [live, typed] using inside
+            · contradiction
+          · contradiction
+        · contradiction
+      · contradiction
+    · simp only [checkArrange] at result
+      split at result
+      · split at result
+        · split at result
+          · rename_i lowered
+            split at result
+            · simp only [Option.some.injEq, Prod.mk.injEq] at result
+              obtain ⟨rfl, rfl⟩ := result
+              obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ lowered p k j
+                active reads
+              rw [limit_get _ _ _ _ held]
+              simpa [live, typed] using inside
             · contradiction
           · contradiction
         · contradiction
@@ -365,25 +366,47 @@ theorem interleave_refines (d : Schedule α) (success : Nat → Bool) (ss : List
     rw [interleave, execute, grid_independent s _ _ _ (bounded s (by simp)) complete.1]
     exact ih _ _ (fun u hu => bounded u (List.mem_cons_of_mem _ hu)) complete.2
 
--- Compact passes, the fixed tree with zero as the missing right leaf, and
--- the strided rounds with barriers of M59 agree without reassociation.
-theorem reduction_order (i32 : Element.of α = .i32) (d : Nat) (xs : List α) (i : Nat) :
-    readZero (halves d xs) i = Parallel.tree Arith.add.apply (readZero xs) d (i * 2^d) ∧
-    readZero (halves d xs) i = Parallel.scratch Arith.add.apply (readZero xs) d (i * 2^d) := by
-  rw [Parallel.fixed_tree, and_self]
+omit [Arithmetic α] in
+private theorem tree_pass (combine : α → α → α) (leaf : Nat → α) (d i : Nat) :
+    Parallel.tree combine (fun k => combine (leaf (2*k)) (leaf (2*k+1))) d i =
+      Parallel.tree combine leaf (d+1) (2*i) := by
   induction d generalizing i with
-  | zero => simp [halves, Parallel.tree]
+  | zero => rfl
   | succ d ih =>
-    rw [halves, halve_read i32, ih, ih, Parallel.tree, Nat.pow_succ']
-    congr 2
-    · rw [Nat.mul_comm 2 i, Nat.mul_assoc]
-    · rw [Nat.add_mul, Nat.mul_comm 2 i, Nat.mul_assoc, Nat.one_mul]
+    rw [Parallel.tree, ih, ih, Nat.mul_add, ← Nat.pow_succ']
+    rfl
 
-theorem sum_order (i32 : Element.of α = .i32) (d : Nat) (xs : List α) (h : (halves d xs).length = 1) :
-    sum xs = Parallel.tree Arith.add.apply (readZero xs) d 0 := by
-  have := (reduction_order i32 d xs 0).1
-  rw [halves_single i32 d xs h] at this
-  simpa [readZero] using this
+-- The passes of a sum, the fixed tree with zero for the missing leaves, and the
+-- strided rounds with barriers of M59 agree without reassociation. They need
+-- only that zero and zero are zero.
+theorem total_tree (zeros : Arith.add.apply (zero : α) zero = zero) (n : Nat) (term : Nat → α) :
+    let leaf (k : Nat) := if k < n then term k else zero
+    ∃ d, n ≤ 2^d ∧
+      total n term = Arith.add.apply (Parallel.tree Arith.add.apply leaf d 0) zero ∧
+      total n term = Arith.add.apply (Parallel.scratch Arith.add.apply leaf d 0) zero := by
+  have same : ∀ (leaf : Nat → α) (d : Nat),
+      Parallel.scratch Arith.add.apply leaf d 0 = Parallel.tree Arith.add.apply leaf d 0 := by
+    intro leaf d
+    simpa using Parallel.fixed_tree Arith.add.apply leaf d 0
+  simp only [same, and_self]
+  induction n using Nat.strongRecOn generalizing term with
+  | ind n ih =>
+    rw [total]
+    split
+    · rename_i small
+      exact ⟨1, small, rfl⟩
+    · obtain ⟨d, enough, tree⟩ := ih (half n) (by unfold half; omega) (neighbours n term)
+      refine ⟨d+1, by rw [Nat.pow_succ]; unfold half at enough; omega, ?_⟩
+      have leaves : (fun k => if k < half n then neighbours n term k else zero) = fun k =>
+          Arith.add.apply (if 2*k < n then term (2*k) else zero)
+            (if 2*k+1 < n then term (2*k+1) else zero) := by
+        funext k
+        split
+        · rfl
+        · have : half n ≤ k := by omega
+          unfold half at this
+          rw [if_neg (by omega), if_neg (by omega), zeros]
+      rw [tree, leaves, tree_pass Arith.add.apply (fun k => if k < n then term k else zero)]
 
 -- An accepted run computes the graph, for every order of the lanes, all data
 -- left in reused buffers and all failures.

@@ -9,7 +9,7 @@ The aim of this version is that checked plans are practical for programs of f32.
 
 1. [x] M73: One checker process for all plans and runs of a program. Starting one for each run took
    nearly all of the time of a small one.
-2. [ ] M74: `sum` of f32 in [checked plans](verified-plans.md#f32), of all elements and along an axis,
+2. [x] M74: `sum` of f32 in [checked plans](verified-plans.md#f32), of all elements and along an axis,
    with the order of additions proven and the bits of ordinary programs.
 3. [ ] M75: Random programs that compare checked plans of f32 with ordinary ones.
 

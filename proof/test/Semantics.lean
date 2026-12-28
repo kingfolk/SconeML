@@ -89,12 +89,21 @@ private def left := names [2, 2] ["a", "b", "c", "d"]
 #guard show_ ((tensor [1, 1] [2]).binary .matmul (tensor [1, 1] [3])) == none  -- i32 has none
 #guard Graph.shapes ⟨.f32, [[2, 3], [3, 4]], 2, [.input 0, .input 1, .binary .matmul 0 1,
   .binary .matmul 1 0]⟩ == [some [2, 3], some [3, 4], some [2, 4], none]
--- The terms of a sum of i32 can come in any order, but not those of f32.
-#guard show_ ((names [2] ["a", "b"]).unary .sum) == none
-#guard show_ ((names [2, 1] ["a", "b"]).unary (.sumAxis 0)) == none
+-- A sum adds neighbours until one number is left, and then zero.
+private def summed (xs : List String) : Option (Shape × List String) :=
+  show_ (Datum.unary (α := Symbol) .sum (names [xs.length] xs))
+#guard summed [] == some ([], ["((00000000 add 00000000) add 00000000)"])
+#guard summed ["a"] == some ([], ["((a add 00000000) add 00000000)"])
+#guard summed ["a", "b"] == some ([], ["((a add b) add 00000000)"])
+#guard summed ["a", "b", "c"] == some ([], ["(((a add b) add (c add 00000000)) add 00000000)"])
+#guard summed ["a", "b", "c", "d", "e"] == some ([],
+  ["((((a add b) add (c add d)) add ((e add 00000000) add 00000000)) add 00000000)"])
+#guard show_ (left.unary .sum) == some ([], ["(((a add b) add (c add d)) add 00000000)"])
+#guard show_ (left.unary (.sumAxis 0)) == some ([2], ["((a add c) add 00000000)", "((b add d) add 00000000)"])
+#guard show_ (left.unary (.sumAxis 1)) == some ([2], ["((a add b) add 00000000)", "((c add d) add 00000000)"])
 #guard show_ ((names [2, 1] ["a", "b"]).unary (.transpose [1, 0])) == some ([1, 2], ["a", "b"])
-#guard Graph.shapes ⟨.f32, [[2]], 1, [.input 0, .unary .sum 0]⟩ == [some [2], none]
-#guard Graph.shapes ⟨.f32, [[2, 3]], 1, [.input 0, .unary (.sumAxis 1) 0]⟩ == [some [2, 3], none]
+#guard Graph.shapes ⟨.f32, [[2]], 1, [.input 0, .unary .sum 0]⟩ == [some [2], some []]
+#guard Graph.shapes ⟨.f32, [[2, 3]], 1, [.input 0, .unary (.sumAxis 1) 0]⟩ == [some [2, 3], some [2]]
 
 -- The theorems use nothing but the standard axioms of Lean. In particular
 -- there is no `sorry`, and no proof trusts compiled code.
@@ -102,7 +111,9 @@ private def left := names [2, 2] ["a", "b", "c", "d"]
 #guard_msgs in #print axioms parallel_translation_sound
 /-- info: 'Scone.plans_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms plans_agree
-/-- info: 'Scone.sum_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms sum_order
+/-- info: 'Scone.total_fold' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms total_fold
+/-- info: 'Scone.total_tree' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms total_tree
 /-- info: 'Scone.Safe.accounted' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Safe.accounted

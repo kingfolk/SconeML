@@ -533,8 +533,8 @@ def Graph.text (g : Graph) : String :=
     (toString g.root ++ (";" ++ joined ',' (g.nodes.map Node.text))))))
 
 def Step.code (t : Step) : List Nat :=
-  [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2, t.node, t.gpu.toNat, t.dst, t.count, t.guard,
-    t.groups] ++ flat t.srcs
+  [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2 | .arrange => 3, t.node, t.gpu.toNat, t.dst,
+    t.count, t.guard, t.groups] ++ flat t.srcs
 def Step.text (t : Step) : String := numbers t.code
 
 def Event.tag : Event → Char
@@ -742,7 +742,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone9", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone10", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

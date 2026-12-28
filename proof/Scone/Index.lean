@@ -131,10 +131,10 @@ def axes : Shape → List Nat → List Axis
   | n :: s, t :: ts => ⟨size s, n, t⟩ :: axes s ts
   | _, _ => []
 
-def total (xs : List Axis) (i : Nat) : Nat := (xs.map (·.eval i)).sum
+def offset (xs : List Axis) (i : Nat) : Nat := (xs.map (·.eval i)).sum
 
-theorem axes_total (s : Shape) (ts : List Nat) (i : Nat) :
-    total (axes s ts) i = dot (coordinates s (i % size s)) ts := by
+theorem axes_offset (s : Shape) (ts : List Nat) (i : Nat) :
+    offset (axes s ts) i = dot (coordinates s (i % size s)) ts := by
   induction s generalizing ts i with
   | nil => cases ts <;> rfl
   | cons n s ih =>
@@ -142,8 +142,8 @@ theorem axes_total (s : Shape) (ts : List Nat) (i : Nat) :
     | nil => rfl
     | cons t ts =>
       have := ih ts i
-      simp only [total] at this
-      simp only [axes, total, List.map_cons, List.sum_cons, this, coordinates, dot, size,
+      simp only [offset] at this
+      simp only [axes, offset, List.map_cons, List.sum_cons, this, coordinates, dot, size,
         Nat.mod_mul_left_div_self, Nat.mod_mul_left_mod]
       rfl
 
@@ -160,8 +160,8 @@ def compact : List Axis → List Axis
   | [] => []
   | x :: rest => if x.extent = 1 ∨ x.stride = 0 then compact rest else merge x (compact rest)
 
-private theorem merge_total (x : Axis) (xs : List Axis) (i : Nat) :
-    total (merge x xs) i = x.eval i + total xs i := by
+private theorem merge_offset (x : Axis) (xs : List Axis) (i : Nat) :
+    offset (merge x xs) i = x.eval i + offset xs i := by
   cases xs with
   | nil => rfl
   | cons y rest =>
@@ -172,10 +172,10 @@ private theorem merge_total (x : Axis) (xs : List Axis) (i : Nat) :
           i / x.divide % x.extent * x.stride + i / y.divide % y.extent * y.stride := by
         rw [same.1, same.2, Nat.mul_comm x.extent, Nat.mod_mul, Nat.mul_comm y.extent y.divide,
           ← Nat.div_div_eq_div_mul, Nat.add_mul, Nat.add_comm, Nat.mul_assoc, Nat.mul_left_comm]
-      simp only [total, List.map_cons, List.sum_cons, Axis.eval, split_, Nat.add_assoc]
+      simp only [offset, List.map_cons, List.sum_cons, Axis.eval, split_, Nat.add_assoc]
     · rfl
 
-theorem compact_total (xs : List Axis) (i : Nat) : total (compact xs) i = total xs i := by
+theorem compact_offset (xs : List Axis) (i : Nat) : offset (compact xs) i = offset xs i := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>
@@ -185,8 +185,8 @@ theorem compact_total (xs : List Axis) (i : Nat) : total (compact xs) i = total 
       have : x.eval i = 0 := by
         rcases nothing with h | h <;> simp [Axis.eval, h, Nat.mod_one]
       rw [ih]
-      simp only [total, List.map_cons, List.sum_cons, this, Nat.zero_add]
-    · rw [merge_total, ih]
+      simp only [offset, List.map_cons, List.sum_cons, this, Nat.zero_add]
+    · rw [merge_offset, ih]
       rfl
 
 -- The remainder is not needed if the quotient is always below the extent.
@@ -243,7 +243,7 @@ theorem strided_sound (s : Shape) (ts : List Nat) (e : Index) (p : Point)
       (compact (axes s ts)).map (·.eval (e.eval p)) :=
     List.map_congr_left fun x _ => axis_index (size s) e x p inside
   rw [this]
-  have := (compact_total (axes s ts) (e.eval p)).trans (axes_total s ts (e.eval p))
+  have := (compact_offset (axes s ts) (e.eval p)).trans (axes_offset s ts (e.eval p))
   rwa [Nat.mod_eq_of_lt inside] at this
 
 /-! ## Views -/
@@ -355,11 +355,11 @@ theorem repeated_sound (x : Datum α) (s : Shape) (e : Index) (p : Point)
       x.at (align x.shape (coordinates s (e.eval p))) := by
   rw [repeated, strided_sound _ _ _ _ inside, Datum.at, align_dot _ _ _ (coordinates_length s _)]
 
--- Term k of element e of a sum along an axis, where the result has shape s.
-def along (operand : Shape) (axis : Nat) (e : Index) : Index :=
+-- The term with this number of element e of a sum along an axis.
+def along (operand : Shape) (axis : Nat) (e k : Index) : Index :=
   let first := strided (operand.eraseIdx axis) ((strides operand).eraseIdx axis) e
   let step := (strides operand).getD axis 0
-  let rest := if step = 1 then .term else .times .term step
+  let rest := if step = 1 then k else .times k step
   if first = .number 0 then rest else .plus first rest
 
 private theorem dot_insert (cs ts : List Nat) (axis k : Nat) (h : axis < ts.length)
@@ -381,16 +381,16 @@ private theorem dot_insert (cs ts : List Nat) (axis k : Nat) (h : axis < ts.leng
         rw [ih cs ts (by simpa using h) (by simpa using rank)]
         omega
 
-theorem along_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length) (e : Index)
+theorem along_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length) (e k : Index)
     (p : Point) (low : e.eval p < size (x.shape.eraseIdx axis)) :
-    readZero x.elements ((along x.shape axis e).eval p) =
-      x.at ((coordinates (x.shape.eraseIdx axis) (e.eval p)).insertIdx axis p.term) := by
+    readZero x.elements ((along x.shape axis e k).eval p) =
+      x.at ((coordinates (x.shape.eraseIdx axis) (e.eval p)).insertIdx axis (k.eval p)) := by
   have first := strided_sound (x.shape.eraseIdx axis) ((strides x.shape).eraseIdx axis) e p low
-  have rest : (if (strides x.shape).getD axis 0 = 1 then Index.term
-      else .times .term ((strides x.shape).getD axis 0)).eval p =
-        p.term * (strides x.shape).getD axis 0 := by
+  have rest : (if (strides x.shape).getD axis 0 = 1 then k
+      else .times k ((strides x.shape).getD axis 0)).eval p =
+        k.eval p * (strides x.shape).getD axis 0 := by
     split
-    · rename_i one; rw [one, Nat.mul_one]; rfl
+    · rename_i one; rw [one, Nat.mul_one]
     · rfl
   rw [Datum.at, position_dot, dot_insert _ _ _ _ (by rwa [strides_length])
     (by rw [coordinates_length, strides_length, List.length_eraseIdx, if_pos inside]; omega),
@@ -401,8 +401,8 @@ theorem along_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length)
 
 -- What term k of element e of a matrix product reads in the left matrix, which
 -- has shape [m, k], and in the right one, which has shape [k, n].
-def leftIndex (m k n : Nat) (e : Index) : Index := along [m, k] 1 (strided [m, n] [1, 0] e)
-def rightIndex (m k n : Nat) (e : Index) : Index := along [k, n] 0 (strided [m, n] [0, 1] e)
+def leftIndex (m k n : Nat) (e : Index) : Index := along [m, k] 1 (strided [m, n] [1, 0] e) .term
+def rightIndex (m k n : Nat) (e : Index) : Index := along [k, n] 0 (strided [m, n] [0, 1] e) .term
 
 theorem left_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [m, k]) (e : Index) (p : Point)
     (low : e.eval p < size [m, n]) :
@@ -411,11 +411,11 @@ theorem left_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [m, k]) (e : 
   have row : (strided [m, n] [1, 0] e).eval p = e.eval p / n := by
     simp [strided_sound _ _ _ _ low, coordinates, dot, size]
   have below : e.eval p / n < m := Nat.div_lt_of_lt_mul (by simpa [size, Nat.mul_comm] using low)
-  have := along_sound x 1 (by simp [shape]) (strided [m, n] [1, 0] e) p
+  have := along_sound x 1 (by simp [shape]) (strided [m, n] [1, 0] e) .term p
     (by simpa [shape, size, row] using below)
   rw [shape] at this
   rw [leftIndex, this, row]
-  simp [coordinates, size]
+  simp [coordinates, size, Index.eval]
 
 theorem right_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [k, n]) (e : Index) (p : Point)
     (low : e.eval p < size [m, n]) :
@@ -427,11 +427,38 @@ theorem right_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [k, n]) (e :
     apply Nat.pos_of_ne_zero
     rintro rfl
     simp [size] at low
-  have := along_sound x 0 (by simp [shape]) (strided [m, n] [0, 1] e) p
+  have := along_sound x 0 (by simp [shape]) (strided [m, n] [0, 1] e) .term p
     (by simpa [shape, size, column] using Nat.mod_lt _ some_)
   rw [shape] at this
   rw [rightIndex, this, column]
-  simp [coordinates, size]
+  simp [coordinates, size, Index.eval]
+
+-- The terms of all sums along an axis in one tensor: first term 0 of each of
+-- them, then term 1 of each. This is what thread i reads.
+def arranged (s : Shape) (axis : Nat) : Index :=
+  let width := size (s.eraseIdx axis)
+  if width ≤ 1 then along s axis (.number 0) .thread
+  else along s axis (.remainder .thread width) (.quotient .thread width)
+
+theorem arranged_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length) (k e t : Nat)
+    (low : e < size (x.shape.eraseIdx axis)) :
+    readZero x.elements ((arranged x.shape axis).eval ⟨k * size (x.shape.eraseIdx axis) + e, t⟩) =
+      x.at ((coordinates (x.shape.eraseIdx axis) e).insertIdx axis k) := by
+  unfold arranged
+  generalize wide : size (x.shape.eraseIdx axis) = width at low
+  simp only
+  split
+  · have one : width = 1 := by omega
+    have none_ : e = 0 := by omega
+    subst none_
+    rw [along_sound x axis inside _ _ _ (by rw [wide]; exact low)]
+    simp [Index.eval, one]
+  · have rest : (k * width + e) % width = e := by
+      rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt low]
+    have number : (k * width + e) / width = k := by
+      rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt low, Nat.add_zero]
+    rw [along_sound x axis inside _ _ _ (by simpa only [Index.eval, rest, wide] using low)]
+    simp only [Index.eval, rest, number]
 
 theorem unary_index (op : Unary) (x d : Datum α) (h : x.unary op = some d) (e e' : Index)
     (index : op.index x.shape d.shape e = some e') (p : Point) (inside : e.eval p < size d.shape) :

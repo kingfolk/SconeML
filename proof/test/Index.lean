@@ -4,7 +4,7 @@ open Scone
 -- Views become the shortest index: no division by one, no remainder for the
 -- outermost axis, and axes that stay together are one axis.
 private def turned (s : Shape) (axes : List Nat) : Option String :=
-  (Unary.transpose axes).shape .i32 s |>.bind fun t => (Unary.transpose axes).index s t .thread
+  (Unary.transpose axes).shape s |>.bind fun t => (Unary.transpose axes).index s t .thread
     |>.map Index.text
 #guard turned [2, 3] [0, 1] == some "(global_id 0)"
 #guard turned [2, 3] [1, 0] ==
@@ -24,7 +24,7 @@ private def read (operand s : Shape) : String := (repeated operand s .thread).te
   "(add (mul (div (global_id 0) (u32 12)) (u32 4)) (rem (global_id 0) (u32 4)))"
 
 -- The terms of a sum along an axis. The first index is that of the result.
-private def terms (s : Shape) (axis : Nat) : String := (along s axis .thread).text
+private def terms (s : Shape) (axis : Nat) : String := (along s axis .thread .term).text
 #guard terms [2, 3] 1 == "(add (mul (global_id 0) (u32 3)) term)"
 #guard terms [2, 3] 0 == "(add (global_id 0) (mul term (u32 3)))"
 #guard terms [2, 3, 4] 1 == "(add (add (mul (div (global_id 0) (u32 4)) (u32 12)) " ++
@@ -32,6 +32,17 @@ private def terms (s : Shape) (axis : Nat) : String := (along s axis .thread).te
 #guard terms [3] 0 == "term"
 #guard terms [1, 3, 1] 1 == "term"
 #guard terms [0, 3] 1 == "term"
+
+-- The terms of all these sums in the order of a pass: term 0 of each, then
+-- term 1 of each. The first axis has this order.
+private def order (s : Shape) (axis : Nat) : List Nat :=
+  (List.range (size s)).map fun i => (arranged s axis).eval ⟨i, 0⟩
+#guard (arranged [2, 3] 1).text ==
+  "(add (mul (rem (global_id 0) (u32 2)) (u32 3)) (div (global_id 0) (u32 2)))"
+#guard order [2, 3] 1 == [0, 3, 1, 4, 2, 5]
+#guard order [2, 3] 0 == [0, 1, 2, 3, 4, 5]
+#guard order [2, 2, 2] 1 == [0, 1, 4, 5, 2, 3, 6, 7]
+#guard (arranged [1, 3, 1] 1).text == "(global_id 0)"
 
 -- The same for a product of matrices with the shapes [m, k] and [k, n].
 private def factors (m k n : Nat) : String × String :=

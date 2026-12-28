@@ -194,15 +194,19 @@ using namespace metal;
 """
 
 
-def pair(n):
+def pair(n, width=1, element='i32'):
+    """One pass over the n terms of each of these sums. The last pass also adds zero."""
+    zero = '(f32 0x00000000)' if element == 'f32' else '(i32 0)'
+
     def at(j):
-        return f'(select (lt {j} (u32 {n})) (load x0 {j}) (i32 0))'
-    left = f'(mul {i} (u32 2))'
-    return f'(add {at(left)} {at(f"(add {left} (u32 1))")})'
+        return f'(select (lt {j} (u32 {n*width})) (load x0 {j}) {zero})'
+    left = f'(mul {i} (u32 2))' if width <= 1 else f'(add {i} (mul (div {i} (u32 {width})) (u32 {width})))'
+    body = f'(add {at(left)} {at(f"(add {left} (u32 {width}))")})'
+    return f'(add {body} {zero})' if n <= 2 else body
 
 
 def plan(graph, slot, shape, stages, source='', element='i32'):
-    return ['scone9', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone10', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -521,15 +525,66 @@ for element in ['i32', 'f32']:
     # The zeros of f32 are two numbers, and neither is a neutral operand of a sum.
     for body, accept in [(f'(add {load()} ({element} {"0x00000000" if element == "f32" else 0}))', True), (load(), False)]:
         check(plan('2;2;0:0,1:0,2:0:1', 1, '2', [('0:2:0:1:2:2:2:0:0', f'host {element} 2 {body}')], element=element), accept)
-# The terms of a sum may be added in any order in i32 only, so f32 has no sum yet.
+# The terms of a sum may be added one by one in i32 only. The order of f32 is that of
+# passes over neighbours, which add zero at the end.
 for element in ['i32', 'f32']:
     accept = element == 'i32'
     rows = f'(load x0 (add (mul {i} (u32 3)) term))'
-    halves = [('1:1:0:1:4:2:2:0:0', f'host {element} 2 {pair(4)}'), ('1:1:0:2:2:1:1:1:1', f'host {element} 1 {pair(2)}')]
-    check(plan('4;1;0:0,6:0', 2, 's', halves, element=element), accept)
-    check(plan('4;1;0:0,6:0', 2, 's', [(a, b.replace('(i32 0)', '(f32 0x00000000)')) for a, b in halves], element=element), False)
     check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:0:1:3:2:2:0:0', f'host {element} 2 sum 3 {rows}')], element=element), accept)
     check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:1:1:3:2:1:0:0', kernel([6], 2, rows, 3, element))], element=element), accept)
+    zero, wrong = ('(i32 0)', '(f32 0x00000000)') if accept else ('(f32 0x00000000)', '(i32 0)')
+    first, last = pair(4, element=element), pair(2, element=element)
+    for gpu in [False, True]:
+        def halves(first=first, last=last, fields=('1:1', '4:2', '2:1', '0:0', '1:1')):
+            node, a, b, x, y = fields
+            texts = ([kernel([4], 2, first, element=element), kernel([2], 1, last, element=element)] if gpu else
+                     [f'host {element} 2 {first}', f'host {element} 1 {last}'])
+            return plan('4;1;0:0,6:0', 2, 's', [(f'{node}:{int(gpu)}:1:{a}:{1 if gpu else 2}:{x}', texts[0]),
+                                                (f'{node}:{int(gpu)}:2:{b}:1:{y}', texts[1])], element=element)
+        check(halves())
+        for first_, last_ in [(first.replace(zero, wrong), last), (first, last.replace(zero, wrong)),
+                              (first, last[len('(add '):-len(f' {zero})')]), (f'(add {first} {zero})', last),
+                              (first.replace('(u32 4)', '(u32 3)', 1), last), (first.replace('(u32 1)', '(u32 2)'), last)]:
+            check(halves(first_, last_), False)
+        for fields in [('0:1', '4:2', '2:1', '0:0', '1:1'), ('3:1', '4:2', '2:1', '0:0', '1:1'), ('1:0', '4:2', '2:1', '0:0', '1:1'),
+                       ('1:1', '3:2', '2:1', '0:0', '1:1'), ('1:1', '4:2', '1:1', '0:0', '1:1'), ('1:1', '4:2', '2:1', '0:0', '0:0')]:
+            check(halves(fields=fields), False)
+
+# Sums of f32 along the axis with 5 of 2x5x3 elements: a stage puts term 0 of all six
+# sums before term 1, and each pass adds neighbours of all of them.
+form, source = '2x5x3;2;0:0,3:0:0,6:1:1', '(program (x) (sum (1) (sub (var x) (var x))))'
+terms = f'(div {i} (u32 6))'
+place = f'(add (add (mul (div (rem {i} (u32 6)) (u32 3)) (u32 15)) (rem (rem {i} (u32 6)) (u32 3))) (mul {terms} (u32 3)))'
+body = f'(sub (load x0 {place}) (load x0 {place}))'
+steps = [('3:2', 1, 5, 30, 0, 30, body)] + [
+    ('1:2', slot, n, guard, slot % 2 + 1, 6*n, pair(n, 6, 'f32')) for slot, n, guard in [(2, 5, 18), (1, 3, 12), (2, 2, 6)]]
+
+
+def tall(gpu, steps=steps, shape='2x3', source=source, element='f32'):
+    return plan(form, steps[-1][1], shape, [
+        (f'{node}:{gpu}:{slot}:{n}:{guard}:{(guard+31)//32 if gpu else guard}:{read if k else 0}:{k}',
+         kernel([length], guard, body, element=element) if gpu else f'host {element} {guard} {body}')
+        for k, (node, slot, n, guard, read, length, body) in enumerate(steps)], source, element)
+
+
+for gpu in [0, 1]:
+    check(tall(gpu))
+    check(tall(gpu, shape='2x5'), False)
+    check(tall(gpu, source=source.replace('(1)', '(0)')), False)
+    for k, field, value in [(0, 0, '0:2'), (0, 0, '1:2'), (0, 0, '3:1'), (0, 2, 6), (0, 3, 24), (1, 0, '3:2'), (1, 2, 6), (1, 3, 12),
+                            (1, 6, pair(5, 6, 'f32').replace('(u32 30)', '(u32 32)', 1)), (1, 6, pair(5, 5, 'f32')),
+                            (3, 2, 1), (3, 6, pair(3, 6, 'f32').replace('(u32 18)', '(u32 12)')),
+                            (0, 6, body.replace('(u32 15)', '(u32 5)')), (0, 6, body.replace('sub', 'add'))]:
+        changed = [list(step) for step in steps]
+        changed[k][field] = value
+        check(tall(gpu, changed), False)
+# The first axis already has this order, so its passes can read the operand. No other can.
+check(plan('2x3;1;0:0,6:0:0', 1, '3', [('1:1:0:1:2:3:3:0:0', f'host f32 3 {pair(2, 3, "f32")}')], element='f32'))
+check(plan('2x3;1;0:0,6:0:1', 2, '2', [('1:1:0:1:3:4:4:0:0', f'host f32 4 {pair(3, 2, "f32")}'),
+                                      ('1:1:0:2:2:2:2:1:1', f'host f32 2 {pair(2, 2, "f32")}')], element='f32'), False)
+# No terms give zero, and no sums need no thread.
+check(plan('0;1;0:0,6:0', 1, 's', [('1:1:0:1:0:1:1:0:0', f'host f32 1 {pair(0, 1, "f32")}')], element='f32'))
+check(plan('2x0;1;0:0,6:0:0', 1, '0', [('1:1:0:1:2:0:0:0:0', f'host f32 0 {pair(2, 0, "f32")}')], element='f32'))
 
 # x w + b: a thread for each element of the product adds the products along a row of
 # x and a column of w, from the first to the last.
@@ -602,7 +657,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone9', 'scone8'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone10', 'scone8'),
                         (2, 'i32;', 'i32; '), (2, 'i32;', 'I32;')]:
     mutate(canonical, index, old, new)
 
@@ -720,7 +775,7 @@ assert (run.returncode, run.stderr) == (0, b''), run.stderr
 answers = run.stdout.decode().splitlines(keepends=True)
 assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
 # After an answer to a good request, a bad one ends the process without another answer.
-good, words = next((args, words) for args, words in seen if words == 'scone9 accepted\n')
+good, words = next((args, words) for args, words in seen if words == 'scone10 accepted\n')
 for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
     run = serve(request(1, good) + bad)
     if bad == b'2':  # the last line needs no end, and this one has no arguments

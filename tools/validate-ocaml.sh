@@ -69,7 +69,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
     run_check "verified_contracts-$1" "$task_tests/test/verified_contracts.exe" \
       "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
   }
-  run_verified sizes random &
+  run_verified sizes random f32-sums &
   run_verified programs-1 floats &
   run_verified programs-2 layer &
   run_verified evidence sources &
