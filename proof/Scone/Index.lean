@@ -5,8 +5,16 @@ of the element that it reads is an expression over the index of the thread. A
 transpose or a repeated axis changes this expression and moves no data. -/
 namespace Scone
 
+-- What a stage computes a number for: the thread, and the position in its sum.
+structure Point where
+  thread : Nat
+  term : Nat
+
+def Point.Below (p limit : Point) : Prop := p.thread < limit.thread ∧ p.term < limit.term
+
 inductive Index where
   | thread
+  | term
   | number (n : Nat)
   | plus (a b : Index)
   | times (a : Index) (n : Nat)
@@ -14,19 +22,28 @@ inductive Index where
   | remainder (a : Index) (n : Nat)
   deriving DecidableEq, Repr
 
-def Index.eval (i : Nat) : Index → Nat
-  | .thread => i
+def Index.eval (p : Point) : Index → Nat
+  | .thread => p.thread
+  | .term => p.term
   | .number n => n
-  | .plus a b => a.eval i + b.eval i
-  | .times a n => a.eval i * n
-  | .quotient a n => a.eval i / n
-  | .remainder a n => a.eval i % n
+  | .plus a b => a.eval p + b.eval p
+  | .times a n => a.eval p * n
+  | .quotient a n => a.eval p / n
+  | .remainder a n => a.eval p % n
+
+-- Whether the value depends on the position in a sum.
+def Index.counts : Index → Bool
+  | .term => true
+  | .thread | .number _ => false
+  | .plus a b => a.counts || b.counts
+  | .times a _ | .quotient a _ | .remainder a _ => a.counts
 
 /-! ## Bounds -/
 
--- No thread below the limit gets a larger value.
-def Index.last (limit : Nat) : Index → Nat
-  | .thread => limit - 1
+-- No point below the limit gets a larger value.
+def Index.last (limit : Point) : Index → Nat
+  | .thread => limit.thread - 1
+  | .term => limit.term - 1
   | .number n => n
   | .plus a b => a.last limit + b.last limit
   | .times a n => a.last limit * n
@@ -35,21 +52,22 @@ def Index.last (limit : Nat) : Index → Nat
 
 -- No part of the expression needs more than 32 bits, and there is no division
 -- by zero.
-def Index.fits (limit : Nat) (e : Index) : Bool :=
+def Index.fits (limit : Point) (e : Index) : Bool :=
   decide (e.last limit < 2^32) && match e with
-  | .thread | .number _ => true
+  | .thread | .term | .number _ => true
   | .plus a b => a.fits limit && b.fits limit
   | .times a n => a.fits limit && decide (n < 2^32)
   | .quotient a n | .remainder a n => a.fits limit && decide (0 < n ∧ n < 2^32)
 
--- All threads below the limit get a value below m.
-def Index.within (limit m : Nat) (e : Index) : Bool :=
-  limit == 0 || (e.fits limit && decide (e.last limit < m))
+-- All points below the limit get a value below m.
+def Index.within (limit : Point) (m : Nat) (e : Index) : Bool :=
+  limit.thread == 0 || limit.term == 0 || (e.fits limit && decide (e.last limit < m))
 
-theorem Index.eval_le (limit i : Nat) (active : i < limit) (e : Index)
-    (fits : e.fits limit = true) : e.eval i ≤ e.last limit := by
+theorem Index.eval_le (limit p : Point) (active : p.Below limit) (e : Index)
+    (fits : e.fits limit = true) : e.eval p ≤ e.last limit := by
   induction e with
-  | thread => simp only [eval, last]; omega
+  | thread => have := active.1; simp only [eval, last]; omega
+  | term => have := active.2; simp only [eval, last]; omega
   | number n => exact Nat.le_refl n
   | plus a b ha hb =>
     simp only [Index.fits, Bool.and_eq_true] at fits
@@ -63,25 +81,27 @@ theorem Index.eval_le (limit i : Nat) (active : i < limit) (e : Index)
   | remainder a n ha =>
     simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
     have := ha fits.2.1
-    have := Nat.mod_le (a.eval i) n
-    have := Nat.mod_lt (a.eval i) fits.2.2.1
+    have := Nat.mod_le (a.eval p) n
+    have := Nat.mod_lt (a.eval p) fits.2.2.1
     simp only [eval, last]
     omega
 
-theorem Index.eval_small (limit i : Nat) (active : i < limit) (e : Index)
-    (fits : e.fits limit = true) : e.eval i < 2^32 := by
-  have le := e.eval_le limit i active fits
+theorem Index.eval_small (limit p : Point) (active : p.Below limit) (e : Index)
+    (fits : e.fits limit = true) : e.eval p < 2^32 := by
+  have le := e.eval_le limit p active fits
   unfold Index.fits at fits
   simp only [Bool.and_eq_true, decide_eq_true_eq] at fits
   omega
 
-theorem Index.within_sound (limit m i : Nat) (active : i < limit) (e : Index)
-    (within : e.within limit m = true) : e.eval i < m := by
+theorem Index.within_sound (limit p : Point) (m : Nat) (active : p.Below limit) (e : Index)
+    (within : e.within limit m = true) : e.eval p < m := by
   simp only [Index.within, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq,
     decide_eq_true_eq] at within
-  rcases within with none_ | ⟨fits, below⟩
+  obtain ⟨thread, term⟩ := active
+  rcases within with (none_ | none_) | ⟨fits, below⟩
   · omega
-  · exact Nat.lt_of_le_of_lt (e.eval_le limit i active fits) below
+  · omega
+  · exact Nat.lt_of_le_of_lt (e.eval_le limit p ⟨thread, term⟩ fits) below
 
 /-! ## Strides -/
 
@@ -175,17 +195,17 @@ def Axis.index (limit : Nat) (e : Index) (x : Axis) : Index :=
   let b := if limit ≤ x.divide * x.extent then a else .remainder a x.extent
   if x.stride = 1 then b else .times b x.stride
 
-private theorem axis_index (limit : Nat) (e : Index) (x : Axis) (i : Nat)
-    (inside : e.eval i < limit) : (x.index limit e).eval i = x.eval (e.eval i) := by
-  have quotient : (if x.divide = 1 then e else .quotient e x.divide).eval i =
-      e.eval i / x.divide := by
+private theorem axis_index (limit : Nat) (e : Index) (x : Axis) (p : Point)
+    (inside : e.eval p < limit) : (x.index limit e).eval p = x.eval (e.eval p) := by
+  have quotient : (if x.divide = 1 then e else .quotient e x.divide).eval p =
+      e.eval p / x.divide := by
     split
     · rename_i one; rw [one, Nat.div_one]
     · rfl
   have remainder : (if limit ≤ x.divide * x.extent then
       if x.divide = 1 then e else .quotient e x.divide
-      else .remainder (if x.divide = 1 then e else .quotient e x.divide) x.extent).eval i =
-      e.eval i / x.divide % x.extent := by
+      else .remainder (if x.divide = 1 then e else .quotient e x.divide) x.extent).eval p =
+      e.eval p / x.divide % x.extent := by
     split
     · rename_i covered
       rw [quotient, Nat.mod_eq_of_lt]
@@ -201,8 +221,8 @@ def add : List Index → Index
   | [e] => e
   | e :: rest => .plus e (add rest)
 
-private theorem add_eval (es : List Index) (i : Nat) :
-    (add es).eval i = (es.map (·.eval i)).sum := by
+private theorem add_eval (es : List Index) (p : Point) :
+    (add es).eval p = (es.map (·.eval p)).sum := by
   induction es with
   | nil => rfl
   | cons e es ih =>
@@ -215,15 +235,15 @@ private theorem add_eval (es : List Index) (i : Nat) :
 def strided (s : Shape) (ts : List Nat) (e : Index) : Index :=
   if size s = 0 then .number 0 else add ((compact (axes s ts)).map (Axis.index (size s) e))
 
-theorem strided_sound (s : Shape) (ts : List Nat) (e : Index) (i : Nat)
-    (inside : e.eval i < size s) :
-    (strided s ts e).eval i = dot (coordinates s (e.eval i)) ts := by
+theorem strided_sound (s : Shape) (ts : List Nat) (e : Index) (p : Point)
+    (inside : e.eval p < size s) :
+    (strided s ts e).eval p = dot (coordinates s (e.eval p)) ts := by
   rw [strided, if_neg (by omega), add_eval, List.map_map]
-  have : (compact (axes s ts)).map ((fun x : Index => x.eval i) ∘ Axis.index (size s) e) =
-      (compact (axes s ts)).map (·.eval (e.eval i)) :=
-    List.map_congr_left fun x _ => axis_index (size s) e x i inside
+  have : (compact (axes s ts)).map ((fun x : Index => x.eval p) ∘ Axis.index (size s) e) =
+      (compact (axes s ts)).map (·.eval (e.eval p)) :=
+    List.map_congr_left fun x _ => axis_index (size s) e x p inside
   rw [this]
-  have := (compact_total (axes s ts) (e.eval i)).trans (axes_total s ts (e.eval i))
+  have := (compact_total (axes s ts) (e.eval p)).trans (axes_total s ts (e.eval p))
   rwa [Nat.mod_eq_of_lt inside] at this
 
 /-! ## Views -/
@@ -322,26 +342,70 @@ def repeated (operand s : Shape) (e : Index) : Index := strided s (spread operan
 
 -- The same for the operations on one tensor. A sum is no view.
 def Unary.index (operand s : Shape) (e : Index) : Unary → Option Index
-  | .sum => none
+  | .sum | .sumAxis _ => none
   | .transpose axes => some (strided s (permuted operand axes) e)
   | .reshape _ => some e
   | .broadcast _ => some (repeated operand s e)
 
-theorem repeated_sound (x : Datum) (s : Shape) (e : Index) (i : Nat)
-    (inside : e.eval i < size s) :
-    readZero x.elements ((repeated x.shape s e).eval i) =
-      x.at (align x.shape (coordinates s (e.eval i))) := by
+theorem repeated_sound (x : Datum) (s : Shape) (e : Index) (p : Point)
+    (inside : e.eval p < size s) :
+    readZero x.elements ((repeated x.shape s e).eval p) =
+      x.at (align x.shape (coordinates s (e.eval p))) := by
   rw [repeated, strided_sound _ _ _ _ inside, Datum.at, align_dot _ _ _ (coordinates_length s _)]
 
+-- Term k of element e of a sum along an axis, where the result has shape s.
+def along (operand : Shape) (axis : Nat) (e : Index) : Index :=
+  let first := strided (operand.eraseIdx axis) ((strides operand).eraseIdx axis) e
+  let step := (strides operand).getD axis 0
+  let rest := if step = 1 then .term else .times .term step
+  if first = .number 0 then rest else .plus first rest
+
+private theorem dot_insert (cs ts : List Nat) (axis k : Nat) (h : axis < ts.length)
+    (rank : cs.length + 1 = ts.length) :
+    dot (cs.insertIdx axis k) ts = dot cs (ts.eraseIdx axis) + k * ts.getD axis 0 := by
+  induction axis generalizing cs ts with
+  | zero =>
+    cases ts with
+    | nil => simp at h
+    | cons t ts => simp [dot, Nat.add_comm]
+  | succ axis ih =>
+    cases ts with
+    | nil => simp at h
+    | cons t ts =>
+      cases cs with
+      | nil => simp only [List.length_cons, List.length_nil] at rank h; omega
+      | cons c cs =>
+        simp only [List.insertIdx_succ_cons, List.eraseIdx_cons_succ, dot, List.getD_cons_succ]
+        rw [ih cs ts (by simpa using h) (by simpa using rank)]
+        omega
+
+theorem along_sound (x : Datum) (axis : Nat) (inside : axis < x.shape.length) (e : Index)
+    (p : Point) (low : e.eval p < size (x.shape.eraseIdx axis)) :
+    readZero x.elements ((along x.shape axis e).eval p) =
+      x.at ((coordinates (x.shape.eraseIdx axis) (e.eval p)).insertIdx axis p.term) := by
+  have first := strided_sound (x.shape.eraseIdx axis) ((strides x.shape).eraseIdx axis) e p low
+  have rest : (if (strides x.shape).getD axis 0 = 1 then Index.term
+      else .times .term ((strides x.shape).getD axis 0)).eval p =
+        p.term * (strides x.shape).getD axis 0 := by
+    split
+    · rename_i one; rw [one, Nat.mul_one]; rfl
+    · rfl
+  rw [Datum.at, position_dot, dot_insert _ _ _ _ (by rwa [strides_length])
+    (by rw [coordinates_length, strides_length, List.length_eraseIdx, if_pos inside]; omega),
+    ← first, ← rest, along]
+  split
+  · rename_i zero; rw [zero]; simp [Index.eval]
+  · rfl
+
 theorem unary_index (op : Unary) (x d : Datum) (h : x.unary op = some d) (e e' : Index)
-    (index : op.index x.shape d.shape e = some e') (i : Nat) (inside : e.eval i < size d.shape) :
-    readZero x.elements (e'.eval i) = readZero d.elements (e.eval i) := by
+    (index : op.index x.shape d.shape e = some e') (p : Point) (inside : e.eval p < size d.shape) :
+    readZero x.elements (e'.eval p) = readZero d.elements (e.eval p) := by
   simp only [Datum.unary, Option.map_eq_some_iff] at h
   obtain ⟨s, shape, rfl⟩ := h
-  have low : e.eval i < size s := inside
+  have low : e.eval p < size s := inside
   rw [tabulate_read _ _ _ low]
   cases op with
-  | sum => simp [Unary.index] at index
+  | sum | sumAxis _ => simp [Unary.index] at index
   | transpose axes =>
     simp only [Unary.index, Option.some.injEq] at index
     subst index
@@ -360,6 +424,6 @@ theorem unary_index (op : Unary) (x d : Datum) (h : x.unary op = some d) (e e' :
   | broadcast t =>
     simp only [Unary.index, Option.some.injEq] at index
     subst index
-    exact repeated_sound x s e i low
+    exact repeated_sound x s e p low
 
 end Scone

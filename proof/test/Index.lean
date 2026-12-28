@@ -23,14 +23,26 @@ private def read (operand s : Shape) : String := (repeated operand s .thread).te
 #guard read [2, 1, 4] [2, 3, 4] ==
   "(add (mul (div (global_id 0) (u32 12)) (u32 4)) (rem (global_id 0) (u32 4)))"
 
+-- The terms of a sum along an axis. The first index is that of the result.
+private def terms (s : Shape) (axis : Nat) : String := (along s axis .thread).text
+#guard terms [2, 3] 1 == "(add (mul (global_id 0) (u32 3)) term)"
+#guard terms [2, 3] 0 == "(add (global_id 0) (mul term (u32 3)))"
+#guard terms [2, 3, 4] 1 == "(add (add (mul (div (global_id 0) (u32 4)) (u32 12)) " ++
+  "(rem (global_id 0) (u32 4))) (mul term (u32 4)))"
+#guard terms [3] 0 == "term"
+#guard terms [1, 3, 1] 1 == "term"
+#guard terms [0, 3] 1 == "term"
+
 -- All bounds are for 32-bit words, also inside of an index.
-#guard (Index.times .thread 2).fits (2^31)
-#guard !(Index.times .thread 2).fits (2^31 + 1)
-#guard !(Index.quotient (.times .thread 4) 4).fits (2^31)
-#guard !(Index.quotient .thread 0).fits 1
-#guard (Index.remainder .thread 3).within 100 3
-#guard !(Index.remainder .thread 3).within 100 2
-#guard (Index.quotient .thread 0).within 0 0  -- no threads
+#guard (Index.times .thread 2).fits ⟨2^31, 1⟩
+#guard !(Index.times .thread 2).fits ⟨2^31 + 1, 1⟩
+#guard !(Index.quotient (.times .thread 4) 4).fits ⟨2^31, 1⟩
+#guard !(Index.quotient .thread 0).fits ⟨1, 1⟩
+#guard (Index.remainder .thread 3).within ⟨100, 1⟩ 3
+#guard !(Index.remainder .thread 3).within ⟨100, 1⟩ 2
+#guard (Index.quotient .thread 0).within ⟨0, 1⟩ 0  -- no threads
+#guard Index.term.within ⟨9, 5⟩ 5 && !Index.term.within ⟨9, 5⟩ 4
+#guard Index.term.within ⟨9, 0⟩ 0  -- no terms
 
 /-- info: 'Scone.unary_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unary_index

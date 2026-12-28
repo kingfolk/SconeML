@@ -13,8 +13,8 @@ private def run (body : Term) (args : List Datum := one) : Option (Shape × List
 
 #guard run (add x y) == some ([], [12])
 #guard run (.var "z") == none
-#guard run (.unary .sum x) == none
-#guard run (.unary .sum x) [vector [1, 2, 3], Scone.scalar 0] == some ([], [6])
+#guard run (.unary (.sum none false) x) == none
+#guard run (.unary (.sum none false) x) [vector [1, 2, 3], Scone.scalar 0] == some ([], [6])
 #guard run (add x y) [vector [1, 2], vector [3]] == some ([2], [4, 5])
 #guard run (add x y) [vector [1, 2], vector [3, 4, 5]] == none
 #guard run x [Scone.scalar 5] == none
@@ -37,6 +37,16 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 #guard shape (.broadcast [5, 2, 3]) [2, 1] == some [5, 2, 3]
 #guard shape (.broadcast [-1, 3]) [1, 3] == none
 
+-- A sum along an axis can keep it with one element.
+#guard shape (.sum (some 1) false) [2, 3, 4] == some [2, 4]
+#guard shape (.sum (some (-1)) true) [2, 3, 4] == some [2, 3, 1]
+#guard shape (.sum (some 3) false) [2, 3, 4] == none
+#guard shape (.sum (some (-4)) true) [2, 3, 4] == none
+#guard shape (.sum none true) [2, 3] == some [1, 1]
+#guard shape (.sum (some 0) false) [3] == some []
+#guard shape (.sum (some 0) true) [3] == some [1]
+#guard shape (.sum (some 0) false) [] == none
+
 -- An inner name hides an outer one, and names bound together do not see each other.
 #guard run (.bind [("x", add x x)] (.bind [("x", add x x)] x)) == some ([], [20])
 #guard run (.bind [("x", y), ("y", x)] (.binary .sub x y)) == some ([], [2])
@@ -45,7 +55,7 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 #guard run (.bind [("_", x), ("_", y)] x) == some ([], [5])
 
 -- What is bound must have a value, used or not.
-#guard run (.bind [("_", .unary .sum x)] x) == none
+#guard run (.bind [("_", .unary (.sum none false) x)] x) == none
 
 -- A function sees the names at its definition. It cannot call itself.
 #guard run (.define "f" ["a"] (mul (.var "a") y) (.bind [("y", .int 1)] (.call "f" [x])))
@@ -85,6 +95,19 @@ private def written (f : Form) : Program := ⟨["x"], .unary f x⟩
 #guard !checkSource (view (.transpose [1, 0])) (written (.transpose (some [0, 1])))
 #guard !checkSource (view (.transpose [0, 1])) (written (.reshape [2, 2]))
 #guard !checkSource (view (.reshape [2, 2])) (written (.broadcast [2, 2]))
+#guard checkSource (view .sum) (written (.sum none false))
+#guard checkSource (view (.sumAxis 1)) (written (.sum (some (-1)) false))
+#guard !checkSource (view (.sumAxis 1)) (written (.sum (some 0) false))
+#guard !checkSource (view (.sumAxis 1)) (written (.sum (some 1) true))
+#guard !checkSource (view .sum) (written (.sum (some 0) false))
+private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
+  ⟨[s], 2, [.input 0, .unary op 0, .unary (.reshape t) 1]⟩
+#guard checkSource (kept [2, 2] (.sumAxis 1) [2, 1]) (written (.sum (some 1) true))
+#guard !checkSource (kept [2, 2] (.sumAxis 1) [1, 2]) (written (.sum (some 1) true))
+#guard checkSource (kept [2, 2] .sum [1, 1]) (written (.sum none true))
+-- The only axis of a vector gives the sum of all elements.
+#guard checkSource (kept [4] .sum [1]) (written (.sum (some 0) true))
+#guard !checkSource (kept [4] (.sumAxis 0) [1]) (written (.sum (some 0) true))
 #guard checkSource (view (.reshape [4])) (written (.reshape [-1]))
 #guard !checkSource (view (.reshape [5])) (written (.reshape [5]))
 

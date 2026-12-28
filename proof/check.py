@@ -45,15 +45,20 @@ def load(k=0):
     return f'(load x{k} {i})'
 
 
-def kernel(limits, guard, body):
+def kernel(limits, guard, body, terms=None):
     names = ''.join(f'(input x{k} i32)\n' for k in range(len(limits)))
     needs = ''.join(f'(requires (le (u32 {n}) (length x{k})))\n' for k, n in enumerate(limits))
+    store = f'(store y {i} {body})' if terms is None else f"""(var total (i32 0))
+(for term (u32 0) (sub (u32 {terms}) (u32 1))
+(set total (add total {body}))
+)
+(store y {i} total)"""
     return f"""(kernel stage (group 32 1 1)
 {names}(output y i32)
 (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
 {needs}(requires (le (u32 {guard}) (length y)))
 (if (lt {i} (u32 {guard})) (then
-(store y {i} {body})
+{store}
 ))
 )"""
 
@@ -112,6 +117,10 @@ def metal(code):
 
     def value(e):  # type and text
         match e:
+            case 'term':
+                return 'uint', 'v1'
+            case 'total':
+                return 'int', 'v0'
             case ['global_id', '0']:
                 return 'uint', 'global_id.x'
             case ['u32', n]:
@@ -133,8 +142,23 @@ def metal(code):
 
     items = tree(0)[0]
     sources = sum(item[0] == 'input' for item in items)
-    _, condition, (_, (_, _, at, stored)) = items[-1]
-    stored = value(stored)[1]
+    _, condition, (_, *statements) = items[-1]
+
+    def lines(statement, indent):
+        match statement:
+            case ['var', 'total', first]:
+                text = [f'int v0 = {value(first)[1]};']
+            case ['for', 'term', first, ['sub', end, ['u32', '1']], *body]:
+                text = [f'const uint v1_end = {value(end)[1]};',
+                        f'for (uint v1 = {value(first)[1]}; v1 < v1_end; ++v1) {{',
+                        *(line for inner in body for line in lines(inner, '  ')), '}']
+            case ['set', 'total', e]:
+                text = [f'v0 = {value(e)[1]};']
+            case ['store', 'y', at, e]:
+                text = [f'a{sources}[{value(at)[1]}] = {value(e)[1]};']
+        return [indent + line for line in text]
+
+    stored = '\n'.join(line for statement in statements for line in lines(statement, '    '))
     divided, taken = 'k_div(' in stored, 'k_rem(' in stored
     helpers = ''.join(text for needed, text in helper_texts if needed(stored, divided, taken))
     inputs = ''.join(f'    device const int *a{k} [[buffer({k})]],\n' for k in range(sources))
@@ -150,7 +174,7 @@ using namespace metal;
     uint3 group_count [[threadgroups_per_grid]],
     uint local_index [[thread_index_in_threadgroup]]) {{
   if ({value(condition)[1]}) {{
-    a{sources}[{value(at)[1]}] = {stored};
+{stored}
   }}
 }}
 """
@@ -164,7 +188,7 @@ def pair(n):
 
 
 def plan(graph, slot, shape, stages, source=''):
-    return ['scone6', source, graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone7', source, graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -194,8 +218,8 @@ check(plan(graph, 2, 's', stages[:-1]), False)  # an unfinished sum
 check(plan(graph, 2, '1', stages), False)  # a vector of one element is no scalar
 check(plan(graph, 1, 's', stages), False)  # the slot of an intermediate sum
 check(good[:-1], False)
-check(['scone5'] + good[1:], False)
-check(['scone5'] + good[2:], False)  # without a source
+check(['scone6'] + good[1:], False)
+check(['scone6'] + good[2:], False)  # without a source
 check(good[:5], False)
 for old, new in [('3;5', '4;5'), ('3;5', 's;5'), ('3;5', '3;4'), ('3;5', '3,3;5'), ('0:0', '0:1'),
                  ('1:7', '1:6'), ('1:7', '1:4294967303'), ('4:0:1', '4:0:3'), ('4:0:1', '2:0:1'),
@@ -369,13 +393,80 @@ for form, shape, size, at in [
 for form, shape, size in [('2x3;1;0:0,14:0:3:3', '3x3', 9), ('2x3;1;0:0,25:0:3:2', '3x2', 6),
                             ('2x3;1;0:0,25:0:3', '3', 3), ('2x3;1;0:0,13:0:1:1', '3x3', 9)]:
     check(plan(form, 1, shape, [(f'0:1:0:1:{size}:{size}:{size}:0:0', f'host {size} {load()}')]), False)
-# A sum needs its operand in a slot, and a sum along an axis has no text.
+# A sum of all elements needs its operand in a slot.
 rows = '2x2;2;0:0,13:0:1:0,6:1'
 passes = [('1:2:0:2:4:2:2:1:1', f'host 2 {pair(4)}'), ('1:2:0:1:2:1:1:2:2', f'host 1 {pair(2)}')]
 check(plan(rows, 1, 's', [('0:1:0:1:4:4:4:0:0', f'host 4 (load x0 {element([2, 2], [1, 0])})'), *passes]))
 check(plan(rows, 2, 's', [('1:2:0:1:4:2:2:0:0', passes[0][1]), ('1:2:0:2:2:1:1:1:1', passes[1][1])]), False)
 check(plan('2x2;1;0:0,6:0:0', 2, 's', [('1:1:0:1:4:2:2:0:0', passes[0][1]), ('1:1:0:2:2:1:1:1:1', passes[1][1])]),
       False)
+
+# Sums along an axis, of x + 7 with x of 2x3x4 elements: one thread for each
+# element of the result, and the number of terms where a pass has its length.
+def along(axis):
+    if axis == 0:
+        return f'(add {i} (mul term (u32 12)))'
+    if axis == 2:
+        return f'(add (mul {i} (u32 4)) term)'
+    return f'(add (add (mul (div {i} (u32 4)) (u32 12)) (rem {i} (u32 4))) (mul term (u32 4)))'
+
+
+for axis, shape, guard, terms in [(0, '3x4', 12, 2), (1, '2x4', 8, 3), (2, '2x3', 6, 4)]:
+    form = f'2x3x4;3;0:0,1:7,2:0:1,6:2:{axis}'
+    body = f'(add (load x0 {along(axis)}) (i32 7))'
+    source = f'(program (x) (sum ({axis}) (add (var x) (int 7))))'
+    for args in [plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:{guard}:0:0', f'host {guard} sum {terms} {body}')], source),
+                 plan(form, 1, shape, [(f'2:3:1:1:{terms}:{guard}:1:0:0', kernel([24], guard, body, terms))], source)]:
+        check(args)
+        changed = args.copy()
+        changed[1] = source.replace(f'({axis})', f'({axis-3})')
+        check(changed)
+        for index, old, new in [
+                (1, f'({axis})', f'({(axis+1) % 3})'), (1, f'({axis})', '(3)'), (1, f'({axis})', '(-4)'),
+                (1, f'({axis}) ', ''), (1, f'({axis})', f'({axis}) keep'), (1, f'({axis})', f'{axis}'),
+                (1, f'({axis})', f'({axis} {axis})'), (1, f'({axis})', '()'),
+                (2, f'6:2:{axis}', f'6:2:{(axis+1) % 3}'), (2, f'6:2:{axis}', '6:2'), (2, f'6:2:{axis}', '6:2:3'),
+                (2, f'6:2:{axis}', f'6:2:{axis}:0'), (2, '2x3x4', '4x3x2'), (4, shape, shape + 'x1'),
+                (5, '2:3:', '0:3:'), (5, '2:3:', '1:3:'), (5, '2:3:', '3:3:'), (5, '2:3:', '2:2:'),
+                (5, f':1:{terms}:', f':1:{terms+1}:'), (5, f':1:{terms}:', f':1:{terms-1}:'),
+                (5, f':{guard}:', f':{guard-1}:'), (6, 'term', '(u32 0)'), (6, 'i32 7', 'i32 8'),
+                (6, '(u32 4)' if axis else '(u32 12)', '(u32 3)')]:
+            mutate(args, index, old, new)
+    for old, new in [(f'sum {terms} ', ''), (f'sum {terms}', f'sum {terms-1}'), (f'sum {terms}', f'sum 0{terms}'),
+                     (f'sum {terms}', f'sum -{terms}'), ('sum', 'max'), (f'sum {terms} ', f'sum {terms}  ')]:
+        mutate(plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:{guard}:0:0', f'host {guard} sum {terms} {body}')]), 6, old, new)
+    for index, old, new in [
+            (6, '(i32 0)', '(i32 1)'), (6, '(for term (u32 0)', '(for term (u32 1)'), (6, '(sub ', '(add '),
+            (6, 'add total', 'sub total'), (6, 'set total (add total', 'set total (add (i32 0)'),
+            (6, '(store y (global_id 0) total)', '(store y (global_id 0) (i32 0))'), (6, '(u32 1))\n(set', '(u32 0))\n(set'),
+            (7, 'int v0 = as_type<int>(0u)', 'int v0 = as_type<int>(1u)'), (7, 'uint v1 = 0u', 'uint v1 = 1u'),
+            (7, 'v1 < v1_end', 'v1 <= v1_end'), (7, '++v1', '--v1'), (7, f'v1_end = {terms}u', f'v1_end = {terms+1}u'),
+            (7, 'v0 = k_int(k_uint(v0) +', 'v0 = k_int(k_uint(v0) -'), (7, '] = v0', '] = 0'),
+            (7, 'k_uint(v0)', 'k_uint(0)'), (7, '\n    }', '\n    '), (7, 'int v0', 'uint v0')]:
+        mutate(args, index, old, new)
+# A sum that keeps its axis is a sum and a reshape. All elements of the only axis
+# of a vector have the halving passes, or one thread for them all.
+kept = plan('2x3;2;0:0,6:0:1,14:1:2:1', 2, '2x1',
+            [('2:1:0:1:3:2:2:0:0', f'host 2 sum 3 (load x0 (add (mul {i} (u32 3)) term))'),
+             ('0:2:0:2:2:2:2:1:1', f'host 2 {load()}')], '(program (x) (sum (1) keep (var x)))')
+check(kept)
+for index, old, new in [(1, ' keep', ''), (1, '(1)', '(0)'), (1, '(1) ', ''), (2, '14:1:2:1', '14:1:1:2'),
+                        (2, '14:1:2:1', '25:1:2:1')]:
+    mutate(kept, index, old, new)
+check(plan('4;1;0:0,6:0:0', 1, 's', [('2:1:0:1:4:1:1:0:0', 'host 1 sum 4 (load x0 term)')]))
+check(plan('4;1;0:0,6:0', 1, 's', [('2:1:0:1:4:1:1:0:0', 'host 1 sum 4 (load x0 term)')]), False)
+# No terms give zeros, and no elements need no thread. Numbers of terms are signed in Metal.
+for form, shape, terms, guard, at, accept in [
+        ('3x0;1;0:0,6:0:1', '3', 0, 3, 'term', True), ('0x3;1;0:0,6:0:1', '0', 3, 0, 'term', True),
+        (f'1x{2**31-1};1;0:0,6:0:1', '1', 2**31-1, 1, 'term', True), (f'1x{2**31};1;0:0,6:0:1', '1', 2**31, 1, 'term', False),
+        (f'{2**16}x{2**16-1};1;0:0,6:0:0', f'{2**16-1}', 2**16, 2**16-1, f'(add {i} (mul term (u32 {2**16-1})))', True),
+        (f'{2**16}x{2**16};1;0:0,6:0:0', f'{2**16}', 2**16, 2**16, f'(add {i} (mul term (u32 {2**16})))', True),
+        (f'{2**16+1}x{2**16};1;0:0,6:0:0', f'{2**16}', 2**16+1, 2**16, f'(add {i} (mul term (u32 {2**16})))', False)]:
+    size = eval(form.split(';')[0].replace('x', '*'))
+    for gpu in [0, 1]:
+        body = f'(load x0 {at})'
+        text = kernel([size], guard, body, terms) if gpu else f'host {guard} sum {terms} {body}'
+        check(plan(form, 1, shape, [(f'2:1:{gpu}:1:{terms}:{guard}:{(guard+31)//32 if gpu else guard}:0:0', text)]), accept)
 
 # Each slot has its own block of memory. The blocks can come in any order.
 def memory(slots, room=4096):
@@ -387,7 +478,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone6', 'scone5')]:
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone7', 'scone6')]:
     mutate(canonical, index, old, new)
 
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.

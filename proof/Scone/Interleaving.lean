@@ -28,13 +28,13 @@ theorem global_ids (t : Step) (order : List Lane) (perm : order.Perm t.grid.lane
 
 /-! ## Accesses of a checked stage -/
 
--- The accesses (source k, element j) of thread i. Those of a branch that is
--- not selected do not occur.
-def Formula.reads (i k j : Nat) : Formula → Prop
-  | .load s e => s = k ∧ e.eval i = j
-  | .padded e n => k = 0 ∧ e.eval i = j ∧ j < n
+-- The accesses (source k, element j) for one term of one thread. Those of a
+-- branch that is not selected do not occur.
+def Formula.reads (p : Point) (k j : Nat) : Formula → Prop
+  | .load s e => s = k ∧ e.eval p = j
+  | .padded e n => k = 0 ∧ e.eval p = j ∧ j < n
   | .constant _ => False
-  | .binary _ a b => reads i k j a ∨ reads i k j b
+  | .binary _ a b => reads p k j a ∨ reads p k j b
 
 def Stage.limit (s : Stage) (k : Nat) : Nat := s.limits[k]?.getD 0
 
@@ -43,13 +43,13 @@ structure Stage.Bounded (s : Stage) : Prop where
   covered : s.step.guard ≤ s.step.groups * width s.step.gpu
   indexed : s.step.groups * width s.step.gpu < 2^32
   apart : ∀ x ∈ s.step.srcs, x.1 ≠ s.step.dst
-  inside : ∀ i k j, i < s.step.guard → s.formula.reads i k j → j < s.limit k
-  fits : s.formula.fits s.step.guard = true
+  inside : ∀ p k j, p.Below s.step.limit → s.formula.reads p k j → j < s.limit k
+  sized : s.step.Sized s.formula
 
 private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
-    (held : List (Option Content)) (limit fuel r : Nat) (e : Index) (f : Formula)
-    (h : lower g shapes held limit fuel r e = some f) (i k j : Nat) (active : i < limit)
-    (reads : f.reads i k j) :
+    (held : List (Option Content)) (limit : Point) (fuel r : Nat) (e : Index) (f : Formula)
+    (h : lower g shapes held limit fuel r e = some f) (p : Point) (k j : Nat)
+    (active : p.Below limit) (reads : f.reads p k j) :
     ∃ q s, held[k]? = some (some (.node q)) ∧ shapes[q]?.join = some s ∧ j < size s := by
   induction fuel generalizing r e f with
   | zero => simp [lower] at h
@@ -66,7 +66,7 @@ private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
           subst h
           obtain ⟨hk, eq, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
           obtain ⟨rfl, rfl⟩ := reads
-          refine ⟨r, shape, ?_, typed, e.within_sound limit _ i active within⟩
+          refine ⟨r, shape, ?_, typed, e.within_sound limit p _ active within⟩
           rw [List.getElem?_eq_getElem hk]
           simpa using eq
         · split at h
@@ -94,16 +94,16 @@ private theorem limit_get (held : List (Option Content)) (shapes : List (Option 
 
 theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step)
     (s : Stage) (c : Content) (h : checkStep g shapes env t = some (s, c)) : s.Bounded := by
-  obtain ⟨placed, result, fits, same, limits⟩ := checkStep_parts g shapes env t s c h
+  obtain ⟨placed, result, sized, same, limits⟩ := checkStep_parts g shapes env t s c h
   obtain ⟨_, _, _, apart, _, groups, indexed⟩ := placed
-  refine ⟨?_, by rw [same]; exact indexed, by rw [same]; exact apart, ?_, by rw [same]; exact fits⟩
+  refine ⟨?_, by rw [same]; exact indexed, by rw [same]; exact apart, ?_, by rw [same]; exact sized⟩
   · simp only [same, groups]
     have positive : 0 < width t.gpu := by unfold width; split <;> decide
     have := Nat.div_add_mod (t.guard + width t.gpu - 1) (width t.gpu)
     have := Nat.mod_lt (t.guard + width t.gpu - 1) positive
     rw [Nat.mul_comm]
     omega
-  · intro i k j active reads
+  · intro p k j active reads
     rw [same] at active
     simp only [Stage.limit, limits]
     unfold checkKind at result
@@ -114,7 +114,7 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t
         split at result
         · simp only [Option.some.injEq, Prod.mk.injEq] at result
           obtain ⟨rfl, rfl⟩ := result
-          obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ lowered i k j
+          obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ lowered p k j
             active reads
           rw [limit_get _ _ _ _ held]
           simpa [live, typed] using inside
@@ -152,6 +152,22 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t
             obtain ⟨rfl, inside⟩ := this
             rw [limit_get _ _ _ _ at_, length]
             exact inside
+          · contradiction
+        · contradiction
+      · contradiction
+    · simp only [checkFold] at result
+      split at result
+      · split at result
+        · split at result
+          · rename_i lowered
+            split at result
+            · simp only [Option.some.injEq, Prod.mk.injEq] at result
+              obtain ⟨rfl, rfl⟩ := result
+              obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ lowered p k j
+                active reads
+              rw [limit_get _ _ _ _ held]
+              simpa [live, typed] using inside
+            · contradiction
           · contradiction
         · contradiction
       · contradiction
@@ -197,8 +213,7 @@ theorem plan_bounded (g : Graph) (p : Plan) (stages : List Stage)
 abbrev Storage := Nat → Word
 
 def storeLane (s : Stage) (src : Nat → Storage) (old : Storage) (thread : Nat) : Storage :=
-  fun i => if thread < s.step.guard ∧ i = thread then
-    s.formula.evalAt src thread else old i
+  fun i => if thread < s.step.guard ∧ i = thread then s.value src thread else old i
 
 def stores (s : Stage) (src : Nat → Storage) (order : List Lane) (old : Storage) : Storage :=
   (order.map s.step.grid.globalId).foldl (storeLane s src) old
@@ -206,7 +221,7 @@ def stores (s : Stage) (src : Nat → Storage) (order : List Lane) (old : Storag
 private theorem fold_stores (s : Stage) (src : Nat → Storage) (ids : List Nat) (old : Storage)
     (i : Nat) :
     ids.foldl (storeLane s src) old i =
-      if i ∈ ids ∧ i < s.step.guard then s.formula.evalAt src i else old i := by
+      if i ∈ ids ∧ i < s.step.guard then s.value src i else old i := by
   induction ids generalizing old with
   | nil => simp
   | cons j ids ih =>
@@ -222,7 +237,7 @@ theorem stores_sound (s : Stage) (src : Nat → Storage) (order : List Lane) (ol
     (bounded : s.Bounded) (perm : order.Perm s.step.grid.lanes) :
     (order.map s.step.grid.globalId).Nodup ∧
     ∀ i, stores s src order old i =
-      if i < s.step.guard then s.formula.evalAt src i else old i := by
+      if i < s.step.guard then s.value src i else old i := by
   have all := global_ids s.step order perm
   refine ⟨all.symm.nodup List.nodup_range, fun i => ?_⟩
   rw [stores, fold_stores]
@@ -234,20 +249,20 @@ theorem stores_sound (s : Stage) (src : Nat → Storage) (order : List Lane) (ol
 
 -- Selected loads stay inside the live prefix of a source, and no thread of the
 -- stage writes to a source.
-theorem read_addresses (s : Stage) (i k j : Nat) (bounded : s.Bounded)
-    (active : i < s.step.guard) (reads : s.formula.reads i k j) :
+theorem read_addresses (s : Stage) (p : Point) (k j : Nat) (bounded : s.Bounded)
+    (active : p.Below s.step.limit) (reads : s.formula.reads p k j) :
     j < s.limit k ∧ ∀ x ∈ s.step.srcs, ∀ m, (x.1, j) ≠ (s.step.dst, m) :=
-  ⟨bounded.inside i k j active reads,
+  ⟨bounded.inside p k j active reads,
    fun x hx _ eq => bounded.apart x hx (congrArg Prod.fst eq)⟩
 
-theorem fetch_congr (a b : Nat → Storage) (i : Nat) (f : Formula)
-    (agree : ∀ k j, Formula.reads i k j f → a k j = b k j) :
-    Formula.evalAt a i f = Formula.evalAt b i f := by
+theorem fetch_congr (a b : Nat → Storage) (p : Point) (f : Formula)
+    (agree : ∀ k j, Formula.reads p k j f → a k j = b k j) :
+    Formula.evalAt a p f = Formula.evalAt b p f := by
   induction f with
   | load => exact agree _ _ ⟨rfl, rfl⟩
   | constant => rfl
   | padded e n =>
-    by_cases inside : e.eval i < n
+    by_cases inside : e.eval p < n
     · simp only [Formula.evalAt, if_pos inside]
       exact agree _ _ ⟨rfl, rfl, inside⟩
     · simp only [Formula.evalAt, if_neg inside]
@@ -255,16 +270,33 @@ theorem fetch_congr (a b : Nat → Storage) (i : Nat) (f : Formula)
     simp only [Formula.evalAt, l (fun k j h => agree k j (.inl h)),
       r (fun k j h => agree k j (.inr h))]
 
+-- The points for which a thread evaluates its formula.
+theorem Step.below (t : Step) (i : Nat) (active : i < t.guard) :
+    (t.terms = none → Point.Below ⟨i, 0⟩ t.limit) ∧
+      ∀ n, t.terms = some n → ∀ k < n, Point.Below ⟨i, k⟩ t.limit :=
+  ⟨fun none_ => ⟨active, by simp [Step.limit, none_]⟩,
+   fun n some_ k hk => ⟨active, by simpa [Step.limit, some_] using hk⟩⟩
+
+theorem value_congr (s : Stage) (a b : Nat → Storage) (i : Nat) (active : i < s.step.guard)
+    (agree : ∀ p k j, p.Below s.step.limit → p.thread = i → s.formula.reads p k j →
+      a k j = b k j) : s.value a i = s.value b i := by
+  have below := s.step.below i active
+  unfold Stage.value
+  split
+  · rename_i none_
+    exact fetch_congr _ _ _ _ fun k j => agree _ k j (below.1 none_) rfl
+  · rename_i n some_
+    exact fold_congr _ _ _ fun k hk => fetch_congr _ _ _ _ fun k' j =>
+      agree _ k' j (below.2 n some_ k hk) rfl
+
 -- A reused source may contain arbitrary data after its live prefix.
 def backing (s : Stage) (vs : List Vec) (stale : Nat → Storage) : Nat → Storage :=
   fun k j => if j < s.limit k then fetchFrom vs k j else stale k j
 
 theorem prefix_reads (s : Stage) (vs : List Vec) (stale : Nat → Storage) (i : Nat)
     (bounded : s.Bounded) (active : i < s.step.guard) :
-    s.formula.evalAt (backing s vs stale) i = s.formula.eval vs i := by
-  apply fetch_congr
-  intro k j reads
-  exact if_pos (bounded.inside i k j active reads)
+    s.value (backing s vs stale) i = s.value (fetchFrom vs) i :=
+  value_congr s _ _ i active fun p k j below _ reads => if_pos (bounded.inside p k j below reads)
 
 def Stage.interleaved (s : Stage) (order : List Lane) (stale : Nat → Storage) (old : Storage)
     (vs : List Vec) : Vec :=

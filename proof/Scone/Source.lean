@@ -8,7 +8,7 @@ namespace Scone
 -- An operation on one tensor as it is written. Axes may count from the end, and
 -- one extent of a new shape may be -1.
 inductive Form where
-  | sum
+  | sum (axis : Option Int) (keep : Bool) -- a kept axis has one element
   | transpose (axes : Option (List Int))  -- without axes, all of them are reversed
   | reshape (shape : List Int)
   | broadcast (shape : List Int)
@@ -31,21 +31,28 @@ structure Program where
 
 def natural (n : Int) : Option Nat := if 0 ≤ n then some n.toNat else none
 
--- The operation that is meant for an operand of shape s.
-def Form.resolve (s : Shape) : Form → Option Unary
-  | .sum => some .sum
-  | .transpose none => some (.transpose (List.range s.length).reverse)
-  | .transpose (some axes) =>
-    (axes.mapM fun a => natural (if a < 0 then a + s.length else a)).map .transpose
+def axisOf (s : Shape) (a : Int) : Option Nat := natural (if a < 0 then a + s.length else a)
+
+-- The operations that are meant for an operand of shape s, one after another.
+-- The sum along the only axis of a vector is the sum of all its elements.
+def Form.resolve (s : Shape) : Form → Option (List Unary)
+  | .sum none keep => some (.sum :: if keep then [.reshape (s.map fun _ => 1)] else [])
+  | .sum (some a) keep => do
+    let axis ← axisOf s a
+    some ((if s.length = 1 ∧ axis = 0 then .sum else .sumAxis axis) ::
+      if keep then [.reshape (s.set axis 1)] else [])
+  | .transpose none => some [.transpose (List.range s.length).reverse]
+  | .transpose (some axes) => (axes.mapM (axisOf s)).map fun axes => [.transpose axes]
   | .reshape shape =>
     match shape.mapM natural with
-    | some t => some (.reshape t)
+    | some t => some [.reshape t]
     | none =>
       let known := size ((shape.filter (· != -1)).map Int.toNat)
       if shape.count (-1) = 1 ∧ known > 0 ∧ size s % known = 0 then
-        (shape.mapM fun n => if n = -1 then some (size s / known) else natural n).map .reshape
+        (shape.mapM fun n => if n = -1 then some (size s / known) else natural n).map
+          fun t => [.reshape t]
       else none
-  | .broadcast shape => (shape.mapM natural).map .broadcast
+  | .broadcast shape => (shape.mapM natural).map fun t => [.broadcast t]
 
 inductive Meaning (α : Type) where
   | value (a : α)
@@ -103,7 +110,7 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
 def data : Domain Datum where
   constant k := some (scalar k)
   binary op x y := x.binary op y
-  unary f x := (f.resolve x.shape).bind fun op => x.unary op
+  unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
 
 def Program.eval (p : Program) (depth : Nat) (args : List Datum) : Option Datum :=
   if p.params.length = args.length ∧ distinct p.params then
@@ -361,8 +368,8 @@ def nodes (names : List Node) (shapes : List (Option Shape)) : Domain Nat where
   constant k := names.findIdx? (· == .constant k)
   binary op a b := names.findIdx? (· == .binary op a b)
   unary f a := do
-    let op ← f.resolve (← shapes[a]?.join)
-    names.findIdx? (· == .unary op a)
+    let ops ← f.resolve (← shapes[a]?.join)
+    ops.foldlM (fun a op => names.findIdx? (· == .unary op a)) a
 
 -- Far more than a program of 256 nodes needs.
 def depth : Nat := 4096
@@ -501,10 +508,24 @@ theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
       exact ⟨d, value, hd⟩
     · simp only [nodes, g.shapes_sound args accepts, hx, Option.map_some, Option.bind_eq_bind,
         Option.bind_some, Option.bind_eq_some_iff] at found
-      obtain ⟨op, resolved, found⟩ := found
-      obtain ⟨d, value, hd⟩ := at_ _ r found
-      simp only [Node.value, hx, Option.bind_some] at value
-      exact ⟨d, by simp only [data, resolved, Option.bind_some, value], hd⟩
+      obtain ⟨ops, resolved, found⟩ := found
+      have steps : ∃ d, ops.foldlM (fun x op => x.unary op) x = some d ∧
+          (g.values args)[r]?.join = some d := by
+        clear resolved
+        induction ops generalizing a x with
+        | nil =>
+          simp only [List.foldlM_nil, Option.pure_def, Option.some.injEq] at found
+          exact ⟨x, rfl, found ▸ hx⟩
+        | cons op ops ih =>
+          simp only [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at found
+          obtain ⟨b, first, found⟩ := found
+          obtain ⟨y, value, hy⟩ := at_ _ b first
+          simp only [Node.value, hx, Option.bind_some] at value
+          obtain ⟨d, rest, hd⟩ := ih b y hy found
+          exact ⟨d, by simp only [List.foldlM_cons, value, Option.bind_eq_bind, Option.bind_some,
+            rest], hd⟩
+      obtain ⟨d, value, hd⟩ := steps
+      exact ⟨d, by simp only [data, resolved, Option.bind_eq_bind, Option.bind_some, value], hd⟩
   split at h
   · rename_i ids inputs
     have h := eq_of_beq h

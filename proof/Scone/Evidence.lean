@@ -26,6 +26,7 @@ private def readNode (arg : String) : Option Node := do
   | [3, a, b] => return .binary .sub a b
   | [4, a, b] => return .binary .mul a b
   | [6, a] => return .unary .sum a
+  | [6, a, axis] => return .unary (.sumAxis axis) a
   | 13 :: a :: axes => return .unary (.transpose axes) a
   | 14 :: a :: shape => return .unary (.reshape shape) a
   | 25 :: a :: shape => return .unary (.broadcast shape) a
@@ -48,6 +49,7 @@ private def readStep (arg : String) : Option Step := do
   let kind ← match kind with
     | 0 => some Kind.map
     | 1 => some Kind.reduce
+    | 2 => some Kind.fold
     | _ => none
   return ⟨kind, node, gpu == 1, dst, count, limit, groups, ← readPairs srcs⟩
 
@@ -78,7 +80,12 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "add", a, b] => return .binary .add (← readTerm n a) (← readTerm n b)
     | .list [.atom "sub", a, b] => return .binary .sub (← readTerm n a) (← readTerm n b)
     | .list [.atom "mul", a, b] => return .binary .mul (← readTerm n a) (← readTerm n b)
-    | .list [.atom "sum", a] => return .unary .sum (← readTerm n a)
+    | .list [.atom "sum", a] => return .unary (.sum none false) (← readTerm n a)
+    | .list [.atom "sum", .atom "keep", a] => return .unary (.sum none true) (← readTerm n a)
+    | .list [.atom "sum", .list [.atom axis], a] =>
+      return .unary (.sum (← axis.toInt?) false) (← readTerm n a)
+    | .list [.atom "sum", .list [.atom axis], .atom "keep", a] =>
+      return .unary (.sum (← axis.toInt?) true) (← readTerm n a)
     | .list [.atom "transpose", a] => return .unary (.transpose none) (← readTerm n a)
     | .list [.atom "transpose", .list axes, a] =>
       return .unary (.transpose (some (← readIntegers axes))) (← readTerm n a)
