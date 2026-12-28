@@ -63,6 +63,11 @@ run_diagnostics check_types &
 run_diagnostics check_ppx --driver "$task_tests/ppx/ppx_driver.exe" &
 run_diagnostics check_kernels --driver "$task_tests/ppx/ppx_driver.exe" &
 finish_checks
+run_contracts programs_1_0 &
+run_check check_interface python3 "$task_root/bindings/ocaml/test/check_interface.py" \
+  --cmi-dir "$task_tests/lib/.scone.objs/byte" --files-cmi-dir "$task_tests/files/.safetensors.objs/byte" \
+  --ocamlc "$(command -v ocamlc)" &
+finish_checks
 # The checker is built apart, see docs/verified-plans.md.
 if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
   run_verified() {
