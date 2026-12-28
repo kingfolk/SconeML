@@ -87,7 +87,7 @@ structure Datum (α : Type) where
   deriving DecidableEq, Repr
 
 -- Out of range is zero. Only accesses inside the range occur in proofs about
--- plans, and the padded leaf of a reduction, which is zero by definition.
+-- plans.
 def readZero [Arithmetic α] (xs : List α) (i : Nat) : α := xs[i]?.getD zero
 
 def Datum.at [Arithmetic α] (x : Datum α) (cs : List Nat) : α := readZero x.elements (position x.shape cs)
@@ -101,10 +101,6 @@ def scalar (x : α) : Datum α := ⟨[], [x], rfl⟩
 /-! ## Operations -/
 
 variable {α : Type} [Arithmetic α]
-
-def sum : List α → α
-  | [] => zero
-  | x :: xs => Arith.add.apply x (sum xs)
 
 -- Shapes meet at the last axis, so here the innermost extent comes first. An
 -- axis that only one of them has is repeated for the other, and so is an
@@ -125,6 +121,23 @@ def align (s : Shape) (cs : List Nat) : List Nat :=
 -- The sum of n terms from left to right, starting with zero.
 def fold (n : Nat) (term : Nat → α) : α :=
   (List.range n).foldl (fun total k => Arith.add.apply total (term k)) zero
+
+-- One pass of a sum of n terms adds neighbours. A term without a neighbour gets
+-- zero, and no terms give one zero.
+def half (n : Nat) : Nat := max 1 ((n+1)/2)
+
+def neighbours (n : Nat) (term : Nat → α) (k : Nat) : α :=
+  let read (j : Nat) := if j < n then term j else zero
+  Arith.add.apply (read (2*k)) (read (2*k+1))
+
+-- The sum of n terms: passes until one number is left, which gets zero. For i32
+-- this is the same as `fold`, see `total_fold`. For f32 the order matters, and the
+-- zero at the end changes only -0.
+def total (n : Nat) (term : Nat → α) : α :=
+  if n ≤ 2 then Arith.add.apply (neighbours n term 0) zero
+  else total (half n) (neighbours n term)
+termination_by n
+decreasing_by unfold half; omega
 
 inductive Binary where
   | each (op : Arith)           -- of the elements in the same place
@@ -156,11 +169,9 @@ inductive Unary where
   | broadcast (shape : Shape)
   deriving DecidableEq, Repr
 
--- An f32 sum has a fixed order in Scone, which is not one of these. So it has no
--- meaning here.
-def Unary.shape (e : Element) : Unary → Shape → Option Shape
-  | .sum, s => if e = .i32 ∧ s ≠ [] then some [] else none
-  | .sumAxis axis, s => if e = .i32 ∧ axis < s.length then some (s.eraseIdx axis) else none
+def Unary.shape : Unary → Shape → Option Shape
+  | .sum, s => if s ≠ [] then some [] else none
+  | .sumAxis axis, s => if axis < s.length then some (s.eraseIdx axis) else none
   | .transpose axes, s =>
     if axes.Perm (List.range s.length) then some (axes.map fun a => s.getD a 0) else none
   | .reshape t, s => if size t = size s then some t else none
@@ -168,14 +179,14 @@ def Unary.shape (e : Element) : Unary → Shape → Option Shape
 
 -- The element at cs of the result, which has shape s.
 def Unary.at (x : Datum α) (s : Shape) (cs : List Nat) : Unary → α
-  | .sum => Scone.sum x.elements
-  | .sumAxis axis => fold (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)
+  | .sum => total (size x.shape) (readZero x.elements)
+  | .sumAxis axis => total (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)
   | .transpose axes => x.at ((List.range axes.length).map fun a => cs.getD (axes.idxOf a) 0)
   | .reshape _ => readZero x.elements (position s cs)
   | .broadcast _ => x.at (align x.shape cs)
 
 def Datum.unary (op : Unary) (x : Datum α) : Option (Datum α) :=
-  (op.shape (Element.of α) x.shape).map fun s => tabulate s fun cs => op.at x s cs
+  (op.shape x.shape).map fun s => tabulate s fun cs => op.at x s cs
 
 /-! ## Graphs -/
 
@@ -216,7 +227,7 @@ def Node.shape (e : Element) (inputs : List Shape) (env : List (Option Shape)) :
     match env[a]?.join, env[b]?.join with
     | some x, some y => op.shape e x y
     | _, _ => none
-  | .unary op a => env[a]?.join.bind (op.shape e)
+  | .unary op a => env[a]?.join.bind op.shape
 
 -- One pass over the nodes, in order.
 def scan {α : Type} (f : List α → Node → α) : List α → List Node → List α
@@ -302,7 +313,7 @@ theorem binary_shape (op : Binary) (x y : Datum α) :
   simp [Datum.binary, tabulate, Function.comp_def]
 
 theorem unary_shape (op : Unary) (x : Datum α) :
-    (x.unary op).map Datum.shape = op.shape (Element.of α) x.shape := by
+    (x.unary op).map Datum.shape = op.shape x.shape := by
   simp [Datum.unary, tabulate, Function.comp_def]
 
 theorem scan_map {α : Type} (f : List α → Node → α) (f' : List β → Node → β) (h : α → β)

@@ -215,7 +215,7 @@ variable (g : Graph) (vals : List (Option (Datum (g.element.Number F))))
 
 -- Every slot that the checker knows has its data at the start of its block.
 def Stored (env : Slots) (l : Layout) (m : Flat (g.element.Number F)) : Prop :=
-  ∀ slot e, env slot = some e → ∃ v, Represents g vals e.content v ∧ m.Has l slot v
+  ∀ slot e, env slot = some e → ∃ v, Represents vals e.content v ∧ m.Has l slot v
 
 -- One stage on the shared memory.
 private theorem stage_stored (args : List (Datum (g.element.Number F))) (shapes : List (Option Shape))
@@ -236,12 +236,12 @@ private theorem stage_stored (args : List (Datum (g.element.Number F))) (shapes 
   let length (slot : Nat) := (live shapes ((env slot).map Entry.content)).getD 0
   let data (slot : Nat) : List (g.element.Number F) := List.ofFn fun i : Fin (length slot) => m.view l slot i
   have source : ∀ x ∈ t.srcs, ∃ e, env x.1 = some e ∧
-      Represents g vals e.content (data x.1) ∧ m.Has l x.1 (data x.1) := by
+      Represents vals e.content (data x.1) ∧ m.Has l x.1 (data x.1) := by
     intro x hx
     obtain ⟨e, he, _⟩ := Option.map_eq_some_iff.mp (placed.2.2.2.2.1 x hx)
     obtain ⟨v, rep, has⟩ := stored x.1 e he
     have len : length x.1 = v.length := by
-      simp [length, he, represents_length g vals shapes typed e.content v rep]
+      simp [length, he, represents_length vals shapes typed e.content v rep]
     have : data x.1 = v := by
       apply List.ext_getElem (by simp [data, len])
       intro i _ hi

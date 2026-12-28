@@ -7,82 +7,69 @@ own: a plan is right if the last slot holds the root. -/
 namespace Scone
 variable {α : Type} [Arithmetic α]
 
-/-! ## Adjacent-pair reduction -/
+/-! ## Sums -/
 
-def pairs : List α → List α
-  | [] => []
-  | [x] => [x]
-  | x :: y :: xs => Arith.add.apply x y :: pairs xs
+theorem fold_congr (n : Nat) (f g : Nat → α) (h : ∀ k < n, f k = g k) : fold n f = fold n g := by
+  have : ∀ (ks : List Nat) (acc : α), (∀ k ∈ ks, k < n) →
+      ks.foldl (fun acc k => Arith.add.apply acc (f k)) acc =
+        ks.foldl (fun acc k => Arith.add.apply acc (g k)) acc := by
+    intro ks
+    induction ks with
+    | nil => intros; rfl
+    | cons k ks ih =>
+      intro acc inside
+      rw [List.foldl_cons, List.foldl_cons, h k (inside k (by simp))]
+      exact ih _ fun k hk => inside k (by simp [hk])
+  exact this _ _ fun k hk => List.mem_range.mp hk
 
-theorem pairs_sum (i32 : Element.of α = .i32) (xs : List α) : sum (pairs xs) = sum xs := by
-  induction xs using pairs.induct with
-  | case1 => rfl
-  | case2 => rfl
-  | case3 x y xs ih => simp only [pairs, sum, ih, Arith.apply, Arithmetic.assoc i32]
+theorem fold_next (n : Nat) (f : Nat → α) : fold (n+1) f = Arith.add.apply (fold n f) (f n) := by
+  simp [fold, List.range_succ]
 
-theorem pairs_length (xs : List α) : (pairs xs).length = (xs.length + 1) / 2 := by
-  induction xs using pairs.induct with
-  | case1 => simp [pairs]
-  | case2 => simp [pairs]
-  | case3 x y xs ih => simp [pairs, ih]; omega
+-- Only the n terms matter.
+theorem total_congr (n : Nat) (f g : Nat → α) (h : ∀ k < n, f k = g k) : total n f = total n g := by
+  have same : neighbours n f = neighbours n g := by
+    funext k
+    have read : ∀ j, (if j < n then f j else zero) = if j < n then g j else zero := by
+      intro j
+      split
+      · rename_i below; exact h j below
+      · rfl
+    simp only [neighbours, read]
+  rw [total.eq_1 n f, total.eq_1 n g, same]
 
--- The pass over an empty input emits a single identity.
-def halve (xs : List α) : List α := if xs.isEmpty then [zero] else pairs xs
-def half (n : Nat) : Nat := max 1 ((n+1)/2)
-
-theorem halve_sum (i32 : Element.of α = .i32) (xs : List α) : sum (halve xs) = sum xs := by
-  cases xs with
-  | nil => exact (Arithmetic.zeros i32 zero).1
-  | cons x xs => simpa [halve] using pairs_sum i32 (x :: xs)
-
-theorem halve_length (xs : List α) : (halve xs).length = half xs.length := by
-  cases xs with
-  | nil => simp [halve, half]
-  | cons x xs => simp [halve, pairs_length, half]; omega
-
-theorem pair_read (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
-    readZero (pairs xs) i = Arith.add.apply (readZero xs (2*i)) (readZero xs (2*i+1)) := by
-  have add_zero : ∀ x : α, x = Arith.add.apply x zero := fun x => (Arithmetic.zeros i32 x).1.symm
-  induction xs using pairs.induct generalizing i with
-  | case1 => simpa [pairs, readZero] using add_zero zero
-  | case2 x =>
-    cases i with
-    | zero => simpa [readZero, pairs] using add_zero x
-    | succ i =>
-      have h : 2 * (i+1) = i * 2 + 2 := by omega
-      simpa [readZero, pairs, h, Nat.add_assoc] using add_zero zero
-  | case3 x y xs ih =>
-    cases i with
-    | zero => simp [pairs, readZero]
-    | succ i =>
-      have h : 2 * (i+1) = 2*i + 2 := by omega
-      have k : 2 * (i+1)+1 = (2*i+1)+2 := by omega
-      rw [k, h, pairs]
-      simpa [readZero] using ih i
-
-theorem halve_read (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
-    readZero (halve xs) i = Arith.add.apply (readZero xs (2*i)) (readZero xs (2*i+1)) := by
-  cases xs with
-  | nil =>
-    have none_ : Arith.add.apply (zero : α) zero = zero := (Arithmetic.zeros i32 zero).1
-    cases i <;> simp [readZero, halve, none_]
-  | cons x xs => simpa [halve] using pair_read i32 (x::xs) i
-
-def halves : Nat → List α → List α
-  | 0, xs => xs
-  | k+1, xs => halve (halves k xs)
-
-theorem halves_sum (i32 : Element.of α = .i32) (k : Nat) (xs : List α) :
-    sum (halves k xs) = sum xs := by
-  induction k with
-  | zero => rfl
-  | succ k ih => rw [halves, halve_sum i32, ih]
-
-theorem halves_single (i32 : Element.of α = .i32) (k : Nat) (xs : List α)
-    (h : (halves k xs).length = 1) : halves k xs = [sum xs] := by
-  obtain ⟨x, e⟩ := List.length_eq_one_iff.mp h
-  rw [← halves_sum i32 k xs, e]
-  exact congrArg (· :: []) (Arithmetic.zeros i32 x).1.symm
+-- The order of the terms does not matter for i32.
+theorem total_fold (i32 : Element.of α = .i32) (n : Nat) (term : Nat → α) :
+    total n term = fold n term := by
+  have add_zero : ∀ x : α, Arith.add.apply x zero = x := fun x => (Arithmetic.zeros i32 x).1
+  have two : ∀ (f : Nat → α) (k : Nat),
+      fold (2*k) f = fold k fun k => Arith.add.apply (f (2*k)) (f (2*k+1)) := by
+    intro f k
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      rw [show 2*(k+1) = 2*k+1+1 from by omega, fold_next, fold_next, fold_next, ih]
+      exact Arithmetic.assoc i32 _ _ _
+  have pass : ∀ (n : Nat) (term : Nat → α), fold (half n) (neighbours n term) = fold n term := by
+    intro n term
+    have padded : ∀ d, fold (n+d) (fun j => if j < n then term j else zero) = fold n term := by
+      intro d
+      induction d with
+      | zero => exact fold_congr _ _ _ fun k hk => if_pos hk
+      | succ d ih => rw [← Nat.add_assoc, fold_next, ih, if_neg (by omega), add_zero]
+    have := two (fun j => if j < n then term j else zero) (half n)
+    rw [show 2 * half n = n + (2 * half n - n) from by unfold half; omega, padded] at this
+    exact this.symm
+  induction n using Nat.strongRecOn generalizing term with
+  | ind n ih =>
+    rw [total]
+    split
+    · rename_i small
+      have one : half n = 1 := by unfold half; omega
+      have := pass n term
+      rw [one, fold_next] at this
+      rw [add_zero, ← this]
+      exact (Arithmetic.zeros i32 _).2.symm
+    · rw [ih (half n) (by unfold half; omega), pass]
 
 /-! ## Lowered expressions -/
 
@@ -105,9 +92,11 @@ def fetchFrom (vs : List (List α)) (k j : Nat) : α := readZero (vs[k]?.getD []
 
 def Formula.eval (vs : List (List α)) : Point → Formula → α := Formula.evalAt (fetchFrom vs)
 
-def Formula.pair (n : Nat) : Formula :=
-  let left := .times .thread 2
-  .binary .add (.padded left n) (.padded (.plus left (.number 1)) n)
+-- One pass over the n terms of each of `width` sums. The source has term 0 of
+-- each of them, then term 1 of each, and so on.
+def Formula.pair (n width : Nat) : Formula :=
+  let left := if width ≤ 1 then .times .thread 2 else .plus .thread (.times (.quotient .thread width) width)
+  .binary .add (.padded left (n*width)) (.padded (.plus left (.number width)) (n*width))
 
 -- All indices are 32-bit words, for the points below the limit.
 def Formula.fits (limit : Point) : Formula → Bool
@@ -126,8 +115,9 @@ def Formula.counts : Formula → Bool
 
 inductive Kind where
   | map
-  | reduce                  -- a pass, which adds pairs of neighbours
+  | reduce                  -- a pass, which adds neighbours
   | fold                    -- each thread adds the terms of its element, one by one
+  | arrange                 -- the terms of sums along an axis, in the order of a pass
   deriving DecidableEq, Repr
 
 -- One stage as the runtime executes it. Its version is its position in the
@@ -137,7 +127,7 @@ structure Step where
   node : Nat                -- the node computed, or the sum this pass is for
   gpu : Bool
   dst : Nat
-  count : Nat               -- length of the source of a pass, or number of terms
+  count : Nat               -- number of terms of each sum
   guard : Nat               -- length of the output
   groups : Nat
   srcs : List (Nat × Nat)   -- slot, and the version that it must hold
@@ -149,7 +139,7 @@ def Step.limit (t : Step) : Point := ⟨t.guard, t.terms.getD 1⟩
 
 inductive Content where
   | node (id : Nat)
-  | pass (sum length : Nat) -- a prefix with the same sum as the operand
+  | pass (node terms : Nat) -- so many terms for each element, with the same sums
   deriving DecidableEq, Repr
 
 structure Entry where
@@ -196,7 +186,7 @@ def lower (g : Graph) (shapes : List (Option Shape)) (held : List (Option Conten
 
 def live (shapes : List (Option Shape)) : Option Content → Option Nat
   | some (.node r) => shapes[r]?.join.map size
-  | some (.pass _ n) => some n
+  | some (.pass r n) => shapes[r]?.join.map (n * size ·)
   | none => none
 
 -- A checked step with everything that was derived for it.
@@ -233,26 +223,42 @@ def checkMap (g : Graph) (shapes : List (Option Shape)) (held : List (Option Con
     if t.guard = size shape ∧ t.count = t.guard then some (f, .node t.node) else none
   | _, _ => none
 
--- The live length of the source of a pass for the sum s of node a.
-def passLength (shapes : List (Option Shape)) (a s : Nat) : Content → Option Nat
-  | .node r => if r = a then
-      match shapes[r]?.join with
-      | some shape => if shape = [] then none else some (size shape)
-      | none => none
-    else none
-  | .pass s' n => if s' = s then some n else none
+-- How many terms a slot has for each element of the sum r. The first axis of a
+-- tensor has the order of a pass, and so do all elements.
+def termsFor (g : Graph) (shapes : List (Option Shape)) (r : Nat) : Content → Option Nat
+  | .pass r' n => if r' = r then some n else none
+  | .node a =>
+    match g.nodes[r]?, shapes[a]?.join with
+    | some (.unary .sum a'), some s => if a' = a then some (size s) else none
+    | some (.unary (.sumAxis 0) a'), some (n :: _) => if a' = a then some n else none
+    | _, _ => none
 
+-- The last pass also adds the zero at the end of a sum.
 def checkReduce (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
     (t : Step) : Option (Formula × Content) :=
-  match g.nodes[t.node]?, held with
-  | some (.unary .sum a), [some c] =>
-    match passLength shapes a t.node c with
-    | some n =>
-      if g.element = .i32 ∧ t.count = n ∧ t.guard = half n then
-        some (.pair n, if t.guard = 1 then .node t.node else .pass t.node t.guard)
-      else none
-    | none => none
+  match shapes[t.node]?.join, held with
+  | some shape, [some c] =>
+    let width := size shape
+    if termsFor g shapes t.node c = some t.count ∧ live shapes (some c) = some (t.count * width) ∧
+        t.guard = half t.count * width then
+      if t.count ≤ 2 then some (.binary .add (.pair t.count width) (.constant 0), .node t.node)
+      else some (.pair t.count width, .pass t.node (half t.count))
+    else none
   | _, _ => none
+
+def checkArrange (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
+    (t : Step) : Option (Formula × Content) :=
+  match g.nodes[t.node]? with
+  | some (.unary (.sumAxis axis) a) =>
+    match shapes[a]?.join with
+    | some s =>
+      match lower g shapes held t.limit (g.nodes.length + 1) a (arranged s axis) with
+      | some f =>
+        if axis < s.length ∧ t.count = s.getD axis 0 ∧ t.guard = t.count * size (s.eraseIdx axis) then
+          some (f, .pass t.node t.count) else none
+      | none => none
+    | none => none
+  | _ => none
 
 def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
     (t : Step) : Option (Formula × Content) :=
@@ -260,7 +266,7 @@ def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
   | some (.unary (.sumAxis axis) a) =>
     match shapes[a]?.join with
     | some s =>
-      match lower g shapes held t.limit (g.nodes.length + 1) a (along s axis .thread) with
+      match lower g shapes held t.limit (g.nodes.length + 1) a (along s axis .thread .term) with
       | some f =>
         if g.element = .i32 ∧ axis < s.length ∧ t.guard = size (s.eraseIdx axis) ∧ t.count = s.getD axis 0 then
           some (f, .node t.node) else none
@@ -285,6 +291,7 @@ def checkKind (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
   | .map => checkMap g shapes held t
   | .reduce => checkReduce g shapes held t
   | .fold => checkFold g shapes held t
+  | .arrange => checkArrange g shapes held t
 
 def checkStep (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step) :
     Option (Stage × Content) :=
@@ -417,8 +424,9 @@ variable (g : Graph) (vals : List (Option (Datum α)))
 def Represents (c : Content) (v : List α) : Prop :=
   match c with
   | .node r => ∃ d, vals[r]?.join = some d ∧ v = d.elements
-  | .pass s n => ∃ a x k, g.nodes[s]? = some (.unary .sum a) ∧ vals[a]?.join = some x ∧
-      x.shape ≠ [] ∧ v = halves k x.elements ∧ v.length = n
+  | .pass r n => ∃ d, vals[r]?.join = some d ∧ v.length = n * size d.shape ∧
+      ∀ e < size d.shape,
+        total n (fun k => readZero v (k * size d.shape + e)) = readZero d.elements e
 
 -- The central lemma. Whatever is fused, the rebuilt expression computes the
 -- element of its node that the index names.
@@ -426,7 +434,7 @@ theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (held : List (Option Content)) (vs : List (List α))
-    (sources : ∀ (k : Nat) (c : Content), held[k]? = some (some c) → ∃ v, vs[k]? = some v ∧ Represents g vals c v)
+    (sources : ∀ (k : Nat) (c : Content), held[k]? = some (some c) → ∃ v, vs[k]? = some v ∧ Represents vals c v)
     (limit p : Point) (active : p.Below limit) (fuel r : Nat) (e : Index) (f : Formula)
     (h : lower g shapes held limit fuel r e = some f) (d : Datum α)
     (value : vals[r]?.join = some d) : f.eval vs p = readZero d.elements (e.eval p) := by
@@ -496,15 +504,40 @@ theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
         · contradiction
     · contradiction
 
-private theorem pair_formula (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
-    (Formula.pair xs.length).eval [xs] ⟨i, 0⟩ = readZero (halve xs) i := by
-  have padded : ∀ j, (if j < xs.length then readZero xs j else zero) = readZero xs j := by
-    intro j
+-- Element e of the row k of a matrix is inside if the row is.
+private theorem row_below (n width k e : Nat) (low : e < width) :
+    k * width + e < n * width ↔ k < n := by
+  constructor
+  · intro h
+    apply Nat.lt_of_not_le
+    intro le
+    have := Nat.mul_le_mul_right width le
+    omega
+  · intro h
+    have := Nat.mul_le_mul_right width (Nat.succ_le_of_lt h)
+    rw [Nat.succ_mul] at this
+    omega
+
+private theorem pair_formula (n width k e : Nat) (low : e < width) (v : List α) :
+    (Formula.pair n width).eval [v] ⟨k * width + e, 0⟩ =
+      neighbours n (fun k => readZero v (k * width + e)) k := by
+  have left : (if width ≤ 1 then Index.times .thread 2
+      else .plus .thread (.times (.quotient .thread width) width)).eval ⟨k * width + e, 0⟩ =
+        2 * k * width + e := by
     split
-    · rfl
-    · rename_i h
-      simp [readZero, List.getElem?_eq_none (Nat.le_of_not_lt h)]
-  rw [halve_read i32, ← padded (2*i), ← padded (2*i+1), Nat.mul_comm 2 i]
+    · have one : width = 1 := by omega
+      have none_ : e = 0 := by omega
+      subst one none_
+      simp only [Index.eval]
+      omega
+    · have : (k * width + e) / width = k := by
+        rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt low, Nat.add_zero]
+      simp only [Index.eval, this, Nat.mul_assoc]
+      omega
+  have right : 2 * k * width + e + width = (2 * k + 1) * width + e := by
+    rw [Nat.add_mul, Nat.one_mul]; omega
+  simp only [Formula.eval, Formula.pair, Formula.evalAt, Index.eval, left, right,
+    row_below _ _ _ _ low, neighbours]
   rfl
 
 private theorem ofFn_elements (n : Nat) (f : Nat → α) (v : List α) (len : v.length = n)
@@ -518,27 +551,77 @@ private theorem ofFn_elements (n : Nat) (f : Nat → α) (v : List α) (len : v.
 
 theorem represents_length (shapes : List (Option Shape))
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
-    (c : Content) (v : List α) (h : Represents g vals c v) : live shapes (some c) = some v.length := by
+    (c : Content) (v : List α) (h : Represents vals c v) : live shapes (some c) = some v.length := by
   cases c with
   | node r =>
     obtain ⟨d, hd, rfl⟩ := h
     simp [live, typed, hd, d.sized]
-  | pass s n =>
-    obtain ⟨_, _, _, _, _, _, _, len⟩ := h
-    simp [live, len]
+  | pass r n =>
+    obtain ⟨d, hd, len, _⟩ := h
+    simp [live, typed, hd, len]
 
-theorem fold_congr (n : Nat) (f g : Nat → α) (h : ∀ k < n, f k = g k) : fold n f = fold n g := by
-  have : ∀ (ks : List Nat) (total : α), (∀ k ∈ ks, k < n) →
-      ks.foldl (fun total k => Arith.add.apply total (f k)) total =
-        ks.foldl (fun total k => Arith.add.apply total (g k)) total := by
-    intro ks
-    induction ks with
-    | nil => intros; rfl
-    | cons k ks ih =>
-      intro total inside
-      rw [List.foldl_cons, List.foldl_cons, h k (inside k (by simp))]
-      exact ih _ fun k hk => inside k (by simp [hk])
-  exact this _ _ fun k hk => List.mem_range.mp hk
+-- The terms in a slot give the elements of the sum.
+private theorem terms_sound (args : List (Datum α)) (shapes : List (Option Shape))
+    (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
+    (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
+    (r : Nat) (d : Datum α) (value : vals[r]?.join = some d) (c : Content) (n : Nat)
+    (h : termsFor g shapes r c = some n) (v : List α) (rep : Represents vals c v) :
+    ∀ e < size d.shape,
+      total n (fun k => readZero v (k * size d.shape + e)) = readZero d.elements e := by
+  intro e low
+  cases c with
+  | pass r' n' =>
+    simp only [termsFor] at h
+    split at h
+    · rename_i same
+      subst same
+      cases h
+      obtain ⟨d', hd, _, sums⟩ := rep
+      rw [value] at hd
+      cases hd
+      exact sums e low
+    · contradiction
+  | node a =>
+    obtain ⟨x, hx, rfl⟩ := rep
+    simp only [termsFor] at h
+    split at h
+    · rename_i a' s node hs
+      split at h
+      · rename_i same
+        subst same
+        cases h
+        have := step r _ node
+        rw [value, Node.value, hx] at this
+        rw [typed, hx] at hs
+        cases hs
+        simp only [Option.bind_some, Datum.unary, Unary.shape] at this
+        split at this
+        · cases this
+          have low : e < size [] := low
+          have : e = 0 := Nat.lt_one_iff.mp low
+          subst this
+          rw [tabulate_read _ _ _ low]
+          simp [tabulate, size, Unary.at]
+        · contradiction
+      · contradiction
+    · rename_i a' n' rest node hs
+      split at h
+      · rename_i same
+        subst same
+        cases h
+        have := step r _ node
+        rw [value, Node.value, hx] at this
+        rw [typed, hx] at hs
+        have shape : x.shape = n :: rest := Option.some.inj hs
+        simp only [Option.bind_some, Datum.unary, Unary.shape, shape] at this
+        simp only [List.length_cons, Nat.zero_lt_succ, if_true, Option.map_some,
+          Option.some.injEq, List.eraseIdx_cons_zero] at this
+        subst this
+        have low : e < size rest := low
+        rw [tabulate_read _ _ _ low]
+        simp [tabulate, Unary.at, shape, Datum.at, position, position_coordinates _ _ low]
+      · contradiction
+    · contradiction
 
 -- What a checked stage writes is what the checker says that its slot holds.
 theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α))
@@ -548,9 +631,9 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     (env : Slots) (t : Step) (stage : Stage) (c : Content)
     (h : checkStep g shapes env t = some (stage, c)) (vs : List (List α))
     (sources : ∀ (k : Nat) (c : Content), (heldBy env t)[k]? = some (some c) →
-      ∃ v, vs[k]? = some v ∧ Represents g vals c v)
+      ∃ v, vs[k]? = some v ∧ Represents vals c v)
     (count : vs.length = t.srcs.length) :
-    Represents g vals c (stage.output vs) := by
+    Represents vals c (stage.output vs) := by
   obtain ⟨_, result, _, same, _⟩ := checkStep_parts g shapes env t stage c h
   obtain ⟨t, f, limits⟩ := stage
   subst same
@@ -585,68 +668,53 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     simp only [Stage.output, Stage.value, terms]
     simp only [checkReduce] at result
     split at result
-    · rename_i a c'' node held
+    · rename_i shape c'' hs held
       split at result
-      · rename_i n len
-        split at result
-        · rename_i ok
-          simp only [Option.some.injEq, Prod.mk.injEq] at result
-          obtain ⟨rfl, rfl⟩ := result
-          obtain ⟨v, hv, rep⟩ := sources 0 c'' (by rw [held]; rfl)
+      · rename_i ok
+        obtain ⟨len, _, guard⟩ := ok
+        rw [typed] at hs
+        obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp hs
+        obtain ⟨v, hv, rep⟩ := sources 0 c'' (by rw [held]; rfl)
+        have single : vs = [v] := by
           have one : t.srcs.length = 1 := by
             have := congrArg List.length held
             simpa [heldBy] using this
-          have single : vs = [v] := by
-            obtain ⟨w, rfl⟩ := List.length_eq_one_iff.mp (count.trans one)
-            simpa using hv
-          have i32 : Element.of α = .i32 := typeof.trans ok.1
-          -- The source is the operand after some passes.
-          have source : ∃ x k, vals[a]?.join = some x ∧ x.shape ≠ [] ∧
-              v = halves k x.elements ∧ v.length = n := by
-            cases c'' with
-            | node r =>
-              simp only [passLength] at len
-              split at len
-              · rename_i same
-                subst same
-                obtain ⟨d, hd, rfl⟩ := rep
-                rw [typed, hd] at len
-                simp only [Option.map_some] at len
-                split at len
-                · contradiction
-                · rename_i axes
-                  exact ⟨d, 0, hd, axes, rfl, d.sized.trans (Option.some.inj len)⟩
-              · contradiction
-            | pass s n' =>
-              simp only [passLength] at len
-              split at len
-              · rename_i same
-                subst same
-                obtain ⟨a', x, k, node', hx, axes, hv', hn⟩ := rep
-                rw [node] at node'
-                cases node'
-                simp only [Option.some.injEq] at len
-                exact ⟨x, k, hx, axes, hv', hn.trans len⟩
-              · contradiction
-          obtain ⟨x, k, hx, axes, rfl, hn⟩ := source
-          have out : List.ofFn (fun i : Fin t.guard =>
-              (Formula.pair n).evalAt (fetchFrom vs) ⟨i.val, 0⟩) = halves (k+1) x.elements := by
-            apply ofFn_elements _ (fun i => Formula.eval vs ⟨i, 0⟩ _)
-            · rw [halves, halve_length, hn, ok.2.2]
-            · intro i _
-              rw [single, ← hn, pair_formula i32, halves]
-          rw [out]
-          have length : (halves (k+1) x.elements).length = t.guard := by
-            rw [halves, halve_length, hn, ok.2.2]
-          split
-          · rename_i last
-            refine ⟨tabulate [] fun _ => sum x.elements, ?_, ?_⟩
-            · rw [step _ _ node, Node.value, hx]
-              simp [Datum.unary, Unary.shape, i32, axes, Unary.at]
-            · rw [halves_single i32 _ _ (length.trans last)]
-              rfl
-          · exact ⟨a, x, k+1, node, hx, axes, rfl, length⟩
-        · contradiction
+          obtain ⟨w, rfl⟩ := List.length_eq_one_iff.mp (count.trans one)
+          simpa using hv
+        have source := terms_sound g vals args shapes step typed t.node d hd c'' _ len v rep
+        have value : ∀ k e, e < size d.shape →
+            (Formula.pair t.count (size d.shape)).evalAt (fetchFrom vs) ⟨k * size d.shape + e, 0⟩ =
+              neighbours t.count (fun k => readZero v (k * size d.shape + e)) k := by
+          intro k e low
+          rw [single]
+          exact pair_formula _ _ _ _ low v
+        split at result
+        · rename_i small
+          simp only [Option.some.injEq, Prod.mk.injEq] at result
+          obtain ⟨rfl, rfl⟩ := result
+          have one : t.guard = size d.shape := by
+            rw [guard, show half t.count = 1 from by unfold half; omega, Nat.one_mul]
+          refine ⟨d, hd, ?_⟩
+          apply ofFn_elements _ (fun i => ((Formula.pair t.count (size d.shape)).binary .add
+            (.constant 0)).evalAt (fetchFrom vs) ⟨i, 0⟩)
+          · rw [d.sized, one]
+          · intro i hi
+            have low : i < size d.shape := one ▸ hi
+            have := value 0 i low
+            rw [Nat.zero_mul, Nat.zero_add] at this
+            rw [← source i low, total, if_pos small, Formula.evalAt, this]
+            rfl
+        · rename_i large
+          simp only [Option.some.injEq, Prod.mk.injEq] at result
+          obtain ⟨rfl, rfl⟩ := result
+          refine ⟨d, hd, by rw [List.length_ofFn, guard], fun e low => ?_⟩
+          rw [← source e low, total.eq_1 t.count, if_neg large]
+          apply total_congr
+          intro k hk
+          have inside : k * size d.shape + e < t.guard := by
+            rw [guard]; exact (row_below _ _ _ _ low).mpr hk
+          simp only [readZero, List.getElem?_ofFn, dif_pos inside, Option.getD_some]
+          exact value k e low
       · contradiction
     · contradiction
   · rename_i folds
@@ -670,7 +738,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
             have value : vals[t.node]?.join = some (tabulate (x.shape.eraseIdx axis) fun cs =>
                 fold (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)) := by
               rw [step _ _ node, Node.value, hx]
-              simp [Datum.unary, Unary.shape, typeof, ok.1, ok.2.1, Unary.at]
+              simp [Datum.unary, Unary.shape, ok.2.1, Unary.at, total_fold (typeof.trans ok.1)]
             refine ⟨_, value, ?_⟩
             have same : ∀ y : α, Arith.add.apply y zero = y := fun y =>
               (Arithmetic.zeros (typeof.trans ok.1) y).1
@@ -684,7 +752,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
               intro k hk
               rw [lower_sound g vals args shapes step typed _ vs sources _ ⟨i, k⟩
                 ⟨hi, by simpa [Step.limit, terms, ok.2.2.2] using hk⟩ _ _ _ _ hf x hx]
-              exact along_sound x axis ok.2.1 .thread ⟨i, k⟩ low
+              exact along_sound x axis ok.2.1 .thread .term ⟨i, k⟩ low
           · contradiction
         · contradiction
       · contradiction
@@ -725,11 +793,51 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
       · contradiction
     · contradiction
 
+  · rename_i arranges
+    have terms : t.terms = none := by
+      have arranges : t.kind = .arrange := arranges
+      simp [Step.terms, arranges]
+    simp only [Stage.output, Stage.value, terms]
+    simp only [checkArrange] at result
+    split at result
+    · rename_i axis a node
+      split at result
+      · rename_i s hs
+        split at result
+        · rename_i f' hf
+          split at result
+          · rename_i ok
+            simp only [Option.some.injEq, Prod.mk.injEq] at result
+            obtain ⟨rfl, rfl⟩ := result
+            obtain ⟨inside, count_, guard⟩ := ok
+            rw [typed] at hs
+            obtain ⟨x, hx, rfl⟩ := Option.map_eq_some_iff.mp hs
+            have value : vals[t.node]?.join = some (tabulate (x.shape.eraseIdx axis) fun cs =>
+                total (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)) := by
+              rw [step _ _ node, Node.value, hx]
+              simp [Datum.unary, Unary.shape, inside, Unary.at]
+            refine ⟨_, value, by rw [List.length_ofFn, guard]; rfl, fun e low => ?_⟩
+            have low : e < size (x.shape.eraseIdx axis) := low
+            rw [tabulate_read _ _ _ low, ← count_]
+            apply total_congr
+            intro k hk
+            have active : k * size (x.shape.eraseIdx axis) + e < t.guard := by
+              rw [guard]; exact (row_below _ _ _ _ low).mpr hk
+            have := lower_sound g vals args shapes step typed _ vs sources _ ⟨_, 0⟩
+              ⟨active, by simp [Step.limit, terms]⟩ _ _ _ _ hf x hx
+            rw [arranged_sound x axis inside k e 0 low] at this
+            simp only [readZero, tabulate, List.getElem?_ofFn, dif_pos active, Option.getD_some]
+            exact this
+          · contradiction
+        · contradiction
+      · contradiction
+    · contradiction
+
 -- Every valid slot holds what the checker recorded, and no slot is invalid
 -- unless a stage failed.
 def Agrees (env : Slots) (mem : Memory α) (ok : Bool) : Prop :=
   ∀ slot e, env slot = some e →
-    (∀ v, mem slot = some v → Represents g vals e.content v) ∧
+    (∀ v, mem slot = some v → Represents vals e.content v) ∧
     (ok = true → (mem slot).isSome = true)
 
 theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)) (shapes : List (Option Shape))
@@ -738,8 +846,8 @@ theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
     (version : Nat) (mem : Memory α) (ok : Bool)
     (h : checkSteps g shapes env version ts = some (env', stages))
-    (inv : Agrees g vals env mem ok) :
-    Agrees g vals env' (execute success stages version mem)
+    (inv : Agrees vals env mem ok) :
+    Agrees vals env' (execute success stages version mem)
       (ok && succeeds success stages version) := by
   induction ts generalizing env stages version mem ok with
   | nil =>
@@ -808,7 +916,7 @@ def Loaded (g : Graph) (args : List (Datum α)) (mem : Memory α) : Prop :=
 
 private theorem initial_agrees (g : Graph) (args : List (Datum α)) (mem : Memory α)
     (ordered : g.ordered = true) (accepts : g.Accepts args) (loaded : Loaded g args mem) :
-    Agrees g (g.values args) (initial g) mem true := by
+    Agrees (g.values args) (initial g) mem true := by
   intro slot e he
   unfold initial at he
   split at he

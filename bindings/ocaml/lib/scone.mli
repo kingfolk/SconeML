@@ -646,7 +646,7 @@ end
 
 (** Plans checked by the independent Lean executable. The program has tensors
     of i32 or of f32 as inputs, one result, and consists of constants, [+], [-],
-    [*], [sum] (i32), [matmul] of two matrices (f32), [transpose], [reshape]
+    [*], [sum], [matmul] of two matrices (f32), [transpose], [reshape]
     and [broadcast]. Tensors have at most 8 axes. *)
 module Verified : sig
   type device = Host | GPU
@@ -668,7 +668,7 @@ module Verified : sig
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
       It has [+], [-], [*], [matmul], [sum ?axis ?keep], [transpose ?axes],
       [reshape ~shape], [broadcast ~shape], literals, [let] and local
-      functions. Axes and shapes are literals. Programs of f32 have no [sum] yet. *)
+      functions. Axes and shapes are literals. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also

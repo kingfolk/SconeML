@@ -129,9 +129,9 @@ private def product (a b : Nat) : Graph :=
 #guard !checkSource (product 0 1) ⟨["x", "y"], .binary (.each .mul) (.var "x") (.var "y")⟩
 #guard !checkSource { product 0 1 with element := .i32 }
   ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
--- A sum of f32 is not in the language yet.
-#guard !checkSource { view .sum with element := .f32 } (written (.sum none false))
-#guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))
+#guard checkSource { view .sum with element := .f32 } (written (.sum none false))
+#guard checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))
+#guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 0) false))
 
 /-- info: 'Scone.source_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms source_sound

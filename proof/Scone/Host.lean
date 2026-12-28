@@ -295,7 +295,11 @@ def textFun : Fun where
   binary op := quotes [.quote s!"({op.name} ", .first, .quote " ", .second, .quote ")"]
   padded := .bind "j" .inner
     (quotes [.quote "(select (lt ", .var "j", .quote " (u32 ", .decimal (.var "n"),
-      .quote ")) (load x0 ", .var "j", .quote ") (i32 0))"])
+      .quote ")) (load x0 ", .var "j",
+      .cond (.var "float")
+        (.cond (.var "gpu") (.quote ") (bits f32 (add (u32 0) (sub (group_count 1) (u32 1)))))")
+          (.quote ") (f32 0x00000000))"))
+        (.quote ") (i32 0))")])
 
 def evalFun : Fun where
   name := "eval"
@@ -395,7 +399,7 @@ def Tree.text (t : Element) : Tree → String
   | .constant v => t.literal v
   | .binary op a b => s!"({op.name} " ++ (a.text t ++ (" " ++ (b.text t ++ ")")))
   | .padded e n => "(select (lt " ++ (e.text ++ (" (u32 " ++ (decimal n ++ (")) (load x0 " ++
-      (e.text ++ ") (i32 0))")))))
+      (e.text ++ (") " ++ (t.literal 0 ++ ")")))))))
 
 theorem place_eval (e : Place) : placeFun.eval (α := α) [] e = some (.string e.text) := by
   induction e with
@@ -417,7 +421,7 @@ theorem text_eval (e : Element) (t : Tree) :
   | binary op a b ha hb =>
     simp only [Fun.eval, ha, hb]
     cases op <;> rfl
-  | padded e n => simp only [Fun.eval, inner]; rfl
+  | padded e' n => simp only [Fun.eval, inner]; cases e <;> rfl
 
 def place : Index → Place
   | .thread => .thread
@@ -599,7 +603,8 @@ theorem text_unique (ty : Element) (t u : Tree) (r s : List Char)
       obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _)
         (List.append_cancel_left more)
       have last := List.append_cancel_left (as := ")) (load x0 ".data) rest
-      exact ⟨rfl, List.append_cancel_left (List.append_cancel_left last)⟩
+      exact ⟨rfl, List.append_cancel_left (List.append_cancel_left (List.append_cancel_left
+        (List.append_cancel_left last)))⟩
     | binary op => cases op <;> simp [Tree.tag] at tag
     | constant => cases ty <;> simp [Tree.tag] at tag
     | _ => simp [Tree.tag] at tag

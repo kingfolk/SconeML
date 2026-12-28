@@ -50,15 +50,11 @@ let transposed axes (shape,elements) =
 
 let without axis items =
   Array.of_list (List.filteri (fun i _ -> i <> axis) (Array.to_list items))
-let along axis (shape,elements) =
+let along added axis (shape,elements) =
   tabulate (without axis shape) (fun place ->
     let rest = Array.to_list place in
     let before = List.filteri (fun i _ -> i < axis) rest and after = List.filteri (fun i _ -> i >= axis) rest in
-    let total = ref 0l in
-    for k = 0 to shape.(axis)-1 do
-      total := Int32.add !total (at (shape,elements) (Array.of_list (before @ k :: after)))
-    done;
-    !total)
+    added (Array.init shape.(axis) (fun k -> at (shape,elements) (Array.of_list (before @ k :: after)))))
 
 (* Replay the exact arguments captured by the implementation, or a change of
    them that must be rejected. *)
@@ -157,21 +153,36 @@ let programs half () =
 (* Random programs with sharing. Their values are computed beside the graph, not
    by a backend. Half of them come with a syntax tree, where each node has a name. *)
 type 'p numbers = { dtype : 'p dtype; float : bool; literal : int32 -> string; product : 'p expr -> 'p expr -> 'p expr;
-  constant : 'q. 'q builder -> int32 -> 'p expr; arithmetic : (int32 -> int32 -> int32) array }
+  constant : 'q. 'q builder -> int32 -> 'p expr; arithmetic : (int32 -> int32 -> int32) array;
+  added : int32 array -> int32 (* a sum *) }
 let words = { dtype = I32; float = false; literal = Printf.sprintf "(int %ld)"; constant = i32;
   product = (fun _ _ -> invalid_arg "i32 matmul");
-  arithmetic = Int32.[|add;sub;mul|] }
+  arithmetic = Int32.[|add;sub;mul|]; added = Array.fold_left Int32.add 0l }
 let floats =
   let value = Int32.float_of_bits in
   let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
   let rounded op a b = Int32.bits_of_float (flush (op (flush (value a)) (flush (value b)))) in
+  let arithmetic = [|rounded ( +. );rounded ( -. );rounded ( *. )|] in
+  (* As docs/sum-execution.md says it: chunks of 256 with zeros at the end, eight
+     levels in each, no small number and no -0, until one number is left. *)
+  let rec added words =
+    let clean word = if Float.abs (value word) < 0x1p-126 then 0l else word in
+    let n = Array.length words in
+    let partial chunk =
+      let items = ref (Array.init 256 (fun i ->
+        let i = chunk*256 + i in if i < n then clean words.(i) else 0l)) in
+      while Array.length !items > 1 do
+        items := Array.init (Array.length !items/2) (fun i ->
+          clean (arithmetic.(0) !items.(2*i) !items.(2*i+1)))
+      done;
+      !items.(0) in
+    if n <= 256 then partial 0 else added (Array.init ((n+255)/256) partial) in
   { dtype = F32; float = true; literal = Printf.sprintf "(f32 %08lx)"; constant = (fun b x -> f32 b (value x));
-    product = matmul;
-    arithmetic = [|rounded ( +. );rounded ( -. );rounded ( *. )|] }
+    product = matmul; arithmetic; added }
 type made = Word of int32 | Total of int | Along of int * bool * int | Pair of int * int * int
   | Matrix of int * int | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
 let random_programs numbers total =
-  let { dtype;float;literal;product;constant;arithmetic } = numbers in
+  let { dtype;float;literal;product;constant;arithmetic;added } = numbers in
   let state = Random.State.make [|64|] in
   let int = Random.State.int state in
   let rec word () = if float then match int 6 with
@@ -215,12 +226,12 @@ let random_programs numbers total =
       let a = int (Array.length !pool) in
       let (shape,x) as value = !pool.(a) in
       let rank = Array.length shape in
-      match int 17 with
+      match int (if float then 21 else 17) with
       | 0 -> let k = literal_word () in append (Word k) ([||],[|k|])
-      | (1 | 2) when rank > 0 && not float -> append (Total a) ([||],[|Array.fold_left Int32.add 0l x|])
-      | (14 | 15 | 16) when rank > 0 && not float ->
+      | op when rank > 0 && (if float then op = 17 else op = 1 || op = 2) -> append (Total a) ([||],[|added x|])
+      | op when rank > 0 && op >= (if float then 18 else 14) ->
         let axis = int rank and keep = int 3 = 0 in
-        let summed,elements = along axis value in
+        let summed,elements = along added axis value in
         let summed = if keep then Array.mapi (fun i n -> if i = axis then 1 else n) shape else summed in
         append (Along ((if int 3 = 0 then axis-rank else axis),keep,a)) (summed,elements)
       | (1 | 2 | 14 | 15 | 16) when rank = 2 && float ->
@@ -315,7 +326,7 @@ let random_programs numbers total =
     close_program p
   done
 
-(* Programs of f32 as they are written, and what they cannot have yet. *)
+(* Programs of f32 as they are written, and what they cannot have. *)
 let f32_programs () =
   let rows = 3 and columns = 5 in
   let m = tensor_f32 ~shape:[|rows;columns|] (Array.init (rows*columns) (fun i -> Float.of_int (i*i) /. 7. -. 3.)) in
@@ -338,7 +349,15 @@ let f32_programs () =
       [%scone fun m x s -> matmul m (reshape ~shape:[|-1;1|] x) - s];
     "products of computed matrices",[%verified fun m x s ->
         let a = m*s - 0.5 in matmul (matmul a (transpose (m + 1e-3))) (a*a) * x],
-      [%scone fun m x s -> let a = m*s - 0.5 in matmul (matmul a (transpose (m + 1e-3))) (a*a) * x]];
+      [%scone fun m x s -> let a = m*s - 0.5 in matmul (matmul a (transpose (m + 1e-3))) (a*a) * x];
+    "all elements",[%verified fun m x s -> sum (m*m) - sum x * s],[%scone fun m x s -> sum (m*m) - sum x * s];
+    "sums of rows",[%verified fun m x s -> sum ~axis:1 (m*x) - s],[%scone fun m x s -> sum ~axis:1 (m*x) - s];
+    "sums of columns",[%verified fun m x s -> sum ~axis:0 m * x + s*sum ~axis:0 (m - x)],
+      [%scone fun m x s -> sum ~axis:0 m * x + s*sum ~axis:0 (m - x)];
+    "rows without their mean",[%verified fun m x s -> let _ = x in (m - 0.2*sum ~axis:(-1) ~keep:true m)*s],
+      [%scone fun m x s -> let _ = x in (m - 0.2*sum ~axis:(-1) ~keep:true m)*s];
+    "the sum of a sum",[%verified fun m x s -> sum ~axis:0 (sum ~axis:1 (transpose m)) + sum x*s],
+      [%scone fun m x s -> sum ~axis:0 (sum ~axis:1 (transpose m)) + sum x*s]];
   let replayed device = V.compile_source ~checker ~map:device F32 signature [%verified fun m x s -> (m*x + s)*2.5] in
   List.iter (fun device ->
     let plan = replayed device in
@@ -353,10 +372,15 @@ let f32_programs () =
       if c = 'f' && i+3 <= String.length text && String.sub text i 3 = "f32" then 'i' else c) text) args in
     replay ~what:"i32 in the place of f32" other false;
     V.close plan) (if metal then V.[Host;GPU] else V.[Host]);
+  (* The terms of the rows, then three passes for five terms each. *)
+  List.iter (fun device ->
+    let plan = V.compile_source ~checker ~map:device ~reduce:device F32 [|"m",[|rows;columns|]|]
+      [%verified fun m -> sum ~axis:1 (m*m)] in
+    require (List.length (V.evidence plan) = 5 + 3*4) "a sum of rows has four stages";
+    replay_mutations plan ~exempt:(fun i changed -> i = 8 && List.nth (String.split_on_char ':' changed) 3 = "3");
+    V.close plan) (if metal then V.[Host;GPU] else V.[Host]);
   let compile source = V.close (V.compile_source ~checker F32 signature source) in
   reject "an i32 literal in an f32 program" (fun () -> compile [%verified fun m x s -> m*2 + x*s]);
-  reject "a sum of f32" (fun () -> compile [%verified fun m x s -> sum m + sum (x*s)]);
-  reject "a sum of f32 along an axis" (fun () -> compile [%verified fun m x s -> sum ~axis:1 m*s + sum x]);
   reject "a product of stacks of matrices" (fun () ->
     compile [%verified fun m x s -> let _ = x*s in let a = reshape ~shape:[|1;3;5|] m in matmul a (transpose ~axes:[|0;2;1|] a)]);
   reject "an f16 program" (fun () -> V.close (V.compile_source ~checker F16 [|"x",[|2|]|] [%verified fun x -> x + x]));
@@ -365,6 +389,30 @@ let f32_programs () =
     (V.source ("(program (x) (add (var x) (f32 " ^ text ^ ")))") [%scone fun x -> x + 0.])) in
   changed "00000000";
   List.iter (fun text -> reject text (fun () -> changed text)) ["80000000";"00000001";"0";"0x000000"]
+
+(* Sums of f32 around the sizes of passes and of the chunks in ordinary programs. *)
+let f32_sums () =
+  let state = Random.State.make [|10|] in
+  let number _ = Int32.bits_of_float (Random.State.float state 2000. -. 1000.) in
+  let one name shape expected_shape definition expected =
+    let x = Array.init (count shape) number in
+    let p = Kernel.compile F32 [|"x",shape|] definition and inputs = [|"x",tensor F32 ~shape x|] in
+    let expected = expected (shape,x) in
+    require (bits (execute p inputs) = expected) (name ^ " differs in an ordinary program");
+    if metal then require (bits (execute ~backend:Metal p inputs) = expected) (name ^ " differs on Metal");
+    check ~options:[true,true] F32 name p inputs expected_shape expected;
+    close_program p in
+  List.iter (fun n -> one (Printf.sprintf "a sum of %d numbers" n) [|n|] [||] [%scone fun x -> sum x]
+    (fun (_,x) -> [|floats.added x|])) [0;1;2;3;4;5;31;33;64;65;255;256;257;511;1025;65537];
+  List.iter (fun (shape,axis) ->
+    one (Printf.sprintf "sums along axis %d" axis) shape (without axis shape)
+      (Kernel.make [|"x"|] (fun b -> sum ~axis (input b 0))) (fun x -> snd (along floats.added axis x)))
+    [[|300;7|],0;[|7;300|],1;[|3;257;2|],1;[|2;1;3|],1;[|1;5;1|],1;[|0;3|],0;[|3;0|],1;[|0;3|],1;[|3;0|],0];
+  (* A loop over these terms gives 0. *)
+  let p = Kernel.compile F32 [|"x",[|4|]|] [%scone fun x -> sum x] in
+  check F32 "the order of a sum" p [|"x",tensor_f32 ~shape:[|4|] [|0x1p24;1.;1.;-0x1p24|]|] [||] [|0x3f800000l|];
+  check F32 "a sum of -0" p [|"x",tensor_f32 ~shape:[|4|] (Array.make 4 (-0.))|] [||] [|0l|];
+  close_program p
 
 (* A layer of a network, matmul x w + b, from its text to the bits of the result. These
    are compared with a loop in OCaml and with ordinary programs on both devices. *)
@@ -662,7 +710,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone9 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone10 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -709,7 +757,7 @@ let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
-    "floats",(fun () -> f32_programs (); random_programs floats 120);
+    "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",layer;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

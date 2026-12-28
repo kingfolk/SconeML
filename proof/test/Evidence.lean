@@ -30,7 +30,7 @@ private def q : Program := ⟨["x", "s"],
 
 -- x + 1 on the host.
 private def evidence (source : String) : List String :=
-  ["scone9", source, "i32;2;2;0:0,1:1,2:0:1", "1", "2", "0:2:0:1:2:2:2:0:0",
+  ["scone10", source, "i32;2;2;0:0,1:1,2:0:1", "1", "2", "0:2:0:1:2:2:2:0:0",
     "host i32 2 (add (load x0 (global_id 0)) (i32 1))", ""]
 private def text := "(program (x) (add (var x) (int 1)))"
 private def trace := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,r:1:8:0,s,d:0,d:1"
@@ -46,7 +46,7 @@ private def trace := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,r:1:8:0,s,d:0,d:1"
 
 -- A view is part of the program and of the graph, with the numbers as they are written.
 private def turned (source : String) (node := "13:0:1:0") : List String :=
-  ["scone9", source, "i32;2x3;1;0:0," ++ node, "1", "3x2", "0:1:0:1:6:6:6:0:0",
+  ["scone10", source, "i32;2x3;1;0:0," ++ node, "1", "3x2", "0:1:0:1:6:6:6:0:0",
     "host i32 6 (load x0 (add (div (global_id 0) (u32 2)) (mul (rem (global_id 0) (u32 2)) (u32 3))))", ""]
 #guard judge (turned "") == .accepted
 #guard judge (turned "(program (x) (transpose (var x)))") == .accepted
@@ -61,7 +61,7 @@ private def turned (source : String) (node := "13:0:1:0") : List String :=
 -- The sums of two rows. The number of terms is a part of the stage and of its text.
 private def rows (source : String) (node := "6:0:1") (stage := "2:1:0:1:3:2:2:0:0") (n := "3") :
     List String :=
-  ["scone9", source, "i32;2x3;1;0:0," ++ node, "1", "2", stage,
+  ["scone10", source, "i32;2x3;1;0:0," ++ node, "1", "2", stage,
     "host i32 2 sum " ++ n ++ " (load x0 (add (mul (global_id 0) (u32 3)) term))", ""]
 #guard judge (rows "") == .accepted
 #guard judge (rows "(program (x) (sum (1) (var x)))") == .accepted
@@ -75,14 +75,15 @@ private def rows (source : String) (node := "6:0:1") (stage := "2:1:0:1:3:2:2:0:
 #guard judge (rows "" (node := "6:0")) == .inconsistent
 #guard judge (rows "" (stage := "2:1:0:1:2:2:2:0:0")) == .inconsistent
 #guard judge (rows "" (stage := "0:1:0:1:3:2:2:0:0")) == .inconsistent
-#guard judge (rows "" (stage := "3:1:0:1:3:2:2:0:0")) == .malformed
+#guard judge (rows "" (stage := "3:1:0:1:3:2:2:0:0")) == .inconsistent
+#guard judge (rows "" (stage := "4:1:0:1:3:2:2:0:0")) == .malformed
 #guard judge (rows "" (n := "2")) == .inconsistent
 
 -- x * 0.5 - y on the host, and what is different for f32.
 private def halves (source : String) (graph := "f32;2,2;4;0:0,0:1,1:1056964608,4:0:2,3:3:1")
     (code := "host f32 2 (sub (mul (load x0 (global_id 0)) (f32 0x3f000000)) (load x1 (global_id 0)))") :
     List String :=
-  ["scone9", source, graph, "2", "2", "0:4:0:2:2:2:2:0:0:1:0", code, ""]
+  ["scone10", source, graph, "2", "2", "0:4:0:2:2:2:2:0:0:1:0", code, ""]
 private def scaled := "(program (x y) (sub (mul (var x) (f32 3f000000)) (var y)))"
 #guard Program.text ⟨["x", "y"], .binary (.each .sub) (.binary (.each .mul) (.var "x") (.number .f32 0x3f000000)) (.var "y")⟩
   == scaled
@@ -100,7 +101,7 @@ private def scaled := "(program (x y) (sub (mul (var x) (f32 3f000000)) (var y))
 private def layer (source : String) (graph := "f32;2x3,3x2,2;4;0:0,0:1,0:2,5:0:1,2:3:2")
     (stage := "2:3:0:3:3:4:4:0:0:1:0") (last := "(load x1 (rem (global_id 0) (u32 2)))") :
     List String :=
-  ["scone9", source, graph, "4", "2x2", stage, "0:4:0:4:4:4:4:3:1:2:0",
+  ["scone10", source, graph, "4", "2x2", stage, "0:4:0:4:4:4:4:3:1:2:0",
     "host f32 4 sum 3 (mul (load x0 (add (mul (div (global_id 0) (u32 2)) (u32 3)) term)) " ++
       "(load x1 (add (rem (global_id 0) (u32 2)) (mul term (u32 2)))))",
     "host f32 4 (add (load x0 (global_id 0)) " ++ last ++ ")", "", ""]

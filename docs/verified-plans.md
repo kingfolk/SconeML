@@ -44,7 +44,7 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis (i32 only), `transpose`, `reshape` and `broadcast`, in any combination |
+| operations | constants, `+`, `-`, `*`, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
@@ -64,11 +64,14 @@ result and the operand of a sum of all elements need a slot, so a view in their 
 A stage goes through one view that changes the index at most, and the operand of a second one
 gets a stage of its own. So do values that would be computed again for each repetition.
 
-The sum of all elements halves its operand in passes, and each thread adds one pair. A sum
-along an axis is one stage, where each thread adds all terms of its element one after
-another. It computes the terms itself, so `sum ~axis:1 (m * x)` for a matrix and a vector has no
-buffer for the products. An axis can have up to 2<sup>31</sup>-1 elements. One thread for many
-terms is slow on a GPU, so prefer `sum` of all elements if the result has only one.
+A sum of all elements, and every sum of f32, halves its operand in passes, where each thread
+adds two neighbours. So the sum of 1000 elements has ten stages. For f32 along another axis than the first, a stage before them puts term 0 of
+all sums first, then term 1 of all, and so on, which is the order that the passes need. A sum of
+i32 along an axis is one stage, where each thread adds all terms of its element one after
+another. An axis can have up to 2<sup>31</sup>-1 elements then. One thread for many terms is slow on
+a GPU, so prefer `sum` of all elements if the result has only one. Both kinds of sums along an
+axis compute their terms in the first stage, so `sum ~axis:1 (m * x)` for a matrix and a vector
+has no buffer for the products in the order of `m`.
 
 A matrix product is such a sum too: the thread of an element multiplies a row by a column and
 adds the products from the first to the last. An operand that is an input or a view of one
@@ -81,8 +84,12 @@ for large matrices, but they are not proven.
 
 Rounding makes the order of f32 operations part of the result. Lean proves that a plan has
 exactly the operations of the program, with the same operands in the same order: nothing is
-regrouped, contracted, moved or left out. A sum along an axis has a defined order in i32 plans too,
-but it is not in f32 programs yet, and neither is `sum` of all elements.
+regrouped, contracted, moved or left out.
+
+A sum adds neighbours until one number is left, and then zero. An odd one out gets zero, so
+`sum x` of five elements is `(((x[0] + x[1]) + (x[2] + x[3])) + ((x[4] + 0) + 0)) + 0`. These are
+the bits of the [sum in ordinary programs](sum-execution.md#numerical-contract), and the rounding
+errors grow with the number of passes, not with the number of terms.
 
 What a single `+`, `-` or `*` gives is not proven. In the theorems it is an unknown function `F`
 of two numbers, and the result holds for every `F`. The host and the GPU must compute the same
@@ -151,9 +158,10 @@ elements in row-major order, which are 32-bit words with wrapping arithmetic, or
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
-value, and neither does a graph that uses a node before its definition. A sum starts at zero, so
-the empty sum is zero, and adds its terms in ascending order. Element `[i; j]` of `matmul a b` is the
-sum of `a[i; k] * b[k; j]` for ascending `k`, plus zero.
+value, and neither does a graph that uses a node before its definition. A sum adds neighbours in
+passes until one number is left, and then zero. The empty sum is zero. For i32 this is the same as
+adding the terms one after another, as `total_fold` proves. Element `[i; j]` of `matmul a b` starts
+at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
@@ -199,11 +207,12 @@ in another way. Its evidence has an empty source, and its results are those of t
 `Verified.evidence`. Pass the list as an argument vector. Some arguments contain
 spaces and newlines. Every value has one spelling, and arguments with another one, such as
 a leading zero, are rejected. Use the matching checker for each binding: the protocols
-`scone1` of version 0.7 and those of earlier development builds are rejected.
+`scone1` of version 0.7, those up to `scone9` of version 0.9 and those of development builds are
+rejected.
 
 | Argument | Meaning |
 | --- | --- |
-| `scone9` | the protocol |
+| `scone10` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5 |
 | slot | the buffer that holds the result |
@@ -221,9 +230,9 @@ separated by colons.
 
 | Fields | Meaning |
 | --- | --- |
-| kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, or sum along an axis or matrix product (2) |
+| kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, loop (2) over the terms of an i32 sum along an axis or of a matrix product, or the terms of a sum along an axis in the order of a pass (3) |
 | gpu, dst | device bit, output slot |
-| count, guard, groups | length of the source of a pass, number of terms of a sum along an axis or of an element of a product, or output length again; output length; number of groups |
+| count, guard, groups | number of terms of each sum in the source of a pass, or that a loop adds or a stage of kind 3 writes, and for an elementwise stage the output length again; output length; number of groups |
 | slot, version, ... | for each source its slot and the stage that must have written it, counted from 1. Inputs have version 0 and stay in the first slots |
 
 **The plan is not trusted, and neither is the planner.** The checker follows which node of
@@ -241,9 +250,9 @@ From the expression Lean writes the instructions itself and requires equal bytes
 expression of the element or of one term. A Metal text is the exact kernel passed to the C API.
 The checker can validate a GPU plan on a machine without a GPU.
 
-Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each pass of a
-sum of all elements halves the live prefix, rounded up. A final odd element is added to zero, and
-the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
+Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each pass
+halves the number of terms of each sum, rounded up. A final odd term is added to zero, the last
+pass also adds zero to its result, and the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
 them. The device queue orders dependent Metal stages. A host read waits for all outstanding
 submissions of the plan, and a host write completes before the next launch. Reads and launches
 propagate errors. The binding attempts to drain outstanding work and closes the private buffers on
@@ -394,8 +403,10 @@ declared shapes, arbitrary old contents of the other slots, and any stages that 
   gives each element of its node, whatever is fused or shared. For views it uses
   `unary_index` and `repeated_sound` from [Index.lean](../proof/Scone/Index.lean): the index
   names the element of the operand that the definition of the view takes. `along_sound` says
-  this for each term of a sum along an axis, `left_sound` and `right_sound` for a matrix product.
-- `stage_sound` and `steps_sound` follow the slots through the plan.
+  this for each term of a sum along an axis, `arranged_sound` for the stage that puts these terms
+  in the order of a pass, `left_sound` and `right_sound` for a matrix product.
+- `stage_sound` and `steps_sound` follow the slots through the plan. After each pass, the sums of the
+  terms that are left are still those of the program, with the same order of additions.
 - `plan_sound` concludes that **a result that can be read is the value of the graph, and has
   the shape that the caller gets. If no stage fails, there is a result.** A failed producer
   invalidates everything that depends on it, across transfers and slot reuse.
@@ -430,9 +441,9 @@ requires neither a log of thread timings nor enumeration of the grid.
   prefixes of their sources and cannot alias the destination. `prefix_reads` permits
   arbitrary stale data in the source tails. `stores_sound` proves that the active
   prefix gets the lowered values and all other destinations stay unchanged.
-- `reduction_order` relates the compact passes of i32 sums to the fixed binary tree
-  and the [strided scratch model](../proof/Scone/Parallel.lean). Odd inputs
-  have a zero right leaf. The empty sum produces one zero.
+- `total_tree` relates the passes of a sum to a fixed binary tree and the
+  [strided scratch model](../proof/Scone/Parallel.lean), for i32 and f32. Missing leaves are zero. It
+  needs only that zero and zero are zero.
 - `parallel_translation_sound` ties the recorded grids, queue lifetime,
   exact instruction strings and the value of the graph together. The result is
   independent of the lane order even when slots are reused. A failed

@@ -56,6 +56,7 @@ private def readStep (arg : String) : Option Step := do
     | 0 => some Kind.map
     | 1 => some Kind.reduce
     | 2 => some Kind.fold
+    | 3 => some Kind.arrange
     | _ => none
   return ⟨kind, node, gpu == 1, dst, count, limit, groups, ← readPairs srcs⟩
 

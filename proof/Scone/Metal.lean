@@ -284,7 +284,7 @@ def translate (t : Element) : Formula → Expr .data
   | .constant v => constant t v
   | .binary op a b => .arith op (translate t a) (translate t b)
   | .padded e n =>
-    .choose (.less (index e) (.number (BitVec.ofNat 32 n))) (.load 0 (index e)) (.bits (.number 0))
+    .choose (.less (index e) (.number (BitVec.ofNat 32 n))) (.load 0 (index e)) (constant t 0)
 
 def shader (t : Element) (s : Stage) : Shader :=
   ⟨s.limits.length, BitVec.ofNat 32 s.step.guard, s.step.terms.map (BitVec.ofNat 32),
@@ -389,7 +389,7 @@ theorem translate_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Po
     by_cases live : e.eval p < n
     · simp [live, bound live]
     · simp only [live, decide_false, Bool.false_eq_true, if_false]
-      rfl
+      exact constant_sound b r known.2.1 0
 
 -- The loop adds the terms from its counter up to the end.
 theorem loop_sound (s : Stage) (b : Buffers (t.Number F)) (bounded : s.Bounded) (n i : Nat)
