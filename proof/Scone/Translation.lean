@@ -18,6 +18,16 @@ def Element.literal : Element → Word → String
   | .i32, k => "(i32 " ++ decimal k.toInt ++ ")"
   | .f32, k => "(f32 0x" ++ hex k ++ ")"
 
+-- For the Metal compiler a product with one is its other operand, even if this
+-- is a subnormal number, which the product makes zero. So a kernel hides the f32
+-- numbers of a program: it adds a zero to their bits that only the launch knows.
+def Element.hidden : Element → Word → String
+  | .i32, k => Element.i32.literal k
+  | .f32, k => "(bits f32 (add " ++ u32 k.toNat ++ " (sub (group_count 1) (u32 1))))"
+
+def Element.constant (t : Element) (gpu : Bool) : Word → String :=
+  if gpu then t.hidden else t.literal
+
 def Arith.name : Arith → String
   | .add => "add"
   | .sub => "sub"
@@ -35,10 +45,10 @@ def Index.text : Index → String
 -- The host executes a typed expression tree. The GPU receives exactly
 -- the bytes below as input to the kernel parser. No whitespace is ignored. Only
 -- the passes of a sum have padded loads, and only i32 has these passes.
-def Formula.text (t : Element) : Formula → String
+def Formula.text (t : Element) (gpu : Bool) : Formula → String
   | .load k e => s!"(load x{k} " ++ e.text ++ ")"
-  | .constant k => t.literal k
-  | .binary op x y => s!"({op.name} " ++ text t x ++ " " ++ text t y ++ ")"
+  | .constant k => t.constant gpu k
+  | .binary op x y => s!"({op.name} " ++ text t gpu x ++ " " ++ text t gpu y ++ ")"
   | .padded e n =>
     "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") (i32 0))"
 
@@ -50,12 +60,12 @@ def terms : Option Nat → String
 -- The statements of an active thread. The last term has the number n-1. For no
 -- terms this is -1, since the bounds of a loop are signed, and nothing runs.
 def store (t : Element) (s : Stage) : String := match s.step.terms with
-  | none => "(store y " ++ gid ++ " " ++ s.formula.text t ++ ")\n"
+  | none => "(store y " ++ gid ++ " " ++ s.formula.text t true ++ ")\n"
   | some n =>
-    "(var total " ++ t.literal 0 ++ ")\n" ++
+    "(var total " ++ t.hidden 0 ++ ")\n" ++
     "(for " ++ counter ++ " (u32 0) (sub " ++ u32 n ++ " (u32 1))\n" ++
-    "(set total (add total " ++ s.formula.text t ++ "))\n)\n" ++
-    "(store y " ++ gid ++ " (add total " ++ t.literal 0 ++ "))\n"
+    "(set total (add total " ++ s.formula.text t true ++ "))\n)\n" ++
+    "(store y " ++ gid ++ " (add total " ++ t.hidden 0 ++ "))\n"
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 
@@ -63,7 +73,7 @@ def emit (t : Element) (s : Stage) : String :=
   let guard := u32 s.step.guard
   let sources := s.limits.zipIdx
   if !s.step.gpu then
-    s!"host {t.name} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t else
+    s!"host {t.name} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t false else
     "(kernel stage (group 32 1 1)\n" ++
     lines (sources.map fun (_, k) => s!"(input x{k} {t.name})") ++
     s!"(output y {t.name})\n" ++

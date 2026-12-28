@@ -90,7 +90,8 @@ one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary
 exact result is rounded once to the nearest number, and subnormal operands and results become
 zeros of the same sign. A matrix product starts at zero, rounds each product and each sum, and
 adds zero at the end, so that no element is `-0.`. The first plan with a GPU stage for f32
-compares the device with the host at the edges of these rules, and is rejected if they differ. The
+compares the device with the host at the edges of these rules, also for literals such as `1.` that
+a compiler could leave out, and is rejected if they differ. The
 host rounds to nearest only if the thread is in this mode, which is the usual one and which C code
 can change. In another mode this comparison and plans with a host stage raise `Invalid_argument`.
 [A test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked plan
@@ -264,6 +265,10 @@ proof that a shader has a result also shows that there is none.
   occur, since the text computes on unsigned words. The text for f32 uses `+`, `-` and `*` of
   `float` with parentheses around each. It switches contraction off, and the backend compiles it
   without fast math.
+- `constant_sound` shows that each number has the bits of the one in the program. The text writes
+  the f32 number `1.` as `as_type<float>((1065353216u + (group_count.y - 1u)))`. A stage has one row of
+  groups, so this adds zero, but the compiler does not know that. If it sees the number, it
+  replaces `x*1.` by `x`, and then a subnormal `x` does not become zero.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its

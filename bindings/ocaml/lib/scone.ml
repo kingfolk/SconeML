@@ -1318,7 +1318,7 @@ module Verified = struct
   let code (Format (element,numbers)) s = match s.device with
     | Host -> H.code numbers s.guard (terms s) s.formula
     | GPU ->
-      let name = C.element_name element and text = H.text numbers.H.float in
+      let name = C.element_name element and text = H.text numbers.H.float true in
       let value = text s.formula and zero = text (H.Word 0l) in
       let store = match terms s with
         | None -> Printf.sprintf "(store y (global_id 0) %s)\n" value
@@ -1394,6 +1394,10 @@ module Verified = struct
       [Map,1,x; Map,1,H.Apply (H.Plus,x,y); Map,1,H.Apply (H.Minus,x,y); Map,1,H.Apply (H.Times,x,y);
        (* A product and a sum in one step would round once. *)
        Map,1,H.Apply (H.Minus,H.Apply (H.Times,x,y),y);
+       (* No operation is left out because an operand is a literal. *)
+       Map,1,H.Apply (H.Times,x,H.Word 0x3f800000l); Map,1,H.Apply (H.Times,H.Word 0xbf800000l,x);
+       Map,1,H.Apply (H.Plus,x,H.Word 0x80000000l); Map,1,H.Apply (H.Minus,x,H.Word 0l);
+       Map,1,H.Apply (H.Minus,H.Word 0x80000000l,x);
        (* The end of a sum, and sums of two products. *)
        Map,1,H.Apply (H.Plus,x,H.Word 0l); Along,2,H.Apply (H.Times,term 0,term 1)]
   let device = ref None and device_lock = Mutex.create ()
