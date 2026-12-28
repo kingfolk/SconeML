@@ -14,7 +14,9 @@ network, from the source text to the result.
 3. [x] M72, first part: [f32](verified-plans.md#f32). The order of the operations is proven to be
    that of the source. The rounding of a single addition or multiplication is an assumption
    with a test. This came before `matmul`, which takes no i32 tensors.
-4. [ ] M71, first part: `matmul` as a fold in ascending order, one thread for each element.
+4. [x] M71, first part: [`matmul`](verified-plans.md#programs) as a fold in ascending order, one
+   thread for each element.
+5. [ ] The whole path for `matmul x w + b`, with a test of the finished layer.
 
 Later: blocks, shared memory and barriers in checked matmuls, a proof for the bits of single f32
 operations, and gradients.

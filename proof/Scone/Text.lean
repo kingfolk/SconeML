@@ -317,6 +317,10 @@ theorem Sexp.rest_unique (xs ys : List Sexp) (r s : List Char) (hx : Sexp.allPla
     exact ⟨rfl, last⟩
 end
 
+def Binary.name : Binary → String
+  | .each op => op.name
+  | .matmul => "matmul"
+
 def integers (ns : List Int) : Sexp := .list (ns.map fun n => .atom (decimal n))
 
 def Form.sexps : Form → List Sexp
@@ -356,8 +360,8 @@ private theorem atoms_unique : ∀ xs ys : List String, xs.map Sexp.atom = ys.ma
 private theorem word_unique (m n : Word) (h : decimal m.toInt = decimal n.toInt) : m = n :=
   BitVec.eq_of_toInt_eq (int_unique _ _ [] [] trivial trivial (by rw [h])).1
 
-private theorem name_op (op op' : Arith) (h : op.name = op'.name) : op = op' := by
-  cases op <;> cases op' <;> first | rfl | exact absurd h (by decide)
+private theorem name_op (op op' : Binary) (h : op.name = op'.name) : op = op' := by
+  rcases op with (_ | _ | _) | _ <;> rcases op' with (_ | _ | _) | _ <;> first | rfl | exact absurd h (by decide)
 
 private theorem integers_unique (ms ns : List Int) (h : integers ms = integers ns) : ms = ns := by
   simp only [integers, Sexp.list.injEq] at h
@@ -391,7 +395,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
   | .var x =>
     cases u with
     | var y => simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h; simp [h]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
@@ -403,7 +407,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
         simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
         rw [word_unique m n h.2.1]
       | f32 => simp [Term.sexp] at h
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .number .f32 m =>
@@ -414,7 +418,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       | f32 =>
         simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
         rw [(hex_unique m n [] [] (by rw [h.2.1])).1]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .binary op a b =>
@@ -422,16 +426,16 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | binary op' a' b' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [name_op op op' h.1, Term.sexp_unique a a' h.2.1, Term.sexp_unique b b' h.2.2.1]
-    | unary f => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
-    | number t => cases t <;> cases op <;> simp [Term.sexp, Arith.name] at h
-    | _ => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => rcases op with (_ | _ | _) | _ <;> cases f <;> simp [Term.sexp, Form.sexps, Binary.name, Arith.name] at h
+    | number t => cases t <;> rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
+    | _ => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
   | .unary f a =>
     cases u with
     | unary g b =>
       simp only [Term.sexp, Sexp.list.injEq] at h
       obtain ⟨form, operand⟩ := List.append_inj' h rfl
       rw [form_unique f g form, Term.sexp_unique a b (List.cons.inj operand).1]
-    | binary op => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> cases f <;> simp [Term.sexp, Form.sexps, Binary.name, Arith.name] at h
     | number t => cases t <;> cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => cases f <;> simp [Term.sexp, Form.sexps] at h
   | .bind bs body =>
@@ -439,7 +443,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | bind cs body' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq] at h
       rw [bindingSexps_unique bs cs h.2.1, Term.sexp_unique body body' h.2.2.1]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
@@ -449,7 +453,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [h.2.1, atoms_unique _ _ h.2.2.1, Term.sexp_unique body body' h.2.2.2.1,
         Term.sexp_unique rest rest' h.2.2.2.2.1]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
@@ -458,7 +462,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | call g args' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [h.2.1, argumentSexps_unique args args' h.2.2]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
@@ -513,9 +517,10 @@ def Shape.text : Shape → String
 def Node.code : Node → List Nat
   | .input i => [0, i]
   | .constant k => [1, k.toNat]
-  | .binary .add a b => [2, a, b]
-  | .binary .sub a b => [3, a, b]
-  | .binary .mul a b => [4, a, b]
+  | .binary (.each .add) a b => [2, a, b]
+  | .binary (.each .sub) a b => [3, a, b]
+  | .binary (.each .mul) a b => [4, a, b]
+  | .binary .matmul a b => [5, a, b]
   | .unary .sum a => [6, a]
   | .unary (.sumAxis axis) a => [6, a, axis]
   | .unary (.transpose axes) a => 13 :: a :: axes
@@ -559,22 +564,23 @@ private theorem code_unique (n m : Node) (h : n.code = m.code) : n = m := by
     | constant k' =>
       simp only [Node.code, List.cons.injEq, and_true, true_and] at h
       rw [BitVec.eq_of_toNat_eq h]
-    | binary op => cases op <;> simp [Node.code] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Node.code] at h
     | unary f => cases f <;> simp [Node.code] at h
     | _ => simp [Node.code] at h
   | binary op a b =>
     cases m with
-    | binary op' a' b' => cases op <;> cases op' <;> simp [Node.code] at h <;> simp [h]
-    | unary f => cases op <;> cases f <;> simp [Node.code] at h
-    | _ => cases op <;> simp [Node.code] at h
+    | binary op' a' b' => rcases op with (_ | _ | _) | _ <;> rcases op' with (_ | _ | _) | _ <;>
+        simp [Node.code] at h <;> simp [h]
+    | unary f => rcases op with (_ | _ | _) | _ <;> cases f <;> simp [Node.code] at h
+    | _ => rcases op with (_ | _ | _) | _ <;> simp [Node.code] at h
   | unary f a =>
     cases m with
-    | binary op => cases op <;> cases f <;> simp [Node.code] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> cases f <;> simp [Node.code] at h
     | unary g b => cases f <;> cases g <;> simp [Node.code] at h <;> simp [h]
     | _ => cases f <;> simp [Node.code] at h
   | input i =>
     cases m with
-    | binary op => cases op <;> simp [Node.code] at h
+    | binary op => rcases op with (_ | _ | _) | _ <;> simp [Node.code] at h
     | unary f => cases f <;> simp [Node.code] at h
     | _ => simp [Node.code] at h <;> simp [h]
 
@@ -677,7 +683,7 @@ private theorem nodes_unique (xs ys : List Node)
   · intro x t _
     have some : ∃ n ns, x.code = n :: ns := by
       cases x with
-      | binary op => cases op <;> exact ⟨_, _, rfl⟩
+      | binary op => rcases op with (_ | _ | _) | _ <;> exact ⟨_, _, rfl⟩
       | unary f => cases f <;> exact ⟨_, _, rfl⟩
       | _ => exact ⟨_, _, rfl⟩
     obtain ⟨n, ns, code⟩ := some
@@ -736,7 +742,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone8", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone9", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

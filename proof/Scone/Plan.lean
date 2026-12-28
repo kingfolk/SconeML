@@ -179,7 +179,7 @@ def lower (g : Graph) (shapes : List (Option Shape)) (held : List (Option Conten
         | none =>
           match g.nodes[r]? with
           | some (.constant k) => some (.constant k)
-          | some (.binary op a b) =>
+          | some (.binary (.each op) a b) =>
             match shapes[a]?.join, shapes[b]?.join with
             | some sa, some sb =>
               match lower g shapes held limit fuel a (repeated sa s e),
@@ -266,6 +266,17 @@ def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
           some (f, .node t.node) else none
       | none => none
     | none => none
+  | some (.binary .matmul a b) =>
+    match shapes[a]?.join, shapes[b]?.join with
+    | some [m, k], some [k', n] =>
+      let fuel := g.nodes.length + 1
+      match lower g shapes held t.limit fuel a (leftIndex m k n .thread),
+          lower g shapes held t.limit fuel b (rightIndex m k n .thread) with
+      | some x, some y =>
+        if g.element = .f32 ∧ k = k' ∧ t.guard = size [m, n] ∧ t.count = k then
+          some (.binary .mul x y, .node t.node) else none
+      | _, _ => none
+    | _, _ => none
   | _ => none
 
 def checkKind (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
@@ -373,11 +384,11 @@ def Stage.sources (s : Stage) (mem : Memory α) : Option (List (List α)) :=
   collect (s.step.srcs.map (fun s => mem s.1))
 
 -- Every active thread stores the value of the lowered expression, or the sum of
--- its values.
+-- its values. Adding zero to a sum changes only -0.
 def Stage.value (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
   match s.step.terms with
   | none => s.formula.evalAt fetch ⟨i, 0⟩
-  | some n => fold n fun k => s.formula.evalAt fetch ⟨i, k⟩
+  | some n => Arith.add.apply (fold n fun k => s.formula.evalAt fetch ⟨i, k⟩) zero
 
 def Stage.output (s : Stage) (vs : List (List α)) : List α :=
   List.ofFn (fun i : Fin s.step.guard => s.value (fetchFrom vs) i.val)
@@ -463,7 +474,7 @@ theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
               subst h
               have ex := ih a _ fx lx x hx
               have ey := ih b _ fy ly y hy
-              simp only [Datum.binary] at eq
+              simp only [Datum.binary, Binary.shape, Binary.at] at eq
               obtain ⟨s, _, rfl⟩ := Option.map_eq_some_iff.mp eq.symm
               have low : e.eval p < size s := inside
               simp only [Formula.eval, Formula.evalAt] at ex ey ⊢
@@ -661,6 +672,9 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
               rw [step _ _ node, Node.value, hx]
               simp [Datum.unary, Unary.shape, typeof, ok.1, ok.2.1, Unary.at]
             refine ⟨_, value, ?_⟩
+            have same : ∀ y : α, Arith.add.apply y zero = y := fun y =>
+              (Arithmetic.zeros (typeof.trans ok.1) y).1
+            simp only [same]
             apply ofFn_elements _ (fun i => fold t.count fun k => Formula.eval vs ⟨i, k⟩ _)
             · rw [Datum.sized, ok.2.2.1]; rfl
             · intro i hi
@@ -671,6 +685,41 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
               rw [lower_sound g vals args shapes step typed _ vs sources _ ⟨i, k⟩
                 ⟨hi, by simpa [Step.limit, terms, ok.2.2.2] using hk⟩ _ _ _ _ hf x hx]
               exact along_sound x axis ok.2.1 .thread ⟨i, k⟩ low
+          · contradiction
+        · contradiction
+      · contradiction
+    · rename_i a b node
+      split at result
+      · rename_i m k k' n ha hb
+        split at result
+        · rename_i fx fy lx ly
+          split at result
+          · rename_i ok
+            simp only [Option.some.injEq, Prod.mk.injEq] at result
+            obtain ⟨rfl, rfl⟩ := result
+            obtain ⟨f32, rfl, guard, terms_⟩ := ok
+            rw [typed] at ha hb
+            obtain ⟨x, hx, sx⟩ := Option.map_eq_some_iff.mp ha
+            obtain ⟨y, hy, sy⟩ := Option.map_eq_some_iff.mp hb
+            have value : vals[t.node]?.join =
+                some (tabulate [m, n] fun cs => Binary.matmul.at x y cs) := by
+              rw [step _ _ node, Node.value, hx, hy]
+              simp [Datum.binary, Binary.shape, sx, sy, typeof, f32]
+            refine ⟨_, value, ?_⟩
+            apply ofFn_elements _ (fun i => Arith.add.apply (fold t.count fun k =>
+              (Formula.binary .mul fx fy).evalAt (fetchFrom vs) ⟨i, k⟩) zero)
+            · rw [Datum.sized, guard]; rfl
+            · intro i hi
+              have low : i < size [m, n] := guard ▸ hi
+              rw [tabulate_read _ _ _ low, Binary.at, sy, terms_]
+              refine congrArg (Arith.add.apply · zero) (fold_congr _ _ _ fun k' hk => ?_)
+              have active : Point.Below ⟨i, k'⟩ t.limit :=
+                ⟨hi, by simpa [Step.limit, terms, terms_] using hk⟩
+              have ex := lower_sound g vals args shapes step typed _ vs sources _ _ active _ _ _ _ lx x hx
+              have ey := lower_sound g vals args shapes step typed _ vs sources _ _ active _ _ _ _ ly y hy
+              rw [left_sound x m k n sx .thread ⟨i, k'⟩ low] at ex
+              rw [right_sound y m k n sy .thread ⟨i, k'⟩ low] at ey
+              exact congr (congrArg Arith.mul.apply ex) ey
           · contradiction
         · contradiction
       · contradiction

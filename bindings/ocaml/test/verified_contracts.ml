@@ -156,20 +156,22 @@ let programs half () =
 
 (* Random programs with sharing. Their values are computed beside the graph, not
    by a backend. Half of them come with a syntax tree, where each node has a name. *)
-type 'p numbers = { dtype : 'p dtype; float : bool; literal : int32 -> string;
+type 'p numbers = { dtype : 'p dtype; float : bool; literal : int32 -> string; product : 'p expr -> 'p expr -> 'p expr;
   constant : 'q. 'q builder -> int32 -> 'p expr; arithmetic : (int32 -> int32 -> int32) array }
 let words = { dtype = I32; float = false; literal = Printf.sprintf "(int %ld)"; constant = i32;
+  product = (fun _ _ -> invalid_arg "i32 matmul");
   arithmetic = Int32.[|add;sub;mul|] }
 let floats =
   let value = Int32.float_of_bits in
   let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
   let rounded op a b = Int32.bits_of_float (flush (op (flush (value a)) (flush (value b)))) in
   { dtype = F32; float = true; literal = Printf.sprintf "(f32 %08lx)"; constant = (fun b x -> f32 b (value x));
+    product = matmul;
     arithmetic = [|rounded ( +. );rounded ( -. );rounded ( *. )|] }
 type made = Word of int32 | Total of int | Along of int * bool * int | Pair of int * int * int
-  | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
+  | Matrix of int * int | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
 let random_programs numbers total =
-  let { dtype;float;literal;constant;arithmetic } = numbers in
+  let { dtype;float;literal;product;constant;arithmetic } = numbers in
   let state = Random.State.make [|64|] in
   let int = Random.State.int state in
   let rec word () = if float then match int 6 with
@@ -195,7 +197,7 @@ let random_programs numbers total =
     a in
   let operations = [|"add",add,arithmetic.(0);"sub",sub,arithmetic.(1);"mul",mul,arithmetic.(2)|] in
   for index = 1 to total do
-    let base = match int 3 with
+    let base = match if float then [|0;1;1;1;2|].(int 5) else int 3 with
       | 0 -> [|[|0;1;2;31;32;33;64;65|].(int 8)|]
       | 1 -> Array.init 2 (fun _ -> [|1;2;3;5;8;33|].(int 6))
       | _ -> Array.init (3 + int 2) (fun _ -> if int 20 = 0 then 0 else 1 + int 4) in
@@ -221,6 +223,21 @@ let random_programs numbers total =
         let summed,elements = along axis value in
         let summed = if keep then Array.mapi (fun i n -> if i = axis then 1 else n) shape else summed in
         append (Along ((if int 3 = 0 then axis-rank else axis),keep,a)) (summed,elements)
+      | (1 | 2 | 14 | 15 | 16) when rank = 2 && float ->
+        (* With another matrix that fits, or with its own transpose. *)
+        let fits b = match fst !pool.(b) with [|k;n|] -> k = shape.(1) && shape.(0)*n < 5000 | _ -> false in
+        let fitting = List.filter fits (List.init (Array.length !pool) Fun.id) in
+        let b = if fitting <> [] then List.nth fitting (int (List.length fitting)) else begin
+          append (Transposed (None,a)) (transposed [|1;0|] value);
+          Array.length !pool - 1
+        end in
+        let other = !pool.(b) in
+        append (Matrix (a,b)) (tabulate [|shape.(0);(fst other).(1)|] (fun place ->
+          let total = ref 0l in
+          for k = 0 to shape.(1)-1 do
+            total := arithmetic.(0) !total (arithmetic.(2) (at value [|place.(0);k|]) (at other [|k;place.(1)|]))
+          done;
+          arithmetic.(0) !total 0l))
       | 3 when rank > 0 ->
         let axes = shuffled rank in
         let written = Array.map (fun axis -> if int 3 = 0 then axis-rank else axis) axes in
@@ -259,6 +276,7 @@ let random_programs numbers total =
         | Total a -> sum nodes.(a)
         | Along (axis,keep,a) -> sum ~axis ~keep nodes.(a)
         | Pair (op,a,b) -> let _,f,_ = operations.(op) in f nodes.(a) nodes.(b)
+        | Matrix (a,b) -> product nodes.(a) nodes.(b)
         | Transposed (axes,a) -> transpose ?axes nodes.(a)
         | Reshaped (shape,a) -> reshape ~shape nodes.(a)
         | Repeated (shape,a) -> broadcast ~shape nodes.(a)|])
@@ -274,6 +292,7 @@ let random_programs numbers total =
           Printf.sprintf "(sum (%d) %s(var %s))" axis (if keep then "keep " else "") (name a)
         | Pair (op,a,b) -> let op,_,_ = operations.(op) in
           Printf.sprintf "(%s (var %s) (var %s))" op (name a) (name b)
+        | Matrix (a,b) -> Printf.sprintf "(matmul (var %s) (var %s))" (name a) (name b)
         | Transposed (None,a) -> Printf.sprintf "(transpose (var %s))" (name a)
         | Transposed (Some axes,a) -> Printf.sprintf "(transpose %s (var %s))" (numbers axes) (name a)
         | Reshaped (shape,a) -> Printf.sprintf "(reshape %s (var %s))" (numbers shape) (name a)
@@ -313,11 +332,21 @@ let f32_programs () =
     "views",[%verified fun m x s -> transpose (m*1e-3) - reshape ~shape:[|5;3|] (m*s) * reshape ~shape:[|5;1|] x],
       [%scone fun m x s -> transpose (m*1e-3) - reshape ~shape:[|5;3|] (m*s) * reshape ~shape:[|5;1|] x];
     "a function",[%verified fun m x s -> let f a b = a*(-2.) - b in f (f m x) (f s x)],
-      [%scone fun m x s -> let f a b = a*(-2.) - b in f (f m x) (f s x)]];
+      [%scone fun m x s -> let f a b = a*(-2.) - b in f (f m x) (f s x)];
+    "a layer",[%verified fun m x s -> matmul (transpose m) m + x*s],[%scone fun m x s -> matmul (transpose m) m + x*s];
+    "a matrix times a vector",[%verified fun m x s -> matmul m (reshape ~shape:[|-1;1|] x) - s],
+      [%scone fun m x s -> matmul m (reshape ~shape:[|-1;1|] x) - s];
+    "products of computed matrices",[%verified fun m x s ->
+        let a = m*s - 0.5 in matmul (matmul a (transpose (m + 1e-3))) (a*a) * x],
+      [%scone fun m x s -> let a = m*s - 0.5 in matmul (matmul a (transpose (m + 1e-3))) (a*a) * x]];
   let replayed device = V.compile_source ~checker ~map:device F32 signature [%verified fun m x s -> (m*x + s)*2.5] in
   List.iter (fun device ->
     let plan = replayed device in
     replay_mutations plan ~exempt:(fun i changed -> i = 5 && List.nth (String.split_on_char ':' changed) 3 = "4");
+    let layer = V.compile_source ~checker ~map:device ~reduce:device F32 signature
+      [%verified fun m x s -> let _ = s in matmul (transpose m) m + x] in
+    replay_mutations layer ~exempt:(fun i changed -> i = 6 && List.nth (String.split_on_char ':' changed) 3 = "5");
+    V.close layer;
     (* The same evidence for the other type. *)
     let args = Array.of_list (V.evidence plan) in
     let other = Array.map (fun text -> String.mapi (fun i c ->
@@ -328,6 +357,8 @@ let f32_programs () =
   reject "an i32 literal in an f32 program" (fun () -> compile [%verified fun m x s -> m*2 + x*s]);
   reject "a sum of f32" (fun () -> compile [%verified fun m x s -> sum m + sum (x*s)]);
   reject "a sum of f32 along an axis" (fun () -> compile [%verified fun m x s -> sum ~axis:1 m*s + sum x]);
+  reject "a product of stacks of matrices" (fun () ->
+    compile [%verified fun m x s -> let _ = x*s in let a = reshape ~shape:[|1;3;5|] m in matmul a (transpose ~axes:[|0;2;1|] a)]);
   reject "an f16 program" (fun () -> V.close (V.compile_source ~checker F16 [|"x",[|2|]|] [%verified fun x -> x + x]));
   (* The graph has the other zero, or a neighbor of the literal. *)
   let changed text = V.close (V.compile_source ~checker F32 [|"x",[|2|]|]
@@ -569,7 +600,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone8 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone9 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -592,7 +623,9 @@ let repeated_runs () =
    them at the same time. *)
 let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
-  let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1; "random",(fun () -> random_programs words 160); "floats",(fun () -> f32_programs (); random_programs floats 120);
+  let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
+    "random",(fun () -> random_programs words 160);
+    "floats",(fun () -> f32_programs (); random_programs floats 120);
     "sources",sources;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

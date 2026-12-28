@@ -170,6 +170,25 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t
             · contradiction
           · contradiction
         · contradiction
+      · split at result
+        · split at result
+          · rename_i left right
+            split at result
+            · simp only [Option.some.injEq, Prod.mk.injEq] at result
+              rw [← result.1] at reads
+              obtain ⟨_, rfl⟩ := result
+              rcases reads with reads | reads
+              · obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ left p k j
+                  active reads
+                rw [limit_get _ _ _ _ held]
+                simpa [live, typed] using inside
+              · obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ right p k j
+                  active reads
+                rw [limit_get _ _ _ _ held]
+                simpa [live, typed] using inside
+            · contradiction
+          · contradiction
+        · contradiction
       · contradiction
 
 theorem steps_bounded (g : Graph) (shapes : List (Option Shape)) (ts : List Step)
@@ -288,8 +307,8 @@ theorem value_congr (s : Stage) (a b : Nat → Storage α) (i : Nat) (active : i
   · rename_i none_
     exact fetch_congr _ _ _ _ fun k j => agree _ k j (below.1 none_) rfl
   · rename_i n some_
-    exact fold_congr _ _ _ fun k hk => fetch_congr _ _ _ _ fun k' j =>
-      agree _ k' j (below.2 n some_ k hk) rfl
+    exact congrArg (Arith.add.apply · zero) (fold_congr _ _ _ fun k hk =>
+      fetch_congr _ _ _ _ fun k' j => agree _ k' j (below.2 n some_ k hk) rfl)
 
 -- A reused source may contain arbitrary data after its live prefix.
 def backing (s : Stage) (vs : List (List α)) (stale : Nat → Storage α) : Nat → Storage α :=

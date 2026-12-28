@@ -44,15 +44,15 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `sum` of all elements or along one axis (i32 only), `transpose`, `reshape` and `broadcast`, in any combination |
+| operations | constants, `+`, `-`, `*`, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis (i32 only), `transpose`, `reshape` and `broadcast`, in any combination |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as f16, a mix of types, extrema and
-slices. Shapes that meet in an operation are compared from the last axis, and extents of one
-are repeated, as in ordinary programs.
+Everything else is rejected when the plan is compiled, such as f16, a mix of types, extrema,
+slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
+compared from the last axis, and extents of one are repeated, as in ordinary programs.
 
-`map` and `reduce` place the elementwise stages and those of the sums. Both default
+`map` and `reduce` place the elementwise stages and those of sums and matrix products. Both default
 to `Host`. A value that is used once is computed in the stage that uses it, so
 `x * 3 + y` is one stage. A stage has at most 8 sources and 32 operations. Set
 `~fuse:false` to give each operation its own stage, or `~reuse:false` to give each stage
@@ -70,6 +70,13 @@ another. It computes the terms itself, so `sum ~axis:1 (m * x)` for a matrix and
 buffer for the products. An axis can have up to 2<sup>31</sup>-1 elements. One thread for many
 terms is slow on a GPU, so prefer `sum` of all elements if the result has only one.
 
+A matrix product is such a sum too: the thread of an element multiplies a row by a column and
+adds the products from the first to the last. An operand that is an input or a view of one
+is read directly, such as `transpose w`. Any other one gets a slot, since the product reads each
+element many times. This is the simplest kernel for a product. Those of
+[ordinary programs](matmul-execution.md) share loads between threads and are faster
+for large matrices, but they are not proven.
+
 ## f32
 
 Rounding makes the order of f32 operations part of the result. Lean proves that a plan has
@@ -79,13 +86,14 @@ but it is not in f32 programs yet, and neither is `sum` of all elements.
 
 What a single `+`, `-` or `*` gives is not proven. In the theorems it is an unknown function `F`
 of two numbers, and the result holds for every `F`. The host and the GPU must compute the same
-one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary programs.
-The exact result is rounded once to the nearest number, and subnormal operands and results
-become zeros of the same sign. The first plan with a GPU stage for f32 compares the
-device with the host at the edges of these rules, and is rejected if they differ.
-[A test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked
-plan returns the bits of the ordinary program. All NaNs count as one number, and their bits can
-differ. A view keeps subnormal numbers.
+one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary programs. The
+exact result is rounded once to the nearest number, and subnormal operands and results become
+zeros of the same sign. A matrix product starts at zero, rounds each product and each sum, and
+adds zero at the end, so that no element is `-0.`. The first plan with a GPU stage for f32
+compares the device with the host at the edges of these rules, and is rejected if they differ. [A
+test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked plan
+returns the bits of the ordinary program. All NaNs count as one number, and their bits can differ.
+A view keeps subnormal numbers.
 
 ```ocaml
 open Scone
@@ -115,10 +123,11 @@ which element of its operands the element at some coordinates needs: axis `i` of
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
 value, and neither does a graph that uses a node before its definition. A sum starts at zero, so
-the empty sum is zero, and adds its terms in ascending order.
+the empty sum is zero, and adds its terms in ascending order. Element `[i; j]` of `matmul a b` is the
+sum of `a[i; k] * b[k; j]` for ascending `k`, plus zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
-`+`, `-`, `*`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
+`+`, `-`, `*`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
 names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
 they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
@@ -165,27 +174,27 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone8` | the protocol |
+| `scone9` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1` |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5 |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, such as `2x3` or `s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(sum a)`, `(sum (1) a)`, `(sum (1) keep a)`,
-`(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`, `(broadcast (2 3) a)`,
-`(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
+Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(matmul a b)`, `(sum a)`,
+`(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
+`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
-and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
-colons.
+and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers
+separated by colons.
 
 | Fields | Meaning |
 | --- | --- |
-| kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, or sum along an axis (2) |
+| kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, or sum along an axis or matrix product (2) |
 | gpu, dst | device bit, output slot |
-| count, guard, groups | length of the source of a pass, number of terms of a sum along an axis, or output length again; output length; number of groups |
+| count, guard, groups | length of the source of a pass, number of terms of a sum along an axis or of an element of a product, or output length again; output length; number of groups |
 | slot, version, ... | for each source its slot and the stage that must have written it, counted from 1. Inputs have version 0 and stay in the first slots |
 
 **The plan is not trusted, and neither is the planner.** The checker follows which node of
@@ -198,18 +207,18 @@ than 32 bits. A slot that was overwritten too early
 holds another node, and the expression cannot be built. At the end, the slot of the result
 must hold the result node.
 
-From the expression Lean writes the instructions itself and requires equal bytes. A host
-text is `host`, the type, the loop length, `sum` with the number of terms for a sum along an axis, and the
-expression. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
-plan on a machine without a GPU.
+From the expression Lean writes the instructions itself and requires equal bytes. A host text is
+`host`, the type, the loop length, `sum` with the number of terms if there is a loop, and the
+expression of the element or of one term. A Metal text is the exact kernel passed to the C API.
+The checker can validate a GPU plan on a machine without a GPU.
 
-Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each
-pass of a sum of all elements halves the live prefix, rounded up. A final odd element is added to zero, and
-the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths
-assigned to them. The device queue orders dependent Metal stages. A host read waits for all
-outstanding submissions of the plan, and a host write completes before the next launch.
-Reads and launches propagate errors. The binding attempts to drain outstanding work and
-closes the private buffers on exceptional exits too.
+Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each pass of a
+sum of all elements halves the live prefix, rounded up. A final odd element is added to zero, and
+the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
+them. The device queue orders dependent Metal stages. A host read waits for all outstanding
+submissions of the plan, and a host write completes before the next launch. Reads and launches
+propagate errors. The binding attempts to drain outstanding work and closes the private buffers on
+exceptional exits too.
 
 ## Metal source
 
@@ -232,8 +241,8 @@ proof that a shader has a result also shows that there is none.
   without fast math.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
-- `loop_sound` shows that the loop of a sum along an axis ends, that its counter names each term
-  once, and that the terms are added in ascending order.
+- `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
+  counter names each term once, and that the terms are added in ascending order.
 - `run_sound` runs all threads of the grid in any order, for all buffers that are at least
   as long as the checked lengths, and gets the output of the stage. The
   [memory of a run](#memory-of-a-run) meets this condition.
@@ -243,11 +252,11 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 ## Host stages
 
 Host stages run in OCaml. Lean writes the source of this executor,
-[host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has
-seven short functions: `place`, `text` and `code` print the instructions of a stage for the
-checker, and `index`, `eval`, `sum` and `stage` execute them. They get the operations of the
-type of the elements as a record: the functions of `Int32`, or those for f32 in `scone.ml`. CPU programs outside of `Verified`
-use LLVM and are not part of these proofs.
+[host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has seven
+short functions: `place`, `text` and `code` print the instructions of a stage for the checker, and
+`index`, `eval`, `sum` and `stage` execute them. They get the operations of the type of the
+elements as a record: the functions of `Int32`, or those for f32 in `scone.ml`. CPU programs
+outside of `Verified` use LLVM and are not part of these proofs.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of
@@ -339,7 +348,7 @@ declared shapes, arbitrary old contents of the other slots, and any stages that 
   gives each element of its node, whatever is fused or shared. For views it uses
   `unary_index` and `repeated_sound` from [Index.lean](../proof/Scone/Index.lean): the index
   names the element of the operand that the definition of the view takes. `along_sound` says
-  this for each term of a sum along an axis.
+  this for each term of a sum along an axis, `left_sound` and `right_sound` for a matrix product.
 - `stage_sound` and `steps_sound` follow the slots through the plan.
 - `plan_sound` concludes that **a result that can be read is the value of the graph, and has
   the shape that the caller gets. If no stage fails, there is a result.** A failed producer

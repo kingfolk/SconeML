@@ -3,9 +3,9 @@ open Scone
 
 -- Each form of a text, as the PPX and the binding write it.
 private def q : Program := ⟨["x", "s"],
-  .define "f" ["a", "b"] (.binary .mul (.var "a") (.var "b"))
+  .define "f" ["a", "b"] (.binary (.each .mul) (.var "a") (.var "b"))
     (.bind [("y", .call "f" [.var "x", .number .i32 0x80000000]), ("_", .unary (.sum none false) (.var "x"))]
-      (.binary .sub (.binary .add (.var "y") (.var "s")) (.number .i32 7)))⟩
+      (.binary (.each .sub) (.binary (.each .add) (.var "y") (.var "s")) (.number .i32 7)))⟩
 #guard q.text == "(program (x s) (fun f (a b) (mul (var a) (var b)) (let ((y (call f (var x) " ++
   "(int -2147483648))) (_ (sum (var x)))) (sub (add (var y) (var s)) (int 7)))))"
 #guard Program.text ⟨["x"], .unary (.reshape [2, -1]) (.unary (.transpose none)
@@ -19,7 +19,7 @@ private def q : Program := ⟨["x", "s"],
   .unary (.reshape [6]) 1, .unary (.broadcast [4, 6]) 2, .unary (.reshape []) 9]⟩ ==
   "i32;2x3,1;3;0:0,13:0:1:0,14:1:6,25:2:4:6,14:9"
 #guard Graph.text ⟨.i32, [[3], []], 4, [.input 0, .input 1, .constant 0xffffffff,
-  .binary .add 0 1, .binary .sub 3 2, .binary .mul 0 0, .unary .sum 0]⟩ ==
+  .binary (.each .add) 0 1, .binary (.each .sub) 3 2, .binary (.each .mul) 0 0, .unary .sum 0]⟩ ==
   "i32;3,s;4;0:0,0:1,1:4294967295,2:0:1,3:3:2,4:0:0,6:0"
 #guard Graph.text ⟨.i32, [], 0, [.constant 1]⟩ == "i32;;0;1:1"
 #guard Step.text ⟨.reduce, 6, true, 2, 65, 33, 2, [(1, 1), (0, 0)]⟩ == "1:6:1:2:65:33:2:1:1:0:0"
@@ -30,7 +30,7 @@ private def q : Program := ⟨["x", "s"],
 
 -- x + 1 on the host.
 private def evidence (source : String) : List String :=
-  ["scone8", source, "i32;2;2;0:0,1:1,2:0:1", "1", "2", "0:2:0:1:2:2:2:0:0",
+  ["scone9", source, "i32;2;2;0:0,1:1,2:0:1", "1", "2", "0:2:0:1:2:2:2:0:0",
     "host i32 2 (add (load x0 (global_id 0)) (i32 1))", ""]
 private def text := "(program (x) (add (var x) (int 1)))"
 private def trace := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,r:1:8:0,s,d:0,d:1"
@@ -46,7 +46,7 @@ private def trace := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,r:1:8:0,s,d:0,d:1"
 
 -- A view is part of the program and of the graph, with the numbers as they are written.
 private def turned (source : String) (node := "13:0:1:0") : List String :=
-  ["scone8", source, "i32;2x3;1;0:0," ++ node, "1", "3x2", "0:1:0:1:6:6:6:0:0",
+  ["scone9", source, "i32;2x3;1;0:0," ++ node, "1", "3x2", "0:1:0:1:6:6:6:0:0",
     "host i32 6 (load x0 (add (div (global_id 0) (u32 2)) (mul (rem (global_id 0) (u32 2)) (u32 3))))", ""]
 #guard judge (turned "") == .accepted
 #guard judge (turned "(program (x) (transpose (var x)))") == .accepted
@@ -61,7 +61,7 @@ private def turned (source : String) (node := "13:0:1:0") : List String :=
 -- The sums of two rows. The number of terms is a part of the stage and of its text.
 private def rows (source : String) (node := "6:0:1") (stage := "2:1:0:1:3:2:2:0:0") (n := "3") :
     List String :=
-  ["scone8", source, "i32;2x3;1;0:0," ++ node, "1", "2", stage,
+  ["scone9", source, "i32;2x3;1;0:0," ++ node, "1", "2", stage,
     "host i32 2 sum " ++ n ++ " (load x0 (add (mul (global_id 0) (u32 3)) term))", ""]
 #guard judge (rows "") == .accepted
 #guard judge (rows "(program (x) (sum (1) (var x)))") == .accepted
@@ -82,9 +82,9 @@ private def rows (source : String) (node := "6:0:1") (stage := "2:1:0:1:3:2:2:0:
 private def halves (source : String) (graph := "f32;2,2;4;0:0,0:1,1:1056964608,4:0:2,3:3:1")
     (code := "host f32 2 (sub (mul (load x0 (global_id 0)) (f32 0x3f000000)) (load x1 (global_id 0)))") :
     List String :=
-  ["scone8", source, graph, "2", "2", "0:4:0:2:2:2:2:0:0:1:0", code, ""]
+  ["scone9", source, graph, "2", "2", "0:4:0:2:2:2:2:0:0:1:0", code, ""]
 private def scaled := "(program (x y) (sub (mul (var x) (f32 3f000000)) (var y)))"
-#guard Program.text ⟨["x", "y"], .binary .sub (.binary .mul (.var "x") (.number .f32 0x3f000000)) (.var "y")⟩
+#guard Program.text ⟨["x", "y"], .binary (.each .sub) (.binary (.each .mul) (.var "x") (.number .f32 0x3f000000)) (.var "y")⟩
   == scaled
 #guard judge (halves scaled) == .accepted
 #guard judge (halves (scaled.replace "3f000000" "3f000001")) == .inconsistent
@@ -95,6 +95,28 @@ private def scaled := "(program (x y) (sub (mul (var x) (f32 3f000000)) (var y))
 #guard judge (halves scaled (graph := "f16;2,2;4;0:0,0:1,1:1056964608,4:0:2,3:3:1")) == .malformed
 #guard judge (halves scaled (code := "host i32 2 (sub (mul (load x0 (global_id 0)) (i32 1056964608)) " ++
   "(load x1 (global_id 0)))")) == .inconsistent
+
+-- x w + b in two stages, with x of two rows and w of two columns.
+private def layer (source : String) (graph := "f32;2x3,3x2,2;4;0:0,0:1,0:2,5:0:1,2:3:2")
+    (stage := "2:3:0:3:3:4:4:0:0:1:0") (last := "(load x1 (rem (global_id 0) (u32 2)))") :
+    List String :=
+  ["scone9", source, graph, "4", "2x2", stage, "0:4:0:4:4:4:4:3:1:2:0",
+    "host f32 4 sum 3 (mul (load x0 (add (mul (div (global_id 0) (u32 2)) (u32 3)) term)) " ++
+      "(load x1 (add (rem (global_id 0) (u32 2)) (mul term (u32 2)))))",
+    "host f32 4 (add (load x0 (global_id 0)) " ++ last ++ ")", "", ""]
+private def affine := "(program (x w b) (add (matmul (var x) (var w)) (var b)))"
+#guard Program.text ⟨["x", "w", "b"], .binary (.each .add) (.binary .matmul (.var "x") (.var "w"))
+  (.var "b")⟩ == affine
+#guard judge (layer affine) == .accepted
+#guard judge (layer (affine.replace "matmul" "mul")) == .inconsistent
+#guard judge (layer (affine.replace "(var x) (var w)" "(var w) (var x)")) == .inconsistent
+#guard judge (layer (affine.replace "(var b)" "(var x)")) == .inconsistent
+#guard judge (layer affine (graph := "i32;2x3,3x2,2;4;0:0,0:1,0:2,5:0:1,2:3:2")) == .inconsistent
+#guard judge (layer affine (graph := "f32;2x3,2x3,2;4;0:0,0:1,0:2,5:0:1,2:3:2")) == .inconsistent
+#guard judge (layer affine (graph := "f32;2x3,3x2,2;4;0:0,0:1,0:2,4:0:1,2:3:2")) == .inconsistent
+#guard judge (layer affine (stage := "2:3:0:3:2:4:4:0:0:1:0")) == .inconsistent
+#guard judge (layer affine (stage := "2:3:0:3:3:4:4:1:0:0:0")) == .inconsistent
+#guard judge (layer affine (last := "(load x1 (div (global_id 0) (u32 2)))")) == .inconsistent
 
 -- Names that would make a text ambiguous.
 #guard !(Program.plain ⟨["x) (y"], .var "x"⟩) && !(Program.plain ⟨[""], .number .i32 0⟩) &&

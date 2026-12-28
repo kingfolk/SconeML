@@ -122,13 +122,31 @@ def broadcast (s t : Shape) : Option Shape := (meet s.reverse t.reverse).map Lis
 def align (s : Shape) (cs : List Nat) : List Nat :=
   List.zipWith (fun n c => if n = 1 then 0 else c) s (cs.drop (cs.length - s.length))
 
-def Datum.binary (op : Arith) (x y : Datum α) : Option (Datum α) :=
-  (broadcast x.shape y.shape).map fun s =>
-    tabulate s fun cs => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
-
 -- The sum of n terms from left to right, starting with zero.
 def fold (n : Nat) (term : Nat → α) : α :=
   (List.range n).foldl (fun total k => Arith.add.apply total (term k)) zero
+
+inductive Binary where
+  | each (op : Arith)           -- of the elements in the same place
+  | matmul                      -- of two matrices
+  deriving DecidableEq, Repr
+
+-- Scone has no matrix product of integers.
+def Binary.shape (e : Element) : Binary → Shape → Shape → Option Shape
+  | .each _, s, t => Scone.broadcast s t
+  | .matmul, [m, k], [k', n] => if e = .f32 ∧ k = k' then some [m, n] else none
+  | .matmul, _, _ => none
+
+-- The element at cs of the result. That of a matrix product is the sum of the
+-- products along a row and a column. A sum of f32 numbers can be -0, and
+-- adding +0 to it gives +0, which is what Scone defines.
+def Binary.at (x y : Datum α) (cs : List Nat) : Binary → α
+  | .each op => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
+  | .matmul => Arith.add.apply (fold (y.shape.getD 0 0) fun k =>
+      Arith.mul.apply (x.at [cs.getD 0 0, k]) (y.at [k, cs.getD 1 0])) zero
+
+def Datum.binary (op : Binary) (x y : Datum α) : Option (Datum α) :=
+  (op.shape (Element.of α) x.shape y.shape).map fun s => tabulate s fun cs => op.at x y cs
 
 inductive Unary where
   | sum                         -- of all elements
@@ -165,7 +183,7 @@ def Datum.unary (op : Unary) (x : Datum α) : Option (Datum α) :=
 inductive Node where
   | input (index : Nat)
   | constant (bits : Word)
-  | binary (op : Arith) (left right : Nat)
+  | binary (op : Binary) (left right : Nat)
   | unary (op : Unary) (operand : Nat)
   deriving DecidableEq, Repr
 
@@ -194,9 +212,9 @@ def Node.value (args : List (Datum α)) (env : List (Option (Datum α))) : Node 
 def Node.shape (e : Element) (inputs : List Shape) (env : List (Option Shape)) : Node → Option Shape
   | .input i => inputs[i]?
   | .constant _ => some []
-  | .binary _ a b =>
+  | .binary op a b =>
     match env[a]?.join, env[b]?.join with
-    | some x, some y => broadcast x y
+    | some x, some y => op.shape e x y
     | _, _ => none
   | .unary op a => env[a]?.join.bind (op.shape e)
 
@@ -279,8 +297,8 @@ theorem Graph.value_step (g : Graph) (args : List (Datum α)) (h : g.ordered = t
   rw [Graph.values, this]
   rfl
 
-theorem binary_shape (op : Arith) (x y : Datum α) :
-    (x.binary op y).map Datum.shape = broadcast x.shape y.shape := by
+theorem binary_shape (op : Binary) (x y : Datum α) :
+    (x.binary op y).map Datum.shape = op.shape (Element.of α) x.shape y.shape := by
   simp [Datum.binary, tabulate, Function.comp_def]
 
 theorem unary_shape (op : Unary) (x : Datum α) :

@@ -60,7 +60,7 @@ private def scaled : Shader :=
   "((a0[global_id.x] * as_type<float>(1056964608u)) + a1[global_id.x])"
 #guard (scaled.thread names 2 (fun _ => "old") 1).map (List.map · [0, 1, 2]) ==
   some ["old", "((a1 mul 3f000000) add b1)", "old"]
-#guard ((row 1 2).thread names 1 (fun _ => "old") 0).map (· 0) == some "((00000000 add a0) add a1)"
+#guard ((row 1 2).thread names 1 (fun _ => "old") 0).map (· 0) == some "(((00000000 add a0) add a1) add 00000000)"
 
 /-- info: 'Scone.Metal.run_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_sound

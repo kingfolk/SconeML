@@ -17,7 +17,7 @@ inductive Form where
 inductive Term where
   | var (x : String)
   | number (t : Element) (bits : Word)  -- a literal
-  | binary (op : Arith) (a b : Term)
+  | binary (op : Binary) (a b : Term)
   | unary (form : Form) (a : Term)
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
@@ -76,7 +76,7 @@ def values (names : List String) (vs : List α) : Scope α :=
 -- data. The checker follows the same rules over the nodes of a graph.
 structure Domain (α : Type) where
   constant : Element → Word → Option α
-  binary : Arith → α → α → Option α
+  binary : Binary → α → α → Option α
   unary : Form → α → Option α
 
 -- A program has no recursion. The number bounds the depth of the evaluation,
