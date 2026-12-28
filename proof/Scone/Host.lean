@@ -54,6 +54,7 @@ inductive Exp where
   | concat (a b : Exp)
   | decimal (a : Exp)             -- string_of_int
   | signed (a : Exp)              -- Int32.to_string
+  | unsigned (a : Exp)            -- Printf.sprintf "%lu"
   | hex (a : Exp)                 -- Printf.sprintf "%08lx"
   | cond (c a b : Exp)
   | bind (x : String) (a b : Exp)
@@ -146,6 +147,9 @@ def Exp.eval (left right inner : Option (Value α)) (env : Env α) : Exp → Opt
   | .signed a => do
     let .word x ← a.eval left right inner env | none
     return .string (Scone.decimal x.toInt)
+  | .unsigned a => do
+    let .word x ← a.eval left right inner env | none
+    return .string (Scone.decimal x.toNat)
   | .hex a => do
     let .word x ← a.eval left right inner env | none
     return .string (Scone.hex x)
@@ -214,6 +218,7 @@ def Exp.text (call inner : String) : Exp → String
     paren (b.atomic || b.isConcat) (b.text call inner)
   | .decimal a => "string_of_int " ++ paren a.atomic (a.text call inner)
   | .signed a => "Int32.to_string " ++ paren a.atomic (a.text call inner)
+  | .unsigned a => "Printf.sprintf \"%lu\" " ++ paren a.atomic (a.text call inner)
   | .hex a => "Printf.sprintf \"%08lx\" " ++ paren a.atomic (a.text call inner)
   | .cond c a b => "if " ++ c.text call inner ++ " then " ++ paren a.atomic (a.text call inner) ++
     " else " ++ paren b.atomic (b.text call inner)
@@ -278,10 +283,14 @@ def indexFun : IndexFun where
 
 def textFun : Fun where
   name := "text"
-  params := ["float"]
+  params := ["float", "gpu"]
   index := placeFun
   load := quotes [.quote "(load x", .decimal (.var "k"), .quote " ", .inner, .quote ")"]
-  constant := .cond (.var "float") (quotes [.quote "(f32 0x", .hex (.var "bits"), .quote ")"])
+  constant := .cond (.var "float")
+    (.cond (.var "gpu")
+      (quotes [.quote "(bits f32 (add (u32 ", .unsigned (.var "bits"),
+        .quote ") (sub (group_count 1) (u32 1))))"])
+      (quotes [.quote "(f32 0x", .hex (.var "bits"), .quote ")"]))
     (quotes [.quote "(i32 ", .signed (.var "bits"), .quote ")"])
   binary op := quotes [.quote s!"({op.name} ", .first, .quote " ", .second, .quote ")"]
   padded := .bind "j" .inner
@@ -304,7 +313,7 @@ def evalFun : Fun where
 -- The function `sum` of the program calls its argument for 0, 1 and so on, and
 -- adds zero to the last total.
 def code (e : Element) (guard : Int) (terms : Option Int) (t : Tree) : Option String := do
-  let .string s ← textFun.eval (α := Word) [("float", .bool (e == .f32))] t | none
+  let .string s ← textFun.eval (α := Word) [("float", .bool (e == .f32)), ("gpu", .bool false)] t | none
   return "host " ++ e.name ++ " " ++ Scone.decimal guard ++ " " ++ (match terms with
     | none => ""
     | some n => "sum " ++ Scone.decimal n ++ " ") ++ s
@@ -356,7 +365,7 @@ def program : String :=
   "let code numbers guard terms formula =\n" ++
   "  \"host \" ^ (if numbers.float then \"f32\" else \"i32\") ^ \" \" ^ string_of_int guard ^ \" \"\n" ++
   "  ^ (match terms with None -> \"\" | Some n -> \"sum \" ^ string_of_int n ^ \" \")\n" ++
-  "  ^ text numbers.float formula\n\n" ++
+  "  ^ text numbers.float false formula\n\n" ++
   "let sum numbers n f =\n" ++
   "  let zero = numbers.word 0l in\n" ++
   "  let rec from term total =\n" ++
@@ -399,8 +408,8 @@ theorem place_eval (e : Place) : placeFun.eval (α := α) [] e = some (.string e
   | remainder a n ha => simp only [IndexFun.eval, ha]; rfl
 
 theorem text_eval (e : Element) (t : Tree) :
-    textFun.eval (α := α) [("float", .bool (e == .f32))] t = some (.string (t.text e)) := by
-  have inner : ∀ p, textFun.inner (α := α) [("float", .bool (e == .f32))] p =
+    textFun.eval (α := α) [("float", .bool (e == .f32)), ("gpu", .bool false)] t = some (.string (t.text e)) := by
+  have inner : ∀ p, textFun.inner (α := α) [("float", .bool (e == .f32)), ("gpu", .bool false)] p =
     some (.string p.text) := place_eval
   induction t with
   | load k e => simp only [Fun.eval, inner]; rfl
@@ -439,7 +448,7 @@ private theorem place_text (e : Index) : (place e).text = e.text := by
       List.append_assoc]
     rfl
 
-private theorem embed_text (t : Element) (f : Formula) : (embed f).text t = f.text t := by
+private theorem embed_text (t : Element) (f : Formula) : (embed f).text t = f.text t false := by
   induction f with
   | load k e =>
     apply String.ext

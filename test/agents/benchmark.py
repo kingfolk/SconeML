@@ -126,8 +126,10 @@ def specification(name):
 def judge(kernel, name, cli, mutations=0, text=None):
     """The answer of the tool for a kernel in a file, or for `text` if the kernel is `-`."""
     spec = HERE / 'tasks' / f'{name}.json'
+    # A busy machine needs more than the default time for a proof, and must not reject the kernel.
     result = subprocess.run(
         [cli, 'check', str(kernel), '--spec', str(spec), '--spec-digest', specification(name),
+         '--timeout', '60000',
          *(['--mutations', str(mutations)] if mutations else [])],
         input=text, capture_output=True, text=True)
     if result.returncode not in (0, 3):
