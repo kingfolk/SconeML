@@ -329,7 +329,8 @@ def Form.sexps : Form → List Sexp
 mutual
 def Term.sexp : Term → Sexp
   | .var x => .list [.atom "var", .atom x]
-  | .int n => .list [.atom "int", .atom (decimal n.toInt)]
+  | .number .i32 n => .list [.atom "int", .atom (decimal n.toInt)]
+  | .number .f32 n => .list [.atom "f32", .atom (hex n)]
   | .binary op a b => .list [.atom op.name, a.sexp, b.sexp]
   | .unary f a => .list (f.sexps ++ [a.sexp])
   | .bind bs body => .list [.atom "let", .list (bindingSexps bs), body.sexp]
@@ -392,12 +393,27 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | var y => simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h; simp [h]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
-  | .int m =>
+  | .number .i32 m =>
     cases u with
-    | int n =>
-      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
-      rw [word_unique m n h.2.1]
+    | number t n =>
+      cases t with
+      | i32 =>
+        simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
+        rw [word_unique m n h.2.1]
+      | f32 => simp [Term.sexp] at h
+    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | _ => simp [Term.sexp] at h
+  | .number .f32 m =>
+    cases u with
+    | number t n =>
+      cases t with
+      | i32 => simp [Term.sexp] at h
+      | f32 =>
+        simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
+        rw [(hex_unique m n [] [] (by rw [h.2.1])).1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
@@ -407,6 +423,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [name_op op op' h.1, Term.sexp_unique a a' h.2.1, Term.sexp_unique b b' h.2.2.1]
     | unary f => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
+    | number t => cases t <;> cases op <;> simp [Term.sexp, Arith.name] at h
     | _ => cases op <;> simp [Term.sexp, Arith.name] at h
   | .unary f a =>
     cases u with
@@ -415,6 +432,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       obtain ⟨form, operand⟩ := List.append_inj' h rfl
       rw [form_unique f g form, Term.sexp_unique a b (List.cons.inj operand).1]
     | binary op => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
+    | number t => cases t <;> cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => cases f <;> simp [Term.sexp, Form.sexps] at h
   | .bind bs body =>
     cases u with
@@ -423,6 +441,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       rw [bindingSexps_unique bs cs h.2.1, Term.sexp_unique body body' h.2.2.1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
   | .define f params body rest =>
     cases u with
@@ -432,6 +451,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
         Term.sexp_unique rest rest' h.2.2.2.2.1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
   | .call f args =>
     cases u with
@@ -440,6 +460,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       rw [h.2.1, argumentSexps_unique args args' h.2.2]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
 theorem bindingSexps_unique (bs cs : List (String × Term)) (h : bindingSexps bs = bindingSexps cs) :
     bs = cs := by
@@ -503,8 +524,8 @@ def Node.code : Node → List Nat
 def Node.text (n : Node) : String := numbers n.code
 
 def Graph.text (g : Graph) : String :=
-  joined ',' (g.inputs.map Shape.text) ++ (";" ++ (toString g.root ++ (";" ++
-    joined ',' (g.nodes.map Node.text))))
+  g.element.name ++ (";" ++ (joined ',' (g.inputs.map Shape.text) ++ (";" ++
+    (toString g.root ++ (";" ++ joined ',' (g.nodes.map Node.text))))))
 
 def Step.code (t : Step) : List Nat :=
   [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2, t.node, t.gpu.toNat, t.dst, t.count, t.guard,
@@ -667,15 +688,23 @@ private theorem nodes_unique (xs ys : List Node)
 private theorem graph_unique (g h : Graph) (same : g.text = h.text) : g = h := by
   have same := congrArg String.data same
   simp only [Graph.text, String.data_append] at same
+  have element : g.element = h.element := by
+    revert same
+    cases g.element <;> cases h.element <;> intro same <;> first
+      | rfl
+      | exact absurd (List.cons.inj (same : 'i' :: _ = 'f' :: _)).1 (by decide)
+      | exact absurd (List.cons.inj (same : 'f' :: _ = 'i' :: _)).1 (by decide)
+  rw [element] at same
+  have same := List.append_cancel_left (as := ";".data) (List.append_cancel_left same)
   obtain ⟨inputs, rest⟩ := shapes_unique _ _ _ _ (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) same
   have ends : ∀ t : List Char, Ends (';' :: t) := fun _ => (by decide : ';'.isDigit = false)
   obtain ⟨root, last⟩ := nat_unique _ _ _ _ (ends _) (ends _)
     (List.append_cancel_left (as := ";".data) rest)
   have nodes := nodes_unique _ _ (String.ext (List.append_cancel_left (as := ";".data) last))
-  obtain ⟨i, r, n⟩ := g
-  obtain ⟨i', r', n'⟩ := h
-  simp only at inputs root nodes
-  rw [inputs, root, nodes]
+  obtain ⟨t, i, r, n⟩ := g
+  obtain ⟨t', i', r', n'⟩ := h
+  simp only at element inputs root nodes
+  rw [element, inputs, root, nodes]
 
 theorem trace_unique (xs ys : List Event) (h : traceText xs = traceText ys) : xs = ys := by
   refine (joined_unique Event.text (fun _ => True) ',' EndOfList ?_ list_apart ?_ xs ys [] []
@@ -707,7 +736,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone7", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone8", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

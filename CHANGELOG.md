@@ -7,6 +7,11 @@
   index in the stage that reads it, and Lean proves that it reads the right element. A sum along
   an axis computes its terms in one loop. `sconeml_program_i32_graph` writes these nodes and shapes
   such as `2x3`, and needs a larger `SCONEML_I32_GRAPH_CAPACITY`.
+- Checked plans also take [programs of f32](docs/verified-plans.md#f32) with `+`, `-`, `*` and views.
+  Lean proves that a plan has the operations of the program in its order. The rounding of a single
+  one is an [assumption with a test](docs/trusted-base.md#the-assumptions). In OCaml, `Verified.t` and
+  `Verified.source` have the type of the elements as a parameter, and `Verified.compile_source`
+  takes it before the shapes, as `Kernel.compile` does. C has `sconeml_program_f32_graph`.
 
 ## 0.8.0 (2026-12-27)
 

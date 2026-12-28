@@ -32,11 +32,16 @@ private def readNode (arg : String) : Option Node := do
   | 25 :: a :: shape => return .unary (.broadcast shape) a
   | _ => none
 
+private def readElement : String → Option Element
+  | "i32" => some .i32
+  | "f32" => some .f32
+  | _ => none
+
 private def readGraph (arg : String) : Option Graph := do
-  let [inputs, root, nodes] := arg.splitOn ";" | none
+  let [element, inputs, root, nodes] := arg.splitOn ";" | none
   let nodes := fields "," nodes
   guard (nodes.length ≤ 256)
-  return ⟨← (fields "," inputs).mapM readShape, ← root.toNat?, ← nodes.mapM readNode⟩
+  return ⟨← readElement element, ← (fields "," inputs).mapM readShape, ← root.toNat?, ← nodes.mapM readNode⟩
 
 private def readPairs : List Nat → Option (List (Nat × Nat))
   | [] => some []
@@ -69,6 +74,13 @@ private def readName : Sexp → Option String
   | .atom s => some s
   | .list _ => none
 
+private def readHex (s : String) : Option Word := do
+  let digit (c : Char) : Option Nat :=
+    if c.isDigit then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 'a'.toNat + 10) else none
+  guard (s.length = 8)
+  return BitVec.ofNat 32 (← s.toList.foldlM (fun n c => return 16*n + (← digit c)) 0)
+
 private def readIntegers (xs : List Sexp) : Option (List Int) :=
   xs.mapM fun x => do (← readName x).toInt?
 
@@ -76,7 +88,8 @@ private def readTerm : Nat → Sexp → Option Term
   | 0, _ => none
   | n+1, t => match t with
     | .list [.atom "var", .atom x] => some (.var x)
-    | .list [.atom "int", .atom k] => do return .int (BitVec.ofInt 32 (← k.toInt?))
+    | .list [.atom "int", .atom k] => do return .number .i32 (BitVec.ofInt 32 (← k.toInt?))
+    | .list [.atom "f32", .atom k] => do return .number .f32 (← readHex k)
     | .list [.atom "add", a, b] => return .binary .add (← readTerm n a) (← readTerm n b)
     | .list [.atom "sub", a, b] => return .binary .sub (← readTerm n a) (← readTerm n b)
     | .list [.atom "mul", a, b] => return .binary .mul (← readTerm n a) (← readTerm n b)
@@ -187,17 +200,23 @@ the checker accepts it, the program has a value for all inputs of the declared
 shapes, and a result that such a run returns is this value: for every order of
 the threads, whatever the memory held before, and also if some stages may fail.
 
+`F` is what the machine computes for a single `+`, `-` or `*` of f32 numbers. The
+theorem holds for each `F`, so a result has exactly the operations of the program
+in its order. Programs of i32 do not depend on it.
+
 The hypotheses `Printed` and `Complete` say that the binding holds the trees that
 it printed and that the device runs each thread of a grid once. What else is
 assumed is not visible here: see docs/trusted-base.md. -/
-theorem verified (program : Program) (e : Evidence) (events : List Event)
+theorem verified (F : Floats) (program : Program) (e : Evidence) (events : List Event)
     (source : e.program = some program) (plain : e.plain = true)
     (accepted : judge ("queue" :: traceText events :: e.arguments) = .accepted) :
     ∃ stages, compile e.graph e.plan = some stages ∧
-      ∀ inputs : List Datum, inputs.map Datum.shape = e.graph.inputs →
+      ∀ inputs : List (Datum (e.graph.element.Number F)),
+        inputs.map Datum.shape = e.graph.inputs →
         ∃ value, program.Means inputs value ∧ value.shape = e.plan.shape ∧
-          ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (memory : Flat),
-            Printed held stages 1 → Complete order stages 1 →
+          ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool)
+            (memory : Flat (e.graph.element.Number F)),
+            Printed e.graph.element held stages 1 → Complete order stages 1 →
             let result := process e.plan stages held order (layout (blocks events)) success
               inputs memory
             (∀ v, result = some v → v = value.elements) ∧
@@ -213,7 +232,8 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
   obtain ⟨stages, compiled⟩ := compiled
   refine ⟨stages, compiled, fun inputs shapes => ?_⟩
   obtain ⟨stages', d, compiled', means, shape, sound⟩ :=
-    program_sound program f.graph f.plan f.code f.sources events' valid inputs shapes
+    program_sound program f.graph f.plan f.code f.sources events' valid inputs
+      ⟨shapes, element_of F f.graph.element⟩
   obtain rfl := Option.some.inj (compiled.symm.trans compiled')
   exact ⟨d, means, shape, sound⟩
 

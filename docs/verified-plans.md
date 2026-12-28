@@ -1,6 +1,6 @@
 # Checked OCaml plans
 
-`Scone.Verified` runs i32 programs whose stages were checked one by one. A program is
+`Scone.Verified` runs programs of i32 or f32 whose stages were checked one by one. A program is
 written as `[%verified ...]`. A separate Lean executable compares its graph with this text,
 derives every stage again from the graph and compares the instructions before they can run.
 After a run it checks the queue trace before the result is returned. Build it with
@@ -22,7 +22,7 @@ path runs without a GPU or solver. The GPU stages also need z3.
 open Scone
 let residual ~checker x y =
   let plan = Verified.compile_source ~checker ~map:GPU ~reduce:Host
-    [|"x", shape x; "y", shape y|] [%verified fun x y ->
+    I32 [|"x", shape x; "y", shape y|] [%verified fun x y ->
       let d = x - y in
       sum (d * d) - 3 * sum d] in
   Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
@@ -43,12 +43,12 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 
 | Part | Accepted |
 | --- | --- |
-| inputs | up to 64 tensors of i32 with up to 8 axes, given by name |
-| operations | constants, `+`, `-`, `*`, `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
+| inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
+| operations | constants, `+`, `-`, `*`, `sum` of all elements or along one axis (i32 only), `transpose`, `reshape` and `broadcast`, in any combination |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as other element types, extrema and
+Everything else is rejected when the plan is compiled, such as f16, a mix of types, extrema and
 slices. Shapes that meet in an operation are compared from the last axis, and extents of one
 are repeated, as in ordinary programs.
 
@@ -70,19 +70,54 @@ another. It computes the terms itself, so `sum ~axis:1 (m * x)` for a matrix and
 buffer for the products. An axis can have up to 2<sup>31</sup>-1 elements. One thread for many
 terms is slow on a GPU, so prefer `sum` of all elements if the result has only one.
 
+## f32
+
+Rounding makes the order of f32 operations part of the result. Lean proves that a plan has
+exactly the operations of the program, with the same operands in the same order: nothing is
+regrouped, contracted, moved or left out. A sum along an axis has a defined order in i32 plans too,
+but it is not in f32 programs yet, and neither is `sum` of all elements.
+
+What a single `+`, `-` or `*` gives is not proven. In the theorems it is an unknown function `F`
+of two numbers, and the result holds for every `F`. The host and the GPU must compute the same
+one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary programs.
+The exact result is rounded once to the nearest number, and subnormal operands and results
+become zeros of the same sign. The first plan with a GPU stage for f32 compares the
+device with the host at the edges of these rules, and is rejected if they differ.
+[A test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked
+plan returns the bits of the ordinary program. All NaNs count as one number, and their bits can
+differ. A view keeps subnormal numbers.
+
+```ocaml
+open Scone
+let line ~checker x =
+  let plan = Verified.compile_source ~checker F32 [|"x", shape x|]
+    [%verified fun x -> x * 0.5 + 2.5] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () -> Verified.run plan x)
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_f32 ~shape:[|2|] [|1.; -25.|] in
+    assert (values_f32 (line ~checker x) = [|3.; -10.|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
+those that are infinite, subnormal, or halfway between two f32 numbers.
+
 ## What a program means
 
 [Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
 [Semantics.lean](../proof/Scone/Semantics.lean) does it for graphs. Neither mentions
 devices, buffers or plans, and all theorems refer to them. A value is a shape with its
-elements, which are 32-bit words in row-major order. Arithmetic wraps. Each operation says
+elements in row-major order, which are 32-bit words with wrapping arithmetic, or
+[f32 numbers](#f32). Each operation says
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
 value, and neither does a graph that uses a node before its definition. A sum starts at zero, so
 the empty sum is zero, and adds its terms in ascending order.
 
-`[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): i32 literals,
+`[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
 names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
 they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
@@ -115,8 +150,9 @@ them leads to a rejection. The binding also requires that the inputs of the plan
 names of the text in the same order, since `Verified.execute` finds inputs by name.
 
 What remains trusted is the OCaml parser and
-[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 90 lines that write each form
-of the syntax tree down and change nothing. `Verified.compile` takes a graph that was built
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 110 lines that write each form
+of the syntax tree down. They change nothing but the spelling of literals: an f32 literal becomes
+the bits of its number. `Verified.compile` takes a graph that was built
 in another way. Its evidence has an empty source, and its results are those of the graph.
 
 ## Translation validation
@@ -129,20 +165,20 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone7` | the protocol |
+| `scone8` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1` |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1` |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, such as `2x3` or `s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(sub a b)`, `(sum a)`, `(sum (1) a)`, `(sum (1) keep a)`,
+Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(sum a)`, `(sum (1) a)`, `(sum (1) keep a)`,
 `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`, `(broadcast (2 3) a)`,
 `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
-The graph comes from `sconeml_program_i32_graph` and fits in
-`SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
+After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
+and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
 colons.
 
 | Fields | Meaning |
@@ -163,7 +199,7 @@ holds another node, and the expression cannot be built. At the end, the slot of 
 must hold the result node.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host
-text is `host`, the loop length, `sum` with the number of terms for a sum along an axis, and the
+text is `host`, the type, the loop length, `sum` with the number of terms for a sum along an axis, and the
 expression. A Metal text is the exact kernel passed to the C API. The checker can validate a GPU
 plan on a machine without a GPU.
 
@@ -191,7 +227,9 @@ only the operand that it selects. A load or store outside of a buffer has no mea
 proof that a shader has a result also shows that there is none.
 
 - `translate_sound` relates each expression to the checked one. Signed overflow does not
-  occur, since the text computes on unsigned words.
+  occur, since the text computes on unsigned words. The text for f32 uses `+`, `-` and `*` of
+  `float` with parentheses around each. It switches contraction off, and the backend compiles it
+  without fast math.
 - `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
   past the output length. Indices do not wrap for all lengths that the checker accepts.
 - `loop_sound` shows that the loop of a sum along an axis ends, that its counter names each term
@@ -207,7 +245,8 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has
 seven short functions: `place`, `text` and `code` print the instructions of a stage for the
-checker, and `index`, `eval`, `sum` and `stage` execute them. CPU programs outside of `Verified`
+checker, and `index`, `eval`, `sum` and `stage` execute them. They get the operations of the
+type of the elements as a record: the functions of `Int32`, or those for f32 in `scone.ml`. CPU programs outside of `Verified`
 use LLVM and are not part of these proofs.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
@@ -336,7 +375,7 @@ requires neither a log of thread timings nor enumeration of the grid.
   prefixes of their sources and cannot alias the destination. `prefix_reads` permits
   arbitrary stale data in the source tails. `stores_sound` proves that the active
   prefix gets the lowered values and all other destinations stay unchanged.
-- `reduction_order` relates compact passes to the fixed binary tree
+- `reduction_order` relates the compact passes of i32 sums to the fixed binary tree
   and the [strided scratch model](../proof/Scone/Parallel.lean). Odd inputs
   have a zero right leaf. The empty sum produces one zero.
 - `parallel_translation_sound` ties the recorded grids, queue lifetime,
@@ -345,9 +384,8 @@ requires neither a log of thread timings nor enumeration of the grid.
   stage still invalidates the result.
 
 The model assumes each dispatched lane executes once, with immutable
-sources for that stage. It covers the generated i32 stages.
-It makes no claim about arbitrary kernels with barriers or floating-point
-reassociation.
+sources for that stage. It covers the generated stages.
+It makes no claim about arbitrary kernels with barriers.
 
 ## Trust boundary
 

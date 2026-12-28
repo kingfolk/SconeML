@@ -39,7 +39,7 @@ version of the ABI, whose number alone does not tell whether a library has them.
 
 | Functions `sconeml_...` | Subject |
 | --- | --- |
-| `program_i32_graph` | [snapshot of an i32 graph](verified-plans.md#translation-validation) for the independent checker |
+| `program_i32_graph`, `program_f32_graph` | [snapshot of a graph](verified-plans.md#translation-validation) for the independent checker |
 | `program_affine_i32` | the constants of `x * a + b`, for evidence of version 0.7 |
 | `builder_create`, `builder_constant`, `builder_finish` and the operations `builder_...` | constructing graphs |
 | `builder_reduce`, `_slice`, `_concat`, `_gather`, `_scatter_add`, `_range`, `_broadcast`, `_shape` | [movement and extrema](movement-and-results.md) |

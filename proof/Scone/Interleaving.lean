@@ -210,15 +210,17 @@ theorem plan_bounded (g : Graph) (p : Plan) (stages : List Stage)
 
 -- A lane reads the original immutable sources. The output is a physical
 -- slot, including stale values past the new live prefix.
-abbrev Storage := Nat → Word
+abbrev Storage (α : Type) := Nat → α
 
-def storeLane (s : Stage) (src : Nat → Storage) (old : Storage) (thread : Nat) : Storage :=
+variable {α : Type} [Arithmetic α]
+
+def storeLane (s : Stage) (src : Nat → Storage α) (old : Storage α) (thread : Nat) : Storage α :=
   fun i => if thread < s.step.guard ∧ i = thread then s.value src thread else old i
 
-def stores (s : Stage) (src : Nat → Storage) (order : List Lane) (old : Storage) : Storage :=
+def stores (s : Stage) (src : Nat → Storage α) (order : List Lane) (old : Storage α) : Storage α :=
   (order.map s.step.grid.globalId).foldl (storeLane s src) old
 
-private theorem fold_stores (s : Stage) (src : Nat → Storage) (ids : List Nat) (old : Storage)
+private theorem fold_stores (s : Stage) (src : Nat → Storage α) (ids : List Nat) (old : Storage α)
     (i : Nat) :
     ids.foldl (storeLane s src) old i =
       if i ∈ ids ∧ i < s.step.guard then s.value src i else old i := by
@@ -233,7 +235,7 @@ private theorem fold_stores (s : Stage) (src : Nat → Storage) (ids : List Nat)
 
 -- Every global ID occurs once. All active writes are present, and no
 -- inactive lane or previous version can change a live result.
-theorem stores_sound (s : Stage) (src : Nat → Storage) (order : List Lane) (old : Storage)
+theorem stores_sound (s : Stage) (src : Nat → Storage α) (order : List Lane) (old : Storage α)
     (bounded : s.Bounded) (perm : order.Perm s.step.grid.lanes) :
     (order.map s.step.grid.globalId).Nodup ∧
     ∀ i, stores s src order old i =
@@ -255,7 +257,7 @@ theorem read_addresses (s : Stage) (p : Point) (k j : Nat) (bounded : s.Bounded)
   ⟨bounded.inside p k j active reads,
    fun x hx _ eq => bounded.apart x hx (congrArg Prod.fst eq)⟩
 
-theorem fetch_congr (a b : Nat → Storage) (p : Point) (f : Formula)
+theorem fetch_congr (a b : Nat → Storage α) (p : Point) (f : Formula)
     (agree : ∀ k j, Formula.reads p k j f → a k j = b k j) :
     Formula.evalAt a p f = Formula.evalAt b p f := by
   induction f with
@@ -277,7 +279,7 @@ theorem Step.below (t : Step) (i : Nat) (active : i < t.guard) :
   ⟨fun none_ => ⟨active, by simp [Step.limit, none_]⟩,
    fun n some_ k hk => ⟨active, by simpa [Step.limit, some_] using hk⟩⟩
 
-theorem value_congr (s : Stage) (a b : Nat → Storage) (i : Nat) (active : i < s.step.guard)
+theorem value_congr (s : Stage) (a b : Nat → Storage α) (i : Nat) (active : i < s.step.guard)
     (agree : ∀ p k j, p.Below s.step.limit → p.thread = i → s.formula.reads p k j →
       a k j = b k j) : s.value a i = s.value b i := by
   have below := s.step.below i active
@@ -290,19 +292,19 @@ theorem value_congr (s : Stage) (a b : Nat → Storage) (i : Nat) (active : i < 
       agree _ k' j (below.2 n some_ k hk) rfl
 
 -- A reused source may contain arbitrary data after its live prefix.
-def backing (s : Stage) (vs : List Vec) (stale : Nat → Storage) : Nat → Storage :=
+def backing (s : Stage) (vs : List (List α)) (stale : Nat → Storage α) : Nat → Storage α :=
   fun k j => if j < s.limit k then fetchFrom vs k j else stale k j
 
-theorem prefix_reads (s : Stage) (vs : List Vec) (stale : Nat → Storage) (i : Nat)
+theorem prefix_reads (s : Stage) (vs : List (List α)) (stale : Nat → Storage α) (i : Nat)
     (bounded : s.Bounded) (active : i < s.step.guard) :
     s.value (backing s vs stale) i = s.value (fetchFrom vs) i :=
   value_congr s _ _ i active fun p k j below _ reads => if_pos (bounded.inside p k j below reads)
 
-def Stage.interleaved (s : Stage) (order : List Lane) (stale : Nat → Storage) (old : Storage)
-    (vs : List Vec) : Vec :=
+def Stage.interleaved (s : Stage) (order : List Lane) (stale : Nat → Storage α) (old : Storage α)
+    (vs : List (List α)) : List α :=
   List.ofFn fun i : Fin s.step.guard => stores s (backing s vs stale) order old i.val
 
-theorem grid_independent (s : Stage) (order : List Lane) (stale : Nat → Storage) (old : Storage)
+theorem grid_independent (s : Stage) (order : List Lane) (stale : Nat → Storage α) (old : Storage α)
     (bounded : s.Bounded) (perm : order.Perm s.step.grid.lanes) :
     s.interleaved order stale old = s.output := by
   funext vs
@@ -316,17 +318,17 @@ theorem grid_independent (s : Stage) (order : List Lane) (stale : Nat → Storag
 
 -- Everything that a device may choose, for each version: the order of the
 -- lanes, the data after the live prefixes and the old contents of the output.
-structure Schedule where
+structure Schedule (α : Type) where
   order : Nat → List Lane
-  stale : Nat → Nat → Storage
-  old : Nat → Storage
+  stale : Nat → Nat → Storage α
+  old : Nat → Storage α
 
-def Schedule.Complete (d : Schedule) : List Stage → Nat → Prop
+def Schedule.Complete (d : Schedule α) : List Stage → Nat → Prop
   | [], _ => True
   | s :: ss, version =>
     (d.order version).Perm s.step.grid.lanes ∧ d.Complete ss (version+1)
 
-def interleave (d : Schedule) (success : Nat → Bool) : List Stage → Nat → Memory → Memory
+def interleave (d : Schedule α) (success : Nat → Bool) : List Stage → Nat → Memory α → Memory α
   | [], _, mem => mem
   | s :: ss, version, mem =>
     let value := if success version then
@@ -334,8 +336,8 @@ def interleave (d : Schedule) (success : Nat → Bool) : List Stage → Nat → 
       else none
     interleave d success ss (version+1) (mem.set s.step.dst value)
 
-theorem interleave_refines (d : Schedule) (success : Nat → Bool) (ss : List Stage)
-    (version : Nat) (mem : Memory) (bounded : ∀ s ∈ ss, s.Bounded)
+theorem interleave_refines (d : Schedule α) (success : Nat → Bool) (ss : List Stage)
+    (version : Nat) (mem : Memory α) (bounded : ∀ s ∈ ss, s.Bounded)
     (complete : d.Complete ss version) :
     interleave d success ss version mem = execute success ss version mem := by
   induction ss generalizing version mem with
@@ -346,35 +348,35 @@ theorem interleave_refines (d : Schedule) (success : Nat → Bool) (ss : List St
 
 -- Compact passes, the fixed tree with zero as the missing right leaf, and
 -- the strided rounds with barriers of M59 agree without reassociation.
-theorem reduction_order (d : Nat) (xs : Vec) (i : Nat) :
-    readZero (halves d xs) i = Parallel.tree (· + ·) (readZero xs) d (i * 2^d) ∧
-    readZero (halves d xs) i = Parallel.scratch (· + ·) (readZero xs) d (i * 2^d) := by
+theorem reduction_order (i32 : Element.of α = .i32) (d : Nat) (xs : List α) (i : Nat) :
+    readZero (halves d xs) i = Parallel.tree Arith.add.apply (readZero xs) d (i * 2^d) ∧
+    readZero (halves d xs) i = Parallel.scratch Arith.add.apply (readZero xs) d (i * 2^d) := by
   rw [Parallel.fixed_tree, and_self]
   induction d generalizing i with
   | zero => simp [halves, Parallel.tree]
   | succ d ih =>
-    rw [halves, halve_read, ih, ih, Parallel.tree, Nat.pow_succ']
+    rw [halves, halve_read i32, ih, ih, Parallel.tree, Nat.pow_succ']
     congr 2
     · rw [Nat.mul_comm 2 i, Nat.mul_assoc]
     · rw [Nat.add_mul, Nat.mul_comm 2 i, Nat.mul_assoc, Nat.one_mul]
 
-theorem sum_order (d : Nat) (xs : Vec) (h : (halves d xs).length = 1) :
-    sum xs = Parallel.tree (· + ·) (readZero xs) d 0 := by
-  have := (reduction_order d xs 0).1
-  rw [halves_single d xs h] at this
+theorem sum_order (i32 : Element.of α = .i32) (d : Nat) (xs : List α) (h : (halves d xs).length = 1) :
+    sum xs = Parallel.tree Arith.add.apply (readZero xs) d 0 := by
+  have := (reduction_order i32 d xs 0).1
+  rw [halves_single i32 d xs h] at this
   simpa [readZero] using this
 
 -- An accepted run computes the graph, for every order of the lanes, all data
 -- left in reused buffers and all failures.
 theorem parallel_translation_sound (g : Graph) (p : Plan) (code : List String)
     (events : List Event) (h : validateRun g p code events = true)
-    (args : List Datum) (accepts : g.Accepts args)
-    (mem : Memory) (loaded : Loaded g args mem) (success : Nat → Bool) :
-    ∃ stages d, compile g p = some stages ∧ code = stages.map emit ∧
+    (args : List (Datum α)) (accepts : g.Accepts args)
+    (mem : Memory α) (loaded : Loaded g args mem) (success : Nat → Bool) :
+    ∃ stages d, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
       Safe (slotCount g stages) 0 (fun _ => 0) [] events ∧
       events.filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
       g.eval args = some d ∧ d.shape = p.shape ∧
-      ∀ device : Schedule, device.Complete stages 1 →
+      ∀ device : Schedule α, device.Complete stages 1 →
         (∀ v, interleave device success stages 1 mem p.slot = some v → v = d.elements) ∧
         (succeeds success stages 1 = true →
           interleave device success stages 1 mem p.slot = some d.elements) := by

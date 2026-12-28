@@ -10,9 +10,21 @@ type index =
   | Remainder of index * int
 type formula =
   | Load of int * index (* an element of a source *)
-  | Word of int32
+  | Word of int32 (* the number with these bits *)
   | Apply of operation * formula * formula
   | Padded of index * int (* one of the first source, or zero past the length *)
+
+(* The elements of the tensors. *)
+type 'a numbers = {
+  float : bool;
+  word : int32 -> 'a;
+  add : 'a -> 'a -> 'a;
+  sub : 'a -> 'a -> 'a;
+  mul : 'a -> 'a -> 'a;
+}
+
+let i32 =
+  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul }
 
 let rec place = function
   | Thread -> "(global_id 0)"
@@ -32,39 +44,39 @@ let rec index i term = function
   | Quotient (a,n) -> (index i term a) / n
   | Remainder (a,n) -> (index i term a) mod n
 
-let rec text = function
+let rec text float = function
   | Load (k,at) -> "(load x" ^ (string_of_int k) ^ " " ^ (place at) ^ ")"
-  | Word bits -> "(i32 " ^ (Int32.to_string bits) ^ ")"
-  | Apply (Plus,a,b) -> "(add " ^ (text a) ^ " " ^ (text b) ^ ")"
-  | Apply (Minus,a,b) -> "(sub " ^ (text a) ^ " " ^ (text b) ^ ")"
-  | Apply (Times,a,b) -> "(mul " ^ (text a) ^ " " ^ (text b) ^ ")"
+  | Word bits -> if float then ("(f32 0x" ^ (Printf.sprintf "%08lx" bits) ^ ")") else ("(i32 " ^ (Int32.to_string bits) ^ ")")
+  | Apply (Plus,a,b) -> "(add " ^ (text float a) ^ " " ^ (text float b) ^ ")"
+  | Apply (Minus,a,b) -> "(sub " ^ (text float a) ^ " " ^ (text float b) ^ ")"
+  | Apply (Times,a,b) -> "(mul " ^ (text float a) ^ " " ^ (text float b) ^ ")"
   | Padded (at,n) ->
     let j = place at in
     "(select (lt " ^ j ^ " (u32 " ^ (string_of_int n) ^ ")) (load x0 " ^ j ^ ") (i32 0))"
 
-let rec eval sources i term = function
+let rec eval numbers sources i term = function
   | Load (k,at) -> sources.(k).(index i term at)
-  | Word bits -> bits
-  | Apply (Plus,a,b) -> Int32.add (eval sources i term a) (eval sources i term b)
-  | Apply (Minus,a,b) -> Int32.sub (eval sources i term a) (eval sources i term b)
-  | Apply (Times,a,b) -> Int32.mul (eval sources i term a) (eval sources i term b)
+  | Word bits -> numbers.word bits
+  | Apply (Plus,a,b) -> numbers.add (eval numbers sources i term a) (eval numbers sources i term b)
+  | Apply (Minus,a,b) -> numbers.sub (eval numbers sources i term a) (eval numbers sources i term b)
+  | Apply (Times,a,b) -> numbers.mul (eval numbers sources i term a) (eval numbers sources i term b)
   | Padded (at,n) ->
     let j = index i term at in
-    if j < n then sources.(0).(j) else 0l
+    if j < n then sources.(0).(j) else (numbers.word 0l)
 
-let code guard terms formula =
-  "host " ^ string_of_int guard ^ " "
+let code numbers guard terms formula =
+  "host " ^ (if numbers.float then "f32" else "i32") ^ " " ^ string_of_int guard ^ " "
   ^ (match terms with None -> "" | Some n -> "sum " ^ string_of_int n ^ " ")
-  ^ text formula
+  ^ text numbers.float formula
 
-let sum n f =
+let sum numbers n f =
   let rec from term total =
-    if term < n then from (term + 1) (Int32.add total (f term)) else total
+    if term < n then from (term + 1) (numbers.add total (f term)) else total
   in
-  from 0 0l
+  from 0 (numbers.word 0l)
 
-let stage sources guard terms formula =
+let stage numbers sources guard terms formula =
   Array.init guard (fun i ->
       match terms with
-      | None -> eval sources i 0 formula
-      | Some n -> sum n (fun term -> eval sources i term formula))
+      | None -> eval numbers sources i 0 formula
+      | Some n -> sum numbers n (fun term -> eval numbers sources i term formula))

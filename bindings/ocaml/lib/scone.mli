@@ -650,7 +650,9 @@ end
     axes. *)
 module Verified : sig
   type device = Host | GPU
-  type t
+
+  (** A plan for tensors of i32 or f32. *)
+  type 'p t
 
   (** [checker] is the trusted path to the built sconeml-proof executable.
       The program can be closed after compilation. Keep the checker
@@ -661,19 +663,19 @@ module Verified : sig
       them. [reuse] assigns buffers again whose contents are no longer
       needed. No choice changes the result. *)
   val compile : checker:string -> ?map:device -> ?reduce:device ->
-    ?fuse:bool -> ?reuse:bool -> i32 program -> t
+    ?fuse:bool -> ?reuse:bool -> 'p program -> 'p t
 
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
       It has [+], [-], [*], [sum ?axis ?keep], [transpose ?axes],
-      [reshape ~shape], [broadcast ~shape], i32 literals, [let] and local
-      functions. Axes and shapes are literals. *)
-  type source
+      [reshape ~shape], [broadcast ~shape], literals, [let] and local
+      functions. Axes and shapes are literals. Programs of f32 have no [sum] yet. *)
+  type 'p source
 
-  (** Compiles a program for inputs of the given shapes. The checker also
+  (** Compiles a program for inputs of the given type and shapes. The checker also
       derives the meaning of the program from the syntax tree, so that neither
       the PPX nor the graph that it builds is trusted. *)
   val compile_source : checker:string -> ?map:device -> ?reduce:device ->
-    ?fuse:bool -> ?reuse:bool -> (string * int array) array -> source -> t
+    ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
 
   (** From now on, this process runs only programs of [compile_source]. All
       other functions that run something raise [Invalid_argument]. There is no way
@@ -682,23 +684,23 @@ module Verified : sig
   val proofs_required : unit -> bool
 
   (** PPX support: the text of the syntax tree, and the definition. *)
-  val source : string -> i32 Kernel.t -> source
+  val source : string -> 'p Kernel.t -> 'p source
 
   (** The complete list of checker arguments, including the original graph
       and emitted instructions. Preserve argument boundaries and newlines. *)
-  val evidence : t -> string list
+  val evidence : 'p t -> string list
 
   (** Takes exactly the declared inputs, in any order. The checker also
       validates each run before its result is returned. *)
-  val execute : t -> (string * i32 tensor) array -> i32 tensor
+  val execute : 'p t -> (string * 'p tensor) array -> 'p tensor
 
   (** Returns the same result and the complete replay arguments for this
       run, including device completions and buffer releases. *)
-  val execute_with_evidence : t -> (string * i32 tensor) array -> i32 tensor * string list
+  val execute_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor * string list
 
   (** The same for a program with one input. *)
-  val run : t -> i32 tensor -> i32 tensor
-  val run_with_evidence : t -> i32 tensor -> i32 tensor * string list
+  val run : 'p t -> 'p tensor -> 'p tensor
+  val run_with_evidence : 'p t -> 'p tensor -> 'p tensor * string list
 
-  val close : t -> unit
+  val close : 'p t -> unit
 end

@@ -11,9 +11,10 @@ network, from the source text to the result.
 1. [x] M69: Tensors of any rank, repeated axes, `transpose`, `reshape` and `broadcast` in
    [checked plans](verified-plans.md#programs).
 2. [x] M70: `sum` along one axis, as one stage that also computes the terms.
-3. [ ] M71, first part: `matmul` as a fold in ascending order, one thread for each element.
-4. [ ] M72, first part: f32. The order of the operations is proven to be that of the source.
-   The rounding of a single addition or multiplication is an assumption with a test.
+3. [x] M72, first part: [f32](verified-plans.md#f32). The order of the operations is proven to be
+   that of the source. The rounding of a single addition or multiplication is an assumption
+   with a test. This came before `matmul`, which takes no i32 tensors.
+4. [ ] M71, first part: `matmul` as a fold in ascending order, one thread for each element.
 
 Later: blocks, shared memory and barriers in checked matmuls, a proof for the bits of single f32
 operations, and gradients.

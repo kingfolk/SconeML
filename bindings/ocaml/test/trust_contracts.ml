@@ -14,46 +14,66 @@ let vector values = tensor_i32 ~shape:[|Array.length values|] values
 let scalar value = tensor_i32 ~shape:[||] [|value|]
 let signature inputs = Array.map (fun (name,x) -> name,shape x) inputs
 let run ?fuse ?reuse ?(device=V.Host) source inputs =
-  let plan = V.compile_source ~checker ~map:device ~reduce:device ?fuse ?reuse (signature inputs) source in
+  let plan = V.compile_source ~checker ~map:device ~reduce:device ?fuse ?reuse I32 (signature inputs) source in
+  Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (V.execute plan inputs))
+
+(* The same for f32. NaNs are one number, whichever bits they have. *)
+let floats values = tensor_f32 ~shape:[|Array.length values|] (Array.map Int32.float_of_bits values)
+let same a b =
+  a = b || (Float.is_nan (Int32.float_of_bits a) && Float.is_nan (Int32.float_of_bits b))
+let f32_run ~device source inputs =
+  let plan = V.compile_source ~checker ~map:device F32 (signature inputs) source in
   Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (V.execute plan inputs))
 
 (* What the checker reads is what was written, for each form of the language. *)
+let texts = [
+  [%verified fun x y -> x + y*2 - 3], "(program (x y) (sub (add (var x) (mul (var y) (int 2))) (int 3)))";
+  [%verified fun x y -> x - (y - x)], "(program (x y) (sub (var x) (sub (var y) (var x))))";
+  [%verified fun x y -> (* no * y *) x*1_000l + y*(-2147483648)],
+    "(program (x y) (add (mul (var x) (int 1000)) (mul (var y) (int -2147483648))))";
+  [%verified fun x y -> let a = y and b = x in a - b],
+    "(program (x y) (let ((a (var y)) (b (var x))) (sub (var a) (var b))))";
+  [%verified fun x y -> let _ = y in let x = x*x in x],
+    "(program (x y) (let ((_ (var y))) (let ((x (mul (var x) (var x)))) (var x))))";
+  [%verified fun x y -> let f a b = a*b - x in f y (f x y)],
+    "(program (x y) (fun f (a b) (sub (mul (var a) (var b)) (var x)) (call f (var y) (call f (var x) (var y)))))";
+  [%verified fun x y -> sum x * y], "(program (x y) (mul (sum (var x)) (var y)))";
+  [%verified fun x y -> let sum a = a + y in sum x],
+    "(program (x y) (fun sum (a) (add (var a) (var y)) (call sum (var x))))";
+  [%verified fun x y -> let ( + ) a b = a - b in x + y],
+    "(program (x y) (fun + (a b) (sub (var a) (var b)) (call + (var x) (var y))))";
+  [%verified fun x y -> transpose x + transpose ~axes:[|-1|] y],
+    "(program (x y) (add (transpose (var x)) (transpose (-1) (var y))))";
+  [%verified fun x y -> reshape ~shape:[|2;-1|] x * broadcast ~shape:[|2;2|] (reshape ~shape:[||] (sum y))],
+    "(program (x y) (mul (reshape (2 -1) (var x)) (broadcast (2 2) (reshape () (sum (var y))))))";
+  [%verified fun x y -> let reshape a = a + y in reshape x],
+    "(program (x y) (fun reshape (a) (add (var a) (var y)) (call reshape (var x))))";
+  [%verified fun x y -> sum ~axis:0 x - sum ~keep:false y], "(program (x y) (sub (sum (0) (var x)) (sum (var y))))";
+  [%verified fun x y -> sum ~keep:true ~axis:(-1) x * sum ~keep:true (let _ = y in x)],
+    "(program (x y) (mul (sum (-1) keep (var x)) (sum keep (let ((_ (var y))) (var x)))))"]
 let text () =
   let ones = [|"x",vector [|1l;1l|];"y",vector [|1l;1l|]|] in
   List.iter (fun (source,expected) ->
-    let plan = V.compile_source ~checker (signature ones) source in
+    let plan = V.compile_source ~checker I32 (signature ones) source in
+    let found = List.nth (V.evidence plan) 1 in
+    V.close plan;
+    require (found = expected) (Printf.sprintf "the text is %s, not %s" found expected)) texts;
+  let ones = [|"x",tensor_f32 ~shape:[|2|] [|1.;1.|]|] in
+  List.iter (fun (source,expected) ->
+    let plan = V.compile_source ~checker F32 (signature ones) source in
     let found = List.nth (V.evidence plan) 1 in
     V.close plan;
     require (found = expected) (Printf.sprintf "the text is %s, not %s" found expected)) [
-    [%verified fun x y -> x + y*2 - 3], "(program (x y) (sub (add (var x) (mul (var y) (int 2))) (int 3)))";
-    [%verified fun x y -> x - (y - x)], "(program (x y) (sub (var x) (sub (var y) (var x))))";
-    [%verified fun x y -> (* no * y *) x*1_000l + y*(-2147483648)],
-      "(program (x y) (add (mul (var x) (int 1000)) (mul (var y) (int -2147483648))))";
-    [%verified fun x y -> let a = y and b = x in a - b],
-      "(program (x y) (let ((a (var y)) (b (var x))) (sub (var a) (var b))))";
-    [%verified fun x y -> let _ = y in let x = x*x in x],
-      "(program (x y) (let ((_ (var y))) (let ((x (mul (var x) (var x)))) (var x))))";
-    [%verified fun x y -> let f a b = a*b - x in f y (f x y)],
-      "(program (x y) (fun f (a b) (sub (mul (var a) (var b)) (var x)) (call f (var y) (call f (var x) (var y)))))";
-    [%verified fun x y -> sum x * y], "(program (x y) (mul (sum (var x)) (var y)))";
-    [%verified fun x y -> let sum a = a + y in sum x],
-      "(program (x y) (fun sum (a) (add (var a) (var y)) (call sum (var x))))";
-    [%verified fun x y -> let ( + ) a b = a - b in x + y],
-      "(program (x y) (fun + (a b) (sub (var a) (var b)) (call + (var x) (var y))))";
-    [%verified fun x y -> transpose x + transpose ~axes:[|-1|] y],
-      "(program (x y) (add (transpose (var x)) (transpose (-1) (var y))))";
-    [%verified fun x y -> reshape ~shape:[|2;-1|] x * broadcast ~shape:[|2;2|] (reshape ~shape:[||] (sum y))],
-      "(program (x y) (mul (reshape (2 -1) (var x)) (broadcast (2 2) (reshape () (sum (var y))))))";
-    [%verified fun x y -> let reshape a = a + y in reshape x],
-      "(program (x y) (fun reshape (a) (add (var a) (var y)) (call reshape (var x))))";
-    [%verified fun x y -> sum ~axis:0 x - sum ~keep:false y], "(program (x y) (sub (sum (0) (var x)) (sum (var y))))";
-    [%verified fun x y -> sum ~keep:true ~axis:(-1) x * sum ~keep:true (let _ = y in x)],
-      "(program (x y) (mul (sum (-1) keep (var x)) (sum keep (let ((_ (var y))) (var x)))))"]
+    [%verified fun x -> x*0.1 + 1e3 - (-0.)],
+      "(program (x) (sub (add (mul (var x) (f32 3dcccccd)) (f32 447a0000)) (f32 80000000)))";
+    (* The smallest normal number, the largest one, and one with 9 digits. *)
+    [%verified fun x -> 0x1p-126 - x*3.40282347e+38 + 1.000_000_12],
+      "(program (x) (add (sub (f32 00800000) (mul (var x) (f32 7f7fffff))) (f32 3f800001)))"]
 
 (* Only exit status 0 together with the exact words is an acceptance. *)
 let checkers () =
   let source = [%verified fun x -> x + 1] in
-  let compile checker = V.close (V.compile_source ~checker [|"x",[|2|]|] source) in
+  let compile checker = V.close (V.compile_source ~checker I32 [|"x",[|2|]|] source) in
   compile checker;
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   List.iter (fun script ->
@@ -62,8 +82,8 @@ let checkers () =
       Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
       Unix.chmod path 0o700;
       reject script (fun () -> compile path)))
-    ["echo 'scone7 accepted'; exit 1"; "echo 'scone7 accepted'; kill -9 $$"; "echo 'queue accepted'";
-     "echo 'scone7 accepted.'"; "echo 'scone7 accepted' >&2"; "exit 0"]
+    ["echo 'scone8 accepted'; exit 1"; "echo 'scone8 accepted'; kill -9 $$"; "echo 'queue accepted'";
+     "echo 'scone8 accepted.'"; "echo 'scone8 accepted' >&2"; "exit 0"]
 
 (* All operations on all pairs of critical words, alone and nested in one stage,
    and passes over odd lengths. *)
@@ -87,6 +107,48 @@ let forms device () =
     let xs = Array.init length (fun i -> edges.(i mod n)) in
     require (run ~device [%verified fun x -> sum x] [|"x",vector xs|] = [|Array.fold_left Int32.add 0l xs|])
       (Printf.sprintf "the sum of %d elements" length)) [0;1;2;3;5;31;33;63;65;1025]
+
+(* The proofs hold for any function in the place of a single f32 operation, if the
+   host and the device both compute that one. It is the function that ordinary
+   programs have, whose CPU backend rounds and flushes with integers. Numbers near
+   the smallest normal one and products that meet it tell the rules apart. *)
+let f32_edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;0x20000000l;
+  0x20000001l;0x33800000l;0x34000000l;0x3effffffl;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x4b800001l;
+  0x7f7fffffl;0x7f800000l;0x7fc00000l;0x7f800001l|]
+let f32_rules () =
+  let edges = Array.append f32_edges (Array.map (Int32.logor 0x80000000l) f32_edges) in
+  let n = Array.length edges and more = 20_000 and state = Random.State.make [|72|] in
+  let int = Random.State.int state in
+  let number exponent = Int32.logor (Int32.shift_left (Int32.of_int (max 0 (min 254 exponent))) 23)
+    (Int32.logand (Random.State.bits32 state) 0x807fffffl) in
+  let pairs = Array.init (n*n+more) (fun i ->
+    if i < n*n then edges.(i/n),edges.(i mod n) else match i mod 4 with
+      | 0 -> Random.State.bits32 state,Random.State.bits32 state
+      | 1 -> let e = 1 + int 126 in number e,number (127-e + int 3)   (* a product near 2^-126 *)
+      | 2 -> number (int 4),number (int 4)                            (* a sum near it *)
+      | _ -> let e = int 255 in number e,number (e + int 50 - 25)) in
+  let x = floats (Array.map fst pairs) and y = floats (Array.map snd pairs) in
+  let inputs = [|"x",x;"y",y;"s",tensor_f32 ~shape:[||] [|-3.|]|] in
+  List.iter (fun (what,source,definition) ->
+    let p = Kernel.compile F32 (signature inputs) definition in
+    let expected = bits (execute p inputs) in
+    close_program p;
+    List.iter (fun device ->
+      Array.iteri (fun i found ->
+        if not (same found expected.(i)) then
+          let x,y = pairs.(i) in
+          failwith (Printf.sprintf "%s of %08lx and %08lx is %08lx, not %08lx" what x y found expected.(i)))
+        (f32_run ~device source inputs)) devices) [
+    "the sum",[%verified fun x y s -> let _ = s in x + y],[%scone fun x y s -> let _ = s in x + y];
+    "the difference",[%verified fun x y s -> let _ = s in x - y],[%scone fun x y s -> let _ = s in x - y];
+    "the product",[%verified fun x y s -> let _ = s in x * y],[%scone fun x y s -> let _ = s in x * y];
+    (* Nothing is contracted, moved or left out. *)
+    "a product and a sum",[%verified fun x y s -> x*y + s],[%scone fun x y s -> x*y + s];
+    "a product less a product",[%verified fun x y s -> x*y - x*s],[%scone fun x y s -> x*y - x*s];
+    "sums from both sides",[%verified fun x y s -> (x + y) + s - (x + (y + s))],
+      [%scone fun x y s -> (x + y) + s - (x + (y + s))];
+    "neutral operands",[%verified fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)],
+      [%scone fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)]]
 
 (* Every index is a sum of quotients, remainders and products. Here they are for
    all orders of four axes, for repeated axes, and for more elements than fit in
@@ -199,7 +261,7 @@ let order () =
   let source = V.source ("(program (x y) " ^ chain 0 "x" "y" ^ ")") (Kernel.make [|"x";"y"|] define) in
   let inputs = [|"x",vector xs;"y",vector ys|] in
   List.iter (fun device ->
-    let plan = V.compile_source ~checker ~map:device ~fuse:false (signature inputs) source in
+    let plan = V.compile_source ~checker ~map:device ~fuse:false I32 (signature inputs) source in
     for _ = 1 to 3 do
       require (bits (V.execute plan inputs) = expected) "a chain of dependent stages"
     done;
@@ -211,6 +273,9 @@ let copies () =
   List.iter (fun n ->
     let xs = Array.init n (fun _ -> Random.State.bits32 state) in
     List.iter (fun device ->
+      (* No operation, so subnormal f32 numbers stay. *)
+      require (Array.for_all2 same (f32_run ~device [%verified fun x -> reshape ~shape:[|1;-1|] x] [|"x",floats xs|]) xs)
+        (Printf.sprintf "a copy of %d f32 elements" n);
       require (run ~device [%verified fun x -> x + 0] [|"x",vector xs|] = xs)
         (Printf.sprintf "a copy of %d elements" n)) devices) [0;1;3;64;1023;65_537]
 
@@ -225,7 +290,7 @@ let isolation () =
     let ys = Array.map (Int32.mul s) xs in
     let total = Array.fold_left (fun t y -> Int32.add t (Int32.mul y y)) 0l ys in
     let expected = Array.map (Int32.sub total) ys in
-    let plan = V.compile_source ~checker ~map:device ~reduce:device ~fuse:false (signature inputs) source in
+    let plan = V.compile_source ~checker ~map:device ~reduce:device ~fuse:false I32 (signature inputs) source in
     for _ = 1 to 12 do
       require (bits (V.execute plan inputs) = expected) "a run disturbed by another"
     done;
@@ -260,7 +325,7 @@ let only_proofs () =
   let kernel = Compute.compile ~backend:CPU double in
   let safe = Compute.compile_verified ~backend:CPU double in
   let source = [%verified fun x -> x + 1] in
-  let plan = V.compile_source ~checker [|"x",[|3|]|] source in
+  let plan = V.compile_source ~checker I32 [|"x",[|3|]|] source in
   let buffers () = Compute.Buffer.(of_array I32 [|1l|],create I32 1) in
   let entries = [
     "execute",(fun () -> ignore (execute p inputs));
@@ -301,5 +366,5 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["views",views; "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
+    @ ["f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")

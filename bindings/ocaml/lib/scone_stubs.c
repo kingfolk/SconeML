@@ -380,11 +380,13 @@ CAMLprim value scone_finish(value v, value results) {
   check(s, &e);
   CAMLreturn(out);
 }
-CAMLprim value scone_graph_i32(value v) {
+CAMLprim value scone_graph(value v, value f32) {
   CAMLparam1(v);
   char text[SCONEML_I32_GRAPH_CAPACITY];
   sconeml_error e;
-  check(sconeml_program_i32_graph(owner(v, &program_ops), text, sizeof text, &e), &e);
+  const sconeml_program *p = owner(v, &program_ops);
+  check(Bool_val(f32) ? sconeml_program_f32_graph(p, text, sizeof text, &e)
+                      : sconeml_program_i32_graph(p, text, sizeof text, &e), &e);
   CAMLreturn(caml_copy_string(text));
 }
 CAMLprim value scone_verify(value v) {

@@ -5,50 +5,52 @@ its buffer. The checker follows which node of the graph each slot holds.
 Fusion, splitting, sharing, slot reuse and placement need no rules of their
 own: a plan is right if the last slot holds the root. -/
 namespace Scone
+variable {α : Type} [Arithmetic α]
 
 /-! ## Adjacent-pair reduction -/
 
-def pairs : Vec → Vec
+def pairs : List α → List α
   | [] => []
   | [x] => [x]
-  | x :: y :: xs => (x + y) :: pairs xs
+  | x :: y :: xs => Arith.add.apply x y :: pairs xs
 
-theorem pairs_sum (xs : Vec) : sum (pairs xs) = sum xs := by
+theorem pairs_sum (i32 : Element.of α = .i32) (xs : List α) : sum (pairs xs) = sum xs := by
   induction xs using pairs.induct with
   | case1 => rfl
   | case2 => rfl
-  | case3 x y xs ih => simp [pairs, sum, ih, BitVec.add_assoc]
+  | case3 x y xs ih => simp only [pairs, sum, ih, Arith.apply, Arithmetic.assoc i32]
 
-theorem pairs_length (xs : Vec) : (pairs xs).length = (xs.length + 1) / 2 := by
+theorem pairs_length (xs : List α) : (pairs xs).length = (xs.length + 1) / 2 := by
   induction xs using pairs.induct with
-  | case1 => rfl
+  | case1 => simp [pairs]
   | case2 => simp [pairs]
   | case3 x y xs ih => simp [pairs, ih]; omega
 
 -- The pass over an empty input emits a single identity.
-def halve (xs : Vec) : Vec := if xs.isEmpty then [0] else pairs xs
+def halve (xs : List α) : List α := if xs.isEmpty then [zero] else pairs xs
 def half (n : Nat) : Nat := max 1 ((n+1)/2)
 
-theorem halve_sum (xs : Vec) : sum (halve xs) = sum xs := by
+theorem halve_sum (i32 : Element.of α = .i32) (xs : List α) : sum (halve xs) = sum xs := by
   cases xs with
-  | nil => simp [halve, sum]
-  | cons x xs => simpa [halve] using pairs_sum (x :: xs)
+  | nil => exact (Arithmetic.zeros i32 zero).1
+  | cons x xs => simpa [halve] using pairs_sum i32 (x :: xs)
 
-theorem halve_length (xs : Vec) : (halve xs).length = half xs.length := by
+theorem halve_length (xs : List α) : (halve xs).length = half xs.length := by
   cases xs with
-  | nil => rfl
+  | nil => simp [halve, half]
   | cons x xs => simp [halve, pairs_length, half]; omega
 
-theorem pair_read (xs : Vec) (i : Nat) :
-    readZero (pairs xs) i = readZero xs (2*i) + readZero xs (2*i+1) := by
+theorem pair_read (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
+    readZero (pairs xs) i = Arith.add.apply (readZero xs (2*i)) (readZero xs (2*i+1)) := by
+  have add_zero : ∀ x : α, x = Arith.add.apply x zero := fun x => (Arithmetic.zeros i32 x).1.symm
   induction xs using pairs.induct generalizing i with
-  | case1 => simp [pairs, readZero]
+  | case1 => simpa [pairs, readZero] using add_zero zero
   | case2 x =>
     cases i with
-    | zero => simp [readZero, pairs]
+    | zero => simpa [readZero, pairs] using add_zero x
     | succ i =>
       have h : 2 * (i+1) = i * 2 + 2 := by omega
-      simp [readZero, pairs, h, Nat.add_assoc]
+      simpa [readZero, pairs, h, Nat.add_assoc] using add_zero zero
   | case3 x y xs ih =>
     cases i with
     | zero => simp [pairs, readZero]
@@ -58,26 +60,29 @@ theorem pair_read (xs : Vec) (i : Nat) :
       rw [k, h, pairs]
       simpa [readZero] using ih i
 
-theorem halve_read (xs : Vec) (i : Nat) :
-    readZero (halve xs) i = readZero xs (2*i) + readZero xs (2*i+1) := by
+theorem halve_read (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
+    readZero (halve xs) i = Arith.add.apply (readZero xs (2*i)) (readZero xs (2*i+1)) := by
   cases xs with
-  | nil => cases i <;> simp [readZero, halve]
-  | cons x xs => simpa [halve] using pair_read (x::xs) i
+  | nil =>
+    have none_ : Arith.add.apply (zero : α) zero = zero := (Arithmetic.zeros i32 zero).1
+    cases i <;> simp [readZero, halve, none_]
+  | cons x xs => simpa [halve] using pair_read i32 (x::xs) i
 
-def halves : Nat → Vec → Vec
+def halves : Nat → List α → List α
   | 0, xs => xs
   | k+1, xs => halve (halves k xs)
 
-theorem halves_sum (k : Nat) (xs : Vec) : sum (halves k xs) = sum xs := by
+theorem halves_sum (i32 : Element.of α = .i32) (k : Nat) (xs : List α) :
+    sum (halves k xs) = sum xs := by
   induction k with
   | zero => rfl
-  | succ k ih => rw [halves, halve_sum, ih]
+  | succ k ih => rw [halves, halve_sum i32, ih]
 
-theorem halves_single (k : Nat) (xs : Vec) (h : (halves k xs).length = 1) :
-    halves k xs = [sum xs] := by
+theorem halves_single (i32 : Element.of α = .i32) (k : Nat) (xs : List α)
+    (h : (halves k xs).length = 1) : halves k xs = [sum xs] := by
   obtain ⟨x, e⟩ := List.length_eq_one_iff.mp h
-  rw [← halves_sum k xs, e]
-  simp [sum]
+  rw [← halves_sum i32 k xs, e]
+  exact congrArg (· :: []) (Arithmetic.zeros i32 x).1.symm
 
 /-! ## Lowered expressions -/
 
@@ -90,15 +95,15 @@ inductive Formula where
   | binary (op : Arith) (x y : Formula)
   | padded (at_ : Index) (limit : Nat)
 
-def Formula.evalAt (fetch : Nat → Nat → Word) (p : Point) : Formula → Word
+def Formula.evalAt (fetch : Nat → Nat → α) (p : Point) : Formula → α
   | .load k e => fetch k (e.eval p)
-  | .constant v => v
+  | .constant v => Arithmetic.word v
   | .binary op x y => op.apply (evalAt fetch p x) (evalAt fetch p y)
-  | .padded e n => if e.eval p < n then fetch 0 (e.eval p) else 0
+  | .padded e n => if e.eval p < n then fetch 0 (e.eval p) else zero
 
-def fetchFrom (vs : List Vec) (k j : Nat) : Word := readZero (vs[k]?.getD []) j
+def fetchFrom (vs : List (List α)) (k j : Nat) : α := readZero (vs[k]?.getD []) j
 
-def Formula.eval (vs : List Vec) : Point → Formula → Word := Formula.evalAt (fetchFrom vs)
+def Formula.eval (vs : List (List α)) : Point → Formula → α := Formula.evalAt (fetchFrom vs)
 
 def Formula.pair (n : Nat) : Formula :=
   let left := .times .thread 2
@@ -243,7 +248,7 @@ def checkReduce (g : Graph) (shapes : List (Option Shape)) (held : List (Option 
   | some (.unary .sum a), [some c] =>
     match passLength shapes a t.node c with
     | some n =>
-      if t.count = n ∧ t.guard = half n then
+      if g.element = .i32 ∧ t.count = n ∧ t.guard = half n then
         some (.pair n, if t.guard = 1 then .node t.node else .pass t.node t.guard)
       else none
     | none => none
@@ -257,7 +262,7 @@ def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
     | some s =>
       match lower g shapes held t.limit (g.nodes.length + 1) a (along s axis .thread) with
       | some f =>
-        if axis < s.length ∧ t.guard = size (s.eraseIdx axis) ∧ t.count = s.getD axis 0 then
+        if g.element = .i32 ∧ axis < s.length ∧ t.guard = size (s.eraseIdx axis) ∧ t.count = s.getD axis 0 then
           some (f, .node t.node) else none
       | none => none
     | none => none
@@ -336,14 +341,14 @@ def compile (g : Graph) (p : Plan) : Option (List Stage) :=
 /-! ## Execution -/
 
 -- A slot is invalid if the work that produces it failed.
-abbrev Memory := Nat → Option Vec
+abbrev Memory (α : Type) := Nat → Option (List α)
 
-def collect : List (Option α) → Option (List α)
+def collect {β : Type} : List (Option β) → Option (List β)
   | [] => some []
   | none :: _ => none
   | some x :: xs => (collect xs).map (x :: ·)
 
-theorem collect_get (xs : List (Option α)) (ys : List α) (h : collect xs = some ys) :
+theorem collect_get {β : Type} (xs : List (Option β)) (ys : List β) (h : collect xs = some ys) :
     xs = ys.map some := by
   induction xs generalizing ys with
   | nil => simp only [collect, Option.some.injEq] at h; subst h; rfl
@@ -356,7 +361,7 @@ theorem collect_get (xs : List (Option α)) (ys : List α) (h : collect xs = som
       rw [ih zs hz]
       rfl
 
-theorem collect_total (xs : List (Option α)) (h : ∀ x ∈ xs, x.isSome = true) :
+theorem collect_total {β : Type} (xs : List (Option β)) (h : ∀ x ∈ xs, x.isSome = true) :
     (collect xs).isSome = true := by
   induction xs with
   | nil => rfl
@@ -364,26 +369,26 @@ theorem collect_total (xs : List (Option α)) (h : ∀ x ∈ xs, x.isSome = true
     obtain ⟨_, rfl⟩ := Option.isSome_iff_exists.mp (h x (by simp))
     simpa [collect] using ih (fun y hy => h y (by simp [hy]))
 
-def Stage.sources (s : Stage) (mem : Memory) : Option (List Vec) :=
+def Stage.sources (s : Stage) (mem : Memory α) : Option (List (List α)) :=
   collect (s.step.srcs.map (fun s => mem s.1))
 
 -- Every active thread stores the value of the lowered expression, or the sum of
 -- its values.
-def Stage.value (s : Stage) (fetch : Nat → Nat → Word) (i : Nat) : Word :=
+def Stage.value (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
   match s.step.terms with
   | none => s.formula.evalAt fetch ⟨i, 0⟩
   | some n => fold n fun k => s.formula.evalAt fetch ⟨i, k⟩
 
-def Stage.output (s : Stage) (vs : List Vec) : Vec :=
+def Stage.output (s : Stage) (vs : List (List α)) : List α :=
   List.ofFn (fun i : Fin s.step.guard => s.value (fetchFrom vs) i.val)
 
-def Memory.set (mem : Memory) (slot : Nat) (v : Option Vec) : Memory :=
+def Memory.set (mem : Memory α) (slot : Nat) (v : Option (List α)) : Memory α :=
   fun i => if i = slot then v else mem i
 
 -- An asynchronous stage may fail after its submission. Its result and all
 -- values that depend on it are then invalid. Reusing a slot replaces the
 -- old value, including its status.
-def execute (success : Nat → Bool) : List Stage → Nat → Memory → Memory
+def execute (success : Nat → Bool) : List Stage → Nat → Memory α → Memory α
   | [], _, mem => mem
   | s :: ss, version, mem =>
     let value := if success version then (s.sources mem).map s.output else none
@@ -396,9 +401,9 @@ def succeeds (success : Nat → Bool) : List Stage → Nat → Bool
 /-! ## Soundness -/
 
 section Soundness
-variable (g : Graph) (vals : List (Option Datum))
+variable (g : Graph) (vals : List (Option (Datum α)))
 
-def Represents (c : Content) (v : Vec) : Prop :=
+def Represents (c : Content) (v : List α) : Prop :=
   match c with
   | .node r => ∃ d, vals[r]?.join = some d ∧ v = d.elements
   | .pass s n => ∃ a x k, g.nodes[s]? = some (.unary .sum a) ∧ vals[a]?.join = some x ∧
@@ -406,13 +411,13 @@ def Represents (c : Content) (v : Vec) : Prop :=
 
 -- The central lemma. Whatever is fused, the rebuilt expression computes the
 -- element of its node that the index names.
-theorem lower_sound (args : List Datum) (shapes : List (Option Shape))
+theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
-    (held : List (Option Content)) (vs : List Vec)
+    (held : List (Option Content)) (vs : List (List α))
     (sources : ∀ (k : Nat) (c : Content), held[k]? = some (some c) → ∃ v, vs[k]? = some v ∧ Represents g vals c v)
     (limit p : Point) (active : p.Below limit) (fuel r : Nat) (e : Index) (f : Formula)
-    (h : lower g shapes held limit fuel r e = some f) (d : Datum)
+    (h : lower g shapes held limit fuel r e = some f) (d : Datum α)
     (value : vals[r]?.join = some d) : f.eval vs p = readZero d.elements (e.eval p) := by
   induction fuel generalizing r e f d with
   | zero => simp [lower] at h
@@ -480,18 +485,18 @@ theorem lower_sound (args : List Datum) (shapes : List (Option Shape))
         · contradiction
     · contradiction
 
-private theorem pair_formula (xs : Vec) (i : Nat) :
+private theorem pair_formula (i32 : Element.of α = .i32) (xs : List α) (i : Nat) :
     (Formula.pair xs.length).eval [xs] ⟨i, 0⟩ = readZero (halve xs) i := by
-  have padded : ∀ j, (if j < xs.length then readZero xs j else 0) = readZero xs j := by
+  have padded : ∀ j, (if j < xs.length then readZero xs j else zero) = readZero xs j := by
     intro j
     split
     · rfl
     · rename_i h
       simp [readZero, List.getElem?_eq_none (Nat.le_of_not_lt h)]
-  rw [halve_read, ← padded (2*i), ← padded (2*i+1), Nat.mul_comm 2 i]
+  rw [halve_read i32, ← padded (2*i), ← padded (2*i+1), Nat.mul_comm 2 i]
   rfl
 
-private theorem ofFn_elements (n : Nat) (f : Nat → Word) (v : Vec) (len : v.length = n)
+private theorem ofFn_elements (n : Nat) (f : Nat → α) (v : List α) (len : v.length = n)
     (h : ∀ i, i < n → f i = readZero v i) : List.ofFn (fun i : Fin n => f i.val) = v := by
   apply List.ext_getElem
   · simp [len]
@@ -502,7 +507,7 @@ private theorem ofFn_elements (n : Nat) (f : Nat → Word) (v : Vec) (len : v.le
 
 theorem represents_length (shapes : List (Option Shape))
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
-    (c : Content) (v : Vec) (h : Represents g vals c v) : live shapes (some c) = some v.length := by
+    (c : Content) (v : List α) (h : Represents g vals c v) : live shapes (some c) = some v.length := by
   cases c with
   | node r =>
     obtain ⟨d, hd, rfl⟩ := h
@@ -511,9 +516,10 @@ theorem represents_length (shapes : List (Option Shape))
     obtain ⟨_, _, _, _, _, _, _, len⟩ := h
     simp [live, len]
 
-theorem fold_congr (n : Nat) (f g : Nat → Word) (h : ∀ k < n, f k = g k) : fold n f = fold n g := by
-  have : ∀ (ks : List Nat) (total : Word), (∀ k ∈ ks, k < n) →
-      ks.foldl (fun total k => total + f k) total = ks.foldl (fun total k => total + g k) total := by
+theorem fold_congr (n : Nat) (f g : Nat → α) (h : ∀ k < n, f k = g k) : fold n f = fold n g := by
+  have : ∀ (ks : List Nat) (total : α), (∀ k ∈ ks, k < n) →
+      ks.foldl (fun total k => Arith.add.apply total (f k)) total =
+        ks.foldl (fun total k => Arith.add.apply total (g k)) total := by
     intro ks
     induction ks with
     | nil => intros; rfl
@@ -524,11 +530,12 @@ theorem fold_congr (n : Nat) (f g : Nat → Word) (h : ∀ k < n, f k = g k) : f
   exact this _ _ fun k hk => List.mem_range.mp hk
 
 -- What a checked stage writes is what the checker says that its slot holds.
-theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
+theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α))
+    (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (env : Slots) (t : Step) (stage : Stage) (c : Content)
-    (h : checkStep g shapes env t = some (stage, c)) (vs : List Vec)
+    (h : checkStep g shapes env t = some (stage, c)) (vs : List (List α))
     (sources : ∀ (k : Nat) (c : Content), (heldBy env t)[k]? = some (some c) →
       ∃ v, vs[k]? = some v ∧ Represents g vals c v)
     (count : vs.length = t.srcs.length) :
@@ -581,6 +588,7 @@ theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
           have single : vs = [v] := by
             obtain ⟨w, rfl⟩ := List.length_eq_one_iff.mp (count.trans one)
             simpa using hv
+          have i32 : Element.of α = .i32 := typeof.trans ok.1
           -- The source is the operand after some passes.
           have source : ∃ x k, vals[a]?.join = some x ∧ x.shape ≠ [] ∧
               v = halves k x.elements ∧ v.length = n := by
@@ -613,18 +621,18 @@ theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
           have out : List.ofFn (fun i : Fin t.guard =>
               (Formula.pair n).evalAt (fetchFrom vs) ⟨i.val, 0⟩) = halves (k+1) x.elements := by
             apply ofFn_elements _ (fun i => Formula.eval vs ⟨i, 0⟩ _)
-            · rw [halves, halve_length, hn, ok.2]
+            · rw [halves, halve_length, hn, ok.2.2]
             · intro i _
-              rw [single, ← hn, pair_formula, halves]
+              rw [single, ← hn, pair_formula i32, halves]
           rw [out]
           have length : (halves (k+1) x.elements).length = t.guard := by
-            rw [halves, halve_length, hn, ok.2]
+            rw [halves, halve_length, hn, ok.2.2]
           split
           · rename_i last
             refine ⟨tabulate [] fun _ => sum x.elements, ?_, ?_⟩
             · rw [step _ _ node, Node.value, hx]
-              simp [Datum.unary, Unary.shape, axes, Unary.element]
-            · rw [halves_single _ _ (length.trans last)]
+              simp [Datum.unary, Unary.shape, i32, axes, Unary.at]
+            · rw [halves_single i32 _ _ (length.trans last)]
               rfl
           · exact ⟨a, x, k+1, node, hx, axes, rfl, length⟩
         · contradiction
@@ -651,18 +659,18 @@ theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
             have value : vals[t.node]?.join = some (tabulate (x.shape.eraseIdx axis) fun cs =>
                 fold (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)) := by
               rw [step _ _ node, Node.value, hx]
-              simp [Datum.unary, Unary.shape, ok.1, Unary.element]
+              simp [Datum.unary, Unary.shape, typeof, ok.1, ok.2.1, Unary.at]
             refine ⟨_, value, ?_⟩
             apply ofFn_elements _ (fun i => fold t.count fun k => Formula.eval vs ⟨i, k⟩ _)
-            · rw [Datum.sized, ok.2.1]; rfl
+            · rw [Datum.sized, ok.2.2.1]; rfl
             · intro i hi
-              have low : i < size (x.shape.eraseIdx axis) := ok.2.1 ▸ hi
-              rw [tabulate_read _ _ _ low, ok.2.2]
+              have low : i < size (x.shape.eraseIdx axis) := ok.2.2.1 ▸ hi
+              rw [tabulate_read _ _ _ low, ok.2.2.2]
               apply fold_congr
               intro k hk
               rw [lower_sound g vals args shapes step typed _ vs sources _ ⟨i, k⟩
-                ⟨hi, by simpa [Step.limit, terms, ok.2.2] using hk⟩ _ _ _ _ hf x hx]
-              exact along_sound x axis ok.1 .thread ⟨i, k⟩ low
+                ⟨hi, by simpa [Step.limit, terms, ok.2.2.2] using hk⟩ _ _ _ _ hf x hx]
+              exact along_sound x axis ok.2.1 .thread ⟨i, k⟩ low
           · contradiction
         · contradiction
       · contradiction
@@ -670,16 +678,16 @@ theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
 
 -- Every valid slot holds what the checker recorded, and no slot is invalid
 -- unless a stage failed.
-def Agrees (env : Slots) (mem : Memory) (ok : Bool) : Prop :=
+def Agrees (env : Slots) (mem : Memory α) (ok : Bool) : Prop :=
   ∀ slot e, env slot = some e →
     (∀ v, mem slot = some v → Represents g vals e.content v) ∧
     (ok = true → (mem slot).isSome = true)
 
-theorem steps_sound (args : List Datum) (shapes : List (Option Shape))
+theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
-    (version : Nat) (mem : Memory) (ok : Bool)
+    (version : Nat) (mem : Memory α) (ok : Bool)
     (h : checkSteps g shapes env version ts = some (env', stages))
     (inv : Agrees g vals env mem ok) :
     Agrees g vals env' (execute success stages version mem)
@@ -715,7 +723,7 @@ theorem steps_sound (args : List Datum) (shapes : List (Option Shape))
             rw [same] at got
             have lengths : vs.length = t.srcs.length := by
               simpa using (congrArg List.length got).symm
-            apply stage_sound g vals args shapes step typed env t stage c checked vs _ lengths
+            apply stage_sound g vals typeof args shapes step typed env t stage c checked vs _ lengths
             intro k c' hk
             simp only [heldBy, List.getElem?_map, Option.map_eq_some_iff] at hk
             obtain ⟨s, hs, e', he', rfl⟩ := hk
@@ -746,10 +754,10 @@ theorem steps_sound (args : List Datum) (shapes : List (Option Shape))
 end Soundness
 
 -- Initially only the slots of the inputs matter.
-def Loaded (g : Graph) (args : List Datum) (mem : Memory) : Prop :=
+def Loaded (g : Graph) (args : List (Datum α)) (mem : Memory α) : Prop :=
   ∀ i, i < g.inputs.length → mem i = args[i]?.map Datum.elements
 
-private theorem initial_agrees (g : Graph) (args : List Datum) (mem : Memory)
+private theorem initial_agrees (g : Graph) (args : List (Datum α)) (mem : Memory α)
     (ordered : g.ordered = true) (accepts : g.Accepts args) (loaded : Loaded g args mem) :
     Agrees g (g.values args) (initial g) mem true := by
   intro slot e he
@@ -761,7 +769,7 @@ private theorem initial_agrees (g : Graph) (args : List Datum) (mem : Memory)
     have node : g.nodes[r]? = some (.input slot) := by
       rw [List.getElem?_eq_getElem hk]; simpa using eq
     have count : slot < args.length := by
-      have := congrArg List.length accepts
+      have := congrArg List.length accepts.1
       simp only [List.length_map] at this
       omega
     have value : (g.values args)[r]?.join = some args[slot] := by
@@ -775,7 +783,7 @@ private theorem initial_agrees (g : Graph) (args : List Datum) (mem : Memory)
 -- read is the meaning of the graph, and without failures there is one. The
 -- caller also gets the right shape.
 theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p = some stages)
-    (args : List Datum) (accepts : g.Accepts args) (mem : Memory) (loaded : Loaded g args mem)
+    (args : List (Datum α)) (accepts : g.Accepts args) (mem : Memory α) (loaded : Loaded g args mem)
     (success : Nat → Bool) :
     ∃ d, g.eval args = some d ∧ d.shape = p.shape ∧
       (∀ v, execute success stages 1 mem p.slot = some v → v = d.elements) ∧
@@ -790,7 +798,7 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
       · rename_i final
         simp only [Option.some.injEq] at h
         subst h
-        have inv := steps_sound g (g.values args) args g.shapes
+        have inv := steps_sound g (g.values args) accepts.2 args g.shapes
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
           success p.steps _ _ _ 1 mem true steps
           (initial_agrees g args mem ordered accepts loaded)
@@ -816,7 +824,7 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
 -- wherever their stages run and whichever slots they use.
 theorem plans_agree (g : Graph) (p q : Plan) (ps qs : List Stage)
     (hp : compile g p = some ps) (hq : compile g q = some qs)
-    (args : List Datum) (accepts : g.Accepts args) (mem mem' : Memory)
+    (args : List (Datum α)) (accepts : g.Accepts args) (mem mem' : Memory α)
     (loaded : Loaded g args mem) (loaded' : Loaded g args mem') :
     execute (fun _ => true) ps 1 mem p.slot = execute (fun _ => true) qs 1 mem' q.slot := by
   have all : ∀ (ss : List Stage) v, succeeds (fun _ => true) ss v = true := by

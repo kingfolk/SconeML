@@ -1,11 +1,66 @@
 import Std
 
-/- The source language: graphs over i32 tensors. This file is the definition
-that all other statements refer to. It has no notion of a device, a buffer or a
-plan. All arithmetic on data wraps. -/
+/- The source language: graphs over tensors of i32 or f32 numbers. This file is
+the definition that all other statements refer to. It has no notion of a device,
+a buffer or a plan. -/
 namespace Scone
 abbrev Word := BitVec 32
-abbrev Vec := List Word
+
+/-! ## Numbers -/
+
+inductive Element where
+  | i32
+  | f32
+  deriving DecidableEq, Repr
+
+inductive Arith where
+  | add
+  | sub
+  | mul
+  deriving DecidableEq, Repr
+
+-- The numbers of a tensor, and what the operations compute. The order of the
+-- terms of a sum does not matter for i32. Nothing of this kind is known of f32.
+class Arithmetic (α : Type) where
+  element : Element
+  word : Word → α                    -- the number with these bits
+  apply : Arith → α → α → α
+  assoc : element = .i32 → ∀ x y z,
+    apply .add (apply .add x y) z = apply .add x (apply .add y z)
+  zeros : element = .i32 → ∀ x, apply .add x (word 0) = x ∧ apply .add (word 0) x = x
+
+abbrev Element.of (α : Type) [Arithmetic α] : Element := Arithmetic.element α
+
+def zero [Arithmetic α] : α := Arithmetic.word 0
+
+def Arith.apply [Arithmetic α] (op : Arith) (x y : α) : α := Arithmetic.apply op x y
+
+-- All arithmetic on i32 numbers wraps.
+instance : Arithmetic Word where
+  element := .i32
+  word bits := bits
+  apply
+    | .add, x, y => x + y
+    | .sub, x, y => x - y
+    | .mul, x, y => x * y
+  assoc _ := BitVec.add_assoc
+  zeros _ x := ⟨BitVec.add_zero x, BitVec.zero_add x⟩
+
+-- What a machine does with f32 numbers. A statement about all of these says
+-- that a result has the operations and the order of the program, whatever the
+-- rounding of a single one is. NaNs that differ in their bits are one number.
+structure Floats where
+  Number : Type
+  word : Word → Number
+  apply : Arith → Number → Number → Number
+
+def Element.Number (F : Floats) : Element → Type
+  | .i32 => Word
+  | .f32 => F.Number
+
+instance (F : Floats) : (e : Element) → Arithmetic (e.Number F)
+  | .i32 => inferInstanceAs (Arithmetic Word)
+  | .f32 => ⟨.f32, F.word, F.apply, nofun, nofun⟩
 
 /-! ## Tensors -/
 
@@ -25,40 +80,31 @@ def coordinates : Shape → Nat → List Nat
   | [], _ => []
   | _ :: s, i => i / size s :: coordinates s (i % size s)
 
-structure Datum where
+structure Datum (α : Type) where
   shape : Shape
-  elements : Vec
+  elements : List α
   sized : elements.length = size shape
   deriving DecidableEq, Repr
 
 -- Out of range is zero. Only accesses inside the range occur in proofs about
 -- plans, and the padded leaf of a reduction, which is zero by definition.
-def readZero (xs : Vec) (i : Nat) : Word := xs[i]?.getD 0
+def readZero [Arithmetic α] (xs : List α) (i : Nat) : α := xs[i]?.getD zero
 
-def Datum.at (x : Datum) (cs : List Nat) : Word := readZero x.elements (position x.shape cs)
+def Datum.at [Arithmetic α] (x : Datum α) (cs : List Nat) : α := readZero x.elements (position x.shape cs)
 
 -- The tensor with the element f cs at the coordinates cs.
-def tabulate (s : Shape) (f : List Nat → Word) : Datum :=
+def tabulate (s : Shape) (f : List Nat → α) : Datum α :=
   ⟨s, List.ofFn fun i : Fin (size s) => f (coordinates s i), by simp⟩
 
-def scalar (x : Word) : Datum := ⟨[], [x], rfl⟩
+def scalar (x : α) : Datum α := ⟨[], [x], rfl⟩
 
 /-! ## Operations -/
 
-inductive Arith where
-  | add
-  | sub
-  | mul
-  deriving DecidableEq, Repr
+variable {α : Type} [Arithmetic α]
 
-def Arith.apply : Arith → Word → Word → Word
-  | .add, x, y => x + y
-  | .sub, x, y => x - y
-  | .mul, x, y => x * y
-
-def sum : Vec → Word
-  | [] => 0
-  | x :: xs => x + sum xs
+def sum : List α → α
+  | [] => zero
+  | x :: xs => Arith.add.apply x (sum xs)
 
 -- Shapes meet at the last axis, so here the innermost extent comes first. An
 -- axis that only one of them has is repeated for the other, and so is an
@@ -76,13 +122,13 @@ def broadcast (s t : Shape) : Option Shape := (meet s.reverse t.reverse).map Lis
 def align (s : Shape) (cs : List Nat) : List Nat :=
   List.zipWith (fun n c => if n = 1 then 0 else c) s (cs.drop (cs.length - s.length))
 
-def Datum.binary (op : Arith) (x y : Datum) : Option Datum :=
+def Datum.binary (op : Arith) (x y : Datum α) : Option (Datum α) :=
   (broadcast x.shape y.shape).map fun s =>
     tabulate s fun cs => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
 
 -- The sum of n terms from left to right, starting with zero.
-def fold (n : Nat) (term : Nat → Word) : Word :=
-  (List.range n).foldl (fun total k => total + term k) 0
+def fold (n : Nat) (term : Nat → α) : α :=
+  (List.range n).foldl (fun total k => Arith.add.apply total (term k)) zero
 
 inductive Unary where
   | sum                         -- of all elements
@@ -92,24 +138,26 @@ inductive Unary where
   | broadcast (shape : Shape)
   deriving DecidableEq, Repr
 
-def Unary.shape : Unary → Shape → Option Shape
-  | .sum, s => if s = [] then none else some []
-  | .sumAxis axis, s => if axis < s.length then some (s.eraseIdx axis) else none
+-- An f32 sum has a fixed order in Scone, which is not one of these. So it has no
+-- meaning here.
+def Unary.shape (e : Element) : Unary → Shape → Option Shape
+  | .sum, s => if e = .i32 ∧ s ≠ [] then some [] else none
+  | .sumAxis axis, s => if e = .i32 ∧ axis < s.length then some (s.eraseIdx axis) else none
   | .transpose axes, s =>
     if axes.Perm (List.range s.length) then some (axes.map fun a => s.getD a 0) else none
   | .reshape t, s => if size t = size s then some t else none
   | .broadcast t, s => if Scone.broadcast s t = some t then some t else none
 
 -- The element at cs of the result, which has shape s.
-def Unary.element (x : Datum) (s : Shape) (cs : List Nat) : Unary → Word
+def Unary.at (x : Datum α) (s : Shape) (cs : List Nat) : Unary → α
   | .sum => Scone.sum x.elements
   | .sumAxis axis => fold (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)
   | .transpose axes => x.at ((List.range axes.length).map fun a => cs.getD (axes.idxOf a) 0)
   | .reshape _ => readZero x.elements (position s cs)
   | .broadcast _ => x.at (align x.shape cs)
 
-def Datum.unary (op : Unary) (x : Datum) : Option Datum :=
-  (op.shape x.shape).map fun s => tabulate s fun cs => op.element x s cs
+def Datum.unary (op : Unary) (x : Datum α) : Option (Datum α) :=
+  (op.shape (Element.of α) x.shape).map fun s => tabulate s fun cs => op.at x s cs
 
 /-! ## Graphs -/
 
@@ -127,47 +175,48 @@ def Node.operands : Node → List Nat
   | _ => []
 
 structure Graph where
+  element : Element
   inputs : List Shape
   root : Nat
   nodes : List Node
 
 -- The value of a node, from the values of the nodes before it. A missing edge
 -- or operands of the wrong shape give no value.
-def Node.value (args : List Datum) (env : List (Option Datum)) : Node → Option Datum
+def Node.value (args : List (Datum α)) (env : List (Option (Datum α))) : Node → Option (Datum α)
   | .input i => args[i]?
-  | .constant k => some (scalar k)
+  | .constant k => some (scalar (Arithmetic.word k))
   | .binary op a b =>
     match env[a]?.join, env[b]?.join with
     | some x, some y => x.binary op y
     | _, _ => none
   | .unary op a => env[a]?.join.bind (Datum.unary op)
 
-def Node.shape (inputs : List Shape) (env : List (Option Shape)) : Node → Option Shape
+def Node.shape (e : Element) (inputs : List Shape) (env : List (Option Shape)) : Node → Option Shape
   | .input i => inputs[i]?
   | .constant _ => some []
   | .binary _ a b =>
     match env[a]?.join, env[b]?.join with
     | some x, some y => broadcast x y
     | _, _ => none
-  | .unary op a => env[a]?.join.bind op.shape
+  | .unary op a => env[a]?.join.bind (op.shape e)
 
 -- One pass over the nodes, in order.
-def scan (f : List α → Node → α) : List α → List Node → List α
+def scan {α : Type} (f : List α → Node → α) : List α → List Node → List α
   | env, [] => env
   | env, n :: ns => scan f (env ++ [f env n]) ns
 
-def Graph.values (g : Graph) (args : List Datum) : List (Option Datum) :=
+def Graph.values (g : Graph) (args : List (Datum α)) : List (Option (Datum α)) :=
   scan (Node.value args) [] g.nodes
 
 def Graph.shapes (g : Graph) : List (Option Shape) :=
-  scan (Node.shape g.inputs) [] g.nodes
+  scan (Node.shape g.element g.inputs) [] g.nodes
 
 -- The meaning of a program.
-def Graph.eval (g : Graph) (args : List Datum) : Option Datum :=
+def Graph.eval (g : Graph) (args : List (Datum α)) : Option (Datum α) :=
   (g.values args)[g.root]?.join
 
-def Graph.Accepts (g : Graph) (args : List Datum) : Prop :=
-  args.map Datum.shape = g.inputs
+def Graph.Accepts (g : Graph) (args : List (Datum α)) : Prop :=
+  args.map Datum.shape = g.inputs ∧ Element.of α = g.element
 
 -- Operands precede their users, so one pass computes every node.
 def orderedFrom : Nat → List Node → Bool
@@ -176,6 +225,8 @@ def orderedFrom : Nat → List Node → Bool
 
 def Graph.ordered (g : Graph) : Bool := orderedFrom 0 g.nodes
 
+section
+variable {α : Type}
 theorem scan_prefix (f : List α → Node → α) (env : List α) (ns : List Node)
     (j : Nat) (h : j < env.length) : (scan f env ns)[j]? = env[j]? := by
   induction ns generalizing env with
@@ -187,15 +238,17 @@ theorem scan_prefix (f : List α → Node → α) (env : List α) (ns : List Nod
 def Local (f : List α → Node → α) : Prop :=
   ∀ n env env', (∀ a ∈ n.operands, env[a]? = env'[a]?) → f env n = f env' n
 
-theorem value_local (args : List Datum) : Local (Node.value args) := by
+end
+
+theorem value_local (args : List (Datum α)) : Local (Node.value args) := by
   intro n env env' h
   cases n <;> simp_all [Node.value, Node.operands]
 
-theorem shape_local (inputs : List Shape) : Local (Node.shape inputs) := by
+theorem shape_local (e : Element) (inputs : List Shape) : Local (Node.shape e inputs) := by
   intro n env env' h
   cases n <;> simp_all [Node.shape, Node.operands]
 
-theorem scan_step (f : List α → Node → α) (loc : Local f) (env : List α) (ns : List Node)
+theorem scan_step {α : Type} (f : List α → Node → α) (loc : Local f) (env : List α) (ns : List Node)
     (ordered : orderedFrom env.length ns = true) (k : Nat) (n : Node) (h : ns[k]? = some n) :
     (scan f env ns)[env.length + k]? = some (f (scan f env ns) n) := by
   induction ns generalizing env k with
@@ -218,7 +271,7 @@ theorem scan_step (f : List α → Node → α) (loc : Local f) (env : List α) 
       rw [scan]
       simpa [Nat.add_assoc, Nat.add_comm 1 k] using this
 
-theorem Graph.value_step (g : Graph) (args : List Datum) (h : g.ordered = true)
+theorem Graph.value_step (g : Graph) (args : List (Datum α)) (h : g.ordered = true)
     (n : Node) (r : Nat) (at_ : g.nodes[r]? = some n) :
     (g.values args)[r]?.join = n.value args (g.values args) := by
   have := scan_step (Node.value args) (value_local args) [] g.nodes h r n at_
@@ -226,29 +279,29 @@ theorem Graph.value_step (g : Graph) (args : List Datum) (h : g.ordered = true)
   rw [Graph.values, this]
   rfl
 
-theorem binary_shape (op : Arith) (x y : Datum) :
+theorem binary_shape (op : Arith) (x y : Datum α) :
     (x.binary op y).map Datum.shape = broadcast x.shape y.shape := by
   simp [Datum.binary, tabulate, Function.comp_def]
 
-theorem unary_shape (op : Unary) (x : Datum) :
-    (x.unary op).map Datum.shape = op.shape x.shape := by
+theorem unary_shape (op : Unary) (x : Datum α) :
+    (x.unary op).map Datum.shape = op.shape (Element.of α) x.shape := by
   simp [Datum.unary, tabulate, Function.comp_def]
 
-theorem scan_map (f : List α → Node → α) (f' : List β → Node → β) (h : α → β)
+theorem scan_map {α : Type} (f : List α → Node → α) (f' : List β → Node → β) (h : α → β)
     (agree : ∀ env n, h (f env n) = f' (env.map h) n) (env : List α) (ns : List Node) :
     (scan f env ns).map h = scan f' (env.map h) ns := by
   induction ns generalizing env with
   | nil => rfl
   | cons n ns ih => rw [scan, scan, ih]; simp [agree]
 
-private theorem join_map (env : List (Option Datum)) (a : Nat) :
+private theorem join_map {α : Type} (env : List (Option (Datum α))) (a : Nat) :
     (env.map (Option.map Datum.shape))[a]?.join = env[a]?.join.map Datum.shape := by
   rw [List.getElem?_map]
   cases env[a]? <;> rfl
 
-theorem shape_agrees (args : List Datum) (env : List (Option Datum)) (n : Node) :
+theorem shape_agrees (args : List (Datum α)) (env : List (Option (Datum α))) (n : Node) :
     (n.value args env).map Datum.shape =
-    n.shape (args.map Datum.shape) (env.map (Option.map Datum.shape)) := by
+    n.shape (Element.of α) (args.map Datum.shape) (env.map (Option.map Datum.shape)) := by
   cases n with
   | input i => simp [Node.value, Node.shape]
   | constant k => rfl
@@ -261,10 +314,10 @@ theorem shape_agrees (args : List Datum) (env : List (Option Datum)) (n : Node) 
 
 -- Shapes are known without running the program, and accepted inputs give each
 -- node that has a shape a value of this shape.
-theorem Graph.shapes_sound (g : Graph) (args : List Datum) (h : g.Accepts args) (r : Nat) :
+theorem Graph.shapes_sound (g : Graph) (args : List (Datum α)) (h : g.Accepts args) (r : Nat) :
     g.shapes[r]?.join = (g.values args)[r]?.join.map Datum.shape := by
-  have := scan_map (Node.value args) (Node.shape g.inputs) (Option.map Datum.shape)
-    (by intro env n; rw [shape_agrees, h]) [] g.nodes
+  have := scan_map (Node.value args) (Node.shape g.element g.inputs) (Option.map Datum.shape)
+    (by intro env n; rw [shape_agrees, h.1, h.2]) [] g.nodes
   rw [Graph.shapes, ← List.map_nil (f := Option.map Datum.shape), ← this, join_map]
   rfl
 
@@ -283,7 +336,7 @@ theorem coordinates_length (s : Shape) (i : Nat) : (coordinates s i).length = s.
   | nil => rfl
   | cons n s ih => simp [coordinates, ih]
 
-theorem tabulate_read (s : Shape) (f : List Nat → Word) (i : Nat) (h : i < size s) :
+theorem tabulate_read (s : Shape) (f : List Nat → α) (i : Nat) (h : i < size s) :
     readZero (tabulate s f).elements i = f (coordinates s i) := by
   simp [tabulate, readZero, h]
 

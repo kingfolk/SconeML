@@ -64,7 +64,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
       "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
   }
   run_verified sizes random &
-  run_verified programs-1 &
+  run_verified programs-1 floats &
   run_verified programs-2 &
   run_verified evidence sources &
   finish_checks
