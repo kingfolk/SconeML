@@ -75,3 +75,10 @@ jobs:
 
       - name: Run OCaml graph binding and PPX contracts
         run: opam exec --switch sconeml -- tools/validate-ocaml.sh build
+
+      # A test that aborts may say nothing in the log. The system writes where it stopped.
+      - name: Show crash reports
+        if: failure()
+        run: |
+          sleep 10
+          find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -print -exec cat {} \;
