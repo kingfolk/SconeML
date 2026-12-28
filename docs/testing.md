@@ -311,7 +311,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `runner_contracts`, `*_runner_contracts`, `grouped_spec_contracts` | `tester` itself: wrong tests must fail, with the expected reason |
 | `*_observations` | the data of older measurements in `docs/benchmarks` is complete |
 | `version_contracts`, `documentation_links` | [versions](releasing.md) and documents agree |
-| `programs_1_0`, `check_interface.py` | [programs that 1.0 accepts](compatibility.md#programs-that-10-accepts), and the OCaml interface of the latest release |
+| `programs_1_0`, `check_interface.py` | [programs that 1.0 accepts](compatibility.md#programs-that-10-accepts), and the OCaml interfaces of the [latest releases](compatibility.md#how-the-tests-compare-versions) |
 | `sconeml_answers_1_0` | [commands that 1.0 accepts](compatibility.md#commands-that-10-accepts), with their JSON |
 | `c_abi_contracts`, `c_abi_0_3_0_*` | the C header only grows, and [programs of version 0.3.0](c-api.md#compatibility) still run |
 

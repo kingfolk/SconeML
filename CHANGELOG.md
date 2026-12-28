@@ -20,7 +20,7 @@
   library](docs/c-api.md#compatibility). This was true for all releases, and is now tested.
 - [One page](docs/compatibility.md) says what will stay the same from version 1.0 on, and lists OCaml
   programs and commands that every later version has to accept. Tests run them, and compare the
-  interface of the library with that of the latest release.
+  interfaces of the libraries with those of the latest releases.
 - The package has [a program](docs/install.md#optional-verified-plans) that runs a checked plan and keeps the
   evidence, which the checker can read again later. The check of a package builds the checker from
   the sources in it, and runs this program without access to Homebrew and the checkout.

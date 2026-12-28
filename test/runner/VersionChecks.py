@@ -8,7 +8,7 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(root / 'tools'))
-from version import INTERFACES  # noqa: E402
+from version import BASELINE, FROZEN, INTERFACES, PREVIOUS, Repository  # noqa: E402
 
 files = ['CHANGELOG.md', 'Readme.md', 'bindings/ocaml/dune-project', 'docs/install.md',
          'src/tensor/TensorProgramAPI.h', 'test/runner/CLIChecks.py']
@@ -36,6 +36,9 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     for file in [*files, *INTERFACES, *INTERFACES.values()]:
         (folder / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(root / file, folder / file)
+    for file, copy in BASELINE.items():  # which versions after 1.0.0 have
+        (folder / copy).parent.mkdir(exist_ok=True)
+        shutil.copy(root / file, folder / copy)
     # Start from a known state, whichever the checkout has.
     if not version.endswith('-dev'):
         run(folder, 'develop', '1000.0.0')
@@ -58,6 +61,7 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     assert run(folder, 'release', '--date', '2030-01-02') == number
     for name, copy in INTERFACES.items():
         assert (folder / copy).read_text(encoding='utf-8').endswith('/* new */\n')
+        assert (folder / PREVIOUS[copy]).read_bytes() == (root / copy).read_bytes()
         (folder / copy).write_text('', encoding='utf-8')
         run(folder, 'check', message=copy)
         shutil.copy(folder / name, folder / copy)
@@ -119,4 +123,65 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
         run(folder, 'check', message=file if file != 'src/tensor/TensorProgramAPI.h' else 'the version is 3000.9.0')
         (folder / file).write_text(text, encoding='utf-8')
     run(folder, 'check')
-print('Version: files, release, candidates, next version, notes and rejections passed')
+
+# The interfaces of 1.0.0 and its candidates become a baseline, which later versions leave as it is.
+with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
+    folder = pathlib.Path(name)
+    for file in [*files, *INTERFACES, *INTERFACES.values(), *FROZEN]:
+        (folder / file).parent.mkdir(parents=True, exist_ok=True)
+        if file not in BASELINE.values():
+            shutil.copy(root / file, folder / file)
+    changes = folder / 'CHANGELOG.md'
+    changes.write_text('# Changelog\n\n## 0.99.0 (in development)\n\n- New.\n\n## 0.98.0 (2030-01-01)\n\n- Old.\n', encoding='utf-8')
+    Repository(folder).change('0.99.0-dev')
+
+    def git(*words):
+        subprocess.run(['git', '-C', str(folder), '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+                        '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false', '-c', 'core.hooksPath=/dev/null', *words], check=True, capture_output=True)
+
+    def texts(names):
+        return [(folder / name).read_text(encoding='utf-8') for name in names]
+
+    def release(number, *words):
+        """A new version with a comment of its own at the end of each interface."""
+        changes.write_text(changes.read_text(encoding='utf-8').replace('Nothing yet.', '- New.', 1), encoding='utf-8')
+        for file in INTERFACES:
+            with (folder / file).open('a', encoding='utf-8') as interface:
+                interface.write(f'/* {number} */\n')
+        latest = texts(INTERFACES.values())
+        assert run(folder, 'release', *words) == number
+        assert texts(PREVIOUS.values()) == latest and texts(INTERFACES.values()) == texts(INTERFACES)
+        return texts(INTERFACES)
+
+    release('0.99.0')
+    assert not (folder / 'test/abi/1.0/sconeml.h').exists()
+    for number, words in [('1.0.0-rc.1', ['--candidate']), ('1.0.0-rc.2', ['--candidate']), ('1.0.0', [])]:
+        run(folder, 'develop', '1.0.0')
+        assert run(folder, 'frozen').startswith('nothing')
+        stable = release(number, *words)
+        assert texts(BASELINE.values()) == stable
+        for file in BASELINE.values():
+            text = (folder / file).read_text(encoding='utf-8')
+            (folder / file).write_text('', encoding='utf-8')
+            run(folder, 'check', message=f'{file}: differs')
+            (folder / file).write_text(text, encoding='utf-8')
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-q', '-m', 'release')
+    run(folder, 'develop', '1.1.0')
+    run(folder, 'frozen', message='of v1.0.0')
+    git('tag', 'v1.0.0')
+    for number in ('1.1.0', '2.0.0'):
+        assert release(number) != stable and texts(BASELINE.values()) == stable
+        assert run(folder, 'frozen') == f'{len(FROZEN)} files of version 1.0.0'
+        for file in FROZEN:
+            text = (folder / file).read_text(encoding='utf-8')
+            (folder / file).write_text(text + '\n', encoding='utf-8')
+            run(folder, 'frozen', message=f'{file}: differs from version 1.0.0')
+            if file in BASELINE.values():
+                (folder / file).unlink()
+                run(folder, 'check', message=f'{file}: missing')
+            (folder / file).write_text(text, encoding='utf-8')
+        if number == '1.1.0':
+            run(folder, 'develop', '2.0.0')
+print('Version: files, release, candidates, next version, baseline of 1.0, notes and rejections passed')

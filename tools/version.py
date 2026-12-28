@@ -8,6 +8,7 @@ import argparse
 import datetime
 import pathlib
 import re
+import subprocess
 import sys
 
 REPOSITORY = 'https://github.com/kingfolk/SconeML'
@@ -16,11 +17,17 @@ NUMBER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 CANDIDATE = r'-rc\.[1-9]\d*'
 HEADING = re.compile(rf'^## ({NUMBER}(?:{CANDIDATE})?) \((in development|\d{{4}}-\d\d-\d\d)\)$', re.M)
 UNWRITTEN = 'Nothing yet.'
-# Later versions keep what these declare, see docs/compatibility.md.
+# Later versions keep what these declare, see docs/compatibility.md. A release copies them, and the copy of
+# the release before stays as `previous`: the tests compare all three, so that a release can not hide a loss.
 INTERFACES = {'include/sconeml.h': 'test/abi/released.h',
               'bindings/ocaml/lib/scone.mli': 'test/abi/released-scone.mli',
               'bindings/ocaml/files/safetensors.mli': 'test/abi/released-safetensors.mli',
               'bindings/ocaml/files/json.mli': 'test/abi/released-json.mli'}
+PREVIOUS = {copy: copy.replace('released', 'previous') for copy in INTERFACES.values()}
+# Version 1.0.0 and its candidates also write these copies. They never change after 1.0.0.
+STABLE = (1, 0, 0)
+BASELINE = {name: f'test/abi/1.0/{pathlib.PurePath(name).name}' for name in INTERFACES}
+FROZEN = [*BASELINE.values(), 'test/abi/answers-1.0.json', 'bindings/ocaml/test/programs_1_0.ml']
 
 
 class Problem(Exception):
@@ -105,6 +112,11 @@ class Repository:
         for name, copy in INTERFACES.items():
             if version == number and self.read(name) != self.read(copy):
                 raise Problem(f'{copy}: differs from {name} of the release')
+        for name, copy in BASELINE.items():
+            if version == number and parts(number)[:3] == STABLE and self.read(name) != self.read(copy):
+                raise Problem(f'{copy}: differs from {name} of the release')
+            if parts(number)[:3] > STABLE and not (self.root / copy).is_file():
+                raise Problem(f'{copy}: missing')
         for name, pattern, expected, count in self.places(version, self.latest()):
             found = re.findall(pattern, self.read(name), re.M)
             if found != [expected] * count:
@@ -129,8 +141,25 @@ class Repository:
             f'## {number} (in development)', f'## {new} ({date.isoformat()})', 1))
         self.change(new)
         for name, copy in INTERFACES.items():
+            self.write(PREVIOUS[copy], self.read(copy))
             self.write(copy, self.read(name))
+        if parts(new)[:3] == STABLE:
+            for name, copy in BASELINE.items():
+                (self.root / copy).parent.mkdir(exist_ok=True)
+                self.write(copy, self.read(name))
         return self.check()
+
+    def frozen(self):
+        """Compares the files that never change after version 1.0.0 with those of its tag."""
+        if parts(self.check().removesuffix('-dev'))[:3] <= STABLE:
+            return 'nothing is fixed before the release of 1.0.0'
+        for name in FROZEN:
+            old = subprocess.run(['git', '-C', str(self.root), 'show', f'v1.0.0:./{name}'], capture_output=True)
+            if old.returncode:
+                raise Problem(f'{name} of v1.0.0: {old.stderr.decode().strip()}')
+            if old.stdout != (self.root / name).read_bytes():
+                raise Problem(f'{name}: differs from version 1.0.0')
+        return f'{len(FROZEN)} files of version 1.0.0'
 
     def develop(self, number):
         version = self.check()
@@ -182,6 +211,7 @@ def main():
     develop.add_argument('number')
     notes = commands.add_parser('notes', help='print the text of a release')
     notes.add_argument('number')
+    commands.add_parser('frozen', help='compare the files that version 1.0.0 fixed with its tag')
     a = parser.parse_args()
     repository = Repository(a.root)
     try:
@@ -194,6 +224,8 @@ def main():
             print(repository.release(a.date, a.candidate))
         elif a.command == 'develop':
             print(repository.develop(a.number))
+        elif a.command == 'frozen':
+            print(repository.frozen())
         else:
             print(repository.notes(a.number))
     except Problem as problem:
