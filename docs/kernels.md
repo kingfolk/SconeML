@@ -112,7 +112,8 @@ be written or generated without the PPX.
   round toward zero and saturate, and NaN gives 0. `min a b` is
   `if b < a then b else a`.
 - **f32 and f16.** `+ - * / sqrt fma` are correctly rounded and never contracted.
-  The device may flush subnormal f32 operands and results.
+  The device may flush subnormal f32 operands and results. It may also leave out an operation
+  that changes no other number, such as `x *. 1.`, and then a subnormal `x` stays.
 - **Bounds.** A load outside an array gives 0 and a store there does nothing.
   The check is omitted where the index provably stays inside, such as
   `s.(local_index)`. `compile ~checked:false` removes all checks; an index

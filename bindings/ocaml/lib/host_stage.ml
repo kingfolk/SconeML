@@ -44,12 +44,12 @@ let rec index i term = function
   | Quotient (a,n) -> (index i term a) / n
   | Remainder (a,n) -> (index i term a) mod n
 
-let rec text float = function
+let rec text float gpu = function
   | Load (k,at) -> "(load x" ^ (string_of_int k) ^ " " ^ (place at) ^ ")"
-  | Word bits -> if float then ("(f32 0x" ^ (Printf.sprintf "%08lx" bits) ^ ")") else ("(i32 " ^ (Int32.to_string bits) ^ ")")
-  | Apply (Plus,a,b) -> "(add " ^ (text float a) ^ " " ^ (text float b) ^ ")"
-  | Apply (Minus,a,b) -> "(sub " ^ (text float a) ^ " " ^ (text float b) ^ ")"
-  | Apply (Times,a,b) -> "(mul " ^ (text float a) ^ " " ^ (text float b) ^ ")"
+  | Word bits -> if float then (if gpu then ("(bits f32 (add (u32 " ^ (Printf.sprintf "%lu" bits) ^ ") (sub (group_count 1) (u32 1))))") else ("(f32 0x" ^ (Printf.sprintf "%08lx" bits) ^ ")")) else ("(i32 " ^ (Int32.to_string bits) ^ ")")
+  | Apply (Plus,a,b) -> "(add " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
+  | Apply (Minus,a,b) -> "(sub " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
+  | Apply (Times,a,b) -> "(mul " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
   | Padded (at,n) ->
     let j = place at in
     "(select (lt " ^ j ^ " (u32 " ^ (string_of_int n) ^ ")) (load x0 " ^ j ^ ") (i32 0))"
@@ -67,7 +67,7 @@ let rec eval numbers sources i term = function
 let code numbers guard terms formula =
   "host " ^ (if numbers.float then "f32" else "i32") ^ " " ^ string_of_int guard ^ " "
   ^ (match terms with None -> "" | Some n -> "sum " ^ string_of_int n ^ " ")
-  ^ text numbers.float formula
+  ^ text numbers.float false formula
 
 let sum numbers n f =
   let zero = numbers.word 0l in

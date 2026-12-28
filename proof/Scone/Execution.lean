@@ -28,7 +28,7 @@ def Held.text (h : Held) : Option String := Host.code h.element h.guard h.terms 
 def Stage.device (s : Stage) (held : Held) (order : List Lane) (b : Buffers (t.Number F))
     (capacity : Nat) (old : Storage (t.Number F)) : Option (Storage (t.Number F)) :=
   if s.step.gpu then
-    (Metal.shader s).run b capacity (order.map s.step.grid.globalId) old
+    (Metal.shader t s).run b s.step.grid.gy capacity (order.map s.step.grid.globalId) old
   else do
     let out ← Host.stage held.element (← hostReads s b) held.guard held.terms held.tree
     if out.length ≤ capacity then some fun i => out[i]?.getD (old i) else none

@@ -150,7 +150,18 @@ let f32_rules () =
     "sums from both sides",[%verified fun x y s -> (x + y) + s - (x + (y + s))],
       [%scone fun x y s -> (x + y) + s - (x + (y + s))];
     "neutral operands",[%verified fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)],
-      [%scone fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)]];
+      [%scone fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)];
+    (* Each of these changes a subnormal number to zero, and no other number but its sign. *)
+    "one times a number",[%verified fun x y s -> let _ = y in let _ = s in 1.*x],[%scone fun x y s -> let _ = y in let _ = s in 1.*x];
+    "a number times -1",[%verified fun x y s -> let _ = y in let _ = s in x*(-1.)],[%scone fun x y s -> let _ = y in let _ = s in x*(-1.)];
+    "a number plus -0",[%verified fun x y s -> let _ = y in let _ = s in x + (-0.)],[%scone fun x y s -> let _ = y in let _ = s in x + (-0.)];
+    "a number less 0",[%verified fun x y s -> let _ = y in let _ = s in x - 0.],[%scone fun x y s -> let _ = y in let _ = s in x - 0.];
+    "-0 less a number",[%verified fun x y s -> let _ = y in let _ = s in (-0.) - x],[%scone fun x y s -> let _ = y in let _ = s in (-0.) - x];
+    (* A compiler that computes with literals itself follows other rules. *)
+    "literals",[%verified fun x y s -> let _ = y in let _ = s in x*0. + 1e-30*1e-10],
+      [%scone fun x y s -> let _ = y in let _ = s in x*0. + 1e-30*1e-10];
+    "a factor of literals",[%verified fun x y s -> let _ = y in let _ = s in x*(2. - 1.)],
+      [%scone fun x y s -> let _ = y in let _ = s in x*(2. - 1.)]];
   (* The terms of a matrix product are near 2^-126, or of any size. *)
   let rows = 48 and terms = 5 and columns = 40 in
   let matrix shape exponent = tensor_f32 ~shape (Array.init (shape.(0)*shape.(1)) (fun _ ->

@@ -45,10 +45,16 @@ def load(k=0):
     return f'(load x{k} {i})'
 
 
+def hidden(bits):
+    """An f32 number of a kernel. The Metal compiler does not learn that the second summand is zero."""
+    return f'(bits f32 (add (u32 {bits}) (sub (group_count 1) (u32 1))))'
+
+
 def kernel(limits, guard, body, terms=None, element='i32'):
+    body = re.sub(r'\(f32 0x([0-9a-f]{8})\)', lambda match: hidden(int(match[1], 16)), body)
     names = ''.join(f'(input x{k} {element})\n' for k in range(len(limits)))
     needs = ''.join(f'(requires (le (u32 {n}) (length x{k})))\n' for k, n in enumerate(limits))
-    zero = '(f32 0x00000000)' if element == 'f32' else '(i32 0)'
+    zero = hidden(0) if element == 'f32' else '(i32 0)'
     store = f'(store y {i} {body})' if terms is None else f"""(var total {zero})
 (for term (u32 0) (sub (u32 {terms}) (u32 1))
 (set total (add total {body}))
@@ -129,8 +135,10 @@ def metal(code):
                 return 'uint', f'{n}u'
             case ['i32', n]:
                 return 'int', f'as_type<int>({int(n) % 2**32}u)'
-            case ['f32', bits]:
-                return 'float', f'as_type<float>({int(bits, 16)}u)'
+            case ['group_count', '1']:
+                return 'uint', 'group_count.y'
+            case ['bits', 'f32', bits]:
+                return 'float', f'as_type<float>({value(bits)[1]})'
             case ['load', name, at]:
                 return number, f'a{name[1:]}[{value(at)[1]}]'
             case ['lt', a, b]:
@@ -479,20 +487,28 @@ source = '(program (x y) (sub (mul (var x) (f32 3f000000)) (var y)))'
 body = f'(sub (mul {load()} (f32 0x3f000000)) {load(1)})'
 floats = [plan(form, 2, '2', [('0:4:0:2:2:2:2:0:0:1:0', f'host f32 2 {body}')], source, 'f32'),
           plan(form, 2, '2', [('0:4:1:2:2:2:1:0:0:1:0', kernel([2, 2], 2, body, element='f32'))], source, 'f32')]
-for args in floats:
+for args, literal in zip(floats, ['(f32 0x3f000000)', hidden(0x3f000000)]):
     check(args)
+    mutate(args, 6, literal, '(i32 1056964608)')
     for index, old, new in [
             (1, 'f32 3f000000', 'f32 3f000001'), (1, 'f32 3f000000', 'f32 3F000000'), (1, 'f32 3f000000', 'f32 0x3f000000'),
             (1, 'f32 3f000000', 'f32 3f00000'), (1, 'f32 3f000000', 'int 1056964608'), (1, 'f32 3f000000', 'int 0'),
             (1, '(mul (var x) (f32 3f000000))', '(mul (f32 3f000000) (var x))'),
             (2, 'f32;', 'i32;'), (2, 'f32;', 'f16;'), (2, 'f32;', ''), (2, 'f32;', 'f32;;'), (2, '8,4', '9,4'),
-            (6, '0x3f000000', '0x3f000001'), (6, '0x3f000000', '3f000000'), (6, '0x3f000000', '0x3F000000'),
-            (6, '(f32 0x3f000000)', '(i32 1056964608)'), (6, 'f32', 'i32')]:
+            (6, 'f32', 'i32')]:
         mutate(args, index, old, new)
+for new in ['0x3f000001', '3f000000', '0x3F000000']:
+    mutate(floats[0], 6, '0x3f000000', new)
+# The kernel hides the number, so that no compiler can leave out an operation with it.
+half = hidden(0x3f000000)
+for old, new in [(half, '(f32 0x3f000000)'), (half, hidden(0x3f000001)), (half, half.replace('bits f32', 'bits i32')),
+                 (half, half.replace('group_count', 'group_id')), (half, half.replace('group_count 1', 'group_count 0')),
+                 (half, half.replace('(sub (group_count 1) (u32 1))', '(u32 0)')), (half, half.replace('sub', 'add'))]:
+    mutate(floats[1], 6, old, new)
+half = 'as_type<float>((1056964608u + (group_count.y - 1u)))'
 for old, new in [('const float *a0', 'const int *a0'), ('device float *a2', 'device int *a2'), ('as_type<float>', 'as_type<int>'),
-                 ('as_type<float>(1056964608u)', '0.5f'), (' * ', ' + '), ('FP_CONTRACT OFF', 'FP_CONTRACT ON'),
-                 ('((a0[global_id.x] * as_type<float>(1056964608u)) - a1[global_id.x])',
-                  'fma(a0[global_id.x], as_type<float>(1056964608u), -a1[global_id.x])')]:
+                 (half, '0.5f'), (half, 'as_type<float>(1056964608u)'), ('group_count.y', 'group_count.x'), (' * ', ' + '), ('FP_CONTRACT OFF', 'FP_CONTRACT ON'),
+                 (f'((a0[global_id.x] * {half}) - a1[global_id.x])', f'fma(a0[global_id.x], {half}, -a1[global_id.x])')]:
     mutate(floats[1], 7, old, new)
 # The order of f32 operations is that of the program. In i32 the check is the same.
 for element in ['i32', 'f32']:
@@ -538,11 +554,11 @@ for args in layers:
             (7, body, f'(mul (load x1 {at_column}) (load x0 {at_row}))'), (8, 'rem', 'div'), (8, '(add (load', '(sub (load')]:
         mutate(args, index, old, new)
 for index, old, new in [
-        (7, '(var total (f32 0x00000000))', '(var total (f32 0x80000000))'), (7, '(var total (f32 0x00000000))', '(var total (i32 0))'),
-        (7, '(add total (f32 0x00000000))', 'total'), (7, '(add total (f32 0x00000000))', '(add total (f32 0x80000000))'),
+        (7, f'(var total {hidden(0)})', f'(var total {hidden(2**31)})'), (7, f'(var total {hidden(0)})', '(var total (i32 0))'),
+        (7, f'(add total {hidden(0)})', 'total'), (7, f'(add total {hidden(0)})', f'(add total {hidden(2**31)})'),
         (7, '(for term (u32 0)', '(for term (u32 1)'), (7, '(set total (add total', '(set total (sub total'),
-        (9, 'float v0 = as_type<float>(0u)', 'float v0 = as_type<float>(2147483648u)'), (9, 'v0 = (v0 + (', 'v0 = fma('),
-        (9, '] = (v0 + as_type<float>(0u))', '] = v0'), (9, 'uint v1 = 0u', 'uint v1 = 1u'), (9, 'v1 < v1_end', 'v1 <= v1_end'),
+        (9, 'float v0 = as_type<float>((0u', 'float v0 = as_type<float>((2147483648u'), (9, 'v0 = (v0 + (', 'v0 = fma('),
+        (9, '] = (v0 + as_type<float>((0u + (group_count.y - 1u))))', '] = v0'), (9, 'uint v1 = 0u', 'uint v1 = 1u'), (9, 'v1 < v1_end', 'v1 <= v1_end'),
         (9, 'FP_CONTRACT OFF', 'FP_CONTRACT ON'), (9, ' * a1', ' + a1'), (9, 'v0 = (v0 + (', 'v0 = ((')]:
     mutate(layers[1], index, old, new)
 # An operand can be computed in the same stage, but not the product in that of its user.
