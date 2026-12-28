@@ -3,7 +3,7 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 0.11.0 (in development)
+## Version 0.11.0
 
 The aim of this version is that a small network of f32 runs in a checked plan, fast enough to be
 useful, and that Lean also covers what the threads of a GPU do at the same time.

@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.11.0 (in development)
+## 0.11.0 (2026-12-29)
+
+A small trained network of f32 now runs in a [checked plan](docs/verified-plans.md), and the largest matrix
+products that we measured take less than twice the time of an ordinary [session](docs/metal-sessions.md)
+there. The proof also covers threads that run at the same time. This version prepares 1.0 too: tests now
+notice a change of what [will stay the same](docs/compatibility.md).
 
 - Lean proves that the threads of a stage of a [checked plan](docs/verified-plans.md#parallel-execution)
   have no data race, and that the result is the same for every order of their loads and stores. Before,
@@ -8,7 +13,7 @@
 - Large products of [checked plans](docs/verified-plans.md#programs) are faster on the GPU, since threads
   that run at the same time read the same rows and columns. Two 1024x1024 matrices take 15 ms
   instead of 42 ms on an Apple M1, and an ordinary session takes 9 ms. The bits of the results
-  stay the same. The protocol of the evidence is `scone11`, so evidence of 0.10.0 needs its own checker.
+  stay the same.
 - [Checked plans](docs/verified-plans.md#programs) take `min` and `max` of two tensors, so a network can have
   the layer `max x 0.` between two products. [An example](docs/verified-plans.md#a-trained-network) trains
   a network that reads digits and runs it in a checked plan.
@@ -26,6 +31,9 @@
   the sources in it, and runs this program without access to Homebrew and the checkout.
 - Fixed: `check.py` of the plan checker, which the [install guide](docs/install.md#optional-verified-plans)
   runs, stopped with a syntax error in Python 3.9, the version of macOS. The checker itself was not affected.
+- The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
+  for 0.11.0. The evidence has a new protocol, `scone11`, and evidence of 0.10.0 can only be replayed with the
+  checker of 0.10.0.
 
 ## 0.10.0 (2026-12-28)
 
