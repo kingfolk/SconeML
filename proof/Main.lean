@@ -1,19 +1,51 @@
 import Scone
 open Scone
 
+-- The mode of the evidence and the verdict about it.
+def answer (args : List String) : String × UInt32 :=
+  match judge args with
+  | .accepted => (s!"{args.headD ""} accepted", 0)
+  | .malformed => ("malformed evidence", 2)
+  | .inconsistent =>
+    (if args.head? == some "queue" then "inconsistent plan or queue trace" else
+      "inconsistent source, graph, stages, launch geometry, data dependencies or emitted code", 3)
+
+def readExactly (input : IO.FS.Stream) (count : Nat) : IO ByteArray := do
+  let mut bytes := ByteArray.emptyWithCapacity count
+  while bytes.size < count do
+    let more ← input.read (count - bytes.size).toUSize
+    if more.isEmpty then throw (IO.userError "a request ended early")
+    bytes := bytes ++ more
+  return bytes
+
+/- One request after the other, for a binding that checks each run. Starting a
+process takes longer than most checks. A request is a line with its number and
+the sizes of the arguments in bytes, and then the arguments. The answer is a line
+with the number and the words that a single check prints. The end of the input
+ends the process. -/
+def serve (input output : IO.FS.Stream) : IO UInt32 := do
+  repeat do
+    let line ← input.getLine
+    if line.isEmpty then break
+    let some (number :: sizes) := (line.trimRight.splitOn " ").mapM String.toNat?
+      | throw (IO.userError "a request without sizes")
+    let mut args := []
+    for size in sizes do
+      let some arg := String.fromUTF8? (← readExactly input size)
+        | throw (IO.userError "an argument is not UTF-8")
+      args := arg :: args
+    output.putStrLn s!"{number} {(answer args.reverse).1}"
+    output.flush
+  return 0
+
 def main (args : List String) : IO UInt32 := do
+  match args with
   -- The source of the host executor, for bindings/ocaml/lib/host_stage.ml.
-  if args == ["executor"] then
+  | ["executor"] =>
     IO.print Host.program
     return 0
-  match judge args with
-  | .accepted =>
-    IO.println s!"{args.headD ""} accepted"
-    return 0
-  | .malformed =>
-    IO.eprintln "malformed evidence"
-    return 2
-  | .inconsistent =>
-    IO.eprintln (if args.head? == some "queue" then "inconsistent plan or queue trace" else
-      "inconsistent source, graph, stages, launch geometry, data dependencies or emitted code")
-    return 3
+  | ["serve"] => serve (← IO.getStdin) (← IO.getStdout)
+  | _ =>
+    let (text, status) := answer args
+    if status = 0 then IO.println text else IO.eprintln text
+    return status

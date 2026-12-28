@@ -7,7 +7,7 @@ The [changelog](../CHANGELOG.md) names what each version has.
 
 The aim of this version is that checked plans are practical for programs of f32.
 
-1. [ ] M73: One checker process for all plans and runs of a program. Starting one for each run took
+1. [x] M73: One checker process for all plans and runs of a program. Starting one for each run took
    nearly all of the time of a small one.
 2. [ ] M74: `sum` of f32 in [checked plans](verified-plans.md#f32), of all elements and along an axis,
    with the order of additions proven and the bits of ordinary programs.

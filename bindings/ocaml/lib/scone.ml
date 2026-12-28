@@ -1344,12 +1344,71 @@ module Verified = struct
       let kernel = C.create_raw text 0 false in
       Fun.protect ~finally:(fun () -> C.close_raw kernel) (fun () -> C.source_raw kernel)
 
+  (* Checkers that wait for the next request. A run takes one of its path, or
+     starts one, so runs at the same time do not wait for each other. A checker
+     ends when its socket is closed, at the latest with this process. *)
+  type server = { socket : Unix.file_descr; pid : int; owner : int; mutable requests : int }
+  external send : Unix.file_descr -> string -> unit = "scone_send"
+  let idle : (string,server list) Hashtbl.t = Hashtbl.create 1
+  let idle_lock = Mutex.create ()
+  let waiting checker = Option.value (Hashtbl.find_opt idle checker) ~default:[]
+  let start checker =
+    let ours,theirs = Unix.(socketpair ~cloexec:true PF_UNIX SOCK_STREAM 0) in
+    Fun.protect ~finally:(fun () -> Unix.close theirs) (fun () ->
+      match Unix.create_process checker [|checker;"serve"|] theirs theirs Unix.stderr with
+      | pid -> { socket=ours;pid;owner=Unix.getpid ();requests=0 }
+      | exception exn -> Unix.close ours; raise exn)
+  let stop server =
+    Unix.close server.socket;
+    (* It can do no more, and may not read to the end. *)
+    (try Unix.kill server.pid Sys.sigkill with Unix.Unix_error _ -> ());
+    let rec wait () = try ignore (Unix.waitpid [] server.pid) with
+      | Unix.Unix_error (Unix.EINTR,_,_) -> wait ()
+      | Unix.Unix_error _ -> () in
+    wait ()
+  let rec take_server checker =
+    match with_lock idle_lock (fun () -> match waiting checker with
+      | [] -> None
+      | server :: rest -> Hashtbl.replace idle checker rest; Some server) with
+    | None -> start checker
+    (* After a fork both processes have the socket, and it belongs to the first. *)
+    | Some server when server.owner <> Unix.getpid () -> Unix.close server.socket; take_server checker
+    (* It may have ended since the last answer, as Ctrl-C in a terminal reaches it too. *)
+    | Some server -> match Unix.waitpid [Unix.WNOHANG] server.pid with
+      | 0,_ -> server
+      | _ | exception Unix.Unix_error _ -> Unix.close server.socket; take_server checker
+
+  let ask server args =
+    server.requests <- server.requests + 1;
+    let number = string_of_int server.requests in
+    let sizes = List.map (fun arg -> string_of_int (String.length arg)) args in
+    send server.socket (String.concat "" (String.concat " " (number::sizes) :: "\n" :: args));
+    let answer = Stdlib.Buffer.create 64 and chunk = Bytes.create 256 in
+    let rec read () = match Unix.read server.socket chunk 0 256 with
+      | 0 -> failwith "it ended without an answer"
+      | n ->
+        Stdlib.Buffer.add_subbytes answer chunk 0 n;
+        if Bytes.get chunk (n-1) <> '\n' then read ()
+      | exception Unix.Unix_error (Unix.EINTR,_,_) -> read () in
+    read ();
+    let answer = Stdlib.Buffer.contents answer in
+    let prefix = number ^ " " in
+    if not (String.starts_with ~prefix answer) then failwith "it answered another request";
+    String.sub answer (String.length prefix) (String.length answer-String.length prefix-1)
+
+  (* Only the exact words are an acceptance. A checker that fails in any way
+     gets no other request. *)
   let check checker mode args =
-    let channel = Unix.open_process_args_in checker (Array.of_list (checker::args)) in
-    let answer = try In_channel.input_all channel with exn ->
-      ignore (Unix.close_process_in channel); raise exn in
-    if Unix.close_process_in channel <> Unix.WEXITED 0 || answer <> mode ^ " accepted\n"
-    then invalid_arg ("independent checker rejected " ^ mode ^ " evidence")
+    let rejected reason =
+      invalid_arg (Printf.sprintf "independent checker rejected %s evidence: %s" mode reason) in
+    let server = take_server checker in
+    match ask server args with
+    | answer ->
+      with_lock idle_lock (fun () -> Hashtbl.replace idle checker (server :: waiting checker));
+      if answer <> mode ^ " accepted" then rejected answer
+    | exception Failure reason -> stop server; rejected reason
+    | exception Unix.Unix_error (error,_,_) -> stop server; rejected (Unix.error_message error)
+    | exception exn -> stop server; raise exn
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 

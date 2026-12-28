@@ -72,20 +72,56 @@ let text () =
     [%verified fun x -> 0x1p-126 - x*3.40282347e+38 + 1.000_000_12],
       "(program (x) (add (sub (f32 00800000) (mul (var x) (f32 7f7fffff))) (f32 3f800001)))"]
 
-(* Only exit status 0 together with the exact words is an acceptance. *)
+(* Only the exact words with the number of the request are an acceptance. The
+   scripts take the place of a checker. The first ones show that they can. *)
 let checkers () =
-  let source = [%verified fun x -> x + 1] in
-  let compile checker = V.close (V.compile_source ~checker I32 [|"x",[|2|]|] source) in
-  compile checker;
-  reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
-  List.iter (fun script ->
+  let source = [%verified fun x -> x + 1] and x = [|"x",vector [|1l;2l|]|] in
+  let compile checker = V.compile_source ~checker I32 (signature x) source in
+  let with_script script f =
     let path = Filename.temp_file "scone-checker" ".sh" in
     Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
       Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
       Unix.chmod path 0o700;
-      reject script (fun () -> compile path)))
-    ["echo 'scone9 accepted'; exit 1"; "echo 'scone9 accepted'; kill -9 $$"; "echo 'queue accepted'";
-     "echo 'scone9 accepted.'"; "echo 'scone9 accepted' >&2"; "exit 0"]
+      f path) in
+  V.close (compile checker);
+  reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
+  reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
+  let words = "read id sizes; echo \"$id scone9 accepted\"" in
+  with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
+  (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
+  with_script words (fun path ->
+    let plan = compile path in
+    for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
+    V.close plan);
+  List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone9 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone9 accepted.\""; "read id sizes; echo \" $id scone9 accepted\"";
+     "read id sizes; echo \"$id scone9 accepted\" >&2"; "read id sizes; printf \"$id scone9 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone9 accepted\"";
+     "read id sizes; kill -9 $$"];
+  (* One checker answers many runs, also after it rejected something. After a
+     fork the new process starts its own. *)
+  let plan = compile checker in
+  let runs () = for k = 1 to 20 do
+    require (bits (V.execute plan x) = [|2l;3l|]) "a run with a checker that is in use";
+    if k mod 5 = 0 then
+      let wrong = V.source "(program (x) (add (var x) (int 2)))" (Kernel.make [|"x"|] (fun b -> add (input b 0) (i32 b 1l))) in
+      reject "another program" (fun () -> V.compile_source ~checker I32 (signature x) wrong)
+  done in
+  runs ();
+  (* A checker that ended between two runs is replaced. *)
+  let null = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
+  let killer = Unix.create_process "pkill"
+    [|"pkill";"-KILL";"-P";string_of_int (Unix.getpid ());Filename.basename checker|] Unix.stdin null null in
+  Unix.close null;
+  require (snd (Unix.waitpid [] killer) = Unix.WEXITED 0) "no checker is waiting";
+  Unix.sleepf 0.5;
+  runs ();
+  (* Metal does not work in a forked process. *)
+  if not metal then (match Unix.fork () with
+    | 0 -> Unix._exit (match runs () with () -> 0 | exception _ -> 1)
+    | child -> runs (); require (snd (Unix.waitpid [] child) = Unix.WEXITED 0) "a forked process");
+  V.close plan
 
 (* All operations on all pairs of critical words, alone and nested in one stage,
    and passes over odd lengths. *)
