@@ -19,8 +19,8 @@
 - C programs that were compiled with the header of version 0.3.0 or a later one [run with this
   library](docs/c-api.md#compatibility). This was true for all releases, and is now tested.
 - [One page](docs/compatibility.md) says what will stay the same from version 1.0 on, and lists OCaml
-  programs that every later version has to accept. Tests run them, and compare the interface of the
-  library with that of the latest release.
+  programs and commands that every later version has to accept. Tests run them, and compare the
+  interface of the library with that of the latest release.
 
 ## 0.10.0 (2026-12-28)
 

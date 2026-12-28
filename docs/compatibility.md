@@ -8,6 +8,8 @@ This page says what that covers, and which test notices a change.
 | --- | --- | --- |
 | [OCaml library](ocaml-binding.md) | every function, type and module of `Scone` and `Safetensors` | `check_interface.py` |
 | [OCaml syntax](ocaml-ppx.md) of tensors, [kernels](kernels.md) and [checked plans](verified-plans.md#programs) | the programs below, and what they stand for | `programs_1_0` |
+| [Command line](tensor-program-cli.md) | the options, the exit status and the fields of all JSON, for programs and for [kernels](kernel-check.md) | `sconeml_answers_1_0` |
+| Text forms | [programs](tensor-programs.md), [kernels](kernels.md#text-form-and-c-abi), [specifications](kernel-check.md#specifications) and inputs | `sconeml_answers_1_0` |
 | [C library](c-api.md#compatibility) | ABI 1, also for programs that are already compiled | `c_abi_contracts`, `c_abi_0_3_0_*` |
 | Results | the [defined bits](tensor-programs.md) of all operations but [`Fast`](fast-matmul.md) | all tests with references |
 
@@ -21,7 +23,10 @@ belongs to the checker of its release. The C++ interface is not stable: use the 
   the records of statistics, profiles and verifications new fields. So a `match` on them needs a case
   for all others, and programs only read these records.
 - The words of error messages, the plans that are chosen, the generated Metal source and all
-  times can change. `Scone.Error` has a code to rely on.
+  times can change. `Scone.Error` and the diagnostics of kernels have codes to rely on.
+- JSON answers can have new fields, and there can be new codes for diagnostics. What `--explain` and
+  `--dump-plan` say about a plan can change as a whole.
+- The proofs of a kernel can fail at another launch, or at other samples than before.
 - A proof can be found where there was none. Another version of z3 can also miss one: the tests
   use 4.16.
 - An error is corrected, even if a program relied on it. The [changelog](../CHANGELOG.md) says so.
@@ -53,3 +58,47 @@ this file does not change any more.
 | `proofs` | kernels that are proven to be safe and to compute a [specification](kernel-check.md#specifications) for all sizes |
 | `checked i32` | a checked plan with all operations of i32 |
 | `checked f32` | a checked plan of two layers with `max` between them |
+
+## Commands that 1.0 accepts
+
+[`answers-1.0.json`](../test/abi/answers-1.0.json) has commands with their files, exit status and
+answers. Programs run on all backends. This file does not change after the release of 1.0 either.
+
+| Command | What it shows |
+| --- | --- |
+| layer | `sconeml`: `matmul`, `let` and a sum along an axis |
+| elementwise | `sconeml`: operators, comparisons, `if` and functions, and several results |
+| movement | `sconeml`: reductions, views, and selection by index |
+| integers | `sconeml`: i32 numbers that wrap, and literals |
+| types | `sconeml`: inputs and results of several types |
+| no inputs | `sconeml`: numbers alone, and the sign of zero |
+| statistics | `sconeml`: what a run on the device did |
+| profile | `sconeml`: the time of each step |
+| plan | `sconeml`: that a plan was made; what it holds can change |
+| capabilities | `sconeml`: whether there is a device |
+| unknown name | `sconeml`: exit status 2 for a wrong program |
+| unknown field | `sconeml`: and for wrong inputs |
+| safe | `sconeml check`: a kernel with all properties |
+| launch | `sconeml check`: every form of the kernel language, run on one launch |
+| race | `sconeml check`: a diagnostic with places, a thread and a launch |
+| outer index | `sconeml check`: an index outside its array |
+| endless loop | `sconeml check`: a loop that never ends |
+| undefined read | `sconeml check`: a read before any write |
+| inactive lane | `sconeml check`: a lane that does not take part |
+| open question | `sconeml check`: a verdict that is neither, and the source of a place |
+| no kernel: syntax | `sconeml check`: a text that does not follow the grammar |
+| no kernel: name | `sconeml check`: a name that is not a variable |
+| no kernel: type | `sconeml check`: an operand of another type |
+| no kernel: limit | `sconeml check`: a group that is too large |
+| no kernel: barrier | `sconeml check`: a barrier that some threads miss |
+| no kernel: requirement | `sconeml check`: a requirement that is no condition on launches |
+| specification | `sconeml check`: the results of a tensor program at some sizes |
+| all sizes | `sconeml check`: and at all sizes, with an invariant, a digest and changed kernels |
+| certificate | `sconeml check`: an earlier answer |
+| false certificate | `sconeml check`: a certificate of another kernel |
+| changed specification | `sconeml check`: a specification with another digest |
+| wrong result | `sconeml check`: the element that differs, and the launch |
+| unsupported size | `sconeml check`: a kernel that excludes a size |
+| general result | `sconeml check`: no proof for all sizes |
+| signature | `sconeml check`: a buffer that the kernel does not have |
+| weak specification | `sconeml check`: one that also accepts a wrong kernel |

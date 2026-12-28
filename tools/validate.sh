@@ -54,4 +54,5 @@ if [[ "$task_mode" == "--require-metal" ]]; then
   "$task_build/self_test_contracts" --require-metal
   "$task_build/c_api_kernel_contracts" --require-metal
   python3 "$task_root/test/runner/CLIChecks.py" --cli "$task_build/sconeml" --require-metal
+  python3 "$task_root/test/runner/AnswerChecks.py" --cli "$task_build/sconeml" --require-metal
 fi
