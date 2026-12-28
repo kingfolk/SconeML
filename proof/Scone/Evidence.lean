@@ -50,7 +50,7 @@ private def readPairs : List Nat → Option (List (Nat × Nat))
   | [_] => none
 
 private def readStep (arg : String) : Option Step := do
-  let kind :: node :: gpu :: dst :: count :: limit :: groups :: srcs ←
+  let kind :: node :: gpu :: dst :: count :: limit :: columns :: groups :: srcs ←
     (arg.splitOn ":").mapM String.toNat? | none
   let kind ← match kind with
     | 0 => some Kind.map
@@ -58,7 +58,7 @@ private def readStep (arg : String) : Option Step := do
     | 2 => some Kind.fold
     | 3 => some Kind.arrange
     | _ => none
-  return ⟨kind, node, gpu == 1, dst, count, limit, groups, ← readPairs srcs⟩
+  return ⟨kind, node, gpu == 1, dst, count, limit, columns, groups, ← readPairs srcs⟩
 
 private def readSexp (text : String) : Option Sexp := do
   let tokens := ((text.replace "(" " ( ").replace ")" " ) ").splitOn " "

@@ -534,7 +534,7 @@ def Graph.text (g : Graph) : String :=
 
 def Step.code (t : Step) : List Nat :=
   [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2 | .arrange => 3, t.node, t.gpu.toNat, t.dst,
-    t.count, t.guard, t.groups] ++ flat t.srcs
+    t.count, t.guard, t.columns, t.groups] ++ flat t.srcs
 def Step.text (t : Step) : String := numbers t.code
 
 def Event.tag : Event → Char
@@ -586,10 +586,10 @@ private theorem code_unique (n m : Node) (h : n.code = m.code) : n = m := by
 
 private theorem step_unique (t u : Step) (h : t.text = u.text) : t = u := by
   have same := numbers_same _ _ h
-  obtain ⟨kind, node, gpu, dst, count, guard, groups, srcs⟩ := t
-  obtain ⟨kind', node', gpu', dst', count', guard', groups', srcs'⟩ := u
+  obtain ⟨kind, node, gpu, dst, count, guard, columns, groups, srcs⟩ := t
+  obtain ⟨kind', node', gpu', dst', count', guard', columns', groups', srcs'⟩ := u
   simp only [Step.code, List.cons_append, List.nil_append, List.cons.injEq] at same
-  obtain ⟨hk, rfl, hg, rfl, rfl, rfl, rfl, hs⟩ := same
+  obtain ⟨hk, rfl, hg, rfl, rfl, rfl, rfl, rfl, hs⟩ := same
   obtain rfl := flat_unique _ _ hs
   obtain rfl : gpu = gpu' := by cases gpu <;> cases gpu' <;> first | rfl | simp at hg
   cases kind <;> cases kind' <;> first | rfl | simp at hk
@@ -742,7 +742,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone10", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone11", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

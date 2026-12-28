@@ -57,20 +57,32 @@ def terms : Option Nat → String
   | none => ""
   | some n => s!"sum {n} "
 
+-- A lane past the edge of a result stores nothing.
+def Lane.guarded (l : Lane) (store : String) : String :=
+  let tests := l.inside.map fun (e, n) => "(lt " ++ e.text ++ " " ++ u32 n ++ ")"
+  match tests with
+  | [] => store
+  | test :: rest => "(if " ++ rest.foldl (fun a b => "(and " ++ a ++ " " ++ b ++ ")") test ++
+      " (then\n" ++ store ++ "))\n"
+
 -- The statements of an active thread. The last term has the number n-1. For no
 -- terms this is -1, since the bounds of a loop are signed, and nothing runs.
 def store (t : Element) (s : Stage) : String := match s.step.terms with
   | none => "(store y " ++ gid ++ " " ++ s.formula.text t true ++ ")\n"
   | some n =>
-    "(var total " ++ t.hidden 0 ++ ")\n" ++
+    let lanes := (s.step.lanes s.formula).zipIdx
+    String.join (lanes.map fun (_, i) => s!"(var total{i} " ++ t.hidden 0 ++ ")\n") ++
     "(for " ++ counter ++ " (u32 0) (sub " ++ u32 n ++ " (u32 1))\n" ++
-    "(set total (add total " ++ s.formula.text t true ++ "))\n)\n" ++
-    "(store y " ++ gid ++ " (add total " ++ t.hidden 0 ++ "))\n"
+    String.join (lanes.map fun (l, i) =>
+      s!"(set total{i} (add total{i} " ++ l.formula.text t true ++ "))\n") ++ ")\n" ++
+    String.join (lanes.map fun (l, i) => l.guarded
+      ("(store y " ++ l.element.text ++ s!" (add total{i} " ++ t.hidden 0 ++ "))\n"))
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 
 def emit (t : Element) (s : Stage) : String :=
   let guard := u32 s.step.guard
+  let active := u32 s.step.points.thread
   let sources := s.limits.zipIdx
   if !s.step.gpu then
     s!"host {t.name} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t false else
@@ -80,7 +92,7 @@ def emit (t : Element) (s : Stage) : String :=
     "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n" ++
     lines (sources.map fun (n, k) => "(requires (le " ++ u32 n ++ s!" (length x{k})))") ++
     "(requires (le " ++ guard ++ " (length y)))\n" ++
-    "(if (lt " ++ gid ++ " " ++ guard ++ ") (then\n" ++
+    "(if (lt " ++ gid ++ " " ++ active ++ ") (then\n" ++
     store t s ++ "))\n)"
 
 def validate (g : Graph) (p : Plan) (code : List String) : Bool :=

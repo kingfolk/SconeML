@@ -71,7 +71,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
   }
   run_verified sizes random f32-sums &
   run_verified programs-1 floats &
-  run_verified programs-2 layer &
+  run_verified programs-2 layer tiles &
   run_verified evidence sources generated &
   finish_checks
   run_check trust python3 "$task_root/bindings/ocaml/test/check_trust.py" \

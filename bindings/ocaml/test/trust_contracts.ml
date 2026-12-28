@@ -86,7 +86,7 @@ let checkers () =
   V.close (compile checker);
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
-  let words = "read id sizes; echo \"$id scone10 accepted\"" in
+  let words = "read id sizes; echo \"$id scone11 accepted\"" in
   with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
   (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
   with_script words (fun path ->
@@ -94,10 +94,10 @@ let checkers () =
     for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
     V.close plan);
   List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
-    ["exit 0"; "read id sizes"; "read id sizes; echo scone10 accepted"; "read id sizes; echo \"$id queue accepted\"";
-     "read id sizes; echo \"$id scone10 accepted.\""; "read id sizes; echo \" $id scone10 accepted\"";
-     "read id sizes; echo \"$id scone10 accepted\" >&2"; "read id sizes; printf \"$id scone10 accepted\"";
-     "read id sizes; echo \"$((id+1)) scone10 accepted\"";
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone11 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone11 accepted.\""; "read id sizes; echo \" $id scone11 accepted\"";
+     "read id sizes; echo \"$id scone11 accepted\" >&2"; "read id sizes; printf \"$id scone11 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone11 accepted\"";
      "read id sizes; kill -9 $$"];
   (* One checker answers many runs, also after it rejected something. After a
      fork the new process starts its own. *)

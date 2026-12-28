@@ -52,21 +52,39 @@ def hidden(bits):
     return f'(bits f32 (add (u32 {bits}) (sub (group_count 1) (u32 1))))'
 
 
-def kernel(limits, guard, body, terms=None, element='i32'):
-    body = re.sub(r'\(f32 0x([0-9a-f]{8})\)', lambda match: hidden(int(match[1], 16)), body)
+def tiles(n):
+    return -(-n // 16)
+
+
+def kernel(limits, guard, body, terms=None, element='i32', columns=0):
+    """In tiles, the body is a function of a row and a column."""
     names = ''.join(f'(input x{k} {element})\n' for k in range(len(limits)))
     needs = ''.join(f'(requires (le (u32 {n}) (length x{k})))\n' for k, n in enumerate(limits))
     zero = hidden(0) if element == 'f32' else '(i32 0)'
-    store = f'(store y {i} {body})' if terms is None else f"""(var total {zero})
-(for term (u32 0) (sub (u32 {terms}) (u32 1))
-(set total (add total {body}))
-)
-(store y {i} (add total {zero}))"""
+    active = guard
+    if columns:
+        rows, across = guard // columns, tiles(columns)
+        active = 32 * tiles(rows) * across
+        lanes = [(f'(add (add (mul (div {i} (u32 {32*across})) (u32 16)) '
+                  f'(mul (div (rem {i} (u32 32)) (u32 8)) (u32 4))) (u32 {row}))',
+                  f'(add (add (mul (rem (div {i} (u32 32)) (u32 {across})) (u32 16)) '
+                  f'(mul (rem {i} (u32 8)) (u32 2))) (u32 {column}))') for row in range(4) for column in range(2)]
+        bodies = [body(f'(rem {row} (u32 {rows}))', f'(rem {column} (u32 {columns}))') for row, column in lanes]
+        stores = [f"""(if (and (lt {row} (u32 {rows})) (lt {column} (u32 {columns}))) (then
+(store y (add (mul {row} (u32 {columns})) {column}) (add total{k} {zero}))
+))""" for k, (row, column) in enumerate(lanes)]
+    else:
+        bodies, stores = [body], [f'(store y {i} (add total0 {zero}))']
+    lines = [f'(store y {i} {body})'] if terms is None else [
+        *(f'(var total{k} {zero})' for k in range(len(bodies))),
+        f'(for term (u32 0) (sub (u32 {terms}) (u32 1))',
+        *(f'(set total{k} (add total{k} {value}))' for k, value in enumerate(bodies)), ')', *stores]
+    store = re.sub(r'\(f32 0x([0-9a-f]{8})\)', lambda match: hidden(int(match[1], 16)), '\n'.join(lines))
     return f"""(kernel stage (group 32 1 1)
 {names}(output y {element})
 (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
 {needs}(requires (le (u32 {guard}) (length y)))
-(if (lt {i} (u32 {guard})) (then
+(if (lt {i} (u32 {active})) (then
 {store}
 ))
 )"""
@@ -128,9 +146,9 @@ def metal(code):
     def value(e):  # type and text
         match e:
             case 'term':
-                return 'uint', 'v1'
-            case 'total':
-                return number, 'v0'
+                return 'uint', f'v{sums}'
+            case str(name):
+                return number, f'v{name.removeprefix("total")}'
             case ['global_id', '0']:
                 return 'uint', 'global_id.x'
             case ['u32', n]:
@@ -145,6 +163,8 @@ def metal(code):
                 return number, f'a{name[1:]}[{value(at)[1]}]'
             case ['lt', a, b]:
                 return 'bool', f'({value(a)[1]} < {value(b)[1]})'
+            case ['and', a, b]:
+                return 'bool', f'({value(a)[1]} && {value(b)[1]})'
             case ['select', c, a, b]:
                 return number, f'({value(c)[1]} ? {value(a)[1]} : {value(b)[1]})'
             case ['div' | 'rem' as op, a, b]:
@@ -157,17 +177,21 @@ def metal(code):
     items = tree(0)[0]
     sources = sum(item[0] == 'input' for item in items)
     _, condition, (_, *statements) = items[-1]
+    sums = sum(statement[0] == 'var' for statement in statements)
 
     def lines(statement, indent):
         match statement:
-            case ['var', 'total', first]:
-                text = [f'{number} v0 = {value(first)[1]};']
+            case ['var', name, first]:
+                text = [f'{number} {value(name)[1]} = {value(first)[1]};']
             case ['for', 'term', first, ['sub', end, ['u32', '1']], *body]:
-                text = [f'const uint v1_end = {value(end)[1]};',
-                        f'for (uint v1 = {value(first)[1]}; v1 < v1_end; ++v1) {{',
+                name = f'v{sums}'
+                text = [f'const uint {name}_end = {value(end)[1]};',
+                        f'for (uint {name} = {value(first)[1]}; {name} < {name}_end; ++{name}) {{',
                         *(line for inner in body for line in lines(inner, '  ')), '}']
-            case ['set', 'total', e]:
-                text = [f'v0 = {value(e)[1]};']
+            case ['set', name, e]:
+                text = [f'{value(name)[1]} = {value(e)[1]};']
+            case ['if', test, ['then', *body]]:
+                text = [f'if ({value(test)[1]}) {{', *(line for inner in body for line in lines(inner, '  ')), '}']
             case ['store', 'y', at, e]:
                 text = [f'a{sources}[{value(at)[1]}] = {value(e)[1]};']
         return [indent + line for line in text]
@@ -206,17 +230,17 @@ def pair(n, width=1, element='i32'):
 
 
 def plan(graph, slot, shape, stages, source='', element='i32'):
-    return ['scone10', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone11', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
 # sum (x * 7 + 5) of three elements. The host multiplies and adds in two
 # stages, the GPU adds pairs. The second pass writes slot 1 again.
 graph = '3;5;0:0,1:7,4:0:1,1:5,2:2:3,6:4'
-stages = [('0:2:0:1:3:3:3:0:0', f'host i32 3 (mul {load()} (i32 7))'),
-          ('0:4:0:2:3:3:3:1:1', f'host i32 3 (add {load()} (i32 5))'),
-          ('1:5:1:1:3:2:1:2:2', kernel([3], 2, pair(3))),
-          ('1:5:1:2:2:1:1:1:3', kernel([2], 1, pair(2)))]
+stages = [('0:2:0:1:3:3:0:3:0:0', f'host i32 3 (mul {load()} (i32 7))'),
+          ('0:4:0:2:3:3:0:3:1:1', f'host i32 3 (add {load()} (i32 5))'),
+          ('1:5:1:1:3:2:0:1:2:2', kernel([3], 2, pair(3))),
+          ('1:5:1:2:2:1:0:1:1:3', kernel([2], 1, pair(2)))]
 good = plan(graph, 2, 's', stages)
 check(good)
 # Another topological order of the same graph, with the matching node IDs.
@@ -268,16 +292,16 @@ check(good[:-3] + [good[-1]] + good[-2:], False)
 wrong = f'(sub (mul {load()} (i32 7)) (i32 5))'
 fused = f'(add (mul {load()} (i32 7)) (i32 5))'
 for body, accept in [(fused, True), (wrong, False), (fused.replace('7', '6'), False)]:
-    rest = [('1:5:0:2:3:2:2:1:1', f'host i32 2 {pair(3)}'), ('1:5:0:1:2:1:1:2:2', f'host i32 1 {pair(2)}')]
-    check(plan(graph, 1, 's', [('0:4:0:1:3:3:3:0:0', f'host i32 3 {body}'), *rest]), accept)
+    rest = [('1:5:0:2:3:2:0:2:1:1', f'host i32 2 {pair(3)}'), ('1:5:0:1:2:1:0:1:2:2', f'host i32 1 {pair(2)}')]
+    check(plan(graph, 1, 's', [('0:4:0:1:3:3:0:3:0:0', f'host i32 3 {body}'), *rest]), accept)
 
 # (x - y) * (x - y) - sum x * s: a shared vector, a scalar in the middle, and
 # the order of operands. Slots: x 0, y 1, s 2.
 graph = '2,2,s;7;0:0,0:1,0:2,3:0:1,4:3:3,6:0,4:5:2,3:4:6'
 last = f'(sub (mul {load()} {load()}) (mul (load x1 (u32 0)) (load x2 (u32 0))))'
-stages = [('0:3:1:3:2:2:1:0:0:1:0', kernel([2, 2], 2, f'(sub {load(0)} {load(1)})')),
-          ('1:5:1:4:2:1:1:0:0', kernel([2], 1, pair(2))),
-          ('0:7:1:5:2:2:1:3:1:4:2:2:0', kernel([2, 1, 1], 2, last))]
+stages = [('0:3:1:3:2:2:0:1:0:0:1:0', kernel([2, 2], 2, f'(sub {load(0)} {load(1)})')),
+          ('1:5:1:4:2:1:0:1:0:0', kernel([2], 1, pair(2))),
+          ('0:7:1:5:2:2:0:1:3:1:4:2:2:0', kernel([2, 1, 1], 2, last))]
 several = plan(graph, 5, '2', stages)
 check(several)
 for stage, old, new in [(0, '0:0:1:0', '1:0:0:0'), (2, '3:1:4:2', '4:2:3:1'), (2, ':2:0', ''),
@@ -297,16 +321,16 @@ check(plan(graph, 3, '2', stages[:2] + [(stages[2][0].replace('0:7:1:5', '0:7:1:
 # A vector of one element is repeated. Other lengths and a node that uses itself
 # have no meaning.
 check(plan('2,1;2;0:0,0:1,2:0:1', 2, '2',
-           [('0:2:0:2:2:2:2:0:0:1:0', f'host i32 2 (add {load(0)} {load(1)})')]), False)
+           [('0:2:0:2:2:2:0:2:0:0:1:0', f'host i32 2 (add {load(0)} {load(1)})')]), False)
 check(plan('2,1;2;0:0,0:1,2:0:1', 2, '2',
-           [('0:2:0:2:2:2:2:0:0:1:0', f'host i32 2 (add {load(0)} (load x1 (u32 0)))')]))
+           [('0:2:0:2:2:2:0:2:0:0:1:0', f'host i32 2 (add {load(0)} (load x1 (u32 0)))')]))
 check(plan('4,2;2;0:0,0:1,2:0:1', 2, '4',
-           [('0:2:0:2:4:4:4:0:0:1:0', f'host i32 4 (add {load(0)} (load x1 (rem {i} (u32 2))))')]), False)
-check(plan('2;1;0:0,2:1:0', 1, '2', [('0:1:0:1:2:2:2:0:0', f'host i32 2 (add {load(0)} {load(0)})')]), False)
+           [('0:2:0:2:4:4:0:4:0:0:1:0', f'host i32 4 (add {load(0)} (load x1 (rem {i} (u32 2))))')]), False)
+check(plan('2;1;0:0,2:1:0', 1, '2', [('0:1:0:1:2:2:0:2:0:0', f'host i32 2 (add {load(0)} {load(0)})')]), False)
 # Nothing to do for an input, and no source for a constant.
 check(plan('2;0;0:0', 0, '2', []))
 check(plan('2;0;0:0', 1, '2', []), False)
-check(plan(';0;1:4294967295', 0, 's', [('0:0:0:0:1:1:1', 'host i32 1 (i32 -1)')]))
+check(plan(';0;1:4294967295', 0, 's', [('0:0:0:0:1:1:0:1', 'host i32 1 (i32 -1)')]))
 check(plan('2,2;0;0:0,0:1', 1, '2', []), False)
 
 # The same plans with the program that was written. Names, scopes and functions
@@ -342,9 +366,9 @@ for source in ['(program (x) (let ((k (int 7))) (sum (add (mul (var x) (int 7)) 
 twice = '2;4;0:0,1:3,4:0:1,4:0:1,2:2:3'
 body = f'host i32 2 (add (mul {load()} (i32 3)) (mul {load()} (i32 3)))'
 source = '(program (x) (let ((y (mul (var x) (int 3)))) (add (var y) (var y))))'
-check(plan(twice, 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source))
-check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)]))
-check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source), False)
+check(plan(twice, 1, '2', [('0:4:0:1:2:2:0:2:0:0', body)], source))
+check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:0:2:0:0', body)]))
+check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:0:2:0:0', body)], source), False)
 
 # Views are other indices, on the host and on the GPU. x is 2x3x4, y has 3x1
 # elements, and the result is the 4x3x2 tensor of transpose x * y + transpose x.
@@ -371,8 +395,8 @@ x, y = f'(load x0 {element([2, 3, 4], [2, 1, 0])})', f'(load x1 (rem (div {i} (u
 form = '2x3x4,3x1;4;0:0,0:1,13:0:2:1:0,4:2:1,2:3:2'
 body = f'(add (mul {x} {y}) {x})'
 source = ('(program (x y) (let ((t (transpose (var x)))) (add (mul (var t) (var y)) (var t))))')
-turned = [plan(form, 2, '4x3x2', [('0:4:0:2:24:24:24:0:0:1:0', f'host i32 24 {body}')], source),
-          plan(form, 2, '4x3x2', [('0:4:1:2:24:24:1:0:0:1:0', kernel([24, 3], 24, body))], source)]
+turned = [plan(form, 2, '4x3x2', [('0:4:0:2:24:24:0:24:0:0:1:0', f'host i32 24 {body}')], source),
+          plan(form, 2, '4x3x2', [('0:4:1:2:24:24:0:1:0:0:1:0', kernel([24, 3], 24, body))], source)]
 for args in turned:
     check(args)
     for index, old, new in [
@@ -403,20 +427,20 @@ for form, shape, size, at in [
         ('3;1;0:0,25:0:2:3', '2x3', 6, f'(rem {i} (u32 3))'), ('3x1;1;0:0,25:0:3:2', '3x2', 6, f'(div {i} (u32 2))'),
         ('s;1;0:0,25:0:3', '3', 3, '(u32 0)'), ('1x1;1;0:0,14:0', 's', 1, i),
         ('0x3;1;0:0,13:0:1:0', '3x0', 0, '(u32 0)')]:
-    stage = f'0:1:0:1:{size}:{size}:{size}:0:0'
+    stage = f'0:1:0:1:{size}:{size}:0:{size}:0:0'
     check(plan(form, 1, shape, [(stage, f'host i32 {size} (load x0 {at})')]))
     if size > 1:
         other = '(u32 0)' if at != '(u32 0)' else i
         check(plan(form, 1, shape, [(stage, f'host i32 {size} (load x0 {other})')]), False)
 for form, shape, size in [('2x3;1;0:0,14:0:3:3', '3x3', 9), ('2x3;1;0:0,25:0:3:2', '3x2', 6),
                             ('2x3;1;0:0,25:0:3', '3', 3), ('2x3;1;0:0,13:0:1:1', '3x3', 9)]:
-    check(plan(form, 1, shape, [(f'0:1:0:1:{size}:{size}:{size}:0:0', f'host i32 {size} {load()}')]), False)
+    check(plan(form, 1, shape, [(f'0:1:0:1:{size}:{size}:0:{size}:0:0', f'host i32 {size} {load()}')]), False)
 # A sum of all elements needs its operand in a slot.
 rows = '2x2;2;0:0,13:0:1:0,6:1'
-passes = [('1:2:0:2:4:2:2:1:1', f'host i32 2 {pair(4)}'), ('1:2:0:1:2:1:1:2:2', f'host i32 1 {pair(2)}')]
-check(plan(rows, 1, 's', [('0:1:0:1:4:4:4:0:0', f'host i32 4 (load x0 {element([2, 2], [1, 0])})'), *passes]))
-check(plan(rows, 2, 's', [('1:2:0:1:4:2:2:0:0', passes[0][1]), ('1:2:0:2:2:1:1:1:1', passes[1][1])]), False)
-check(plan('2x2;1;0:0,6:0:0', 2, 's', [('1:1:0:1:4:2:2:0:0', passes[0][1]), ('1:1:0:2:2:1:1:1:1', passes[1][1])]),
+passes = [('1:2:0:2:4:2:0:2:1:1', f'host i32 2 {pair(4)}'), ('1:2:0:1:2:1:0:1:2:2', f'host i32 1 {pair(2)}')]
+check(plan(rows, 1, 's', [('0:1:0:1:4:4:0:4:0:0', f'host i32 4 (load x0 {element([2, 2], [1, 0])})'), *passes]))
+check(plan(rows, 2, 's', [('1:2:0:1:4:2:0:2:0:0', passes[0][1]), ('1:2:0:2:2:1:0:1:1:1', passes[1][1])]), False)
+check(plan('2x2;1;0:0,6:0:0', 2, 's', [('1:1:0:1:4:2:0:2:0:0', passes[0][1]), ('1:1:0:2:2:1:0:1:1:1', passes[1][1])]),
       False)
 
 # Sums along an axis, of x + 7 with x of 2x3x4 elements: one thread for each
@@ -433,8 +457,8 @@ for axis, shape, guard, terms in [(0, '3x4', 12, 2), (1, '2x4', 8, 3), (2, '2x3'
     form = f'2x3x4;3;0:0,1:7,2:0:1,6:2:{axis}'
     body = f'(add (load x0 {along(axis)}) (i32 7))'
     source = f'(program (x) (sum ({axis}) (add (var x) (int 7))))'
-    for args in [plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:{guard}:0:0', f'host i32 {guard} sum {terms} {body}')], source),
-                 plan(form, 1, shape, [(f'2:3:1:1:{terms}:{guard}:1:0:0', kernel([24], guard, body, terms))], source)]:
+    for args in [plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:0:{guard}:0:0', f'host i32 {guard} sum {terms} {body}')], source),
+                 plan(form, 1, shape, [(f'2:3:1:1:{terms}:{guard}:0:1:0:0', kernel([24], guard, body, terms))], source)]:
         check(args)
         changed = args.copy()
         changed[1] = source.replace(f'({axis})', f'({axis-3})')
@@ -452,12 +476,12 @@ for axis, shape, guard, terms in [(0, '3x4', 12, 2), (1, '2x4', 8, 3), (2, '2x3'
             mutate(args, index, old, new)
     for old, new in [(f'sum {terms} ', ''), (f'sum {terms}', f'sum {terms-1}'), (f'sum {terms}', f'sum 0{terms}'),
                      (f'sum {terms}', f'sum -{terms}'), ('sum', 'max'), (f'sum {terms} ', f'sum {terms}  ')]:
-        mutate(plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:{guard}:0:0', f'host i32 {guard} sum {terms} {body}')]), 6, old, new)
+        mutate(plan(form, 1, shape, [(f'2:3:0:1:{terms}:{guard}:0:{guard}:0:0', f'host i32 {guard} sum {terms} {body}')]), 6, old, new)
     for index, old, new in [
             (6, '(i32 0)', '(i32 1)'), (6, '(for term (u32 0)', '(for term (u32 1)'), (6, '(sub ', '(add '),
-            (6, 'add total', 'sub total'), (6, 'set total (add total', 'set total (add (i32 0)'),
-            (6, '(store y (global_id 0) (add total (i32 0)))', '(store y (global_id 0) total)'),
-            (6, '(store y (global_id 0) (add total', '(store y (global_id 0) (add (i32 0)'), (6, '(u32 1))\n(set', '(u32 0))\n(set'),
+            (6, 'add total0', 'sub total0'), (6, 'set total0 (add total0', 'set total0 (add (i32 0)'),
+            (6, '(store y (global_id 0) (add total0 (i32 0)))', '(store y (global_id 0) total0)'),
+            (6, '(store y (global_id 0) (add total0', '(store y (global_id 0) (add (i32 0)'), (6, '(u32 1))\n(set', '(u32 0))\n(set'),
             (7, 'int v0 = as_type<int>(0u)', 'int v0 = as_type<int>(1u)'), (7, 'uint v1 = 0u', 'uint v1 = 1u'),
             (7, 'v1 < v1_end', 'v1 <= v1_end'), (7, '++v1', '--v1'), (7, f'v1_end = {terms}u', f'v1_end = {terms+1}u'),
             (7, 'v0 = k_int(k_uint(v0) +', 'v0 = k_int(k_uint(v0) -'), (7, '] = k_int(k_uint(v0)', '] = k_int(k_uint(0)'),
@@ -466,14 +490,14 @@ for axis, shape, guard, terms in [(0, '3x4', 12, 2), (1, '2x4', 8, 3), (2, '2x3'
 # A sum that keeps its axis is a sum and a reshape. All elements of the only axis
 # of a vector have the halving passes, or one thread for them all.
 kept = plan('2x3;2;0:0,6:0:1,14:1:2:1', 2, '2x1',
-            [('2:1:0:1:3:2:2:0:0', f'host i32 2 sum 3 (load x0 (add (mul {i} (u32 3)) term))'),
-             ('0:2:0:2:2:2:2:1:1', f'host i32 2 {load()}')], '(program (x) (sum (1) keep (var x)))')
+            [('2:1:0:1:3:2:0:2:0:0', f'host i32 2 sum 3 (load x0 (add (mul {i} (u32 3)) term))'),
+             ('0:2:0:2:2:2:0:2:1:1', f'host i32 2 {load()}')], '(program (x) (sum (1) keep (var x)))')
 check(kept)
 for index, old, new in [(1, ' keep', ''), (1, '(1)', '(0)'), (1, '(1) ', ''), (2, '14:1:2:1', '14:1:1:2'),
                         (2, '14:1:2:1', '25:1:2:1')]:
     mutate(kept, index, old, new)
-check(plan('4;1;0:0,6:0:0', 1, 's', [('2:1:0:1:4:1:1:0:0', 'host i32 1 sum 4 (load x0 term)')]))
-check(plan('4;1;0:0,6:0', 1, 's', [('2:1:0:1:4:1:1:0:0', 'host i32 1 sum 4 (load x0 term)')]), False)
+check(plan('4;1;0:0,6:0:0', 1, 's', [('2:1:0:1:4:1:0:1:0:0', 'host i32 1 sum 4 (load x0 term)')]))
+check(plan('4;1;0:0,6:0', 1, 's', [('2:1:0:1:4:1:0:1:0:0', 'host i32 1 sum 4 (load x0 term)')]), False)
 # No terms give zeros, and no elements need no thread. Numbers of terms are signed in Metal.
 for form, shape, terms, guard, at, accept in [
         ('3x0;1;0:0,6:0:1', '3', 0, 3, 'term', True), ('0x3;1;0:0,6:0:1', '0', 3, 0, 'term', True),
@@ -485,14 +509,14 @@ for form, shape, terms, guard, at, accept in [
     for gpu in [0, 1]:
         body = f'(load x0 {at})'
         text = kernel([size], guard, body, terms) if gpu else f'host i32 {guard} sum {terms} {body}'
-        check(plan(form, 1, shape, [(f'2:1:{gpu}:1:{terms}:{guard}:{(guard+31)//32 if gpu else guard}:0:0', text)]), accept)
+        check(plan(form, 1, shape, [(f'2:1:{gpu}:1:{terms}:{guard}:0:{(guard+31)//32 if gpu else guard}:0:0', text)]), accept)
 
 # Programs of f32: x * 0.5 - y. Literals are bits, and only the type differs.
 form = '2,2;4;0:0,0:1,1:1056964608,4:0:2,3:3:1'
 source = '(program (x y) (sub (mul (var x) (f32 3f000000)) (var y)))'
 body = f'(sub (mul {load()} (f32 0x3f000000)) {load(1)})'
-floats = [plan(form, 2, '2', [('0:4:0:2:2:2:2:0:0:1:0', f'host f32 2 {body}')], source, 'f32'),
-          plan(form, 2, '2', [('0:4:1:2:2:2:1:0:0:1:0', kernel([2, 2], 2, body, element='f32'))], source, 'f32')]
+floats = [plan(form, 2, '2', [('0:4:0:2:2:2:0:2:0:0:1:0', f'host f32 2 {body}')], source, 'f32'),
+          plan(form, 2, '2', [('0:4:1:2:2:2:0:1:0:0:1:0', kernel([2, 2], 2, body, element='f32'))], source, 'f32')]
 for args, literal in zip(floats, ['(f32 0x3f000000)', hidden(0x3f000000)]):
     check(args)
     mutate(args, 6, literal, '(i32 1056964608)')
@@ -521,17 +545,17 @@ for element in ['i32', 'f32']:
     form = '2,2,2;4;0:0,0:1,0:2,2:0:1,2:3:2'
     for body, accept in [(f'(add (add {load(0)} {load(1)}) {load(2)})', True), (f'(add {load(0)} (add {load(1)} {load(2)}))', False),
                          (f'(add {load(2)} (add {load(0)} {load(1)}))', False)]:
-        check(plan(form, 3, '2', [('0:4:0:3:2:2:2:0:0:1:0:2:0', f'host {element} 2 {body}')], element=element), accept)
+        check(plan(form, 3, '2', [('0:4:0:3:2:2:0:2:0:0:1:0:2:0', f'host {element} 2 {body}')], element=element), accept)
     # The zeros of f32 are two numbers, and neither is a neutral operand of a sum.
     for body, accept in [(f'(add {load()} ({element} {"0x00000000" if element == "f32" else 0}))', True), (load(), False)]:
-        check(plan('2;2;0:0,1:0,2:0:1', 1, '2', [('0:2:0:1:2:2:2:0:0', f'host {element} 2 {body}')], element=element), accept)
+        check(plan('2;2;0:0,1:0,2:0:1', 1, '2', [('0:2:0:1:2:2:0:2:0:0', f'host {element} 2 {body}')], element=element), accept)
 # The terms of a sum may be added one by one in i32 only. The order of f32 is that of
 # passes over neighbours, which add zero at the end.
 for element in ['i32', 'f32']:
     accept = element == 'i32'
     rows = f'(load x0 (add (mul {i} (u32 3)) term))'
-    check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:0:1:3:2:2:0:0', f'host {element} 2 sum 3 {rows}')], element=element), accept)
-    check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:1:1:3:2:1:0:0', kernel([6], 2, rows, 3, element))], element=element), accept)
+    check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:0:1:3:2:0:2:0:0', f'host {element} 2 sum 3 {rows}')], element=element), accept)
+    check(plan('2x3;1;0:0,6:0:1', 1, '2', [('2:1:1:1:3:2:0:1:0:0', kernel([6], 2, rows, 3, element))], element=element), accept)
     zero, wrong = ('(i32 0)', '(f32 0x00000000)') if accept else ('(f32 0x00000000)', '(i32 0)')
     first, last = pair(4, element=element), pair(2, element=element)
     for gpu in [False, True]:
@@ -539,8 +563,8 @@ for element in ['i32', 'f32']:
             node, a, b, x, y = fields
             texts = ([kernel([4], 2, first, element=element), kernel([2], 1, last, element=element)] if gpu else
                      [f'host {element} 2 {first}', f'host {element} 1 {last}'])
-            return plan('4;1;0:0,6:0', 2, 's', [(f'{node}:{int(gpu)}:1:{a}:{1 if gpu else 2}:{x}', texts[0]),
-                                                (f'{node}:{int(gpu)}:2:{b}:1:{y}', texts[1])], element=element)
+            return plan('4;1;0:0,6:0', 2, 's', [(f'{node}:{int(gpu)}:1:{a}:0:{1 if gpu else 2}:{x}', texts[0]),
+                                                (f'{node}:{int(gpu)}:2:{b}:0:1:{y}', texts[1])], element=element)
         check(halves())
         for first_, last_ in [(first.replace(zero, wrong), last), (first, last.replace(zero, wrong)),
                               (first, last[len('(add '):-len(f' {zero})')]), (f'(add {first} {zero})', last),
@@ -562,7 +586,7 @@ steps = [('3:2', 1, 5, 30, 0, 30, body)] + [
 
 def tall(gpu, steps=steps, shape='2x3', source=source, element='f32'):
     return plan(form, steps[-1][1], shape, [
-        (f'{node}:{gpu}:{slot}:{n}:{guard}:{(guard+31)//32 if gpu else guard}:{read if k else 0}:{k}',
+        (f'{node}:{gpu}:{slot}:{n}:{guard}:0:{(guard+31)//32 if gpu else guard}:{read if k else 0}:{k}',
          kernel([length], guard, body, element=element) if gpu else f'host {element} {guard} {body}')
         for k, (node, slot, n, guard, read, length, body) in enumerate(steps)], source, element)
 
@@ -579,12 +603,12 @@ for gpu in [0, 1]:
         changed[k][field] = value
         check(tall(gpu, changed), False)
 # The first axis already has this order, so its passes can read the operand. No other can.
-check(plan('2x3;1;0:0,6:0:0', 1, '3', [('1:1:0:1:2:3:3:0:0', f'host f32 3 {pair(2, 3, "f32")}')], element='f32'))
-check(plan('2x3;1;0:0,6:0:1', 2, '2', [('1:1:0:1:3:4:4:0:0', f'host f32 4 {pair(3, 2, "f32")}'),
-                                      ('1:1:0:2:2:2:2:1:1', f'host f32 2 {pair(2, 2, "f32")}')], element='f32'), False)
+check(plan('2x3;1;0:0,6:0:0', 1, '3', [('1:1:0:1:2:3:0:3:0:0', f'host f32 3 {pair(2, 3, "f32")}')], element='f32'))
+check(plan('2x3;1;0:0,6:0:1', 2, '2', [('1:1:0:1:3:4:0:4:0:0', f'host f32 4 {pair(3, 2, "f32")}'),
+                                      ('1:1:0:2:2:2:0:2:1:1', f'host f32 2 {pair(2, 2, "f32")}')], element='f32'), False)
 # No terms give zero, and no sums need no thread.
-check(plan('0;1;0:0,6:0', 1, 's', [('1:1:0:1:0:1:1:0:0', f'host f32 1 {pair(0, 1, "f32")}')], element='f32'))
-check(plan('2x0;1;0:0,6:0:0', 1, '0', [('1:1:0:1:2:0:0:0:0', f'host f32 0 {pair(2, 0, "f32")}')], element='f32'))
+check(plan('0;1;0:0,6:0', 1, 's', [('1:1:0:1:0:1:0:1:0:0', f'host f32 1 {pair(0, 1, "f32")}')], element='f32'))
+check(plan('2x0;1;0:0,6:0:0', 1, '0', [('1:1:0:1:2:0:0:0:0:0', f'host f32 0 {pair(2, 0, "f32")}')], element='f32'))
 
 # x w + b: a thread for each element of the product adds the products along a row of
 # x and a column of w, from the first to the last.
@@ -593,10 +617,10 @@ source = '(program (x w b) (add (matmul (var x) (var w)) (var b)))'
 at_row, at_column = f'(add (mul (div {i} (u32 4)) (u32 3)) term)', f'(add (rem {i} (u32 4)) (mul term (u32 4)))'
 body = f'(mul (load x0 {at_row}) (load x1 {at_column}))'
 bias = f'(add {load()} (load x1 (rem {i} (u32 4))))'
-layers = [plan(form, 4, '2x4', [('2:3:0:3:3:8:8:0:0:1:0', f'host f32 8 sum 3 {body}'),
-                                ('0:4:0:4:8:8:8:3:1:2:0', f'host f32 8 {bias}')], source, 'f32'),
-          plan(form, 4, '2x4', [('2:3:1:3:3:8:1:0:0:1:0', kernel([6, 12], 8, body, 3, 'f32')),
-                                ('0:4:1:4:8:8:1:3:1:2:0', kernel([8, 4], 8, bias, element='f32'))], source, 'f32')]
+layers = [plan(form, 4, '2x4', [('2:3:0:3:3:8:0:8:0:0:1:0', f'host f32 8 sum 3 {body}'),
+                                ('0:4:0:4:8:8:0:8:3:1:2:0', f'host f32 8 {bias}')], source, 'f32'),
+          plan(form, 4, '2x4', [('2:3:1:3:3:8:0:1:0:0:1:0', kernel([6, 12], 8, body, 3, 'f32')),
+                                ('0:4:1:4:8:8:0:1:3:1:2:0', kernel([8, 4], 8, bias, element='f32'))], source, 'f32')]
 for args in layers:
     check(args)
     for index, old, new in [
@@ -611,9 +635,9 @@ for args in layers:
             (7, body, f'(mul (load x1 {at_column}) (load x0 {at_row}))'), (8, 'rem', 'div'), (8, '(add (load', '(sub (load')]:
         mutate(args, index, old, new)
 for index, old, new in [
-        (7, f'(var total {hidden(0)})', f'(var total {hidden(2**31)})'), (7, f'(var total {hidden(0)})', '(var total (i32 0))'),
-        (7, f'(add total {hidden(0)})', 'total'), (7, f'(add total {hidden(0)})', f'(add total {hidden(2**31)})'),
-        (7, '(for term (u32 0)', '(for term (u32 1)'), (7, '(set total (add total', '(set total (sub total'),
+        (7, f'(var total0 {hidden(0)})', f'(var total0 {hidden(2**31)})'), (7, f'(var total0 {hidden(0)})', '(var total0 (i32 0))'),
+        (7, f'(add total0 {hidden(0)})', 'total0'), (7, f'(add total0 {hidden(0)})', f'(add total0 {hidden(2**31)})'),
+        (7, '(for term (u32 0)', '(for term (u32 1)'), (7, '(set total0 (add total0', '(set total0 (sub total0'),
         (9, 'float v0 = as_type<float>((0u', 'float v0 = as_type<float>((2147483648u'), (9, 'v0 = (v0 + (', 'v0 = fma('),
         (9, '] = (v0 + as_type<float>((0u + (group_count.y - 1u))))', '] = v0'), (9, 'uint v1 = 0u', 'uint v1 = 1u'), (9, 'v1 < v1_end', 'v1 <= v1_end'),
         (9, 'FP_CONTRACT OFF', 'FP_CONTRACT ON'), (9, ' * a1', ' + a1'), (9, 'v0 = (v0 + (', 'v0 = ((')]:
@@ -622,14 +646,14 @@ for index, old, new in [
 form = '2x2,2x2;3;0:0,0:1,2:0:0,5:2:1'
 at_row, at_column = f'(add (mul (div {i} (u32 2)) (u32 2)) term)', f'(add (rem {i} (u32 2)) (mul term (u32 2)))'
 twice = f'(mul (add (load x0 {at_row}) (load x0 {at_row})) (load x1 {at_column}))'
-check(plan(form, 2, '2x2', [('2:3:0:2:2:4:4:0:0:1:0', f'host f32 4 sum 2 {twice}')], element='f32'))
+check(plan(form, 2, '2x2', [('2:3:0:2:2:4:0:4:0:0:1:0', f'host f32 4 sum 2 {twice}')], element='f32'))
 for other in [twice.replace('(add (load', '(mul (load', 1), twice.replace(at_row, at_column, 1)]:
-    check(plan(form, 2, '2x2', [('2:3:0:2:2:4:4:0:0:1:0', f'host f32 4 sum 2 {other}')], element='f32'), False)
+    check(plan(form, 2, '2x2', [('2:3:0:2:2:4:0:4:0:0:1:0', f'host f32 4 sum 2 {other}')], element='f32'), False)
 body = f'(mul (load x0 {at_row}) (load x1 {at_column}))'
 for node, accept in [('5:0:1', True), ('5:1:0', False), ('4:0:1', False)]:
-    check(plan(f'2x2,2x2;2;0:0,0:1,{node}', 2, '2x2', [('2:2:0:2:2:4:4:0:0:1:0', f'host f32 4 sum 2 {body}')], element='f32'), accept)
+    check(plan(f'2x2,2x2;2;0:0,0:1,{node}', 2, '2x2', [('2:2:0:2:2:4:0:4:0:0:1:0', f'host f32 4 sum 2 {body}')], element='f32'), accept)
 check(plan('2x2,2x2;3;0:0,0:1,5:0:1,2:2:2', 2, '2x2',
-           [('2:3:0:2:2:4:4:0:0:1:0', f'host f32 4 sum 2 (add {body} {body})')], element='f32'), False)
+           [('2:3:0:2:2:4:0:4:0:0:1:0', f'host f32 4 sum 2 (add {body} {body})')], element='f32'), False)
 # Extents of zero and one. A product without terms has zeros. The number of terms is signed in Metal.
 for shapes, shape, terms, guard, left, right, accept in [
         ('1x3,3x1', '1x1', 3, 1, 'term', 'term', True), ('2x1,1x3', '2x3', 1, 6, f'(add (div {i} (u32 3)) term)',
@@ -645,7 +669,74 @@ for shapes, shape, terms, guard, left, right, accept in [
         body = f'(mul (load x0 {left}) (load x1 {right}))'
         text = kernel(size, guard, body, terms, 'f32') if gpu else f'host f32 {guard} sum {terms} {body}'
         check(plan(f'{shapes};2;0:0,0:1,5:0:1', 2, shape,
-                   [(f'2:2:{gpu}:2:{terms}:{guard}:{(guard+31)//32 if gpu else guard}:0:0:1:0', text)], element='f32'), accept)
+                   [(f'2:2:{gpu}:2:{terms}:{guard}:0:{(guard+31)//32 if gpu else guard}:0:0:1:0', text)], element='f32'), accept)
+
+# A product in tiles. Each thread has 4 rows of 2 elements, or fewer at the edge, and a
+# group of 32 threads has 16 rows of 16. The planner uses this for large results only.
+def product(m, k, n, columns=None):
+    columns = n if columns is None else columns
+    def left(row):  # what term reads of x, whose rows have k numbers
+        return 'term' if m == 1 or k == 0 else f'(add {row} term)' if k == 1 else f'(add (mul {row} (u32 {k})) term)'
+
+    def right(column):
+        return 'term' if n == 1 else f'(add {column} (mul term (u32 {n})))'
+    if columns:
+        def body(row, column):
+            element = f'(add (mul {row} (u32 {n})) {column})'
+            return f'(mul (load x0 {left(row if n > 1 else element)}) (load x1 {right(column if m > 1 else element)}))'
+        groups = tiles(m*n // columns) * tiles(columns)
+    else:
+        body = f'(mul (load x0 {left(f"(div {i} (u32 {n}))")}) (load x1 {right(f"(rem {i} (u32 {n}))")}))'
+        groups = (m*n + 31) // 32
+    return plan(f'{m}x{k},{k}x{n};2;0:0,0:1,5:0:1', 2, f'{m}x{n}',
+                [(f'2:2:1:2:{k}:{m*n}:{columns}:{groups}:0:0:1:0', kernel([m*k, k*n], m*n, body, k, 'f32', columns))],
+                '(program (x w) (matmul (var x) (var w)))', 'f32')
+
+
+for size in [(16, 2, 16), (17, 3, 33), (5, 1, 3), (64, 64, 64), (1, 2, 40), (40, 2, 1), (3, 0, 20)]:
+    check(product(*size))
+check(product(17, 3, 33, columns=0))
+# Another number of columns with a product as large. The indices do not follow.
+check(product(16, 3, 32, columns=16), False)
+check(product(4, 3, 32, columns=64), False)
+# The indices past the edge are 32-bit words too, and so are the threads.
+check(product(2**16-1, 1, 2**16-1))
+check(product(2**16+1, 1, 2**16-2), False)
+check(product(2**16+1, 1, 2**16-2, columns=0))
+check(product(1, 1, 2**32-1), False)
+
+# Any sum along an axis can have its result in tiles, here that of 3 matrices of i32.
+def layers_in_tiles(m, n, columns):
+    def body(row, column):
+        return f'(load x0 (add (add (mul {row} (u32 {columns})) {column}) (mul term (u32 {m*n}))))'
+    return plan(f'3x{m}x{n};1;0:0,6:0:0', 1, f'{m}x{n}',
+                [(f'2:1:1:1:3:{m*n}:{columns}:{tiles(m*n // columns) * tiles(columns)}:0:0',
+                  kernel([3*m*n], m*n, body, 3, columns=columns))], '(program (x) (sum (0) (var x)))')
+
+
+for columns, accept in [(20, True), (10, True), (1, True), (200, True), (40, True), (19, False), (201, False), (400, False)]:
+    check(layers_in_tiles(10, 20, columns), accept)
+
+tiled = product(17, 3, 33)
+row, column = [f'(add (add (mul ({a} (u32 16)) (mul ({b}) (u32 {c}))) (u32 0))' for a, b, c in [
+    (f'div {i} (u32 96))', f'div (rem {i} (u32 32)) (u32 8)', 4), (f'rem (div {i} (u32 32)) (u32 3))', f'rem {i} (u32 8)', 2)]]
+assert f'(if (and (lt {row} (u32 17)) (lt {column} (u32 33))) (then\n' in tiled[6]
+for index, old, new in [
+        (5, ':561:33:6:', ':561:0:6:'), (5, ':561:33:6:', ':561:17:6:'), (5, ':561:33:6:', ':561:33:5:'),
+        (5, ':561:33:6:', ':561:33:7:'), (5, ':561:33:6:', ':560:33:6:'), (5, ':561:33:6:', ':561:32:6:'),
+        (5, '2:2:1:', '2:2:0:'), (5, '2:2:1:', '1:2:1:'), (5, ':3:561:', ':2:561:'),
+        (6, '(u32 192)) (then', '(u32 561)) (then'), (6, '(u32 192)) (then', '(u32 191)) (then'),
+        (6, f'(if (and (lt {row} (u32 17)) (lt {column} (u32 33)))', f'(if (lt {row} (u32 17))'),
+        (6, f'(if (and (lt {row} (u32 17)) (lt {column} (u32 33)))', f'(if (lt {column} (u32 33))'),
+        (6, f'(lt {row} (u32 17))', f'(le {row} (u32 17))'), (6, f'(lt {row} (u32 17))', f'(lt {row} (u32 32))'),
+        (6, f'(rem {row} (u32 17))', row), (6, f'(rem {column} (u32 33))', column), (6, f'(rem {row} (u32 17))', f'(rem {row} (u32 16))'),
+        (6, '(set total1 (add total1', '(set total1 (add total0'), (6, '(set total1', '(set total2'), (6, '(add total7', '(add total6'),
+        (6, '(store y (add (mul', '(store y (add (div'), (6, '(var total7', '(var total8'), (6, ') (u32 1))', ') (u32 0))'),
+        (7, ' && ', ' || '), (7, ' < 17u', ' <= 17u'), (7, ' < 33u', ' < 34u'), (7, 'global_id.x < 192u', 'global_id.x < 193u'),
+        (7, 'uint v8 = 0u', 'uint v8 = 1u'), (7, 'v8_end = 3u', 'v8_end = 4u'), (7, 'v3 = (v3 + ', 'v3 = (v2 + '),
+        (7, '] = (v5 + ', '] = (v4 + '), (7, 'float v4', 'float v9'), (7, 'k_rem(global_id.x, 8u)', 'k_rem(global_id.x, 7u)')]:
+    mutate(tiled, index, old, new)
+check(tiled[:6] + product(17, 3, 33, columns=0)[6:], False)
 
 # Each slot has its own block of memory. The blocks can come in any order.
 def memory(slots, room=4096):
@@ -657,7 +748,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone10', 'scone8'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone11', 'scone10'),
                         (2, 'i32;', 'i32; '), (2, 'i32;', 'I32;')]:
     mutate(canonical, index, old, new)
 
@@ -721,7 +812,7 @@ nodes = ['0:0', '1:1'] + [f'2:{k+1 if k else 0}:1' for k in range(length)]
 stages, trace, writers = [], 'w:0:12,', {0: 0}
 for k in range(length):
     source, slot = (k-1) % 64 + 1 if k else 0, k % 64 + 1
-    stages.append((f'0:{k+2}:0:{slot}:3:3:3:{source}:{k}', f'host i32 3 (add {load()} (i32 1))'))
+    stages.append((f'0:{k+2}:0:{slot}:3:3:0:3:{source}:{k}', f'host i32 3 (add {load()} (i32 1))'))
     trace += f'r:{source}:12:0,w:{slot}:12,'
 slots = 65
 long = plan(f'3;{length+1};' + ','.join(nodes), (length-1) % 64 + 1, '3', stages)
@@ -738,7 +829,7 @@ for n, gpu in [(0, True), (0, False), (33, True), (2**32-32, True), (2**32-31, T
     groups = (n+31)//32 if gpu else n
     expr = f'(add (mul {load() if n else "(load x0 (u32 0))"} (i32 0)) (i32 0))'
     body = kernel([n], n, expr) if gpu else f'host i32 {n} {expr}'
-    one = plan(f'{n};4;0:0,1:0,4:0:1,1:0,2:2:3', 1, str(n), [(f'0:4:{int(gpu)}:1:{n}:{n}:{groups}:0:0', body)])
+    one = plan(f'{n};4;0:0,1:0,4:0:1,1:0,2:2:3', 1, str(n), [(f'0:4:{int(gpu)}:1:{n}:{n}:0:{groups}:0:0', body)])
     fits = groups * (32 if gpu else 1) < 2**32
     check(one, fits)
     work = (f'g:5:1:{groups}:1:1:32:1:1:0:0,c:5,r:1:{4*n}:5' if gpu and n else
@@ -754,7 +845,7 @@ for n, fits in [(2**32-65, True), (2**32-1, True), (2**32, False), (2**32+6, Fal
     while length > 1:
         guard, gpu, slot = (length+1)//2, not stages, 1 + len(stages) % 2
         text = kernel([length], guard, pair(length)) if gpu else f'host i32 {guard} {pair(length)}'
-        stages.append((f'1:1:{int(gpu)}:{slot}:{length}:{guard}:{(guard+31)//32 if gpu else guard}:'
+        stages.append((f'1:1:{int(gpu)}:{slot}:{length}:{guard}:0:{(guard+31)//32 if gpu else guard}:'
                        f'{3-slot if stages else 0}:{len(stages)}', text))
         length = guard
     check(plan(f'{n};1;0:0,6:0', slot, 's', stages), fits)
@@ -775,7 +866,7 @@ assert (run.returncode, run.stderr) == (0, b''), run.stderr
 answers = run.stdout.decode().splitlines(keepends=True)
 assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
 # After an answer to a good request, a bad one ends the process without another answer.
-good, words = next((args, words) for args, words in seen if words == 'scone10 accepted\n')
+good, words = next((args, words) for args, words in seen if words == 'scone11 accepted\n')
 for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
     run = serve(request(1, good) + bad)
     if bad == b'2':  # the last line needs no end, and this one has no arguments

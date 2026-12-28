@@ -5,8 +5,8 @@ open Scone
 private def double : Host.Tree := .binary .mul (.load 0 .thread) (.constant 2)
 private def total : Host.Tree := .binary .add (.load 0 .thread) (.load 1 .thread)
 private def stages : List Stage :=
-  [⟨⟨.map, 0, false, 1, 3, 3, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3]⟩,
-   ⟨⟨.map, 0, false, 2, 3, 3, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
+  [⟨⟨.map, 0, false, 1, 3, 3, 0, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3]⟩,
+   ⟨⟨.map, 0, false, 2, 3, 3, 0, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
     [3, 3]⟩]
 private def held (version : Nat) : Held := ⟨.i32, 3, none, if version = 1 then double else total⟩
 private def exact : Floats := ⟨Unit, fun _ => (), fun _ _ _ => ()⟩  -- not used for i32
