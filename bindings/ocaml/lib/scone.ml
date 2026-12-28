@@ -1034,7 +1034,7 @@ module Verified = struct
   (* How the buffers store the numbers, and what the host computes with them. *)
   type format = Format : ('p,'host) C.element * 'host H.numbers -> format
   type 'p t = {
-    names : string array; format : format; graph : graph; slot : int; checker : string; arguments : string list;
+    signature : (string * int) array; format : format; graph : graph; slot : int; checker : string; arguments : string list;
     code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
   type trace
@@ -1051,6 +1051,13 @@ module Verified = struct
     let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y)))) in
     { H.float = true; word = Int32.float_of_bits;
       add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. ) }
+
+  (* These rules need the usual rounding, which C code can change for a thread.
+     In every other mode one of these numbers is not 1. *)
+  let require_nearest () =
+    let one = Sys.opaque_identity 1. and tiny = Sys.opaque_identity 0x1p-60 in
+    if one +. tiny <> one || one -. tiny <> one then
+      invalid_arg "f32 stages on the host need the rounding mode to nearest"
 
   let format = function
     | 0 -> Format (C.I32,H.i32)
@@ -1393,7 +1400,10 @@ module Verified = struct
   let require_device () =
     let agrees = with_lock device_lock (fun () -> match !device with
       | Some agrees -> agrees
-      | None -> let agrees = probe () in device := Some agrees; agrees) in
+      | None ->
+        (* The verdict is kept, so it must not come from another mode. *)
+        require_nearest ();
+        let agrees = probe () in device := Some agrees; agrees) in
     if not agrees then invalid_arg
       "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host"
 
@@ -1432,7 +1442,7 @@ module Verified = struct
         | Metal_grid kernel when C.source_raw kernel <> source ->
           invalid_arg "the compiled Metal source was not checked"
         | _ -> ()) steps (List.combine texts sources);
-      { names=Array.map fst p.signature;format;graph;slot;checker;arguments;code=List.rev !code;
+      { signature=p.signature;format;graph;slot;checker;arguments;code=List.rev !code;
         lock=Mutex.create ();closed=false }
     with exn -> release !code; raise exn
 
@@ -1445,9 +1455,11 @@ module Verified = struct
       let names = String.concat " " (Array.to_list (Array.map fst p.signature)) in
       if not (String.starts_with ~prefix:("(program (" ^ names ^ ") ") source.text) then
         invalid_arg "the inputs of the plan are not those of the program text";
-      let integer = "(int " in
-      let has i = String.sub source.text i (String.length integer) = integer in
-      if p.result = 1 && List.exists has (List.init (String.length source.text-4) Fun.id) then
+      (* After (int comes a number, or something else if a variable has this name. *)
+      let literal text =
+        let digit i = i < String.length text && text.[i] >= '0' && text.[i] <= '9' in
+        String.starts_with ~prefix:"int " text && (digit 4 || (digit 5 && text.[4] = '-')) in
+      if p.result = 1 && List.exists literal (String.split_on_char '(' source.text) then
         invalid_arg "a verified f32 program has f32 literals, such as 2.0";
       compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p)
 
@@ -1458,21 +1470,23 @@ module Verified = struct
   let execute_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
     permit (List.nth p.arguments 1);
-    if Array.length inputs <> Array.length p.names then
+    if Array.length inputs <> Array.length p.signature then
       invalid_arg "a verified plan requires exactly the declared inputs";
-    let inputs = Array.mapi (fun i name ->
+    let Format (element,numbers) = p.format in
+    check_inputs p.signature (Array.map (fun (name,(x : 'p tensor)) -> name,x.type_) inputs);
+    if numbers.H.float && List.exists (fun (s,_) -> s.device = Host) p.code then require_nearest ();
+    let inputs = Array.mapi (fun i (name,_) ->
       match List.filter (fun (n,_) -> n = name) (Array.to_list inputs) with
       | [_,(x : 'p tensor)] ->
         if x.dimensions <> p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
         x
-      | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.names in
+      | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.signature in
     (* Sizes are the maxima of all live prefixes assigned to each slot.
        Slots are private to this invocation, including exceptional exits. *)
     let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length inputs-1) p.code in
     let sizes = Array.make (last_slot+1) 1 in
     Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) p.graph.inputs;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
-    let Format (element,numbers) = p.format in
     let slots = Array.map (B.create element) sizes in
     let run () =
       Array.iteri (fun i x -> B.copy_in slots.(i) 0 x.data) inputs;
@@ -1501,8 +1515,8 @@ module Verified = struct
     result,arguments)
   let execute p inputs = fst (execute_with_evidence p inputs)
 
-  let run_with_evidence p x = match p.names with
-    | [|name|] -> execute_with_evidence p [|name,x|]
+  let run_with_evidence p x = match p.signature with
+    | [|name,_|] -> execute_with_evidence p [|name,x|]
     | _ -> invalid_arg "the verified plan does not have one input; use execute"
   let run p x = fst (run_with_evidence p x)
 end

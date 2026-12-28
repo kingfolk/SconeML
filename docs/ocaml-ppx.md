@@ -157,6 +157,7 @@ opam install --switch sconeml dune ppxlib -y
 opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
+With `--require-metal` it needs the [checker of verified plans](testing.md).
 The validator runs the ordinary binding suite, compiler type checks, PPX
 construction/execution checks and 57 independent source-located negative
 compilation cases. Tests observe actual construction calls to verify sharing,
