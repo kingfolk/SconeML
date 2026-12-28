@@ -1,8 +1,9 @@
 # What later versions keep
 
-Until version 1.0, a new version can change anything but the C ABI. From 1.0 on, a program that
-works with version 1.x also works with every later version 1.y, and gives the same results.
-This page says what that covers, and which test notices a change.
+Until version 1.0, a new version can change anything but the C ABI. After a
+[candidate](releasing.md#release-candidates) of 1.0, only errors are a reason for a change.
+From 1.0 on, a program that works with version 1.x also works with every later version 1.y, and
+gives the same results. This page says what that covers, and which test notices a change.
 
 | Interface | What stays | Test |
 | --- | --- | --- |

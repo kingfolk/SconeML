@@ -83,6 +83,33 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     assert developed['docs/install.md'] == released['docs/install.md']
     assert f'The latest release is\n[{number}](' in developed['Readme.md']
 
+    # Two candidates of a version, and then the version. The guides keep the latest release.
+    def describe(text):
+        changes.write_text(changes.read_text(encoding='utf-8').replace('Nothing yet.', text, 1), encoding='utf-8')
+    for candidate in ('3000.10.0-rc.1', '3000.10.0-rc.2'):
+        describe(f'- Text of {candidate}.')
+        assert run(folder, 'release', '--candidate', '--date', '2030-01-03') == candidate
+        ready = state(folder)
+        assert f'## {candidate} (2030-01-03)' in ready['CHANGELOG.md']
+        assert f'(version {candidate.replace("-", "~")})' in ready['bindings/ocaml/dune-project']
+        assert f'Release candidate: `{candidate}`. The latest release is\n[{number}](' in ready['Readme.md']
+        assert ready['docs/install.md'] == released['docs/install.md']
+        run(folder, 'check', '--tag', 'v' + candidate)
+        run(folder, 'check', '--tag', 'v3000.10.0', message='does not belong')
+        run(folder, 'release', message='no version in development')
+        notes = run(folder, 'notes', candidate)
+        assert notes.startswith(f'- Text of {candidate}.')
+        assert f'/releases/download/v{candidate}/sconeml-{candidate}-macos-arm64.tar.xz\n' in notes
+        run(folder, 'develop', '3000.9.0', message='must be X.Y.Z after')
+        assert run(folder, 'develop', '3000.10.0') == '3000.10.0-dev'
+        assert f'The latest release is\n[{number}](' in state(folder)['Readme.md']
+    describe('- Text of the release.')
+    assert run(folder, 'release', '--date', '2030-01-04') == '3000.10.0'
+    assert state(folder)['docs/install.md'].count('sconeml-3000.10.0-macos-arm64') == 4
+    assert run(folder, 'notes', '3000.10.0').startswith('- Text of the release.\n\n### Install')
+    for file, text in developed.items():
+        (folder / file).write_text(text, encoding='utf-8')
+
     # Every place that falls behind is found.
     for file in files:
         text = developed[file]
@@ -92,4 +119,4 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
         run(folder, 'check', message=file if file != 'src/tensor/TensorProgramAPI.h' else 'the version is 3000.9.0')
         (folder / file).write_text(text, encoding='utf-8')
     run(folder, 'check')
-print('Version: files, release, next version, notes and rejections passed')
+print('Version: files, release, candidates, next version, notes and rejections passed')

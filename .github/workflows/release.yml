@@ -159,7 +159,9 @@ jobs:
         run: |
           archive="sconeml-${TAG#v}-macos-arm64.tar.xz"
           sha256sum --check --strict "$archive.sha256"
-          gh release create "$TAG" "$archive" "$archive.sha256" \
+          # GitHub never calls a prerelease the latest release.
+          [[ "$TAG" == *-rc.* ]] && candidate=true || candidate=false
+          gh release create "$TAG" "$archive" "$archive.sha256" --prerelease="$candidate" \
             --verify-tag --title "SconeML ${TAG#v}" --notes-file notes.md
 
       - name: Download it as a user would

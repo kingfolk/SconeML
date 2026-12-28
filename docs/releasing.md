@@ -42,6 +42,21 @@ file comes from the machine of a developer.
 
 Between steps 2 and 3 the [install guide](install.md) of `main` already names the new package.
 
+## Release candidates
+
+Before a version that promises more than the last one, such as 1.0, a candidate shows whether it holds.
+The steps are the same, but step 2 is
+
+```sh
+tools/version.py release --candidate
+```
+
+This makes `1.0.0-rc.1` from `1.0.0-dev`, and `1.0.0-rc.2` the next time. In opam the first one is
+`1.0.0~rc.1`, which comes before `1.0.0`. The section of the changelog belongs to the candidate, and step 4
+begins `1.0.0` again. GitHub shows it as a prerelease. The install guide and the Readme keep naming the
+latest release, and the text of the candidate has the address of its package. The tests of
+[compatibility](compatibility.md) compare with the candidate from then on.
+
 ## What the tag starts
 
 The workflow `Release` has four jobs. Nothing is public before the last one:
