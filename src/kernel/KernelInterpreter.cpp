@@ -46,8 +46,10 @@ struct Requirements {
     case Op::Absolute:
       return a < 0 ? -a : a;
     case Op::Minimum:
+    case Op::OrderedMinimum:
       return b < a ? b : a;
     case Op::Maximum:
+    case Op::OrderedMaximum:
       return a < b ? b : a;
     case Op::Less:
       return a < b;
@@ -105,11 +107,13 @@ struct Requirements {
       result = text(e.operands[0], values, true) + found->second +
                text(e.operands[1], values, true);
     else {
-      result = e.op == Op::Not        ? "not"
-               : e.op == Op::Negate   ? "-"
-               : e.op == Op::Absolute ? "abs"
-               : e.op == Op::Minimum  ? "min"
-                                      : "max";
+      result = e.op == Op::Not              ? "not"
+               : e.op == Op::Negate         ? "-"
+               : e.op == Op::Absolute       ? "abs"
+               : e.op == Op::Minimum        ? "min"
+               : e.op == Op::Maximum        ? "max"
+               : e.op == Op::OrderedMinimum ? "minimum"
+                                            : "maximum";
       for (const auto &operand : e.operands)
         result += " " + text(operand, values, true);
     }

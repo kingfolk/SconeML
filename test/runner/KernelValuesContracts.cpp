@@ -304,10 +304,11 @@ private:
   }
   void grow() {
     static constexpr std::array Integers{
-        Op::Add,       Op::Subtract,   Op::Multiply, Op::Divide, Op::Remainder,
-        Op::Minimum,   Op::Maximum,    Op::And,      Op::Or,     Op::Xor,
-        Op::ShiftLeft, Op::ShiftRight, Op::Not,      Op::Negate, Op::Less,
-        Op::LessEqual, Op::Equal,      Op::NotEqual};
+        Op::Add,       Op::Subtract, Op::Multiply,       Op::Divide,
+        Op::Remainder, Op::Minimum,  Op::Maximum,        Op::And,
+        Op::Or,        Op::Xor,      Op::ShiftLeft,      Op::ShiftRight,
+        Op::Not,       Op::Negate,   Op::Less,           Op::LessEqual,
+        Op::Equal,     Op::NotEqual, Op::OrderedMinimum, Op::OrderedMaximum};
     static constexpr std::array Numbers{Op::Add,
                                         Op::Add,
                                         Op::Subtract,
@@ -316,6 +317,8 @@ private:
                                         Op::Divide,
                                         Op::Minimum,
                                         Op::Maximum,
+                                        Op::OrderedMinimum,
+                                        Op::OrderedMaximum,
                                         Op::Negate,
                                         Op::Absolute,
                                         Op::Floor,

@@ -90,11 +90,12 @@ after it. For a `for` loop this includes the value of the counter after the last
 the program gives for this element of an output after its first COUNT terms: i32 for i32 programs,
 and f32 for matmuls, also of f16 matrices. The result must have exactly one reduction. `eq` on f32
 numbers does not mean equal bits: NaN differs from itself, and -0 equals 0. So compare `(bits u32
-...)`.
+...)`. `min` and `max` of f32 and f16 programs are `minimum` and `maximum` in kernels, whose own `min`
+and `max` treat -0 and NaN differently.
 
 | Covered | Not covered |
 | --- | --- |
-| elementwise operations, casts, `transpose`, constants, `range` of a constant | f32 and f16 `min` and `max`; `reshape`, `broadcast`, `slice`, `concat`, `gather`, `scatter_add` |
+| elementwise operations, casts, `transpose`, constants, `range` of a constant | `reshape`, `broadcast`, `slice`, `concat`, `gather`, `scatter_add` |
 | `matmul`; `sum`, `min` and `max` of i32 along one axis, or of a vector | those reductions of f32 and f16 |
 | buffers with numbers of the types in the program | vectors, or numbers read as another type |
 | results that a thread computes from inputs | values from shared arrays, subgroups and atomic operations |

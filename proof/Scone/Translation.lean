@@ -32,6 +32,8 @@ def Arith.name : Arith → String
   | .add => "add"
   | .sub => "sub"
   | .mul => "mul"
+  | .minimum => "minimum"
+  | .maximum => "maximum"
 
 def Index.text : Index → String
   | .thread => gid

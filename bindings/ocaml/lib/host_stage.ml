@@ -1,5 +1,5 @@
 (* Written by proof/Scone/Host.lean, which also proves what it computes. *)
-type operation = Plus | Minus | Times
+type operation = Plus | Minus | Times | Minimum | Maximum
 type index =
   | Thread (* i, the element of the output *)
   | Term (* the position in a sum *)
@@ -21,10 +21,13 @@ type 'a numbers = {
   add : 'a -> 'a -> 'a;
   sub : 'a -> 'a -> 'a;
   mul : 'a -> 'a -> 'a;
+  minimum : 'a -> 'a -> 'a;
+  maximum : 'a -> 'a -> 'a;
 }
 
 let i32 =
-  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul }
+  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;
+    minimum = Int32.min; maximum = Int32.max }
 
 let rec place = function
   | Thread -> "(global_id 0)"
@@ -50,6 +53,8 @@ let rec text float gpu = function
   | Apply (Plus,a,b) -> "(add " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
   | Apply (Minus,a,b) -> "(sub " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
   | Apply (Times,a,b) -> "(mul " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
+  | Apply (Minimum,a,b) -> "(minimum " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
+  | Apply (Maximum,a,b) -> "(maximum " ^ (text float gpu a) ^ " " ^ (text float gpu b) ^ ")"
   | Padded (at,n) ->
     let j = place at in
     "(select (lt " ^ j ^ " (u32 " ^ (string_of_int n) ^ ")) (load x0 " ^ j ^ (if float then (if gpu then ") (bits f32 (add (u32 0) (sub (group_count 1) (u32 1)))))" else ") (f32 0x00000000))") else ") (i32 0))")
@@ -60,6 +65,8 @@ let rec eval numbers sources i term = function
   | Apply (Plus,a,b) -> numbers.add (eval numbers sources i term a) (eval numbers sources i term b)
   | Apply (Minus,a,b) -> numbers.sub (eval numbers sources i term a) (eval numbers sources i term b)
   | Apply (Times,a,b) -> numbers.mul (eval numbers sources i term a) (eval numbers sources i term b)
+  | Apply (Minimum,a,b) -> numbers.minimum (eval numbers sources i term a) (eval numbers sources i term b)
+  | Apply (Maximum,a,b) -> numbers.maximum (eval numbers sources i term a) (eval numbers sources i term b)
   | Padded (at,n) ->
     let j = index i term at in
     if j < n then sources.(0).(j) else (numbers.word 0l)

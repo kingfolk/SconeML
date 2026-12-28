@@ -67,6 +67,24 @@ inline half k_to_half(float x) {
     {"k_max",
      R"(template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
 )"},
+    {"k_ordered",
+     R"(// Integers compare the bits, so that no order of floats is left to the Metal
+// compiler: -0 is less than +0, and a NaN is the result.
+inline float k_ordered(float a, float b, bool least) {
+  const int x = as_type<int>(k_flush(a)), y = as_type<int>(k_flush(b));
+  const int p = x ^ (x >> 31 & 0x7fffffff), q = y ^ (y >> 31 & 0x7fffffff);
+  const bool first = least ? p < q : q < p;
+  const bool nan = (x & 0x7fffffff) > 0x7f800000;
+  const bool other = (y & 0x7fffffff) > 0x7f800000;
+  return as_type<float>(nan || (first && !other) ? x : y);
+}
+)"},
+    {"k_minimum",
+     R"(inline float k_minimum(float a, float b) { return k_ordered(a, b, true); }
+)"},
+    {"k_maximum",
+     R"(inline float k_maximum(float a, float b) { return k_ordered(a, b, false); }
+)"},
     {"k_to_int", R"(inline int k_to_int(float x) {
   return x != x ? 0
          : x >= 2147483648.0f ? 2147483647
@@ -118,6 +136,24 @@ inline half k_to_half(float x) {
     {"k_max",
      R"(template <typename T, int N> inline vec<T, N> k_max(vec<T, N> a, vec<T, N> b) {
   return select(a, b, a < b);
+}
+)",
+     true},
+    {"k_minimum",
+     R"(template <typename T, int N>
+inline vec<T, N> k_minimum(vec<T, N> a, vec<T, N> b) {
+  for (int i = 0; i < N; ++i)
+    a[i] = k_minimum(a[i], b[i]);
+  return a;
+}
+)",
+     true},
+    {"k_maximum",
+     R"(template <typename T, int N>
+inline vec<T, N> k_maximum(vec<T, N> a, vec<T, N> b) {
+  for (int i = 0; i < N; ++i)
+    a[i] = k_maximum(a[i], b[i]);
+  return a;
 }
 )",
      true},
@@ -369,9 +405,11 @@ private:
       break;
     case Op::And:
     case Op::Minimum:
+    case Op::OrderedMinimum:
       result = std::min(operand(0), operand(1));
       break;
     case Op::Maximum:
+    case Op::OrderedMaximum:
       result = std::max(operand(0), operand(1));
       break;
     case Op::Select:
@@ -441,6 +479,13 @@ private:
     for (size_t i = 0; i < e.operands.size(); ++i)
       result += (i ? ", " : "") + value(e.operands[i]);
     return result + ")";
+  }
+  std::string extremum(const char *ofFloats, const char *ofIntegers,
+                       const Expression &e) {
+    if (!e.type.isFloat())
+      return call(ofIntegers, e);
+    const auto result = call(ofFloats, e);
+    return e.type == Type::F16 ? "half(" + result + ")" : result;
   }
   std::string elementaryCall(const char *function, const Expression &e) {
     elementary = true;
@@ -534,6 +579,10 @@ private:
       return call("k_min", e);
     case Op::Maximum:
       return call("k_max", e);
+    case Op::OrderedMinimum:
+      return extremum("k_minimum", "k_min", e);
+    case Op::OrderedMaximum:
+      return extremum("k_maximum", "k_max", e);
     case Op::And:
       return infix(e, e.type == Type::Bool ? " && " : " & ");
     case Op::Or:

@@ -17,6 +17,8 @@ inductive Arith where
   | add
   | sub
   | mul
+  | minimum
+  | maximum
   deriving DecidableEq, Repr
 
 -- The numbers of a tensor, and what the operations compute. The order of the
@@ -35,7 +37,7 @@ def zero [Arithmetic α] : α := Arithmetic.word 0
 
 def Arith.apply [Arithmetic α] (op : Arith) (x y : α) : α := Arithmetic.apply op x y
 
--- All arithmetic on i32 numbers wraps.
+-- All arithmetic on i32 numbers wraps, and their order is that of signed numbers.
 instance : Arithmetic Word where
   element := .i32
   word bits := bits
@@ -43,6 +45,8 @@ instance : Arithmetic Word where
     | .add, x, y => x + y
     | .sub, x, y => x - y
     | .mul, x, y => x * y
+    | .minimum, x, y => if y.toInt < x.toInt then y else x
+    | .maximum, x, y => if x.toInt < y.toInt then y else x
   assoc _ := BitVec.add_assoc
   zeros _ x := ⟨BitVec.add_zero x, BitVec.zero_add x⟩
 

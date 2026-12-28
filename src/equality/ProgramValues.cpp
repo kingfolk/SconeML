@@ -143,24 +143,9 @@ private:
     case TensorOp::Equal:
       return v.select(f32(Op::Equal, x[0], x[1]), one, zero);
     case TensorOp::Minimum:
-    case TensorOp::Maximum: {
-      // Two numbers of which none is less are equal, or zeros of any sign, or
-      // one is a NaN. Then the bits that one of them has are those of -0 or of
-      // a NaN, and the bits that both have those of +0.
-      const bool maximum = op == TensorOp::Maximum;
-      const auto below = f32(Op::Less, x[0], x[1]),
-                 above = f32(Op::Less, x[1], x[0]);
-      auto tie = u32(Op::Or, x[0], x[1]);
-      if (maximum) {
-        const auto sign = word(Sign);
-        tie =
-            u32(Op::Xor,
-                u32(Op::Or, u32(Op::Xor, x[0], sign), u32(Op::Xor, x[1], sign)),
-                sign);
-      }
-      return v.select(maximum ? above : below, x[0],
-                      v.select(maximum ? below : above, x[1], tie));
-    }
+      return f32(Op::OrderedMinimum, x[0], x[1]);
+    case TensorOp::Maximum:
+      return f32(Op::OrderedMaximum, x[0], x[1]);
     case TensorOp::Select: // NaN is not equal to zero
       return v.select(f32(Op::Equal, x[0], zero), x[2], x[1]);
     case TensorOp::SquareRoot:

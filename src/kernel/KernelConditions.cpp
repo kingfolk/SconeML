@@ -42,8 +42,10 @@ Term condition(Terms &t, const Expression &e, const LaunchIntegers &launch) {
     return t.choose(less(a, zero()),
                     t.integerOperation(TermOp::IntegerSubtract, zero(), a), a);
   case Op::Minimum:
+  case Op::OrderedMinimum:
     return t.choose(less(b, a), b, a);
   case Op::Maximum:
+  case Op::OrderedMaximum:
     return t.choose(less(a, b), b, a);
   case Op::Less:
     return less(a, b);

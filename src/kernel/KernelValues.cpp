@@ -585,6 +585,10 @@ ValueId Values::integer(Op op, Element element, ValueId a, ValueId b) {
     return constant(arithmetic::apply(op, element, element, nodes[a].literal,
                                       nodes[b].literal, 0));
   switch (op) {
+  case Op::OrderedMinimum:
+    return integer(Op::Minimum, element, a, b);
+  case Op::OrderedMaximum:
+    return integer(Op::Maximum, element, a, b);
   case Op::Add:
     return add(Element::U32, a, b);
   case Op::Subtract:
@@ -765,6 +769,27 @@ ValueId Values::real(Op op, Element element, ValueId a, ValueId b, ValueId c) {
     if (!half && !(nodes[a].normal && nodes[b].normal))
       return make(maximum ? ValueOp::Maximum : ValueOp::Minimum, element, a, b);
     return select(maximum ? less(element, a, b) : less(element, b, a), b, a);
+  }
+  case Op::OrderedMinimum:
+  case Op::OrderedMaximum: {
+    // f16 numbers are not subnormal in f32.
+    const auto x = half ? single(a) : flush(a), y = half ? single(b) : flush(b);
+    // Two numbers of which none is less are equal, or zeros of any sign, or one
+    // is a NaN. Then the bits that one of them has are those of -0 or of a NaN,
+    // and the bits that both have those of +0.
+    const bool maximum = op == Op::OrderedMaximum;
+    const auto below = less(Element::F32, x, y),
+               above = less(Element::F32, y, x);
+    auto tie = bitwise(Op::Or, Element::U32, x, y);
+    if (maximum) {
+      const auto turned = [&](ValueId v) {
+        return bitwise(Op::Xor, Element::U32, v, constant(Sign));
+      };
+      tie = turned(bitwise(Op::Or, Element::U32, turned(x), turned(y)));
+    }
+    const auto result = select(maximum ? above : below, x,
+                               select(maximum ? below : above, y, tie));
+    return half ? rounded(result) : result;
   }
   case Op::Divide: {
     const auto x = single(a), y = single(b);

@@ -570,24 +570,26 @@ void halves(bool metal) {
     x[i] = other | (random() & 0xffff) << 16;
   }
   const std::vector<std::string> results{
-      "(add a b)",   "(sub a b)",
-      "(mul a b)",   "(div a b)",
-      "(fma a b c)", "(add (mul a b) c)",
-      "(min a b)",   "(max a b)",
-      "(abs a)",     "(neg a)",
-      "(floor a)",   "(sqrt a)",
-      "(exp a)",     "(log a)",
-      "(tanh a)",    "(convert f16 (convert f32 a))"};
+      "(add a b)",     "(sub a b)",
+      "(mul a b)",     "(div a b)",
+      "(fma a b c)",   "(add (mul a b) c)",
+      "(min a b)",     "(max a b)",
+      "(abs a)",       "(neg a)",
+      "(floor a)",     "(sqrt a)",
+      "(exp a)",       "(log a)",
+      "(tanh a)",      "(convert f16 (convert f32 a))",
+      "(minimum a b)", "(maximum a b)"};
+  const auto count = results.size();
   std::string text =
       "(kernel halves (group 64 1 1) (input x f16x2) (output y f32)\n"
       "(let i (global_id 0))\n"
       "(let a (component (bits f16x2 i) 0))\n"
       "(let p (load x i)) (let b (component p 0)) (let c (component p 1))\n";
   for (size_t r = 0; r < results.size(); ++r)
-    text += "(store y (add (mul i (u32 16)) (u32 " + std::to_string(r) +
-            ")) (convert f32 " + results[r] + "))\n";
+    text += "(store y (add (mul i (u32 " + std::to_string(count) + ")) (u32 " +
+            std::to_string(r) + ")) (convert f32 " + results[r] + "))\n";
   const auto kernel = parseKernel(text + ")");
-  const std::vector<Words> inputs{x, Words(size_t(n) * 16)};
+  const std::vector<Words> inputs{x, Words(size_t(n) * count)};
   const auto cpu = run(kernel, inputs, {}, {n / 64, 1, 1}, nullptr)[1];
   // The host rounds the same operations by itself.
   auto half = [](uint32_t v) {
@@ -596,7 +598,7 @@ void halves(bool metal) {
   for (uint32_t i = 0; i < n; ++i) {
     const double product = half(i) * half(x[i]);
     const float expected = float(_Float16(product)),
-                actual = number(cpu[16 * i + 2]);
+                actual = number(cpu[count * i + 2]);
     require((std::isnan(expected) && std::isnan(actual)) || expected == actual,
             "f16 product " + std::to_string(i));
   }
@@ -607,8 +609,92 @@ void halves(bool metal) {
   for (size_t i = 0; i < cpu.size(); ++i)
     require(cpu[i] == gpu[i] ||
                 (std::isnan(number(cpu[i])) && std::isnan(number(gpu[i]))),
-            results[i % 16] + " of f16 " + std::to_string(i / 16) + ": CPU " +
-                std::to_string(cpu[i]) + ", Metal " + std::to_string(gpu[i]));
+            results[i % count] + " of f16 " + std::to_string(i / count) +
+                ": CPU " + std::to_string(cpu[i]) + ", Metal " +
+                std::to_string(gpu[i]));
+}
+
+// The extrema of tensor programs, of numbers and of vectors: -0 is less than
+// +0, a NaN gives a NaN, and subnormal numbers count as zeros.
+void orderedExtrema(bool metal) {
+  const Words special{
+      0,          0x80000000, 1,          0x80000001, 0x007fffff, 0x807fffff,
+      0x00800000, 0x80800000, 0x3f800000, 0xbf800000, 0x3f800001, 0xbf800001,
+      0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000,
+      0x7f800001, 0xff800001, 0x7fffffff, 0xffffffff};
+  Words a, b;
+  for (auto x : special)
+    for (auto y : special)
+      a.push_back(x), b.push_back(y);
+  std::mt19937 random(8);
+  while (a.size() < 4096) {
+    const uint32_t x = random();
+    a.push_back(x);
+    b.push_back(random() % 2 ? uint32_t(random()) : x ^ (1u << random() % 32));
+  }
+  const auto n = uint32_t(a.size());
+  const auto kernel = parseKernel(
+      "(kernel extrema (group 64 1 1) (input a u32) (input b u32)\n"
+      " (output f u32) (output v u32) (output s u32) (output w u32)\n"
+      " (let i (global_id 0)) (let j (mul i (u32 2)))\n"
+      " (let k (add j (u32 1))) (let x (load a i)) (let y (load b i))\n"
+      " (store f j (bits u32 (minimum (bits f32 x) (bits f32 y))))\n"
+      " (store f k (bits u32 (maximum (bits f32 x) (bits f32 y))))\n"
+      " (let q (div i (u32 4))) (let c (rem i (u32 4)))\n"
+      " (let p (load a (mul q (u32 4)) 4)) (let r (load b (mul q (u32 4)) 4))\n"
+      " (let lo (bits u32x4 (minimum (bits f32x4 p) (bits f32x4 r))))\n"
+      " (let hi (bits u32x4 (maximum (bits f32x4 p) (bits f32x4 r))))\n"
+      " (if (eq c (u32 0)) (then\n"
+      "  (let o (mul i (u32 2)))\n"
+      "  (store v o (component lo 0)) (store v (add o (u32 1)) (component hi "
+      "0))\n"
+      "  (store v (add o (u32 2)) (component lo 1))\n"
+      "  (store v (add o (u32 3)) (component hi 1))\n"
+      "  (store v (add o (u32 4)) (component lo 2))\n"
+      "  (store v (add o (u32 5)) (component hi 2))\n"
+      "  (store v (add o (u32 6)) (component lo 3))\n"
+      "  (store v (add o (u32 7)) (component hi 3))))\n"
+      " (store s j (bits u32 (minimum (bits i32 x) (bits i32 y))))\n"
+      " (store s k (bits u32 (maximum (bits i32 x) (bits i32 y))))\n"
+      " (store w j (minimum x y)) (store w k (maximum x y)))");
+  const auto isNaN = [](uint32_t x) { return (x & 0x7fffffff) > 0x7f800000; };
+  const auto compare = [&](const std::vector<Words> &got, const char *target) {
+    for (uint32_t i = 0; i < n; ++i)
+      for (const bool greatest : {false, true}) {
+        const auto at = 2 * i + greatest;
+        const auto what = std::string(greatest ? "maximum" : "minimum") +
+                          " of pair " + std::to_string(i) + " on " + target;
+        const auto flushed = [](uint32_t x) {
+          return x & 0x7f800000 ? x : x & 0x80000000;
+        };
+        const auto x = flushed(a[i]), y = flushed(b[i]);
+        for (const size_t array : {2, 3}) {
+          const auto bits = got[array][at];
+          if (isNaN(x) || isNaN(y)) {
+            require(isNaN(bits), what + " is no NaN");
+            continue;
+          }
+          const float p = number(x), q = number(y);
+          const bool first =
+              p == q ? (x >> 31) >= (y >> 31) : p < q; // x is not greater
+          require(bits == (first == greatest ? y : x), what);
+        }
+        const auto s = int32_t(a[i]), t = int32_t(b[i]);
+        require(int32_t(got[4][at]) ==
+                    (greatest ? std::max(s, t) : std::min(s, t)),
+                what + " of i32");
+        require(got[5][at] ==
+                    (greatest ? std::max(a[i], b[i]) : std::min(a[i], b[i])),
+                what + " of u32");
+      }
+  };
+  const std::vector<Words> inputs{
+      a, b, Words(2 * n), Words(2 * n), Words(2 * n), Words(2 * n)};
+  compare(run(kernel, inputs, {}, {n / 64, 1, 1}, nullptr), "the CPU");
+  if (metal) {
+    KernelMetal compiled(kernel);
+    compare(run(kernel, inputs, {}, {n / 64, 1, 1}, &compiled), "Metal");
+  }
 }
 
 // Random typed expressions, identical on both backends. Floating-point leaves
@@ -709,7 +795,8 @@ struct Generator {
         return "(fma" + of(type) + of(type) + of(type) + ")";
       default:
         return std::string("(") +
-               std::array{"add", "sub", "mul", "min", "max"}[random() % 5] +
+               std::array{"add", "sub",     "mul",    "min",
+                          "max", "minimum", "maximum"}[random() % 7] +
                of(type) + of(type) + ")";
       }
     switch (random() % 6) {
@@ -725,8 +812,10 @@ struct Generator {
                  : "(not" + of(type) + ")";
     default:
       return std::string("(") +
-             std::array{"add", "sub", "mul", "div", "rem",
-                        "min", "max", "and", "or",  "xor"}[random() % 10] +
+             std::array{
+                 "add", "sub", "mul", "div", "rem",     "min",
+                 "max", "and", "or",  "xor", "minimum", "maximum"}[random() %
+                                                                   12] +
              of(type) + of(type) + ")";
     }
   }
@@ -1064,6 +1153,7 @@ int main(int argc, char **argv) {
     vectors(metal);
     compilerDefects(metal);
     halves(metal);
+    orderedExtrema(metal);
     fuzz(metal, 60);
     std::cout << "Kernels: known results, random expressions, diagnostics, "
                  "race detection and launches passed; Metal="

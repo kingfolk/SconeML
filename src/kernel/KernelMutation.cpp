@@ -117,10 +117,12 @@ private:
     const auto count = form.items.size();
     const auto item = [&](size_t i) { return std::string(of(form.items[i])); };
     static const std::vector<std::pair<std::string, std::string>> Others{
-        {"add", "sub"}, {"sub", "add"}, {"mul", "add"}, {"div", "mul"},
-        {"rem", "div"}, {"min", "max"}, {"max", "min"}, {"lt", "le"},
-        {"le", "lt"},   {"eq", "ne"},   {"ne", "eq"},   {"and", "or"},
-        {"or", "and"},  {"xor", "or"},  {"shl", "shr"}, {"shr", "shl"}};
+        {"add", "sub"}, {"sub", "add"},         {"mul", "add"},
+        {"div", "mul"}, {"rem", "div"},         {"min", "max"},
+        {"max", "min"}, {"minimum", "maximum"}, {"maximum", "minimum"},
+        {"lt", "le"},   {"le", "lt"},           {"eq", "ne"},
+        {"ne", "eq"},   {"and", "or"},          {"or", "and"},
+        {"xor", "or"},  {"shl", "shr"},         {"shr", "shl"}};
     for (const auto &[from, to] : Others)
       if (op == from)
         replace(form.items[0], to, from + " becomes " + to);

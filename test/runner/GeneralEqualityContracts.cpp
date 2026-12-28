@@ -75,6 +75,16 @@ const Known Scale{
   "inputs": {"x": {"shape": ["n"]}}, "outputs": [{"name": "y", "shape": ["n"]}],
   "threads": ["n", 1, 1], "sizes": [{"n": [1, 3, 64, 70]}],
   "supports": {"n": [1, 1000000]}, "general": true})json"};
+const Known Clamp{
+    "clamp",
+    "(kernel clamp (group 64 1 1) (input x f32) (output y f32)\n" + Line +
+        R"((let i (global_id 0))
+(if (and (lt i (length x)) (lt i (length y))) (then
+  (store y i (minimum (maximum (load x i) (f32 0x0)) (f32 0x40c00000)))))))",
+    R"json({"program": "min(max(x, 0.0), 6.0)", "tiny": "ignored",
+  "inputs": {"x": {"shape": ["n"]}}, "outputs": [{"name": "y", "shape": ["n"]}],
+  "threads": ["n", 1, 1], "sizes": [{"n": [1, 3, 64, 70]}],
+  "supports": {"n": [1, 1000000]}, "general": true})json"};
 const Known Half{"half",
                  "(kernel half (group 8 1 1) (input x f16) (input b f16) "
                  "(output y f16) (parameter n u32)\n" +
@@ -221,8 +231,8 @@ const Known HalfMatmul{
   "outputs": [{"name": "c", "shape": ["m", "n"]}], "parameters": {"k": "k"},
   "groups": ["n", "m", 1], "sizes": [{"m": [1, 3], "k": [1, 2, 5], "n": [1, 6]}],
   "supports": {"m": [1, 1000], "k": [1, 1000], "n": [1, 1000]}, "general": true})json"};
-const std::vector<Known> All{Scale,  Half, Transpose, Total,     Greatest,
-                             Matmul, Rows, Group,     HalfMatmul};
+const std::vector<Known> All{Scale,  Half, Transpose, Total,      Greatest,
+                             Matmul, Rows, Group,     HalfMatmul, Clamp};
 
 equality::GeneralResult general(const kernel::Kernel &kernel,
                                 const KernelSpecification &s,
@@ -284,6 +294,9 @@ void known() {
        "(store y i (add (mul (load x i) (f32 0x40000000)) (f32 "
        "0x3f800000)))",
        "", "nothing is written"},
+      // Another zero for -0, and a number for a NaN.
+      {&Clamp, "(maximum", "(max", Value},
+      {&Clamp, "(minimum", "(min", Value},
       {&Half, "(let j (add i n))", "(let j (add i (u32 1)))", ""},
       {&Half, "(store y j (sqrt (mul (load x j) r)))",
        "(if (ne n (u32 977)) (then (store y j (sqrt (mul (load x j) r)))))",

@@ -559,6 +559,8 @@ module Compute = struct
   let abs a = map "abs" a
   let min a b = same "min" a b
   let max a b = same "max" a b
+  let minimum a b = same "minimum" a b
+  let maximum a b = same "maximum" a b
   let logand a b = same "and" a b
   let logor a b = same "or" a b
   let logxor a b = same "xor" a b
@@ -1055,7 +1057,9 @@ module Verified = struct
     let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
     let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y)))) in
     { H.float = true; word = Int32.float_of_bits;
-      add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. ) }
+      add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. );
+      (* -0. is less than 0., and a NaN gives a NaN. *)
+      minimum = apply Float.min; maximum = apply Float.max }
 
   (* These rules need the usual rounding, which C code can change for a thread.
      In every other mode one of these numbers is not 1. *)
@@ -1109,6 +1113,8 @@ module Verified = struct
           | [5;a;b] -> (match shapes.(a),shapes.(b) with
             | [|m;_|],[|_;n|] -> Matmul (a,b),[|m;n|]
             | _ -> invalid_arg "a verified matmul has two operands of rank 2")
+          | [8;a;b] -> Binary (H.Minimum,a,b),broadcast shapes.(a) shapes.(b)
+          | [9;a;b] -> Binary (H.Maximum,a,b),broadcast shapes.(a) shapes.(b)
           | [6;a] -> Sum a,[||]
           (* The terms of f32 have the order of passes. Those of i32 can have any. *)
           | [6;a;axis] ->
@@ -1529,10 +1535,13 @@ module Verified = struct
       [Map,1,x; Map,1,H.Apply (H.Plus,x,y); Map,1,H.Apply (H.Minus,x,y); Map,1,H.Apply (H.Times,x,y);
        (* A product and a sum in one step would round once. *)
        Map,1,H.Apply (H.Minus,H.Apply (H.Times,x,y),y);
+       Map,1,H.Apply (H.Minimum,x,y); Map,1,H.Apply (H.Maximum,x,y);
        (* No operation is left out because an operand is a literal. *)
        Map,1,H.Apply (H.Times,x,H.Word 0x3f800000l); Map,1,H.Apply (H.Times,H.Word 0xbf800000l,x);
        Map,1,H.Apply (H.Plus,x,H.Word 0x80000000l); Map,1,H.Apply (H.Minus,x,H.Word 0l);
        Map,1,H.Apply (H.Minus,H.Word 0x80000000l,x);
+       Map,1,H.Apply (H.Maximum,x,H.Word 0l); Map,1,H.Apply (H.Maximum,H.Word 0l,x);
+       Map,1,H.Apply (H.Minimum,x,H.Word 0x7f800000l);
        (* The end of a sum, and sums of two products. *)
        Map,1,H.Apply (H.Plus,x,H.Word 0l); Along,2,H.Apply (H.Times,term 0,term 1)]
   let device = ref None and device_lock = Mutex.create ()

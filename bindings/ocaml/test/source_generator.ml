@@ -7,6 +7,7 @@ type term =
   | Name of string
   | Literal of string * int32 (* as written, and its bits *)
   | Infix of int * term * term
+  | Extremum of int * term * term (* 3 for min, and 4 for max *)
   | Product of term * term
   | Sum of int option * bool option * term
   | Transpose of int array option * term
@@ -21,8 +22,10 @@ let int = Random.State.int state
 let pick items = items.(int (Array.length items))
 let chance n = int n = 0
 let operators = [|"+";"-";"*"|]
+let operation op = if op < 3 then operators.(op) else if op = 3 then "min" else "max"
 let names = [|"x";"y";"a";"b";"x'";"_x";"int";"i32";"f32";"var";"add";"program";"let_";"fun'";
-  "keep";"axis";"shape";"call";"scone";"sum";"transpose";"reshape";"broadcast";"matmul"|]
+  "keep";"axis";"shape";"call";"scone";"sum";"transpose";"reshape";"broadcast";"matmul";
+  "min";"max"|]
 let rec different n =
   let found = List.init n (fun _ -> pick names) in
   if List.length (List.sort_uniq compare found) = n then found else different n
@@ -44,7 +47,7 @@ let rec eval env term =
   match term with
   | Name x -> (match List.assoc x env with Tensor t -> t | Closure _ -> assert false)
   | Literal (_,bits) -> used [||]; [||],[|bits|]
-  | Infix (op,a,b) ->
+  | Infix (op,a,b) | Extremum (op,a,b) ->
     let a = eval env a in let b = eval env b in
     let shape = Option.get (meet (fst a) (fst b)) in
     used shape;
@@ -144,17 +147,18 @@ let rec term scope shape fuel =
     else raise Unsuitable in
   let rec choose tries =
     if tries = 0 then leaf () else
-    match int 18 with
-    | (0 | 1 | 2) when Array.exists free operators ->
-      let op = int 3 in
-      if not (free operators.(op)) then choose (tries-1) else begin
+    match int 19 with
+    | (0 | 1 | 2 | 18) as case when case = 18 || Array.exists free operators ->
+      let op = if case = 18 then 3 + int 2 else int 3 in
+      if not (free (operation op)) then choose (tries-1) else begin
         let left = narrowed shape in
         let missing = rank - Array.length left in
         let right = Array.mapi (fun i n ->
           if i >= missing && left.(i-missing) = n && chance 5 then 1 else n) shape in
         let left,right = if chance 2 then left,right else right,left in
         let left = sub left (part ()) in
-        Infix (op,left,sub right (part ()))
+        let right = sub right (part ()) in
+        if op < 3 then Infix (op,left,right) else Extremum (op,left,right)
       end
     | 3 when !float && rank = 2 && free "matmul" ->
       let k = extent () in
@@ -220,6 +224,7 @@ let rec show level term =
   | Name x -> bound x
   | Literal (text,_) -> text
   | Infix (op,a,b) -> infix operators.(op) a b
+  | Extremum (op,a,b) -> apply (operation op) [] [a;b]
   | Product (a,b) -> apply "matmul" [] [a;b]
   | Sum (axis,keep,a) ->
     let axis = match axis with None -> [] | Some n -> [Printf.sprintf (if n < 0 then "~axis:(%d)" else "~axis:%d") n]
@@ -245,7 +250,7 @@ let words items = "[|" ^ String.concat ";" (Array.to_list (Array.map (Printf.spr
 let rec program () =
   (* The names of inputs have no quotes and are no words of the tensor language. *)
   let rec plain n = let xs = different n in
-    if List.exists (fun x -> String.contains x '\'' || List.mem x ["sum";"axis";"matmul"]) xs then plain n else xs in
+    if List.exists (fun x -> String.contains x '\'' || List.mem x ["sum";"axis";"matmul";"min";"max"]) xs then plain n else xs in
   let inputs = List.map (fun x -> x,some_shape ()) (plain (1 + int 4)) in
   let data = List.map (fun (_,shape) -> Array.init (count shape) (fun _ -> word ())) inputs in
   nodes := 0; stages := 0;

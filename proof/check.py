@@ -96,6 +96,13 @@ helper_texts = [
 inline int k_int(uint x) { return as_type<int>(x); }
 inline uint k_uint(int x) { return as_type<uint>(x); }
 """),
+    (lambda text, divided, taken: 'k_minimum(' in text or 'k_maximum(' in text, """\
+inline float k_flush(float x) {
+  const uint bits = as_type<uint>(x);
+  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u
+                                                           : bits);
+}
+"""),
     (lambda text, divided, taken: divided, """\
 // The Metal compiler divides before it tests a condition and then assumes that
 // the divisor was valid. So the division never gets an invalid one, and masks
@@ -123,6 +130,30 @@ inline int k_div(int a, int b) {
 """),
     (lambda text, divided, taken: taken, """\
 inline int k_rem(int a, int b) { return a % k_divisor(b); }
+"""),
+    (lambda text, divided, taken: 'k_min(' in text, """\
+template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
+"""),
+    (lambda text, divided, taken: 'k_max(' in text, """\
+template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }
+"""),
+    (lambda text, divided, taken: 'k_minimum(' in text or 'k_maximum(' in text, """\
+// Integers compare the bits, so that no order of floats is left to the Metal
+// compiler: -0 is less than +0, and a NaN is the result.
+inline float k_ordered(float a, float b, bool least) {
+  const int x = as_type<int>(k_flush(a)), y = as_type<int>(k_flush(b));
+  const int p = x ^ (x >> 31 & 0x7fffffff), q = y ^ (y >> 31 & 0x7fffffff);
+  const bool first = least ? p < q : q < p;
+  const bool nan = (x & 0x7fffffff) > 0x7f800000;
+  const bool other = (y & 0x7fffffff) > 0x7f800000;
+  return as_type<float>(nan || (first && !other) ? x : y);
+}
+"""),
+    (lambda text, divided, taken: 'k_minimum(' in text, """\
+inline float k_minimum(float a, float b) { return k_ordered(a, b, true); }
+"""),
+    (lambda text, divided, taken: 'k_maximum(' in text, """\
+inline float k_maximum(float a, float b) { return k_ordered(a, b, false); }
 """)]
 
 
@@ -169,6 +200,9 @@ def metal(code):
                 return number, f'({value(c)[1]} ? {value(a)[1]} : {value(b)[1]})'
             case ['div' | 'rem' as op, a, b]:
                 return 'uint', f'k_{op}({value(a)[1]}, {value(b)[1]})'
+            case ['minimum' | 'maximum' as op, a, b]:
+                (kind, a), (_, b) = value(a), value(b)
+                return kind, f'k_{op[:3] if kind == "int" else op}({a}, {b})'
             case [op, a, b]:
                 (kind, a), (_, b) = value(a), value(b)
                 return (kind, f'k_int(k_uint({a}) {symbols[op]} k_uint({b}))' if kind == 'int'
@@ -540,6 +574,29 @@ for old, new in [('const float *a0', 'const int *a0'), ('device float *a2', 'dev
                  (half, '0.5f'), (half, 'as_type<float>(1056964608u)'), ('group_count.y', 'group_count.x'), (' * ', ' + '), ('FP_CONTRACT OFF', 'FP_CONTRACT ON'),
                  (f'((a0[global_id.x] * {half}) - a1[global_id.x])', f'fma(a0[global_id.x], {half}, -a1[global_id.x])')]:
     mutate(floats[1], 7, old, new)
+# The extrema are the same operations for both types, but not in a shader.
+for element, literal, zero, six in [('i32', 'int', 0, 6), ('f32', 'f32', '00000000', '40c00000')]:
+    bits = 6 if element == 'i32' else 0x40c00000
+    form = f'2;4;0:0,1:0,9:0:1,1:{bits},8:2:3'
+    source = f'(program (x) (minimum (maximum (var x) ({literal} {zero})) ({literal} {six})))'
+    def clamp(gpu):
+        least, greatest = [(hidden(k) if gpu else f'(f32 0x{k:08x})') if element == 'f32' else f'(i32 {k})' for k in (0, bits)]
+        return f'(minimum (maximum {load()} {least}) {greatest})'
+    clamps = [plan(form, 1, '2', [('0:4:0:1:2:2:0:2:0:0', f'host {element} 2 {clamp(False)}')], source, element),
+              plan(form, 1, '2', [('0:4:1:1:2:2:0:1:0:0', kernel([2], 2, clamp(True), element=element))], source, element)]
+    for args in clamps:
+        check(args)
+        for index, old, new in [(1, 'minimum', 'maximum'), (1, 'maximum', 'minimum'), (1, 'minimum', 'min'), (1, 'maximum', 'add'),
+                                (2, '9:0:1', '8:0:1'), (2, '8:2:3', '9:2:3'), (2, '9:0:1', '10:0:1'), (2, '9:0:1', '9:1:0'),
+                                (2, '8:2:3', '7:2:3'), (2, '9:0:1', '9:0'), (6, 'minimum', 'maximum'), (6, 'minimum', 'min'),
+                                (6, 'maximum', 'max'), (6, 'maximum', 'sub')]:
+            mutate(args, index, old, new)
+    names = ('k_min', 'k_max') if element == 'i32' else ('k_minimum', 'k_maximum')
+    for old, new in [(f' = {names[0]}(', f' = {names[1]}('), (f'{names[1]}(a0', f'{names[0]}(a0'), (f'{names[1]}(a0', 'max(a0'),
+                     *([('b < a ? b : a', 'a < b ? b : a'), ('a < b ? b : a', 'a > b ? b : a')] if element == 'i32' else
+                       [('b, true', 'b, false'), ('b, false', 'b, true'), ('least ? p < q', 'least ? p > q'), ('k_flush(a)', 'a'),
+                        ('? bits & 0x80000000u', '? 0u'), ('nan ||', ''), (' && !other', ''), ('0x7f800000;\n  const', '0x7f800001;\n  const')])]:
+        mutate(clamps[1], 7, old, new)
 # The order of f32 operations is that of the program. In i32 the check is the same.
 for element in ['i32', 'f32']:
     form = '2,2,2;4;0:0,0:1,0:2,2:0:1,2:3:2'
