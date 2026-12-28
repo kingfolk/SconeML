@@ -9,12 +9,20 @@ namespace Scone.Host
 
 /-! ## Values and expressions -/
 
--- The OCaml type `formula`. Its numbers may be negative.
+-- The OCaml types `index` and `formula`. Their numbers may be negative.
+inductive Place where
+  | thread
+  | number (n : Int)
+  | sum (a b : Place)
+  | product (a : Place) (n : Int)
+  | quotient (a : Place) (n : Int)
+  | remainder (a : Place) (n : Int)
+
 inductive Tree where
-  | load (source : Int) (scalar : Bool)
+  | load (source : Int) (at_ : Place)
   | constant (bits : Word)
   | binary (op : Arith) (x y : Tree)
-  | padded (right : Bool) (limit : Int)
+  | padded (at_ : Place) (limit : Int)
 
 inductive Value where
   | int (n : Int)
@@ -32,8 +40,11 @@ inductive Exp where
   | quote (s : String)
   | first                         -- the call for the left operand, and
   | second                        -- for the right one, with the same arguments
+  | inner                         -- the call for the index of a load
   | plus (a b : Exp)
   | times (a b : Exp)
+  | quotient (a b : Exp)
+  | remainder (a b : Exp)
   | less (a b : Exp)
   | get (a i : Exp)
   | word (op : Arith) (a b : Exp)
@@ -43,11 +54,22 @@ inductive Exp where
   | cond (c a b : Exp)
   | bind (x : String) (a b : Exp)
 
--- A function that takes a formula apart. Constructor arguments have the names
--- of the patterns below.
+-- A function that takes an index apart, and one for formulas that calls it.
+-- Constructor arguments have the names of the patterns below.
+structure IndexFun where
+  name : String
+  params : List String
+  thread : Exp
+  number : Exp
+  sum : Exp
+  product : Exp
+  quotient : Exp
+  remainder : Exp
+
 structure Fun where
   name : String
   params : List String
+  index : IndexFun
   load : Exp
   constant : Exp
   binary : Arith → Exp
@@ -63,58 +85,79 @@ def at_ (xs : List α) (i : Int) : Option α := if 0 ≤ i then xs[i.toNat]? els
 
 abbrev Env := List (String × Value)
 
-def Exp.eval (left right : Option Value) (env : Env) : Exp → Option Value
+def Exp.eval (left right inner : Option Value) (env : Env) : Exp → Option Value
   | .var x => env.lookup x
   | .int n => native n
   | .zero => some (.word 0)
   | .quote s => some (.string s)
   | .first => left
   | .second => right
+  | .inner => inner
   | .plus a b => do
-    let .int x ← a.eval left right env | none
-    let .int y ← b.eval left right env | none
+    let .int x ← a.eval left right inner env | none
+    let .int y ← b.eval left right inner env | none
     native (x + y)
   | .times a b => do
-    let .int x ← a.eval left right env | none
-    let .int y ← b.eval left right env | none
+    let .int x ← a.eval left right inner env | none
+    let .int y ← b.eval left right inner env | none
     native (x * y)
+  | .quotient a b => do
+    let .int x ← a.eval left right inner env | none
+    let .int y ← b.eval left right inner env | none
+    if 0 ≤ x ∧ 0 < y then native (x / y) else none
+  | .remainder a b => do
+    let .int x ← a.eval left right inner env | none
+    let .int y ← b.eval left right inner env | none
+    if 0 ≤ x ∧ 0 < y then native (x % y) else none
   | .less a b => do
-    let .int x ← a.eval left right env | none
-    let .int y ← b.eval left right env | none
+    let .int x ← a.eval left right inner env | none
+    let .int y ← b.eval left right inner env | none
     return .bool (decide (x < y))
   | .get a i => do
-    let xs ← a.eval left right env
-    let .int i ← i.eval left right env | none
+    let xs ← a.eval left right inner env
+    let .int i ← i.eval left right inner env | none
     match xs with
     | .array xs => (at_ xs i).map .word
     | .arrays xss => (at_ xss i).map .array
     | _ => none
   | .word op a b => do
-    let .word x ← a.eval left right env | none
-    let .word y ← b.eval left right env | none
+    let .word x ← a.eval left right inner env | none
+    let .word y ← b.eval left right inner env | none
     return .word (op.apply x y)
   | .concat a b => do
-    let .string x ← a.eval left right env | none
-    let .string y ← b.eval left right env | none
+    let .string x ← a.eval left right inner env | none
+    let .string y ← b.eval left right inner env | none
     return .string (x ++ y)
   | .decimal a => do
-    let .int x ← a.eval left right env | none
+    let .int x ← a.eval left right inner env | none
     return .string (Scone.decimal x)
   | .signed a => do
-    let .word x ← a.eval left right env | none
+    let .word x ← a.eval left right inner env | none
     return .string (Scone.decimal x.toInt)
   | .cond c a b => do
-    let .bool c ← c.eval left right env | none
-    if c then a.eval left right env else b.eval left right env
+    let .bool c ← c.eval left right inner env | none
+    if c then a.eval left right inner env else b.eval left right inner env
   | .bind x a b => do
-    let v ← a.eval left right env
-    b.eval left right ((x, v) :: env)
+    let v ← a.eval left right inner env
+    b.eval left right inner ((x, v) :: env)
+
+def IndexFun.eval (f : IndexFun) (args : Env) : Place → Option Value
+  | .thread => f.thread.eval none none none args
+  | .number n => f.number.eval none none none (("n", .int n) :: args)
+  | .sum a b => f.sum.eval (f.eval args a) (f.eval args b) none args
+  | .product a n => f.product.eval (f.eval args a) none none (("n", .int n) :: args)
+  | .quotient a n => f.quotient.eval (f.eval args a) none none (("n", .int n) :: args)
+  | .remainder a n => f.remainder.eval (f.eval args a) none none (("n", .int n) :: args)
+
+-- The inner function gets those arguments that have the names of its parameters.
+def Fun.inner (f : Fun) (args : Env) : Place → Option Value :=
+  f.index.eval (args.filter fun a => f.index.params.contains a.1)
 
 def Fun.eval (f : Fun) (args : Env) : Tree → Option Value
-  | .load k s => f.load.eval none none ([("k", .int k), ("scalar", .bool s)] ++ args)
-  | .constant v => f.constant.eval none none ([("bits", .word v)] ++ args)
-  | .binary op a b => (f.binary op).eval (f.eval args a) (f.eval args b) args
-  | .padded r n => f.padded.eval none none ([("right", .bool r), ("n", .int n)] ++ args)
+  | .load k e => f.load.eval none none (f.inner args e) (("k", .int k) :: args)
+  | .constant v => f.constant.eval none none none (("bits", .word v) :: args)
+  | .binary op a b => (f.binary op).eval (f.eval args a) (f.eval args b) none args
+  | .padded e n => f.padded.eval none none (f.inner args e) (("n", .int n) :: args)
 
 /-! ## The text -/
 
@@ -133,38 +176,56 @@ def Exp.isBind : Exp → Bool
 def paren (closed : Bool) (s : String) : String := if closed then s else "(" ++ s ++ ")"
 
 -- Operands that are not atomic get parentheses. Only a chain of ^ needs none.
-def Exp.text (call : String) : Exp → String
+def Exp.text (call inner : String) : Exp → String
   | .var x => x
   | .int n => toString n
   | .zero => "0l"
   | .quote s => "\"" ++ s ++ "\""
   | .first => call ++ " a"
   | .second => call ++ " b"
-  | .plus a b => paren a.atomic (a.text call) ++ " + " ++ paren b.atomic (b.text call)
-  | .times a b => paren a.atomic (a.text call) ++ " * " ++ paren b.atomic (b.text call)
-  | .less a b => paren a.atomic (a.text call) ++ " < " ++ paren b.atomic (b.text call)
-  | .get a i => paren a.atomic (a.text call) ++ ".(" ++ i.text call ++ ")"
-  | .word op a b => "Int32." ++ op.name ++ " " ++ paren a.atomic (a.text call) ++ " " ++
-    paren b.atomic (b.text call)
-  | .concat a b => paren a.atomic (a.text call) ++ " ^ " ++
-    paren (b.atomic || b.isConcat) (b.text call)
-  | .decimal a => "string_of_int " ++ paren a.atomic (a.text call)
-  | .signed a => "Int32.to_string " ++ paren a.atomic (a.text call)
-  | .cond c a b => "if " ++ c.text call ++ " then " ++ paren a.atomic (a.text call) ++
-    " else " ++ paren b.atomic (b.text call)
-  | .bind x a b => "let " ++ x ++ " = " ++ a.text call ++ " in\n    " ++ b.text call
+  | .inner => inner ++ " at"
+  | .plus a b => paren a.atomic (a.text call inner) ++ " + " ++ paren b.atomic (b.text call inner)
+  | .times a b => paren a.atomic (a.text call inner) ++ " * " ++ paren b.atomic (b.text call inner)
+  | .quotient a b => paren a.atomic (a.text call inner) ++ " / " ++ paren b.atomic (b.text call inner)
+  | .remainder a b =>
+    paren a.atomic (a.text call inner) ++ " mod " ++ paren b.atomic (b.text call inner)
+  | .less a b => paren a.atomic (a.text call inner) ++ " < " ++ paren b.atomic (b.text call inner)
+  | .get a i => paren a.atomic (a.text call inner) ++ ".(" ++ i.text call inner ++ ")"
+  | .word op a b => "Int32." ++ op.name ++ " " ++ paren a.atomic (a.text call inner) ++ " " ++
+    paren b.atomic (b.text call inner)
+  | .concat a b => paren a.atomic (a.text call inner) ++ " ^ " ++
+    paren (b.atomic || b.isConcat) (b.text call inner)
+  | .decimal a => "string_of_int " ++ paren a.atomic (a.text call inner)
+  | .signed a => "Int32.to_string " ++ paren a.atomic (a.text call inner)
+  | .cond c a b => "if " ++ c.text call inner ++ " then " ++ paren a.atomic (a.text call inner) ++
+    " else " ++ paren b.atomic (b.text call inner)
+  | .bind x a b => "let " ++ x ++ " = " ++ a.text call inner ++ " in\n    " ++ b.text call inner
+
+private def arm (call inner pattern : String) (e : Exp) : String :=
+  "  | " ++ pattern ++ " ->" ++ (if e.isBind then "\n    " else " ") ++ e.text call inner ++ "\n"
+
+def IndexFun.call (f : IndexFun) : String := " ".intercalate (f.name :: f.params)
+
+def IndexFun.text (f : IndexFun) : String :=
+  let arm := arm f.call ""
+  "let rec " ++ f.call ++ " = function\n" ++
+  arm "Thread" f.thread ++
+  arm "Number n" f.number ++
+  arm "Sum (a,b)" f.sum ++
+  arm "Product (a,n)" f.product ++
+  arm "Quotient (a,n)" f.quotient ++
+  arm "Remainder (a,n)" f.remainder
 
 def Fun.text (f : Fun) : String :=
   let call := " ".intercalate (f.name :: f.params)
-  let arm (pattern : String) (e : Exp) :=
-    "  | " ++ pattern ++ " ->" ++ (if e.isBind then "\n    " else " ") ++ e.text call ++ "\n"
+  let arm := arm call f.index.call
   "let rec " ++ call ++ " = function\n" ++
-  arm "Load (k,scalar)" f.load ++
+  arm "Load (k,at)" f.load ++
   arm "Word bits" f.constant ++
   arm "Apply (Plus,a,b)" (f.binary .add) ++
   arm "Apply (Minus,a,b)" (f.binary .sub) ++
   arm "Apply (Times,a,b)" (f.binary .mul) ++
-  arm "Padded (right,n)" f.padded
+  arm "Padded (at,n)" f.padded
 
 /-! ## The program -/
 
@@ -172,28 +233,47 @@ private def quotes (parts : List Exp) : Exp := match parts.reverse with
   | [] => .quote ""
   | last :: rest => rest.foldl (fun e part => .concat part e) last
 
-private def even := s!"(mul {gid} (u32 2))"
-private def odd := s!"(add {even} (u32 1))"
+def placeFun : IndexFun where
+  name := "place"
+  params := []
+  thread := .quote gid
+  number := quotes [.quote "(u32 ", .decimal (.var "n"), .quote ")"]
+  sum := quotes [.quote "(add ", .first, .quote " ", .second, .quote ")"]
+  product := step "(mul "
+  quotient := step "(div "
+  remainder := step "(rem "
+where step (name : String) : Exp :=
+  quotes [.quote name, .first, .quote " (u32 ", .decimal (.var "n"), .quote "))"]
+
+def indexFun : IndexFun where
+  name := "index"
+  params := ["i"]
+  thread := .var "i"
+  number := .var "n"
+  sum := .plus .first .second
+  product := .times .first (.var "n")
+  quotient := .quotient .first (.var "n")
+  remainder := .remainder .first (.var "n")
 
 def textFun : Fun where
   name := "text"
   params := []
-  load := quotes [.quote "(load x", .decimal (.var "k"),
-    .cond (.var "scalar") (.quote " (u32 0))") (.quote s!" {gid})")]
+  index := placeFun
+  load := quotes [.quote "(load x", .decimal (.var "k"), .quote " ", .inner, .quote ")"]
   constant := quotes [.quote "(i32 ", .signed (.var "bits"), .quote ")"]
   binary op := quotes [.quote s!"({op.name} ", .first, .quote " ", .second, .quote ")"]
-  padded := .bind "j" (.cond (.var "right") (.quote odd) (.quote even))
+  padded := .bind "j" .inner
     (quotes [.quote "(select (lt ", .var "j", .quote " (u32 ", .decimal (.var "n"),
       .quote ")) (load x0 ", .var "j", .quote ") (i32 0))"])
 
 def evalFun : Fun where
   name := "eval"
   params := ["sources", "i"]
-  load := .get (.get (.var "sources") (.var "k")) (.cond (.var "scalar") (.int 0) (.var "i"))
+  index := indexFun
+  load := .get (.get (.var "sources") (.var "k")) .inner
   constant := .var "bits"
   binary op := .word op .first .second
-  padded := .bind "j" (.cond (.var "right") (.plus (.times (.int 2) (.var "i")) (.int 1))
-      (.times (.int 2) (.var "i")))
+  padded := .bind "j" .inner
     (.cond (.less (.var "j") (.var "n")) (.get (.get (.var "sources") (.int 0)) (.var "j")) .zero)
 
 -- The instructions of a host stage, and its execution. OCaml calls the function
@@ -211,61 +291,113 @@ def stage (sources : List (List Word)) (guard : Int) (t : Tree) : Option (List W
 def program : String :=
   "(* Written by proof/Scone/Host.lean, which also proves what it computes. *)\n" ++
   "type operation = Plus | Minus | Times\n" ++
+  "type index =\n" ++
+  "  | Thread (* i, the element of the output *)\n" ++
+  "  | Number of int\n" ++
+  "  | Sum of index * index\n" ++
+  "  | Product of index * int\n" ++
+  "  | Quotient of index * int\n" ++
+  "  | Remainder of index * int\n" ++
   "type formula =\n" ++
-  "  | Load of int * bool (* element i of a source, or the only one of a scalar *)\n" ++
+  "  | Load of int * index (* an element of a source *)\n" ++
   "  | Word of int32\n" ++
   "  | Apply of operation * formula * formula\n" ++
-  "  | Padded of bool * int (* element 2i or 2i+1, or zero past the length *)\n\n" ++
-  textFun.text ++ "\n" ++ evalFun.text ++ "\n" ++
+  "  | Padded of index * int (* one of the first source, or zero past the length *)\n\n" ++
+  placeFun.text ++ "\n" ++ indexFun.text ++ "\n" ++ textFun.text ++ "\n" ++ evalFun.text ++ "\n" ++
   "let code guard formula = \"host \" ^ string_of_int guard ^ \" \" ^ text formula\n" ++
   "let stage sources guard formula = Array.init guard (fun i -> eval sources i formula)\n"
 
 /-! ## The text of a tree determines it -/
 
+def Place.text : Place → String
+  | .thread => gid
+  | .number n => "(u32 " ++ (decimal n ++ ")")
+  | .sum a b => "(add " ++ (a.text ++ (" " ++ (b.text ++ ")")))
+  | .product a n => "(mul " ++ (a.text ++ (" (u32 " ++ (decimal n ++ "))")))
+  | .quotient a n => "(div " ++ (a.text ++ (" (u32 " ++ (decimal n ++ "))")))
+  | .remainder a n => "(rem " ++ (a.text ++ (" (u32 " ++ (decimal n ++ "))")))
+
 def Tree.text : Tree → String
-  | .load k scalar => "(load x" ++ decimal k ++ (if scalar then " (u32 0))" else s!" {gid})")
+  | .load k e => "(load x" ++ (decimal k ++ (" " ++ (e.text ++ ")")))
   | .constant v => "(i32 " ++ decimal v.toInt ++ ")"
   | .binary op a b => s!"({op.name} " ++ (a.text ++ (" " ++ (b.text ++ ")")))
-  | .padded right n =>
-    let j := if right then odd else even
-    "(select (lt " ++ (j ++ (" (u32 " ++ (decimal n ++ (")) (load x0 " ++ (j ++ ") (i32 0))")))))
+  | .padded e n => "(select (lt " ++ (e.text ++ (" (u32 " ++ (decimal n ++ (")) (load x0 " ++
+      (e.text ++ ") (i32 0))")))))
+
+theorem place_eval (e : Place) : placeFun.eval [] e = some (.string e.text) := by
+  induction e with
+  | thread => rfl
+  | number n => rfl
+  | sum a b ha hb => simp only [IndexFun.eval, ha, hb]; rfl
+  | product a n ha => simp only [IndexFun.eval, ha]; rfl
+  | quotient a n ha => simp only [IndexFun.eval, ha]; rfl
+  | remainder a n ha => simp only [IndexFun.eval, ha]; rfl
 
 theorem text_eval (t : Tree) : textFun.eval [] t = some (.string t.text) := by
+  have inner : ∀ e, textFun.inner [] e = some (.string e.text) := place_eval
   induction t with
-  | load k scalar => cases scalar <;> rfl
+  | load k e => simp only [Fun.eval, inner]; rfl
   | constant v => rfl
   | binary op a b ha hb =>
     simp only [Fun.eval, ha, hb]
     cases op <;> rfl
-  | padded right n => cases right <;> rfl
+  | padded e n => simp only [Fun.eval, inner]; rfl
+
+def place : Index → Place
+  | .thread => .thread
+  | .number n => .number n
+  | .plus a b => .sum (place a) (place b)
+  | .times a n => .product (place a) n
+  | .quotient a n => .quotient (place a) n
+  | .remainder a n => .remainder (place a) n
 
 def embed : Formula → Tree
-  | .load k scalar => .load k scalar
+  | .load k e => .load k (place e)
   | .constant v => .constant v
   | .binary op a b => .binary op (embed a) (embed b)
-  | .padded right n => .padded right n
+  | .padded e n => .padded (place e) n
 
 -- Texts are compared as lists of characters, where literals compute.
+private theorem place_text (e : Index) : (place e).text = e.text := by
+  apply String.ext
+  induction e with
+  | thread => rfl
+  | number n => simp only [place, Place.text, Index.text, decimal, u32, String.data_append]; rfl
+  | plus a b ha hb =>
+    simp only [place, Place.text, Index.text, String.data_append, ha, hb, List.append_assoc]
+  | _ a n ha =>
+    simp only [place, Place.text, Index.text, decimal, u32, String.data_append, ha,
+      List.append_assoc]
+    rfl
+
 private theorem embed_text (f : Formula) : (embed f).text = f.text := by
   induction f with
-  | load k scalar =>
+  | load k e =>
     apply String.ext
-    cases scalar <;>
-      simp only [embed, Tree.text, Formula.text, decimal, u32, gid, String.data_append,
-        List.append_assoc, if_true, if_false, Bool.false_eq_true] <;> rfl
+    simp only [embed, Tree.text, Formula.text, place_text, decimal, String.data_append,
+      List.append_assoc]
+    rfl
   | constant v => rfl
   | binary op a b ha hb =>
     simp only [embed, Tree.text, Formula.text, ha, hb, String.append_assoc]
-  | padded right n =>
+  | padded e n =>
     apply String.ext
-    cases right <;>
-      simp only [embed, Tree.text, Formula.text, decimal, even, odd, u32, gid, String.data_append,
-        List.append_assoc, if_true, if_false, Bool.false_eq_true] <;> rfl
+    simp only [embed, Tree.text, Formula.text, place_text, decimal, u32, String.data_append,
+      List.append_assoc]
+    rfl
 
 private theorem space_ends (cs : List Char) : Ends (' ' :: cs) := by simp [Ends]
 private theorem close_ends (cs : List Char) : Ends (')' :: cs) := by simp [Ends]
 
 -- The first three characters name the constructor.
+private def Place.tag : Place → List Char
+  | .thread => ['(', 'g', 'l']
+  | .number _ => ['(', 'u', '3']
+  | .sum .. => ['(', 'a', 'd']
+  | .product .. => ['(', 'm', 'u']
+  | .quotient .. => ['(', 'd', 'i']
+  | .remainder .. => ['(', 'r', 'e']
+
 private def Tree.tag : Tree → List Char
   | .load .. => ['(', 'l', 'o']
   | .constant _ => ['(', 'i', '3']
@@ -274,40 +406,78 @@ private def Tree.tag : Tree → List Char
   | .binary .mul .. => ['(', 'm', 'u']
   | .padded .. => ['(', 's', 'e']
 
+private theorem place_tag (e : Place) : ∃ rest, e.text.data = e.tag ++ rest := by
+  cases e <;> exact ⟨_, by simp only [Place.text, String.data_append]; rfl⟩
+
 private theorem tag_text (t : Tree) : ∃ rest, t.text.data = t.tag ++ rest := by
   cases t with
-  | load k scalar => exact ⟨_, by simp only [Tree.text, String.data_append, List.append_assoc]; rfl⟩
-  | constant v => exact ⟨_, by simp only [Tree.text, String.data_append]; rfl⟩
   | binary op a b =>
     cases op <;> exact ⟨_, by simp only [Tree.text, String.data_append, List.append_assoc]; rfl⟩
-  | padded right n => exact ⟨_, by simp only [Tree.text, String.data_append]; rfl⟩
+  | _ => exact ⟨_, by simp only [Tree.text, String.data_append]; rfl⟩
+
+private theorem prefix_same {a b x y r s : List Char} (hx : x.length = 3) (hy : y.length = 3)
+    (h : (x ++ a) ++ r = (y ++ b) ++ s) : x = y := by
+  rw [List.append_assoc, List.append_assoc] at h
+  exact (List.append_inj h (hx.trans hy.symm)).1
+
+private theorem same_place (e f : Place) (r s : List Char)
+    (h : e.text.data ++ r = f.text.data ++ s) : e.tag = f.tag := by
+  obtain ⟨x, hx⟩ := place_tag e
+  obtain ⟨y, hy⟩ := place_tag f
+  rw [hx, hy] at h
+  exact prefix_same (by cases e <;> rfl) (by cases f <;> rfl) h
 
 private theorem same_tag (t u : Tree) (r s : List Char)
     (h : t.text.data ++ r = u.text.data ++ s) : t.tag = u.tag := by
   obtain ⟨x, hx⟩ := tag_text t
   obtain ⟨y, hy⟩ := tag_text u
-  rw [hx, hy, List.append_assoc, List.append_assoc] at h
-  exact (List.append_inj h (by
-    have length : ∀ t : Tree, t.tag.length = 3 := fun t => by
-      cases t <;> first | rfl | (rename_i op _ _; cases op <;> rfl)
-    rw [length, length])).1
+  rw [hx, hy] at h
+  have length : ∀ t : Tree, t.tag.length = 3 := fun t => by
+    cases t <;> first | rfl | (rename_i op _ _; cases op <;> rfl)
+  exact prefix_same (length t) (length u) h
 
--- What follows a tree in the text stays as it is, so that trees can nest.
+-- What follows an index or a tree in the text stays as it is, so that they can nest.
+theorem place_unique (e f : Place) (r s : List Char)
+    (h : e.text.data ++ r = f.text.data ++ s) : e = f ∧ r = s := by
+  have tag := same_place e f r s h
+  induction e generalizing f r s with
+  | thread =>
+    cases f <;> first | exact ⟨rfl, List.append_cancel_left h⟩ | simp [Place.tag] at tag
+  | number n =>
+    cases f <;> try simp [Place.tag] at tag
+    simp only [Place.text, String.data_append, List.append_assoc] at h
+    obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _)
+      (List.append_cancel_left h)
+    exact ⟨rfl, List.append_cancel_left (as := ")".data) rest⟩
+  | sum a b ha hb =>
+    cases f <;> try simp [Place.tag] at tag
+    simp only [Place.text, String.data_append, List.append_assoc] at h
+    have left := List.append_cancel_left h
+    obtain ⟨rfl, middle⟩ := ha _ _ _ left (same_place _ _ _ _ left)
+    have right := List.append_cancel_left middle
+    obtain ⟨rfl, last⟩ := hb _ _ _ right (same_place _ _ _ _ right)
+    exact ⟨rfl, List.append_cancel_left last⟩
+  | _ a n ha =>
+    cases f <;> try simp [Place.tag] at tag
+    simp only [Place.text, String.data_append, List.append_assoc] at h
+    have left := List.append_cancel_left h
+    obtain ⟨rfl, middle⟩ := ha _ _ _ left (same_place _ _ _ _ left)
+    obtain ⟨rfl, last⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _)
+      (List.append_cancel_left middle)
+    exact ⟨rfl, List.append_cancel_left (as := "))".data) last⟩
+
 theorem text_unique (t u : Tree) (r s : List Char)
     (h : t.text.data ++ r = u.text.data ++ s) : t = u ∧ r = s := by
   have tag := same_tag t u r s h
   induction t generalizing u r s with
-  | load k scalar =>
+  | load k e =>
     cases u with
-    | load k' scalar' =>
+    | load k' e' =>
       simp only [Tree.text, String.data_append, List.append_assoc] at h
-      have h := List.append_cancel_left h
-      cases scalar <;> cases scalar' <;>
-        obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (space_ends _) (space_ends _) h
-      · exact ⟨rfl, List.append_cancel_left (as := " (global_id 0))".data) rest⟩
-      · exact absurd (List.cons.inj (List.cons.inj (List.cons.inj rest).2).2).1 (by decide)
-      · exact absurd (List.cons.inj (List.cons.inj (List.cons.inj rest).2).2).1 (by decide)
-      · exact ⟨rfl, List.append_cancel_left (as := " (u32 0))".data) rest⟩
+      obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (space_ends _) (space_ends _)
+        (List.append_cancel_left h)
+      obtain ⟨rfl, last⟩ := place_unique _ _ _ _ (List.append_cancel_left (as := " ".data) rest)
+      exact ⟨rfl, List.append_cancel_left last⟩
     | binary op => cases op <;> simp [Tree.tag] at tag
     | _ => simp [Tree.tag] at tag
   | constant v =>
@@ -330,95 +500,101 @@ theorem text_unique (t u : Tree) (r s : List Char)
       obtain ⟨rfl, last⟩ := hb _ _ _ right (same_tag _ _ _ _ right)
       exact ⟨rfl, List.append_cancel_left last⟩
     | _ => cases op <;> simp [Tree.tag] at tag
-  | padded right n =>
+  | padded e n =>
     cases u with
-    | padded right' n' =>
+    | padded e' n' =>
       simp only [Tree.text, String.data_append, List.append_assoc] at h
-      have h := List.append_cancel_left h
-      cases right <;> cases right'
-      · have h := List.append_cancel_left (List.append_cancel_left h)
-        obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _) h
-        have rest := List.append_cancel_left (as := ")) (load x0 ".data) rest
-        exact ⟨rfl, List.append_cancel_left (List.append_cancel_left (as := even.data) rest)⟩
-      · exact absurd (List.cons.inj (List.cons.inj h).2).1 (by decide)
-      · exact absurd (List.cons.inj (List.cons.inj h).2).1 (by decide)
-      · have h := List.append_cancel_left (List.append_cancel_left h)
-        obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _) h
-        have rest := List.append_cancel_left (as := ")) (load x0 ".data) rest
-        exact ⟨rfl, List.append_cancel_left (List.append_cancel_left (as := odd.data) rest)⟩
+      obtain ⟨rfl, more⟩ := place_unique _ _ _ _ (List.append_cancel_left h)
+      obtain ⟨rfl, rest⟩ := int_unique _ _ _ _ (close_ends _) (close_ends _)
+        (List.append_cancel_left more)
+      have last := List.append_cancel_left (as := ")) (load x0 ".data) rest
+      exact ⟨rfl, List.append_cancel_left (List.append_cancel_left last)⟩
     | binary op => cases op <;> simp [Tree.tag] at tag
     | _ => simp [Tree.tag] at tag
 
 /-! ## Execution -/
 
 -- Indices fit into native integers. All arrays are much shorter.
-private theorem native_small (n : Nat) (h : n < 2^62) : native n = some (.int n) := by
+private theorem native_small (n : Nat) (h : n < 2^32) : native n = some (.int n) := by
   unfold native
   rw [if_pos (by omega)]
 
-private theorem number_eval (left right : Option Value) (env : Env) (n : Nat) (h : n < 2^62) :
-    (Exp.int n).eval left right env = some (.int n) := by
-  rw [Exp.eval, native_small n h]
+private theorem sum_step (x y : Int) (env : Env) :
+    indexFun.sum.eval (some (.int x)) (some (.int y)) none env = native (x + y) := rfl
+private theorem product_step (x n : Int) (env : Env) :
+    indexFun.product.eval (some (.int x)) none none (("n", .int n) :: env) = native (x * n) := rfl
+private theorem quotient_step (x n : Int) (env : Env) :
+    indexFun.quotient.eval (some (.int x)) none none (("n", .int n) :: env) =
+      if 0 ≤ x ∧ 0 < n then native (x / n) else none := rfl
+private theorem remainder_step (x n : Int) (env : Env) :
+    indexFun.remainder.eval (some (.int x)) none none (("n", .int n) :: env) =
+      if 0 ≤ x ∧ 0 < n then native (x % n) else none := rfl
 
-private theorem plus_eval (left right : Option Value) (env : Env) (a b : Exp) (x y : Nat)
-    (ha : a.eval left right env = some (.int x)) (hb : b.eval left right env = some (.int y))
-    (small : x + y < 2^62) : (Exp.plus a b).eval left right env = some (.int (x+y : Nat)) := by
-  rw [Exp.eval, ha, hb]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  rw [← Int.natCast_add, native_small _ small]
+theorem index_sound (limit i : Nat) (active : i < limit) (e : Index)
+    (fits : e.fits limit = true) :
+    indexFun.eval [("i", .int i)] (place e) = some (.int (e.eval i)) := by
+  have small := e.eval_small limit i active fits
+  induction e with
+  | thread => rfl
+  | number n => rfl
+  | plus a b ha hb =>
+    simp only [Index.fits, Bool.and_eq_true] at fits
+    have ha := ha fits.2.1 (a.eval_small limit i active fits.2.1)
+    have hb := hb fits.2.2 (b.eval_small limit i active fits.2.2)
+    have := native_small _ small
+    simp only [Index.eval, Int.natCast_add] at this
+    simp only [place, IndexFun.eval, ha, hb, sum_step, this, Index.eval, Int.natCast_add]
+  | times a n ha =>
+    simp only [Index.fits, Bool.and_eq_true] at fits
+    have ha := ha fits.2.1 (a.eval_small limit i active fits.2.1)
+    have := native_small _ small
+    simp only [Index.eval, Int.natCast_mul] at this
+    simp only [place, IndexFun.eval, ha, product_step, this, Index.eval, Int.natCast_mul]
+  | quotient a n ha =>
+    simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
+    have ha := ha fits.2.1 (a.eval_small limit i active fits.2.1)
+    have := native_small _ small
+    simp only [Index.eval, Int.natCast_ediv] at this
+    simp only [place, IndexFun.eval, ha, quotient_step, Index.eval, Int.natCast_ediv]
+    rw [if_pos (by omega), this]
+  | remainder a n ha =>
+    simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
+    have ha := ha fits.2.1 (a.eval_small limit i active fits.2.1)
+    have := native_small _ small
+    simp only [Index.eval, Int.natCast_emod] at this
+    simp only [place, IndexFun.eval, ha, remainder_step, Index.eval, Int.natCast_emod]
+    rw [if_pos (by omega), this]
 
-private theorem times_eval (left right : Option Value) (env : Env) (a b : Exp) (x y : Nat)
-    (ha : a.eval left right env = some (.int x)) (hb : b.eval left right env = some (.int y))
-    (small : x * y < 2^62) : (Exp.times a b).eval left right env = some (.int (x*y : Nat)) := by
-  rw [Exp.eval, ha, hb]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  rw [← Int.natCast_mul, native_small _ small]
-
--- The index of a padded load, as OCaml computes it.
-private theorem index_eval (env : Env) (i : Nat) (right : Bool) (small : 2*i+1 < 2^62)
-    (hr : env.lookup "right" = some (.bool right)) (hi : env.lookup "i" = some (.int i)) :
-    (Exp.cond (.var "right") (.plus (.times (.int 2) (.var "i")) (.int 1))
-      (.times (.int 2) (.var "i"))).eval none none env =
-      some (.int ((if right then 2*i+1 else 2*i : Nat) : Int)) := by
-  have var : (Exp.var "i").eval none none env = some (.int i) := by rw [Exp.eval, hi]
-  have even := times_eval none none env _ _ 2 i (number_eval none none env 2 (by omega)) var
-    (by omega)
-  have odd := plus_eval none none env _ _ (2*i) 1 even (number_eval none none env 1 (by omega)) small
-  rw [Exp.eval, Exp.eval, hr]
-  cases right
-  · simpa only [Option.bind_eq_bind, Option.bind_some, Bool.false_eq_true, if_false] using even
-  · simpa only [Option.bind_eq_bind, Option.bind_some, if_true] using odd
-
-theorem eval_sound (sources : List (List Word)) (i : Nat) (f : Formula) (small : 2*i+1 < 2^62)
+theorem eval_sound (sources : List (List Word)) (limit i : Nat) (active : i < limit)
+    (f : Formula) (fits : f.fits limit = true)
     (inside : ∀ k j, f.reads i k j → ∃ xs, sources[k]? = some xs ∧ j < xs.length) :
     evalFun.eval [("sources", .arrays sources), ("i", .int i)] (embed f) =
       some (.word (f.eval sources i)) := by
+  have inner : ∀ e : Index, e.fits limit = true →
+      evalFun.inner [("sources", .arrays sources), ("i", .int i)] (place e) =
+        some (.int (e.eval i)) := fun e fits => index_sound limit i active e fits
   induction f with
-  | load k scalar =>
-    have zero : native 0 = some (.int 0) := by simp [native]
+  | load k e =>
     obtain ⟨xs, source, bound⟩ := inside k _ ⟨rfl, rfl⟩
-    cases scalar <;>
-      simp_all [embed, Fun.eval, evalFun, Exp.eval, List.lookup, Formula.eval,
-        Formula.evalAt, at_, fetchFrom, readZero]
+    simp only [embed, Fun.eval, inner e fits]
+    simp [evalFun, Exp.eval, List.lookup, Formula.eval, Formula.evalAt, at_, fetchFrom, readZero,
+      source, bound]
   | constant v => rfl
   | binary op a b ha hb =>
-    simp only [embed, Fun.eval, evalFun, Exp.eval] at ha hb ⊢
-    simp [ha fun k j h => inside k j (.inl h), hb fun k j h => inside k j (.inr h),
-      Formula.eval, Formula.evalAt]
-  | padded right n =>
-    have index := index_eval
-      [("right", .bool right), ("n", .int n), ("sources", .arrays sources), ("i", .int i)]
-      i right small rfl rfl
+    simp only [Formula.fits, Bool.and_eq_true] at fits
+    simp only [embed, Fun.eval, ha fits.1 fun k j h => inside k j (.inl h),
+      hb fits.2 fun k j h => inside k j (.inr h)]
+    rfl
+  | padded e n =>
+    simp only [Formula.fits, Bool.and_eq_true] at fits
     have bound := fun live => inside 0 _ ⟨rfl, rfl, live⟩
     have zero : native 0 = some (.int 0) := by simp [native]
-    simp only [embed, Fun.eval, evalFun, List.cons_append, List.nil_append]
-    rw [Exp.eval, index]
-    simp only [Formula.eval, Formula.evalAt]
-    generalize (if right = true then 2*i+1 else 2*i) = j at bound
+    simp only [embed, Fun.eval, inner e fits.1, Formula.eval, Formula.evalAt]
+    generalize e.eval i = j at bound
     by_cases live : j < n
     · obtain ⟨xs, source, short⟩ := bound live
-      simp [Exp.eval, List.lookup, zero, live, at_, source, fetchFrom, readZero, short]
-    · simp [Exp.eval, List.lookup, live]
+      simp [evalFun, Exp.eval, List.lookup, zero, live, at_, source, fetchFrom, readZero, short]
+    · simp [evalFun, Exp.eval, List.lookup, live]
 
 theorem mapM_some {f : α → Option β} (g : α → β) (xs : List α)
     (h : ∀ x ∈ xs, f x = some (g x)) : xs.mapM f = some (xs.map g) := by
@@ -445,14 +621,13 @@ theorem stage_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded
     (guard : Int) (t : Tree) (text : code guard t = some (emit s)) :
     stage sources guard t = some (s.output sources) := by
   obtain ⟨rfl, rfl⟩ := code_unique s host guard t text
-  have small := Nat.lt_of_le_of_lt bounded.covered bounded.indexed
   rw [stage, if_neg (by omega), Int.toNat_natCast,
     mapM_some (fun i => s.formula.eval sources i)]
   · congr 1
     apply List.ext_getElem <;> simp [Stage.output]
   · intro i member
     have active := List.mem_range.mp member
-    rw [eval_sound sources i s.formula (by omega) fun k j reads => ?_]
+    rw [eval_sound sources s.step.guard i active s.formula bounded.fits fun k j reads => ?_]
     · rfl
     · have inside := Nat.lt_of_lt_of_le (bounded.inside i k j active reads) (enough k)
       cases source : sources[k]? with

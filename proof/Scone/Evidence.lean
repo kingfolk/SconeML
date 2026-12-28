@@ -12,8 +12,11 @@ private def fields (separator text : String) : List String :=
   if text.isEmpty then [] else text.splitOn separator
 
 private def readShape : String → Option Shape
-  | "s" => some .scalar
-  | n => n.toNat?.map .vector
+  | "s" => some []
+  | s => do
+    let extents := s.splitOn "x"
+    guard (extents.length ≤ 8)
+    extents.mapM String.toNat?
 
 private def readNode (arg : String) : Option Node := do
   match ← (arg.splitOn ":").mapM String.toNat? with
@@ -22,7 +25,10 @@ private def readNode (arg : String) : Option Node := do
   | [2, a, b] => return .binary .add a b
   | [3, a, b] => return .binary .sub a b
   | [4, a, b] => return .binary .mul a b
-  | [6, a] => return .sum a
+  | [6, a] => return .unary .sum a
+  | 13 :: a :: axes => return .unary (.transpose axes) a
+  | 14 :: a :: shape => return .unary (.reshape shape) a
+  | 25 :: a :: shape => return .unary (.broadcast shape) a
   | _ => none
 
 private def readGraph (arg : String) : Option Graph := do
@@ -61,6 +67,9 @@ private def readName : Sexp → Option String
   | .atom s => some s
   | .list _ => none
 
+private def readIntegers (xs : List Sexp) : Option (List Int) :=
+  xs.mapM fun x => do (← readName x).toInt?
+
 private def readTerm : Nat → Sexp → Option Term
   | 0, _ => none
   | n+1, t => match t with
@@ -69,7 +78,14 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "add", a, b] => return .binary .add (← readTerm n a) (← readTerm n b)
     | .list [.atom "sub", a, b] => return .binary .sub (← readTerm n a) (← readTerm n b)
     | .list [.atom "mul", a, b] => return .binary .mul (← readTerm n a) (← readTerm n b)
-    | .list [.atom "sum", a] => return .sum (← readTerm n a)
+    | .list [.atom "sum", a] => return .unary .sum (← readTerm n a)
+    | .list [.atom "transpose", a] => return .unary (.transpose none) (← readTerm n a)
+    | .list [.atom "transpose", .list axes, a] =>
+      return .unary (.transpose (some (← readIntegers axes))) (← readTerm n a)
+    | .list [.atom "reshape", .list shape, a] =>
+      return .unary (.reshape (← readIntegers shape)) (← readTerm n a)
+    | .list [.atom "broadcast", .list shape, a] =>
+      return .unary (.broadcast (← readIntegers shape)) (← readTerm n a)
     | .list [.atom "let", .list bindings, body] => do
       let bindings ← bindings.mapM fun
         | .list [.atom x, a] => return (x, ← readTerm n a)

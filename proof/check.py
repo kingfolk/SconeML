@@ -58,6 +58,42 @@ def kernel(limits, guard, body):
 )"""
 
 
+# The helpers of the backend, with the expressions that need them.
+helper_texts = [
+    (lambda text, divided, taken: 'k_int(' in text or divided or taken, """\
+inline int k_int(uint x) { return as_type<int>(x); }
+inline uint k_uint(int x) { return as_type<uint>(x); }
+"""),
+    (lambda text, divided, taken: divided, """\
+// The Metal compiler divides before it tests a condition and then assumes that
+// the divisor was valid. So the division never gets an invalid one, and masks
+// instead of conditions correct its result.
+inline uint k_div(uint a, uint b) {
+  const uint zero = uint(b == 0u);
+  return a / (b | zero) & (zero - 1u);
+}
+"""),
+    (lambda text, divided, taken: taken, """\
+inline uint k_rem(uint a, uint b) { return a % (b | uint(b == 0u)); }
+"""),
+    (lambda text, divided, taken: divided or taken, """\
+inline int k_divisor(int b) { // 1 in place of 0 and -1
+  const uint one = uint(b == 0 || b == -1);
+  return k_int(k_uint(b) & (one - 1u) | one);
+}
+"""),
+    (lambda text, divided, taken: divided, """\
+inline int k_div(int a, int b) {
+  const uint zero = uint(b == 0), minus = uint(b == -1);
+  const uint result = k_uint(a / k_divisor(b));
+  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));
+}
+"""),
+    (lambda text, divided, taken: taken, """\
+inline int k_rem(int a, int b) { return a % k_divisor(b); }
+""")]
+
+
 def metal(code):
     """The Metal source of a stage, from its kernel text. A host stage has none."""
     if code.startswith('host '):
@@ -88,6 +124,8 @@ def metal(code):
                 return 'bool', f'({value(a)[1]} < {value(b)[1]})'
             case ['select', c, a, b]:
                 return 'int', f'({value(c)[1]} ? {value(a)[1]} : {value(b)[1]})'
+            case ['div' | 'rem' as op, a, b]:
+                return 'uint', f'k_{op}({value(a)[1]}, {value(b)[1]})'
             case [op, a, b]:
                 (kind, a), (_, b) = value(a), value(b)
                 return (kind, f'k_int(k_uint({a}) {symbols[op]} k_uint({b}))' if kind == 'int'
@@ -97,8 +135,8 @@ def metal(code):
     sources = sum(item[0] == 'input' for item in items)
     _, condition, (_, (_, _, at, stored)) = items[-1]
     stored = value(stored)[1]
-    helpers = ('inline int k_int(uint x) { return as_type<int>(x); }\n'
-               'inline uint k_uint(int x) { return as_type<uint>(x); }\n') if 'k_int' in stored else ''
+    divided, taken = 'k_div(' in stored, 'k_rem(' in stored
+    helpers = ''.join(text for needed, text in helper_texts if needed(stored, divided, taken))
     inputs = ''.join(f'    device const int *a{k} [[buffer({k})]],\n' for k in range(sources))
     return f"""#include <metal_stdlib>
 using namespace metal;
@@ -126,7 +164,7 @@ def pair(n):
 
 
 def plan(graph, slot, shape, stages, source=''):
-    return ['scone5', source, graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone6', source, graph, str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -156,8 +194,8 @@ check(plan(graph, 2, 's', stages[:-1]), False)  # an unfinished sum
 check(plan(graph, 2, '1', stages), False)  # a vector of one element is no scalar
 check(plan(graph, 1, 's', stages), False)  # the slot of an intermediate sum
 check(good[:-1], False)
-check(['scone4'] + good[1:], False)
-check(['scone4'] + good[2:], False)  # without a source
+check(['scone5'] + good[1:], False)
+check(['scone5'] + good[2:], False)  # without a source
 check(good[:5], False)
 for old, new in [('3;5', '4;5'), ('3;5', 's;5'), ('3;5', '3;4'), ('3;5', '3,3;5'), ('0:0', '0:1'),
                  ('1:7', '1:6'), ('1:7', '1:4294967303'), ('4:0:1', '4:0:3'), ('4:0:1', '2:0:1'),
@@ -214,9 +252,14 @@ check(plan(graph, 5, '2', [stages[0], (stages[1][0].replace('1:5:1:4', '1:5:1:2'
                            stages[2]]), False)
 check(plan(graph, 3, '2', stages[:2] + [(stages[2][0].replace('0:7:1:5', '0:7:1:3'), stages[2][1])]),
       False)
-# Unequal lengths and a node that uses itself have no meaning.
+# A vector of one element is repeated. Other lengths and a node that uses itself
+# have no meaning.
 check(plan('2,1;2;0:0,0:1,2:0:1', 2, '2',
            [('0:2:0:2:2:2:2:0:0:1:0', f'host 2 (add {load(0)} {load(1)})')]), False)
+check(plan('2,1;2;0:0,0:1,2:0:1', 2, '2',
+           [('0:2:0:2:2:2:2:0:0:1:0', f'host 2 (add {load(0)} (load x1 (u32 0)))')]))
+check(plan('4,2;2;0:0,0:1,2:0:1', 2, '4',
+           [('0:2:0:2:4:4:4:0:0:1:0', f'host 4 (add {load(0)} (load x1 (rem {i} (u32 2))))')]), False)
 check(plan('2;1;0:0,2:1:0', 1, '2', [('0:1:0:1:2:2:2:0:0', f'host 2 (add {load(0)} {load(0)})')]), False)
 # Nothing to do for an input, and no source for a constant.
 check(plan('2;0;0:0', 0, '2', []))
@@ -261,6 +304,79 @@ check(plan(twice, 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source))
 check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)]))
 check(plan(twice + ',6:1', 1, '2', [('0:4:0:1:2:2:2:0:0', body)], source), False)
 
+# Views are other indices, on the host and on the GPU. x is 2x3x4, y has 3x1
+# elements, and the result is the 4x3x2 tensor of transpose x * y + transpose x.
+def element(shape, axes):
+    """Where element i of the transposed tensor is, for axes that all stay apart."""
+    strides = [1]*len(shape)
+    for axis in reversed(range(len(shape)-1)):
+        strides[axis] = strides[axis+1]*shape[axis+1]
+    terms, inner = [], 1
+    for position in reversed(range(len(axes))):
+        axis = axes[position]
+        term = i if inner == 1 else f'(div {i} (u32 {inner}))'
+        if position:
+            term = f'(rem {term} (u32 {shape[axis]}))'
+        terms.append(term if strides[axis] == 1 else f'(mul {term} (u32 {strides[axis]}))')
+        inner *= shape[axis]
+    text = terms[0]
+    for term in terms[1:]:
+        text = f'(add {term} {text})'
+    return text
+
+
+x, y = f'(load x0 {element([2, 3, 4], [2, 1, 0])})', f'(load x1 (rem (div {i} (u32 2)) (u32 3)))'
+form = '2x3x4,3x1;4;0:0,0:1,13:0:2:1:0,4:2:1,2:3:2'
+body = f'(add (mul {x} {y}) {x})'
+source = ('(program (x y) (let ((t (transpose (var x)))) (add (mul (var t) (var y)) (var t))))')
+turned = [plan(form, 2, '4x3x2', [('0:4:0:2:24:24:24:0:0:1:0', f'host 24 {body}')], source),
+          plan(form, 2, '4x3x2', [('0:4:1:2:24:24:1:0:0:1:0', kernel([24, 3], 24, body))], source)]
+for args in turned:
+    check(args)
+    for index, old, new in [
+            (1, '(transpose (var x))', '(transpose (2 1 0) (var x))'),
+            (1, '(transpose (var x))', '(transpose (-1 1 -3) (var x))')]:
+        changed = args.copy()
+        changed[index] = args[index].replace(old, new)
+        check(changed)
+    for index, old, new in [
+            (1, '(transpose (var x))', '(transpose (2 0 1) (var x))'), (1, '(transpose (var x))', '(var x)'),
+            (1, '(transpose (var x))', '(reshape (4 3 2) (var x))'), (1, '(transpose (var x))', '(transpose () (var x))'),
+            (1, '(transpose (var x))', '(transpose (2 1 0 0) (var x))'),
+            (2, '2x3x4', '2x4x3'), (2, '2x3x4', '24'), (2, '2x3x4', '2x3x04'), (2, '2x3x4', '2x3x'),
+            (2, '3x1', '1x3'), (2, '3x1', '3'), (2, '3x1', '3x1x1'), (2, '2:1:0,', '1:2:0,'), (2, '2:1:0,', '2:1,'),
+            (2, '2:1:0,', '2:1:1,'), (2, '2:1:0,', '2:1:3,'), (2, '13:0:2:1:0', '14:0:4:3:2'),
+            (2, '13:0:2:1:0', '25:0:4:3:2'), (2, '13:0:2:1:0', '0:0'),
+            (4, '4x3x2', '2x3x4'), (4, '4x3x2', '24'), (4, '4x3x2', '4x3x2x1'),
+            (6, '(u32 12)', '(u32 11)'), (6, '(rem', '(div'), (6, '(div', '(rem'), (6, '(u32 6)', '(u32 5)'),
+            (6, '(u32 3)', '(u32 4)'), (6, 'x1', 'x0')]:
+        mutate(args, index, old, new)
+for old, new in [('k_div(global_id.x, 6u)', 'global_id.x / 6u'), ('b | zero', 'b'), ('zero - 1u', '1u - zero'),
+                 ('a % (b', 'a / (b'), ('// The Metal', '// the Metal'), ('b == -1', 'b == 1'), ('k_rem(', 'k_div(')]:
+    mutate(turned[1], 7, old, new)
+# An identity needs no arithmetic, and a repeated or an empty tensor has other bounds.
+for form, shape, size, at in [
+        ('2x3;1;0:0,14:0:3:2', '3x2', 6, i), ('2x3;1;0:0,13:0:0:1', '2x3', 6, i),
+        ('1x3;1;0:0,13:0:1:0', '3x1', 3, i), ('3;1;0:0,25:0:3', '3', 3, i),
+        ('3;1;0:0,25:0:2:3', '2x3', 6, f'(rem {i} (u32 3))'), ('3x1;1;0:0,25:0:3:2', '3x2', 6, f'(div {i} (u32 2))'),
+        ('s;1;0:0,25:0:3', '3', 3, '(u32 0)'), ('1x1;1;0:0,14:0', 's', 1, i),
+        ('0x3;1;0:0,13:0:1:0', '3x0', 0, '(u32 0)')]:
+    stage = f'0:1:0:1:{size}:{size}:{size}:0:0'
+    check(plan(form, 1, shape, [(stage, f'host {size} (load x0 {at})')]))
+    if size > 1:
+        other = '(u32 0)' if at != '(u32 0)' else i
+        check(plan(form, 1, shape, [(stage, f'host {size} (load x0 {other})')]), False)
+for form, shape, size in [('2x3;1;0:0,14:0:3:3', '3x3', 9), ('2x3;1;0:0,25:0:3:2', '3x2', 6),
+                            ('2x3;1;0:0,25:0:3', '3', 3), ('2x3;1;0:0,13:0:1:1', '3x3', 9)]:
+    check(plan(form, 1, shape, [(f'0:1:0:1:{size}:{size}:{size}:0:0', f'host {size} {load()}')]), False)
+# A sum needs its operand in a slot, and a sum along an axis has no text.
+rows = '2x2;2;0:0,13:0:1:0,6:1'
+passes = [('1:2:0:2:4:2:2:1:1', f'host 2 {pair(4)}'), ('1:2:0:1:2:1:1:2:2', f'host 1 {pair(2)}')]
+check(plan(rows, 1, 's', [('0:1:0:1:4:4:4:0:0', f'host 4 (load x0 {element([2, 2], [1, 0])})'), *passes]))
+check(plan(rows, 2, 's', [('1:2:0:1:4:2:2:0:0', passes[0][1]), ('1:2:0:2:2:1:1:1:1', passes[1][1])]), False)
+check(plan('2x2;1;0:0,6:0:0', 2, 's', [('1:1:0:1:4:2:2:0:0', passes[0][1]), ('1:1:0:2:2:1:1:1:1', passes[1][1])]),
+      False)
+
 # Each slot has its own block of memory. The blocks can come in any order.
 def memory(slots, room=4096):
     return ''.join(f'm:{slot}:{slot*room}:{room}:0,' for slot in range(slots))
@@ -271,7 +387,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone5', 'scone4')]:
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone6', 'scone5')]:
     mutate(canonical, index, old, new)
 
 # Device tickets are global. Unrelated submissions can occur between 4 and 9.
@@ -346,10 +462,10 @@ mutate(['queue', trace] + long, 1, 'm:64:262144:', 'm:64:258048:')
 # Large grids remain symbolic. The largest aligned grid fits u32, one more
 # active lane makes the rounded-up dispatch overflow. Empty maps have no
 # submission, including on GPU.
-expr = f'(add (mul {load()} (i32 0)) (i32 0))'
 for n, gpu in [(0, True), (0, False), (33, True), (2**32-32, True), (2**32-31, True),
                (2**32-1, True), (2**32-1, False), (2**32, False)]:
     groups = (n+31)//32 if gpu else n
+    expr = f'(add (mul {load() if n else "(load x0 (u32 0))"} (i32 0)) (i32 0))'
     body = kernel([n], n, expr) if gpu else f'host {n} {expr}'
     one = plan(f'{n};4;0:0,1:0,4:0:1,1:0,2:2:3', 1, str(n), [(f'0:4:{int(gpu)}:1:{n}:{n}:{groups}:0:0', body)])
     fits = groups * (32 if gpu else 1) < 2**32

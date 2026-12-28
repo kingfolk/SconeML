@@ -86,31 +86,31 @@ theorem reads_grid (s : Stage) (writers : Writers) :
 
 -- Regenerate every field except the actual ticket choices. Interleaved
 -- submissions from other plans may leave gaps. An empty grid issues none.
-def schedule (slots result size : Nat) : List Stage → List Nat → Nat → Writers →
+def schedule (slots result length : Nat) : List Stage → List Nat → Nat → Writers →
     List Nat → Option (List Event)
   | [], ids, _, writers, pending =>
     if ids.isEmpty then
       some (pending.map Event.complete ++
-        .read result (4*size) (writers result) :: .seal :: (List.range slots).map Event.retire)
+        .read result (4*length) (writers result) :: .seal :: (List.range slots).map Event.retire)
     else none
   | s :: ss, ids, last, writers, pending =>
     let t := s.step
     if t.gpu then
-      if t.groups = 0 then schedule slots result size ss ids last writers pending
+      if t.groups = 0 then schedule slots result length ss ids last writers pending
       else match ids with
         | [] => none
         | ticket :: tail =>
           if last < ticket ∧ ∀ s ∈ t.srcs, s.1 ≠ t.dst then
-            (schedule slots result size ss tail ticket (writers.set t.dst ticket)
+            (schedule slots result length ss tail ticket (writers.set t.dst ticket)
               (pending ++ [ticket])).map (fun es =>
                 .submit ticket t.dst t.grid (t.srcs.map fun s => (s.1, writers s.1)) :: es)
           else none
     else
-      (schedule slots result size ss ids last (writers.set t.dst 0) []).map (fun es =>
+      (schedule slots result length ss ids last (writers.set t.dst 0) []).map (fun es =>
         pending.map Event.complete ++ (s.reads writers ++ .write t.dst (4*t.guard) :: es))
 
 theorem schedule_sound (ss : List Stage)
-    (h : schedule slots result size ss ids last writers pending = some events) :
+    (h : schedule slots result length ss ids last writers pending = some events) :
     Safe slots last writers pending events ∧
     events.filterMap Event.grid = ss.filterMap Stage.dispatchGrid := by
   induction ss generalizing ids last writers pending events with
@@ -177,12 +177,12 @@ theorem Safe.accounted (h : Safe slots last writers pending events) :
 
 -- The host fills the input slots first.
 def loads (g : Graph) : List Event :=
-  g.inputs.zipIdx.map fun (shape, i) => .write i (4*shape.extent)
+  g.inputs.zipIdx.map fun (shape, i) => .write i (4 * size shape)
 
 theorem Safe.loads (inputs : List (Shape × Nat)) (writers : Writers)
     (h : ∀ w, (∀ i, writers i = 0 → w i = 0) → Safe slots last w [] es) :
     Safe slots last writers []
-      (inputs.map (fun (shape, i) => Event.write i (4*shape.extent)) ++ es) := by
+      (inputs.map (fun (shape, i) => Event.write i (4 * size shape)) ++ es) := by
   induction inputs generalizing writers with
   | nil => exact h writers (fun _ e => e)
   | cons x xs ih =>
@@ -194,7 +194,7 @@ theorem Safe.loads (inputs : List (Shape × Nat)) (writers : Writers)
 
 def audit (g : Graph) (p : Plan) (ss : List Stage) (events : List Event) : Bool :=
   let ids := events.filterMap Event.issued
-  decide ((schedule (slotCount g ss) p.slot p.shape.extent ss ids 0 (fun _ => 0) []).map
+  decide ((schedule (slotCount g ss) p.slot (size p.shape) ss ids 0 (fun _ => 0) []).map
     (fun es => loads g ++ es) = some events)
 
 theorem audit_sound (h : audit g p ss events = true) :

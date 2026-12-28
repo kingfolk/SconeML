@@ -39,7 +39,13 @@ let text () =
     [%verified fun x y -> let sum a = a + y in sum x],
       "(program (x y) (fun sum (a) (add (var a) (var y)) (call sum (var x))))";
     [%verified fun x y -> let ( + ) a b = a - b in x + y],
-      "(program (x y) (fun + (a b) (sub (var a) (var b)) (call + (var x) (var y))))"]
+      "(program (x y) (fun + (a b) (sub (var a) (var b)) (call + (var x) (var y))))";
+    [%verified fun x y -> transpose x + transpose ~axes:[|-1|] y],
+      "(program (x y) (add (transpose (var x)) (transpose (-1) (var y))))";
+    [%verified fun x y -> reshape ~shape:[|2;-1|] x * broadcast ~shape:[|2;2|] (reshape ~shape:[||] (sum y))],
+      "(program (x y) (mul (reshape (2 -1) (var x)) (broadcast (2 2) (reshape () (sum (var y))))))";
+    [%verified fun x y -> let reshape a = a + y in reshape x],
+      "(program (x y) (fun reshape (a) (add (var a) (var y)) (call reshape (var x))))"]
 
 (* Only exit status 0 together with the exact words is an acceptance. *)
 let checkers () =
@@ -53,8 +59,8 @@ let checkers () =
       Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
       Unix.chmod path 0o700;
       reject script (fun () -> compile path)))
-    ["echo 'scone5 accepted'; exit 1"; "echo 'scone5 accepted'; kill -9 $$"; "echo 'queue accepted'";
-     "echo 'scone5 accepted.'"; "echo 'scone5 accepted' >&2"; "exit 0"]
+    ["echo 'scone6 accepted'; exit 1"; "echo 'scone6 accepted'; kill -9 $$"; "echo 'queue accepted'";
+     "echo 'scone6 accepted.'"; "echo 'scone6 accepted' >&2"; "exit 0"]
 
 (* All operations on all pairs of critical words, alone and nested in one stage,
    and passes over odd lengths. *)
@@ -78,6 +84,47 @@ let forms device () =
     let xs = Array.init length (fun i -> edges.(i mod n)) in
     require (run ~device [%verified fun x -> sum x] [|"x",vector xs|] = [|Array.fold_left Int32.add 0l xs|])
       (Printf.sprintf "the sum of %d elements" length)) [0;1;2;3;5;31;33;63;65;1025]
+
+(* Every index is a sum of quotients, remainders and products. Here they are for
+   all orders of four axes, for repeated axes, and for more elements than fit in
+   16 bits. *)
+let views () =
+  let n = [|3;4;2;5|] and value = Array.fold_left (fun k i -> 10*k + i) 1 in
+  let place shape i =
+    let rest = ref i and result = Array.map (fun _ -> 0) shape in
+    for axis = Array.length shape-1 downto 0 do
+      result.(axis) <- !rest mod shape.(axis); rest := !rest/shape.(axis)
+    done;
+    result in
+  let tensor shape f =
+    tensor_i32 ~shape (Array.init (Array.fold_left ( * ) 1 shape) (fun i -> Int32.of_int (f (place shape i)))) in
+  let rec orders = function
+    | [] -> [[]]
+    | axes -> List.concat_map (fun a -> List.map (List.cons a) (orders (List.filter ((<>) a) axes))) axes in
+  let compile what inputs define text expected =
+    let names = Array.map fst inputs in
+    let source = V.source text (Kernel.make names define) in
+    List.iter (fun device -> require (run ~device source inputs = bits expected) what) devices in
+  List.iter (fun order ->
+    let axes = Array.of_list order in
+    let numbers = String.concat " " (List.map string_of_int order) in
+    compile ("the order of axes " ^ numbers) [|"x",tensor n value|] (fun b -> transpose ~axes (input b 0))
+      (Printf.sprintf "(program (x) (transpose (%s) (var x)))" numbers)
+      (tensor (Array.map (Array.get n) axes) (fun at ->
+        let from = Array.make 4 0 in
+        Array.iteri (fun i axis -> from.(axis) <- at.(i)) axes;
+        value from))) (orders [0;1;2;3]);
+  for repeated = 0 to 15 do
+    let one axis = repeated lsr axis land 1 = 1 in
+    let shape = Array.mapi (fun axis n -> if one axis then 1 else n) n in
+    compile (Printf.sprintf "repeated axes %d" repeated) [|"x",tensor n value;"y",tensor shape value|]
+      (fun b -> sub (input b 0) (input b 1)) "(program (x y) (sub (var x) (var y)))"
+      (tensor n (fun at -> value at - value (Array.mapi (fun axis i -> if one axis then 0 else i) at)))
+  done;
+  let rows = 257 and columns = 1031 in
+  compile "a large transpose" [|"x",tensor [|rows;columns|] (fun at -> at.(0)*100_000 + at.(1))|]
+    (fun b -> transpose (input b 0)) "(program (x) (transpose (var x)))"
+    (tensor [|columns;rows|] (fun at -> at.(1)*100_000 + at.(0)))
 
 (* No two of eight sources can be exchanged, and a scalar is not a vector. *)
 let sources () =
@@ -223,5 +270,5 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
+    @ ["views",views; "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")

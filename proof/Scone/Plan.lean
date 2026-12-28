@@ -1,4 +1,4 @@
-import Scone.Semantics
+import Scone.Index
 
 /- Plans. A slot holds the live prefix of a value, whatever the capacity of
 its buffer. The checker follows which node of the graph each slot holds.
@@ -81,28 +81,35 @@ theorem halves_single (k : Nat) (xs : Vec) (h : (halves k xs).length = 1) :
 
 /-! ## Lowered expressions -/
 
--- The value of one output element. A load names a source of its stage and
--- reads element i, or element 0 of a scalar. A padded load tests its index
--- against the live prefix, never against the capacity of a reused buffer.
+-- The value of one output element. A load names a source of its stage. A
+-- padded load reads the first source, and tests its index against the live
+-- prefix, never against the capacity of a reused buffer.
 inductive Formula where
-  | load (source : Nat) (scalar : Bool)
+  | load (source : Nat) (at_ : Index)
   | constant (bits : Word)
   | binary (op : Arith) (x y : Formula)
-  | padded (right : Bool) (limit : Nat)
+  | padded (at_ : Index) (limit : Nat)
 
 def Formula.evalAt (fetch : Nat → Nat → Word) (i : Nat) : Formula → Word
-  | .load k scalar => fetch k (if scalar then 0 else i)
+  | .load k e => fetch k (e.eval i)
   | .constant v => v
   | .binary op x y => op.apply (evalAt fetch i x) (evalAt fetch i y)
-  | .padded right n =>
-    let j := if right then 2*i+1 else 2*i
-    if j < n then fetch 0 j else 0
+  | .padded e n => if e.eval i < n then fetch 0 (e.eval i) else 0
 
 def fetchFrom (vs : List Vec) (k j : Nat) : Word := readZero (vs[k]?.getD []) j
 
 def Formula.eval (vs : List Vec) : Nat → Formula → Word := Formula.evalAt (fetchFrom vs)
 
-def Formula.pair (n : Nat) : Formula := .binary .add (.padded false n) (.padded true n)
+def Formula.pair (n : Nat) : Formula :=
+  let left := .times .thread 2
+  .binary .add (.padded left n) (.padded (.plus left (.number 1)) n)
+
+-- All indices are 32-bit words, for the threads below the limit.
+def Formula.fits (limit : Nat) : Formula → Bool
+  | .load _ e => e.fits limit
+  | .constant _ => true
+  | .binary _ x y => x.fits limit && y.fits limit
+  | .padded e n => e.fits limit && decide (n < 2^32)
 
 /-! ## Stages and what the slots hold -/
 
@@ -141,28 +148,38 @@ def maxSources : Nat := 8
 -- Threads have flat indices below groups * width.
 def width (gpu : Bool) : Nat := if gpu then 32 else 1
 
-def isScalar (shapes : List (Option Shape)) (r : Nat) : Bool :=
-  shapes[r]?.join == some .scalar
-
--- Rebuild the expression of a node from the graph, down to the nodes that the
--- sources of the stage hold.
-def lower (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content)) :
-    Nat → Nat → Option Formula
-  | 0, _ => none
-  | fuel+1, r =>
-    match held.findIdx? (· == some (.node r)) with
-    | some k => some (.load k (isScalar shapes r))
-    | none =>
-      match g.nodes[r]? with
-      | some (.constant k) => some (.constant k)
-      | some (.binary op a b) =>
-        match lower g shapes held fuel a, lower g shapes held fuel b with
-        | some x, some y => some (.binary op x y)
-        | _, _ => none
-      | _ => none
+-- Rebuild the expression of element e of a node from the graph, down to the
+-- nodes that the sources of the stage hold.
+def lower (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
+    (limit : Nat) : Nat → Nat → Index → Option Formula
+  | 0, _, _ => none
+  | fuel+1, r, e =>
+    match shapes[r]?.join with
+    | none => none
+    | some s =>
+      if e.within limit (size s) then
+        match held.findIdx? (· == some (.node r)) with
+        | some k => some (.load k e)
+        | none =>
+          match g.nodes[r]? with
+          | some (.constant k) => some (.constant k)
+          | some (.binary op a b) =>
+            match shapes[a]?.join, shapes[b]?.join with
+            | some sa, some sb =>
+              match lower g shapes held limit fuel a (repeated sa s e),
+                  lower g shapes held limit fuel b (repeated sb s e) with
+              | some x, some y => some (.binary op x y)
+              | _, _ => none
+            | _, _ => none
+          | some (.unary op a) =>
+            match shapes[a]?.join.bind fun sa => op.index sa s e with
+            | some e => lower g shapes held limit fuel a e
+            | none => none
+          | _ => none
+      else none
 
 def live (shapes : List (Option Shape)) : Option Content → Option Nat
-  | some (.node r) => shapes[r]?.join.map Shape.extent
+  | some (.node r) => shapes[r]?.join.map size
   | some (.pass _ n) => some n
   | none => none
 
@@ -185,34 +202,26 @@ def Step.Placed (t : Step) (inputs : Nat) (env : Slots) : Prop :=
 instance (t : Step) (inputs : Nat) (env : Slots) : Decidable (t.Placed inputs env) := by
   unfold Step.Placed; infer_instance
 
--- Vectors that a map reads have the length of its output.
-def fits (shapes : List (Option Shape)) (n : Nat) : Option Content → Bool
-  | some (.node r) =>
-    shapes[r]?.join == some .scalar || shapes[r]?.join == some (.vector n)
-  | _ => false
-
 def checkMap (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
     (t : Step) : Option (Formula × Content) :=
-  match shapes[t.node]?.join, lower g shapes held (g.nodes.length + 1) t.node with
+  match shapes[t.node]?.join, lower g shapes held t.guard (g.nodes.length + 1) t.node .thread with
   | some shape, some f =>
-    if t.guard = shape.extent ∧ t.count = t.guard ∧ held.all (fits shapes t.guard) = true then
-      some (f, .node t.node)
-    else none
+    if t.guard = size shape ∧ t.count = t.guard then some (f, .node t.node) else none
   | _, _ => none
 
 -- The live length of the source of a pass for the sum s of node a.
 def passLength (shapes : List (Option Shape)) (a s : Nat) : Content → Option Nat
   | .node r => if r = a then
       match shapes[r]?.join with
-      | some (.vector n) => some n
-      | _ => none
+      | some shape => if shape = [] then none else some (size shape)
+      | none => none
     else none
   | .pass s' n => if s' = s then some n else none
 
 def checkReduce (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
     (t : Step) : Option (Formula × Content) :=
   match g.nodes[t.node]?, held with
-  | some (.sum a), [some c] =>
+  | some (.unary .sum a), [some c] =>
     match passLength shapes a t.node c with
     | some n =>
       if t.count = n ∧ t.guard = half n then
@@ -221,15 +230,41 @@ def checkReduce (g : Graph) (shapes : List (Option Shape)) (held : List (Option 
     | none => none
   | _, _ => none
 
+def checkKind (g : Graph) (shapes : List (Option Shape)) (held : List (Option Content))
+    (t : Step) : Option (Formula × Content) :=
+  match t.kind with
+  | .map => checkMap g shapes held t
+  | .reduce => checkReduce g shapes held t
+
 def checkStep (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step) :
     Option (Stage × Content) :=
   if t.Placed g.inputs.length env then
-    let held := heldBy env t
-    let result := match t.kind with
-      | .map => checkMap g shapes held t
-      | .reduce => checkReduce g shapes held t
-    result.map (fun (f, c) => (⟨t, f, held.map (fun c => (live shapes c).getD 0)⟩, c))
+    match checkKind g shapes (heldBy env t) t with
+    | some (f, c) =>
+      if f.fits t.guard then
+        some (⟨t, f, (heldBy env t).map (fun c => (live shapes c).getD 0)⟩, c)
+      else none
+    | none => none
   else none
+
+theorem checkStep_parts (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step)
+    (s : Stage) (c : Content) (h : checkStep g shapes env t = some (s, c)) :
+    t.Placed g.inputs.length env ∧ checkKind g shapes (heldBy env t) t = some (s.formula, c) ∧
+      s.formula.fits t.guard = true ∧ s.step = t ∧
+      s.limits = (heldBy env t).map (fun c => (live shapes c).getD 0) := by
+  unfold checkStep at h
+  split at h
+  · rename_i placed
+    split at h
+    · rename_i f c' result
+      split at h
+      · rename_i fits
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨placed, result, fits, rfl, rfl⟩
+      · contradiction
+    · contradiction
+  · contradiction
 
 def Slots.set (env : Slots) (slot : Nat) (e : Entry) : Slots :=
   fun i => if i = slot then some e else env i
@@ -320,115 +355,90 @@ def succeeds (success : Nat → Bool) : List Stage → Nat → Bool
 
 /-! ## Soundness -/
 
--- The value of a node at the output index i.
-def Datum.at (i : Nat) : Datum → Word
-  | .scalar x => x
-  | .vector xs => readZero xs i
-
-def Datum.covers (i : Nat) : Datum → Prop
-  | .scalar _ => True
-  | .vector xs => i < xs.length
-
 section Soundness
 variable (g : Graph) (vals : List (Option Datum))
 
 def Represents (c : Content) (v : Vec) : Prop :=
   match c with
   | .node r => ∃ d, vals[r]?.join = some d ∧ v = d.elements
-  | .pass s n => ∃ a xs k, g.nodes[s]? = some (.sum a) ∧
-      vals[a]?.join = some (.vector xs) ∧ v = halves k xs ∧ v.length = n
+  | .pass s n => ∃ a x k, g.nodes[s]? = some (.unary .sum a) ∧ vals[a]?.join = some x ∧
+      x.shape ≠ [] ∧ v = halves k x.elements ∧ v.length = n
 
-private theorem binary_at (op : Arith) (x y d : Datum) (h : x.binary op y = some d)
-    (i : Nat) (covers : d.covers i) :
-    x.covers i ∧ y.covers i ∧ op.apply (x.at i) (y.at i) = d.at i := by
-  cases x with
-  | scalar x =>
-    cases y with
-    | scalar y => simp_all [Datum.binary, Datum.covers]; subst h; rfl
-    | vector ys =>
-      simp only [Datum.binary, Option.some.injEq] at h
-      subst h
-      simp only [Datum.covers, List.length_map] at covers
-      simp [Datum.covers, Datum.at, readZero, covers]
-  | vector xs =>
-    cases y with
-    | scalar y =>
-      simp only [Datum.binary, Option.some.injEq] at h
-      subst h
-      simp only [Datum.covers, List.length_map] at covers
-      simp [Datum.covers, Datum.at, readZero, covers]
-    | vector ys =>
-      simp only [Datum.binary] at h
-      split at h
-      · rename_i eq
-        simp only [Option.some.injEq] at h
-        subst h
-        simp only [Datum.covers, List.length_zipWith] at covers
-        have hx : i < xs.length := by omega
-        have hy : i < ys.length := by omega
-        simp [Datum.covers, Datum.at, readZero, hx, hy, List.getElem?_zipWith]
-      · contradiction
-
-private theorem elements_at (d : Datum) (i : Nat) (covers : d.covers i) (scalar : Bool)
-    (h : scalar = (d.shape == .scalar)) :
-    readZero d.elements (if scalar then 0 else i) = d.at i := by
-  cases d <;> subst h <;> simp [Datum.shape, Datum.elements, Datum.at, readZero]
-
--- The central lemma. Whatever is fused, the rebuilt expression computes each
--- element of its node.
+-- The central lemma. Whatever is fused, the rebuilt expression computes the
+-- element of its node that the index names.
 theorem lower_sound (args : List Datum) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (held : List (Option Content)) (vs : List Vec)
     (sources : ∀ (k : Nat) (c : Content), held[k]? = some (some c) → ∃ v, vs[k]? = some v ∧ Represents g vals c v)
-    (fuel r : Nat) (f : Formula) (h : lower g shapes held fuel r = some f)
-    (d : Datum) (value : vals[r]?.join = some d) (i : Nat) (covers : d.covers i) :
-    f.eval vs i = d.at i := by
-  induction fuel generalizing r f d with
+    (limit i : Nat) (active : i < limit) (fuel r : Nat) (e : Index) (f : Formula)
+    (h : lower g shapes held limit fuel r e = some f) (d : Datum)
+    (value : vals[r]?.join = some d) : f.eval vs i = readZero d.elements (e.eval i) := by
+  induction fuel generalizing r e f d with
   | zero => simp [lower] at h
   | succ fuel ih =>
-    rw [lower] at h
+    rw [lower, typed, value] at h
+    simp only [Option.map_some] at h
     split at h
-    · rename_i k found
-      simp only [Option.some.injEq] at h
-      subst h
-      obtain ⟨hk, eq, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
-      have at_ : held[k]? = some (some (.node r)) := by
-        rw [List.getElem?_eq_getElem hk]
-        simpa using eq
-      obtain ⟨v, hv, d', hd, rfl⟩ := sources k _ at_
-      rw [value] at hd
-      cases hd
-      simp only [Formula.eval, Formula.evalAt, fetchFrom, hv, Option.getD_some]
-      apply elements_at _ _ covers
-      simp [isScalar, typed, value]
-    · split at h
-      · rename_i node
+    · rename_i within
+      have inside := e.within_sound limit _ i active within
+      split at h
+      · rename_i k found
         simp only [Option.some.injEq] at h
         subst h
-        have := step r _ node
-        rw [value] at this
-        simp only [Node.value, Option.some.injEq] at this
-        subst this
-        rfl
-      · rename_i op a b node
-        have eq := step r _ node
-        rw [value] at eq
-        simp only [Node.value] at eq
-        split at h
-        · rename_i x y hx hy
+        obtain ⟨hk, eq, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
+        have at_ : held[k]? = some (some (.node r)) := by
+          rw [List.getElem?_eq_getElem hk]
+          simpa using eq
+        obtain ⟨v, hv, d', hd, rfl⟩ := sources k _ at_
+        rw [value] at hd
+        cases hd
+        simp only [Formula.eval, Formula.evalAt, fetchFrom, hv, Option.getD_some]
+      · split at h
+        · rename_i node
           simp only [Option.some.injEq] at h
           subst h
+          have := step r _ node
+          rw [value] at this
+          simp only [Node.value, Option.some.injEq] at this
+          subst this
+          have : e.eval i = 0 := Nat.lt_one_iff.mp inside
+          rw [this]
+          rfl
+        · rename_i op a b node
+          have eq := step r _ node
+          rw [value] at eq
+          simp only [Node.value] at eq
           split at eq
-          · rename_i da db ha hb
-            obtain ⟨ca, cb, result⟩ := binary_at op da db d eq.symm i covers
-            have ea := ih a x hx da ha ca
-            have eb := ih b y hy db hb cb
-            simp only [Formula.eval] at ea eb ⊢
-            rw [Formula.evalAt, ea, eb, result]
+          · rename_i x y hx hy
+            simp only [typed, hx, hy, Option.map_some] at h
+            split at h
+            · rename_i fx fy lx ly
+              simp only [Option.some.injEq] at h
+              subst h
+              have ex := ih a _ fx lx x hx
+              have ey := ih b _ fy ly y hy
+              simp only [Datum.binary] at eq
+              obtain ⟨s, _, rfl⟩ := Option.map_eq_some_iff.mp eq.symm
+              have low : e.eval i < size s := inside
+              simp only [Formula.eval, Formula.evalAt] at ex ey ⊢
+              rw [ex, ey, tabulate_read _ _ _ low]
+              exact congr (congrArg op.apply (repeated_sound x s e i low))
+                (repeated_sound y s e i low)
+            · contradiction
+          · contradiction
+        · rename_i op a node
+          have eq := step r _ node
+          rw [value] at eq
+          obtain ⟨x, hx, eq⟩ := Option.bind_eq_some_iff.mp eq.symm
+          simp only [typed, hx, Option.map_some, Option.bind_some] at h
+          split at h
+          · rename_i e' index
+            rw [ih a e' f h x hx]
+            exact unary_index op x d eq e e' index i inside
           · contradiction
         · contradiction
-      · contradiction
+    · contradiction
 
 private theorem pair_formula (xs : Vec) (i : Nat) :
     (Formula.pair xs.length).eval [xs] i = readZero (halve xs) i := by
@@ -438,7 +448,7 @@ private theorem pair_formula (xs : Vec) (i : Nat) :
     · rfl
     · rename_i h
       simp [readZero, List.getElem?_eq_none (Nat.le_of_not_lt h)]
-  rw [halve_read, ← padded (2*i), ← padded (2*i+1)]
+  rw [halve_read, ← padded (2*i), ← padded (2*i+1), Nat.mul_comm 2 i]
   rfl
 
 private theorem ofFn_elements (n : Nat) (f : Nat → Word) (v : Vec) (len : v.length = n)
@@ -456,9 +466,9 @@ theorem represents_length (shapes : List (Option Shape))
   cases c with
   | node r =>
     obtain ⟨d, hd, rfl⟩ := h
-    simp [live, typed, hd, Datum.elements_length]
+    simp [live, typed, hd, d.sized]
   | pass s n =>
-    obtain ⟨_, _, _, _, _, _, len⟩ := h
+    obtain ⟨_, _, _, _, _, _, _, len⟩ := h
     simp [live, len]
 
 -- What a checked stage writes is what the checker says that its slot holds.
@@ -471,107 +481,93 @@ theorem stage_sound (args : List Datum) (shapes : List (Option Shape))
       ∃ v, vs[k]? = some v ∧ Represents g vals c v)
     (count : vs.length = t.srcs.length) :
     Represents g vals c (stage.output vs) := by
-  unfold checkStep at h
-  split at h
-  · simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at h
-    obtain ⟨f, c', result, rfl, rfl⟩ := h
-    simp only [Stage.output]
-    cases kind : t.kind with
-    | map =>
-      rw [kind] at result
-      simp only [checkMap] at result
+  obtain ⟨_, result, _, same, _⟩ := checkStep_parts g shapes env t stage c h
+  obtain ⟨t, f, limits⟩ := stage
+  subst same
+  simp only [Stage.output]
+  unfold checkKind at result
+  split at result
+  · simp only [checkMap] at result
+    split at result
+    · rename_i shape f' hs hf
       split at result
-      · rename_i shape f' hs hf
+      · rename_i ok
+        simp only [Option.some.injEq, Prod.mk.injEq] at result
+        obtain ⟨rfl, rfl⟩ := result
+        rw [typed] at hs
+        obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp hs
+        refine ⟨d, hd, ?_⟩
+        apply ofFn_elements _ (fun i => Formula.eval vs i _)
+        · rw [d.sized, ok.1]
+        · intro i hi
+          exact lower_sound g vals args shapes step typed _ vs sources _ i hi _ _ _ _ hf d hd
+      · contradiction
+    · contradiction
+  · simp only [checkReduce] at result
+    split at result
+    · rename_i a c'' node held
+      split at result
+      · rename_i n len
         split at result
         · rename_i ok
           simp only [Option.some.injEq, Prod.mk.injEq] at result
           obtain ⟨rfl, rfl⟩ := result
-          rw [typed] at hs
-          obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp hs
-          refine ⟨d, hd, ?_⟩
-          apply ofFn_elements _ (fun i => Formula.eval vs i _)
-          · rw [Datum.elements_length, ok.1]
-          · intro i hi
-            have covers : d.covers i := by
-              cases d with
-              | scalar => trivial
-              | vector xs => simpa [Datum.covers, ok.1, Datum.shape, Shape.extent] using hi
-            rw [lower_sound g vals args shapes step typed _ vs sources _ _ _ hf d hd i covers]
-            cases d with
-            | scalar x =>
-              have : i = 0 := by simp [ok.1, Datum.shape, Shape.extent] at hi; exact hi
-              subst this
+          obtain ⟨v, hv, rep⟩ := sources 0 c'' (by rw [held]; rfl)
+          have one : t.srcs.length = 1 := by
+            have := congrArg List.length held
+            simpa [heldBy] using this
+          have single : vs = [v] := by
+            obtain ⟨w, rfl⟩ := List.length_eq_one_iff.mp (count.trans one)
+            simpa using hv
+          -- The source is the operand after some passes.
+          have source : ∃ x k, vals[a]?.join = some x ∧ x.shape ≠ [] ∧
+              v = halves k x.elements ∧ v.length = n := by
+            cases c'' with
+            | node r =>
+              simp only [passLength] at len
+              split at len
+              · rename_i same
+                subst same
+                obtain ⟨d, hd, rfl⟩ := rep
+                rw [typed, hd] at len
+                simp only [Option.map_some] at len
+                split at len
+                · contradiction
+                · rename_i axes
+                  exact ⟨d, 0, hd, axes, rfl, d.sized.trans (Option.some.inj len)⟩
+              · contradiction
+            | pass s n' =>
+              simp only [passLength] at len
+              split at len
+              · rename_i same
+                subst same
+                obtain ⟨a', x, k, node', hx, axes, hv', hn⟩ := rep
+                rw [node] at node'
+                cases node'
+                simp only [Option.some.injEq] at len
+                exact ⟨x, k, hx, axes, hv', hn.trans len⟩
+              · contradiction
+          obtain ⟨x, k, hx, axes, rfl, hn⟩ := source
+          have out : List.ofFn (fun i : Fin t.guard => (Formula.pair n).eval vs i.val) =
+              halves (k+1) x.elements := by
+            apply ofFn_elements _ (fun i => Formula.eval vs i _)
+            · rw [halves, halve_length, hn, ok.2]
+            · intro i _
+              rw [single, ← hn, pair_formula, halves]
+          rw [out]
+          have length : (halves (k+1) x.elements).length = t.guard := by
+            rw [halves, halve_length, hn, ok.2]
+          split
+          · rename_i last
+            refine ⟨tabulate [] fun _ => sum x.elements, ?_, ?_⟩
+            · rw [step _ _ node, Node.value, hx]
+              simp [Datum.unary, Unary.shape, axes, Unary.element]
+            · rw [halves_single _ _ (length.trans last)]
               rfl
-            | vector xs => rfl
+          · exact ⟨a, x, k+1, node, hx, axes, rfl, length⟩
         · contradiction
       · contradiction
-    | reduce =>
-      rw [kind] at result
-      simp only [checkReduce] at result
-      split at result
-      · rename_i a c'' node held
-        split at result
-        · rename_i n len
-          split at result
-          · rename_i ok
-            simp only [Option.some.injEq, Prod.mk.injEq] at result
-            obtain ⟨rfl, rfl⟩ := result
-            obtain ⟨v, hv, rep⟩ := sources 0 c'' (by rw [held]; rfl)
-            have one : t.srcs.length = 1 := by
-              have := congrArg List.length held
-              simpa [heldBy] using this
-            have single : vs = [v] := by
-              obtain ⟨w, rfl⟩ := List.length_eq_one_iff.mp (count.trans one)
-              simpa using hv
-            -- The source is the operand after some passes.
-            have source : ∃ xs k, vals[a]?.join = some (.vector xs) ∧
-                v = halves k xs ∧ v.length = n := by
-              cases c'' with
-              | node r =>
-                simp only [passLength] at len
-                split at len
-                · rename_i same
-                  subst same
-                  obtain ⟨d, hd, rfl⟩ := rep
-                  rw [typed, hd] at len
-                  cases d with
-                  | scalar => simp [Datum.shape] at len
-                  | vector xs =>
-                    simp only [Datum.shape, Option.map_some, Option.some.injEq] at len
-                    exact ⟨xs, 0, hd, rfl, len⟩
-                · contradiction
-              | pass s n' =>
-                simp only [passLength] at len
-                split at len
-                · rename_i same
-                  subst same
-                  obtain ⟨a', xs, k, node', hx, hv', hn⟩ := rep
-                  rw [node] at node'
-                  cases node'
-                  simp only [Option.some.injEq] at len
-                  exact ⟨xs, k, hx, hv', hn.trans len⟩
-                · contradiction
-            obtain ⟨xs, k, hx, rfl, hn⟩ := source
-            have out : List.ofFn (fun i : Fin t.guard => (Formula.pair n).eval vs i.val) =
-                halves (k+1) xs := by
-              apply ofFn_elements _ (fun i => Formula.eval vs i _)
-              · rw [halves, halve_length, hn, ok.2]
-              · intro i _
-                rw [single, ← hn, pair_formula, halves]
-            rw [out]
-            have length : (halves (k+1) xs).length = t.guard := by
-              rw [halves, halve_length, hn, ok.2]
-            split
-            · rename_i last
-              refine ⟨.scalar (sum xs), ?_, ?_⟩
-              · rw [step _ _ node, Node.value, hx]
-              · rw [halves_single _ _ (length.trans last)]
-                rfl
-            · exact ⟨a, xs, k+1, node, hx, rfl, length⟩
-          · contradiction
-        · contradiction
-      · contradiction
-  · contradiction
+    · contradiction
 
 -- Every valid slot holds what the checker recorded, and no slot is invalid
 -- unless a stage failed.
@@ -602,18 +598,7 @@ theorem steps_sound (args : List Datum) (shapes : List (Option Shape))
       obtain ⟨env'', rest, tail, rfl, rfl⟩ := h
       rw [execute, succeeds, ← Bool.and_assoc]
       apply ih _ _ _ _ _ tail
-      have same : stage.step = t := by
-        unfold checkStep at checked
-        split at checked
-        · simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at checked
-          obtain ⟨_, _, _, rfl, _⟩ := checked
-          rfl
-        · contradiction
-      have placed : t.Placed g.inputs.length env := by
-        unfold checkStep at checked
-        split at checked
-        · assumption
-        · contradiction
+      obtain ⟨placed, _, _, same, _⟩ := checkStep_parts g shapes env t stage c checked
       intro slot e he
       simp only [Slots.set] at he
       simp only [Memory.set, same]

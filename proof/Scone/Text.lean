@@ -95,21 +95,23 @@ end
 
 def numbers (ns : List Nat) : String := joined ':' (ns.map toString)
 
-private def NoNumber : List Char → Prop
+private def NoNumber (sep : Char) : List Char → Prop
   | [] => True
-  | c :: _ => c.isDigit = false ∧ c ≠ ':'
+  | c :: _ => c.isDigit = false ∧ c ≠ sep
 
-private theorem number_items : Items (toString : Nat → String) (fun _ => True) ':' NoNumber := by
-  have ends : ∀ r, Next ':' NoNumber r → Ends r := by
+private theorem number_items (sep : Char) (other : sep.isDigit = false) :
+    Items (toString : Nat → String) (fun _ => True) sep (NoNumber sep) := by
+  have ends : ∀ r, Next sep (NoNumber sep) r → Ends r := by
     rintro r (h | ⟨t, rfl⟩)
     · cases r with
       | nil => trivial
       | cons c r => exact h.1
-    · exact (by decide : ':'.isDigit = false)
+    · exact other
   intro x y r s _ _ hr hs h
   exact nat_unique x y r s (ends r hr) (ends s hs) h
 
-private theorem number_apart (t : List Char) : ¬ NoNumber (':' :: t) := fun h => h.2 rfl
+private theorem number_apart (sep : Char) (t : List Char) : ¬ NoNumber sep (sep :: t) :=
+  fun h => h.2 rfl
 
 private theorem number_head (n : Nat) : ∃ c cs, (toString n).data = c :: cs ∧ c.isDigit = true := by
   obtain ⟨ds, text, some, digits, _⟩ := nat_digits n
@@ -117,14 +119,20 @@ private theorem number_head (n : Nat) : ∃ c cs, (toString n).data = c :: cs �
   | nil => contradiction
   | cons c cs => exact ⟨c, cs, text, digits c (by simp)⟩
 
-private theorem numbers_unique (ns ms : List Nat) (r s : List Char) (hr : NoNumber r)
-    (hs : NoNumber s) (h : (numbers ns).data ++ r = (numbers ms).data ++ s) : ns = ms ∧ r = s :=
-  joined_unique toString (fun _ => True) ':' NoNumber number_items number_apart
-    (fun n t _ stop => by
+private theorem separated_unique (sep : Char) (other : sep.isDigit = false) (ns ms : List Nat)
+    (r s : List Char) (hr : NoNumber sep r) (hs : NoNumber sep s)
+    (h : (joined sep (ns.map toString)).data ++ r = (joined sep (ms.map toString)).data ++ s) :
+    ns = ms ∧ r = s :=
+  joined_unique toString (fun _ => True) sep (NoNumber sep) (number_items sep other)
+    (number_apart sep) (fun n t _ stop => by
       obtain ⟨c, cs, text, digit⟩ := number_head n
       rw [text] at stop
       exact absurd (digit.symm.trans stop.1) (by decide))
     ns ms r s (fun _ _ => trivial) (fun _ _ => trivial) hr hs h
+
+private theorem numbers_unique (ns ms : List Nat) (r s : List Char) (hr : NoNumber ':' r)
+    (hs : NoNumber ':' s) (h : (numbers ns).data ++ r = (numbers ms).data ++ s) :
+    ns = ms ∧ r = s := separated_unique ':' (by decide) ns ms r s hr hs h
 
 private theorem numbers_same (ns ms : List Nat) (h : numbers ns = numbers ms) : ns = ms :=
   (numbers_unique ns ms [] [] trivial trivial (by rw [h])).1
@@ -309,12 +317,20 @@ theorem Sexp.rest_unique (xs ys : List Sexp) (r s : List Char) (hx : Sexp.allPla
     exact ⟨rfl, last⟩
 end
 
+def integers (ns : List Int) : Sexp := .list (ns.map fun n => .atom (decimal n))
+
+def Form.sexps : Form → List Sexp
+  | .sum => [.atom "sum"]
+  | .transpose axes => .atom "transpose" :: axes.toList.map integers
+  | .reshape shape => [.atom "reshape", integers shape]
+  | .broadcast shape => [.atom "broadcast", integers shape]
+
 mutual
 def Term.sexp : Term → Sexp
   | .var x => .list [.atom "var", .atom x]
   | .int n => .list [.atom "int", .atom (decimal n.toInt)]
   | .binary op a b => .list [.atom op.name, a.sexp, b.sexp]
-  | .sum a => .list [.atom "sum", a.sexp]
+  | .unary f a => .list (f.sexps ++ [a.sexp])
   | .bind bs body => .list [.atom "let", .list (bindingSexps bs), body.sexp]
   | .define f params body rest =>
     .list [.atom "fun", .atom f, .list (params.map .atom), body.sexp, rest.sexp]
@@ -341,6 +357,26 @@ private theorem word_unique (m n : Word) (h : decimal m.toInt = decimal n.toInt)
 private theorem name_op (op op' : Arith) (h : op.name = op'.name) : op = op' := by
   cases op <;> cases op' <;> first | rfl | exact absurd h (by decide)
 
+private theorem integers_unique (ms ns : List Int) (h : integers ms = integers ns) : ms = ns := by
+  simp only [integers, Sexp.list.injEq] at h
+  induction ms generalizing ns with
+  | nil => cases ns with
+    | nil => rfl
+    | cons => simp at h
+  | cons m ms ih => cases ns with
+    | nil => simp at h
+    | cons n ns =>
+      simp only [List.map_cons, List.cons.injEq, Sexp.atom.injEq] at h
+      rw [(int_unique m n [] [] trivial trivial (by rw [h.1])).1, ih ns h.2]
+
+private theorem form_unique (f g : Form) (h : f.sexps = g.sexps) : f = g := by
+  cases f <;> cases g <;> simp [Form.sexps] at h <;> try rfl
+  case transpose.transpose a b =>
+    cases a <;> cases b <;> simp at h
+    · rfl
+    · rw [integers_unique _ _ h]
+  all_goals rw [integers_unique _ _ h]
+
 mutual
 theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
   match t with
@@ -348,6 +384,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     cases u with
     | var y => simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h; simp [h]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .int m =>
     cases u with
@@ -355,26 +392,30 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [word_unique m n h.2.1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .binary op a b =>
     cases u with
     | binary op' a' b' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [name_op op op' h.1, Term.sexp_unique a a' h.2.1, Term.sexp_unique b b' h.2.2.1]
+    | unary f => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
     | _ => cases op <;> simp [Term.sexp, Arith.name] at h
-  | .sum a =>
+  | .unary f a =>
     cases u with
-    | sum b =>
-      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq] at h
-      rw [Term.sexp_unique a b h.2.1]
-    | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
-    | _ => simp [Term.sexp] at h
+    | unary g b =>
+      simp only [Term.sexp, Sexp.list.injEq] at h
+      obtain ⟨form, operand⟩ := List.append_inj' h rfl
+      rw [form_unique f g form, Term.sexp_unique a b (List.cons.inj operand).1]
+    | binary op => cases op <;> cases f <;> simp [Term.sexp, Form.sexps, Arith.name] at h
+    | _ => cases f <;> simp [Term.sexp, Form.sexps] at h
   | .bind bs body =>
     cases u with
     | bind cs body' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq] at h
       rw [bindingSexps_unique bs cs h.2.1, Term.sexp_unique body body' h.2.2.1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .define f params body rest =>
     cases u with
@@ -383,6 +424,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       rw [h.2.1, atoms_unique _ _ h.2.2.1, Term.sexp_unique body body' h.2.2.2.1,
         Term.sexp_unique rest rest' h.2.2.2.2.1]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
   | .call f args =>
     cases u with
@@ -390,6 +432,7 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [h.2.1, argumentSexps_unique args args' h.2.2]
     | binary op => cases op <;> simp [Term.sexp, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | _ => simp [Term.sexp] at h
 theorem bindingSexps_unique (bs cs : List (String × Term)) (h : bindingSexps bs = bindingSexps cs) :
     bs = cs := by
@@ -436,8 +479,8 @@ private theorem program_some (p : Program) : p.text ≠ "" := by
 /-! ## Graphs, plans and events -/
 
 def Shape.text : Shape → String
-  | .scalar => "s"
-  | .vector n => toString n
+  | [] => "s"
+  | s => joined 'x' (s.map toString)
 
 def Node.code : Node → List Nat
   | .input i => [0, i]
@@ -445,7 +488,10 @@ def Node.code : Node → List Nat
   | .binary .add a b => [2, a, b]
   | .binary .sub a b => [3, a, b]
   | .binary .mul a b => [4, a, b]
-  | .sum a => [6, a]
+  | .unary .sum a => [6, a]
+  | .unary (.transpose axes) a => 13 :: a :: axes
+  | .unary (.reshape shape) a => 14 :: a :: shape
+  | .unary (.broadcast shape) a => 25 :: a :: shape
 def Node.text (n : Node) : String := numbers n.code
 
 def Graph.text (g : Graph) : String :=
@@ -485,14 +531,22 @@ private theorem code_unique (n m : Node) (h : n.code = m.code) : n = m := by
       simp only [Node.code, List.cons.injEq, and_true, true_and] at h
       rw [BitVec.eq_of_toNat_eq h]
     | binary op => cases op <;> simp [Node.code] at h
+    | unary f => cases f <;> simp [Node.code] at h
     | _ => simp [Node.code] at h
   | binary op a b =>
     cases m with
     | binary op' a' b' => cases op <;> cases op' <;> simp [Node.code] at h <;> simp [h]
+    | unary f => cases op <;> cases f <;> simp [Node.code] at h
     | _ => cases op <;> simp [Node.code] at h
-  | _ =>
+  | unary f a =>
+    cases m with
+    | binary op => cases op <;> cases f <;> simp [Node.code] at h
+    | unary g b => cases f <;> cases g <;> simp [Node.code] at h <;> simp [h]
+    | _ => cases f <;> simp [Node.code] at h
+  | input i =>
     cases m with
     | binary op => cases op <;> simp [Node.code] at h
+    | unary f => cases f <;> simp [Node.code] at h
     | _ => simp [Node.code] at h <;> simp [h]
 
 private theorem step_unique (t u : Step) (h : t.text = u.text) : t = u := by
@@ -523,11 +577,12 @@ private theorem list_apart (t : List Char) : ¬ EndOfList (',' :: t) := by
   · exact List.cons_ne_nil _ _ h
   · exact absurd (List.cons.inj h).1 (by decide)
 
-private theorem list_number (r : List Char) (h : Next ',' EndOfList r) : NoNumber r := by
+private theorem list_number (sep : Char) (h1 : ';' ≠ sep) (h2 : ',' ≠ sep) (r : List Char)
+    (h : Next ',' EndOfList r) : NoNumber sep r := by
   rcases h with (rfl | ⟨t, rfl⟩) | ⟨t, rfl⟩
   · trivial
-  · exact ⟨by decide, by decide⟩
-  · exact ⟨by decide, by decide⟩
+  · exact ⟨by decide, h1⟩
+  · exact ⟨by decide, h2⟩
 
 private theorem not_end (c : Char) (cs : List Char) (h : c ≠ ';') : ¬ EndOfList (c :: cs) := by
   rintro (h' | ⟨u, h'⟩)
@@ -537,42 +592,44 @@ private theorem not_end (c : Char) (cs : List Char) (h : c ≠ ';') : ¬ EndOfLi
 private theorem digit_end (c : Char) (h : c.isDigit = true) : c ≠ ';' := by
   rintro rfl; exact absurd h (by decide)
 
+private theorem shape_head (n : Nat) (ns : List Nat) :
+    ∃ c cs, (Shape.text (n :: ns)).data = c :: cs ∧ c.isDigit = true := by
+  obtain ⟨c, cs, text, digit⟩ := number_head n
+  exact ⟨c, _, by simp only [Shape.text, List.map_cons, joined, String.data_append, text]; rfl,
+    digit⟩
+
 private theorem shapes_unique (xs ys : List Shape) (r s : List Char) (hr : EndOfList r)
     (hs : EndOfList s) (h : (joined ',' (xs.map Shape.text)).data ++ r =
       (joined ',' (ys.map Shape.text)).data ++ s) : xs = ys ∧ r = s := by
   refine joined_unique Shape.text (fun _ => True) ',' EndOfList ?_ list_apart ?_ xs ys r s
     (fun _ _ => trivial) (fun _ _ => trivial) hr hs h
   · intro x y r s _ _ hr hs h
-    have ends : ∀ r, NoNumber r → Ends r := fun r h => by
-      cases r with
-      | nil => trivial
-      | cons c r => exact h.1
     cases x with
-    | scalar =>
+    | nil =>
       cases y with
-      | scalar => exact ⟨rfl, (List.cons.inj h).2⟩
-      | vector n =>
-        obtain ⟨c, cs, text, digit⟩ := number_head n
-        simp only [Shape.text, text] at h
+      | nil => exact ⟨rfl, (List.cons.inj h).2⟩
+      | cons n ns =>
+        obtain ⟨c, cs, text, digit⟩ := shape_head n ns
+        rw [text] at h
         rw [← (List.cons.inj h).1] at digit
         exact absurd digit (by decide)
-    | vector m =>
+    | cons m ms =>
       cases y with
-      | scalar =>
-        obtain ⟨c, cs, text, digit⟩ := number_head m
-        simp only [Shape.text, text] at h
+      | nil =>
+        obtain ⟨c, cs, text, digit⟩ := shape_head m ms
+        rw [text] at h
         rw [(List.cons.inj h).1] at digit
         exact absurd digit (by decide)
-      | vector n =>
-        obtain ⟨rfl, rest⟩ := nat_unique m n r s (ends r (list_number r hr))
-          (ends s (list_number s hs)) h
-        exact ⟨rfl, rest⟩
+      | cons n ns =>
+        exact separated_unique 'x' (by decide) (m :: ms) (n :: ns) r s
+          (list_number 'x' (by decide) (by decide) r hr)
+          (list_number 'x' (by decide) (by decide) s hs) h
   · intro x t _
     cases x with
-    | scalar => exact not_end 's' _ (by decide)
-    | vector n =>
-      obtain ⟨c, cs, text, digit⟩ := number_head n
-      simp only [Shape.text, text]
+    | nil => exact not_end 's' _ (by decide)
+    | cons n ns =>
+      obtain ⟨c, cs, text, digit⟩ := shape_head n ns
+      rw [text]
       exact not_end c _ (digit_end c digit)
 
 private theorem shape_unique (x y : Shape) (h : x.text = y.text) : x = y := by
@@ -585,12 +642,14 @@ private theorem nodes_unique (xs ys : List Node)
   refine (joined_unique Node.text (fun _ => True) ',' EndOfList ?_ list_apart ?_ xs ys [] []
     (fun _ _ => trivial) (fun _ _ => trivial) (.inl rfl) (.inl rfl) (by rw [h])).1
   · intro x y r s _ _ hr hs h
-    obtain ⟨same, rest⟩ := numbers_unique _ _ r s (list_number r hr) (list_number s hs) h
+    obtain ⟨same, rest⟩ := numbers_unique _ _ r s (list_number ':' (by decide) (by decide) r hr)
+      (list_number ':' (by decide) (by decide) s hs) h
     exact ⟨code_unique x y same, rest⟩
   · intro x t _
     have some : ∃ n ns, x.code = n :: ns := by
       cases x with
       | binary op => cases op <;> exact ⟨_, _, rfl⟩
+      | unary f => cases f <;> exact ⟨_, _, rfl⟩
       | _ => exact ⟨_, _, rfl⟩
     obtain ⟨n, ns, code⟩ := some
     obtain ⟨c, cs, text, digit⟩ := numbers_head n ns
@@ -619,9 +678,10 @@ theorem trace_unique (xs ys : List Event) (h : traceText xs = traceText ys) : xs
     have h : x.tag :: _ = y.tag :: _ := h
     simp only [List.cons.injEq] at h
     obtain ⟨tag, h⟩ := h
-    obtain ⟨fields, rest⟩ := following_unique toString (fun _ => True) ':' NoNumber number_items
-      number_apart x.fields y.fields r s (fun _ _ => trivial) (fun _ _ => trivial)
-      (list_number r hr) (list_number s hs) h
+    obtain ⟨fields, rest⟩ := following_unique toString (fun _ => True) ':' (NoNumber ':')
+      (number_items ':' (by decide)) (number_apart ':') x.fields y.fields r s (fun _ _ => trivial) (fun _ _ => trivial)
+      (list_number ':' (by decide) (by decide) r hr)
+      (list_number ':' (by decide) (by decide) s hs) h
     exact ⟨event_unique x y tag fields, rest⟩
   · intro x t _
     simp only [Event.text, String.data_append, List.append_assoc]
@@ -639,7 +699,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone5", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
+  ["scone6", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
     e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=

@@ -12,6 +12,13 @@ private def at_ (i : Nat) (e : Expr t) : Option t.Value := e.eval b (BitVec.ofNa
 #guard at_ 0 (.wrap .mul (.signed 0x10001) (.signed 0x10001)) == some 0x20001
 #guard at_ 0 (.less (.number 1) (.number 0x80000000)) == some true
 
+-- The helpers divide by something else than zero, and correct the result.
+#guard at_ 7 (.quotient .thread (.number 2)) == some 3
+#guard at_ 7 (.remainder .thread (.number 2)) == some 1
+#guard at_ 0 (.quotient (.number 0xffffffff) (.number 1)) == some 0xffffffff
+#guard at_ 7 (.quotient .thread (.number 0)) == some 0
+#guard at_ 7 (.remainder .thread (.number 0)) == some 0
+
 -- A load outside of a buffer has no value, unless its branch is not selected.
 #guard at_ 2 (.load 1 .thread) == some 12
 #guard at_ 3 (.load 1 .thread) == none

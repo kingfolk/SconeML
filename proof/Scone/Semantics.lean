@@ -1,34 +1,49 @@
 import Std
 
-/- The source language: graphs over i32 scalars and vectors. This file is the
-definition that all other statements refer to. It has no notion of a device,
-a buffer or a plan. All arithmetic on data wraps. -/
+/- The source language: graphs over i32 tensors. This file is the definition
+that all other statements refer to. It has no notion of a device, a buffer or a
+plan. All arithmetic on data wraps. -/
 namespace Scone
 abbrev Word := BitVec 32
 abbrev Vec := List Word
 
--- A vector of length one is not a scalar.
-inductive Shape where
-  | scalar
-  | vector (n : Nat)
+/-! ## Tensors -/
+
+-- The extent of each axis, the outermost first. A scalar has no axes.
+abbrev Shape := List Nat
+
+def size : Shape → Nat
+  | [] => 1
+  | n :: s => n * size s
+
+-- Elements are in row-major order: the last coordinate changes first.
+def position : Shape → List Nat → Nat
+  | _ :: s, c :: cs => c * size s + position s cs
+  | _, _ => 0
+
+def coordinates : Shape → Nat → List Nat
+  | [], _ => []
+  | _ :: s, i => i / size s :: coordinates s (i % size s)
+
+structure Datum where
+  shape : Shape
+  elements : Vec
+  sized : elements.length = size shape
   deriving DecidableEq, Repr
 
-def Shape.extent : Shape → Nat
-  | .scalar => 1
-  | .vector n => n
+-- Out of range is zero. Only accesses inside the range occur in proofs about
+-- plans, and the padded leaf of a reduction, which is zero by definition.
+def readZero (xs : Vec) (i : Nat) : Word := xs[i]?.getD 0
 
-inductive Datum where
-  | scalar (x : Word)
-  | vector (xs : Vec)
-  deriving DecidableEq, Repr
+def Datum.at (x : Datum) (cs : List Nat) : Word := readZero x.elements (position x.shape cs)
 
-def Datum.shape : Datum → Shape
-  | .scalar _ => .scalar
-  | .vector xs => .vector xs.length
+-- The tensor with the element f cs at the coordinates cs.
+def tabulate (s : Shape) (f : List Nat → Word) : Datum :=
+  ⟨s, List.ofFn fun i : Fin (size s) => f (coordinates s i), by simp⟩
 
-def Datum.elements : Datum → Vec
-  | .scalar x => [x]
-  | .vector xs => xs
+def scalar (x : Word) : Datum := ⟨[], [x], rfl⟩
+
+/-! ## Operations -/
 
 inductive Arith where
   | add
@@ -45,32 +60,63 @@ def sum : Vec → Word
   | [] => 0
   | x :: xs => x + sum xs
 
--- A scalar combines with every element. Two vectors need equal lengths, so
--- a vector of length one does not broadcast.
-def Datum.binary (op : Arith) : Datum → Datum → Option Datum
-  | .scalar x, .scalar y => some (.scalar (op.apply x y))
-  | .scalar x, .vector ys => some (.vector (ys.map (fun y => op.apply x y)))
-  | .vector xs, .scalar y => some (.vector (xs.map (fun x => op.apply x y)))
-  | .vector xs, .vector ys =>
-    if xs.length = ys.length then some (.vector (List.zipWith op.apply xs ys)) else none
+-- Shapes meet at the last axis, so here the innermost extent comes first. An
+-- axis that only one of them has is repeated for the other, and so is an
+-- extent of one.
+def meet : List Nat → List Nat → Option (List Nat)
+  | [], t => some t
+  | s, [] => some s
+  | m :: s, n :: t =>
+    if m = n ∨ n = 1 then (meet s t).map (m :: ·)
+    else if m = 1 then (meet s t).map (n :: ·) else none
 
-def Shape.binary : Shape → Shape → Option Shape
-  | .scalar, .scalar => some .scalar
-  | .scalar, .vector n => some (.vector n)
-  | .vector n, .scalar => some (.vector n)
-  | .vector n, .vector m => if n = m then some (.vector n) else none
+def broadcast (s t : Shape) : Option Shape := (meet s.reverse t.reverse).map List.reverse
+
+-- Which element of a tensor of shape s is at cs after it was repeated.
+def align (s : Shape) (cs : List Nat) : List Nat :=
+  List.zipWith (fun n c => if n = 1 then 0 else c) s (cs.drop (cs.length - s.length))
+
+def Datum.binary (op : Arith) (x y : Datum) : Option Datum :=
+  (broadcast x.shape y.shape).map fun s =>
+    tabulate s fun cs => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
+
+inductive Unary where
+  | sum                         -- of all elements
+  | transpose (axes : List Nat) -- axis i of the result is this axis of the operand
+  | reshape (shape : Shape)     -- the same elements in the same order
+  | broadcast (shape : Shape)
+  deriving DecidableEq, Repr
+
+def Unary.shape : Unary → Shape → Option Shape
+  | .sum, s => if s = [] then none else some []
+  | .transpose axes, s =>
+    if axes.Perm (List.range s.length) then some (axes.map fun a => s.getD a 0) else none
+  | .reshape t, s => if size t = size s then some t else none
+  | .broadcast t, s => if Scone.broadcast s t = some t then some t else none
+
+-- The element at cs of the result, which has shape s.
+def Unary.element (x : Datum) (s : Shape) (cs : List Nat) : Unary → Word
+  | .sum => Scone.sum x.elements
+  | .transpose axes => x.at ((List.range axes.length).map fun a => cs.getD (axes.idxOf a) 0)
+  | .reshape _ => readZero x.elements (position s cs)
+  | .broadcast _ => x.at (align x.shape cs)
+
+def Datum.unary (op : Unary) (x : Datum) : Option Datum :=
+  (op.shape x.shape).map fun s => tabulate s fun cs => op.element x s cs
+
+/-! ## Graphs -/
 
 -- Operands are positions in the list of nodes.
 inductive Node where
   | input (index : Nat)
   | constant (bits : Word)
   | binary (op : Arith) (left right : Nat)
-  | sum (operand : Nat)
+  | unary (op : Unary) (operand : Nat)
   deriving DecidableEq, Repr
 
 def Node.operands : Node → List Nat
   | .binary _ a b => [a, b]
-  | .sum a => [a]
+  | .unary _ a => [a]
   | _ => []
 
 structure Graph where
@@ -82,27 +128,21 @@ structure Graph where
 -- or operands of the wrong shape give no value.
 def Node.value (args : List Datum) (env : List (Option Datum)) : Node → Option Datum
   | .input i => args[i]?
-  | .constant k => some (.scalar k)
+  | .constant k => some (scalar k)
   | .binary op a b =>
     match env[a]?.join, env[b]?.join with
     | some x, some y => x.binary op y
     | _, _ => none
-  | .sum a =>
-    match env[a]?.join with
-    | some (.vector xs) => some (.scalar (Scone.sum xs))
-    | _ => none
+  | .unary op a => env[a]?.join.bind (Datum.unary op)
 
 def Node.shape (inputs : List Shape) (env : List (Option Shape)) : Node → Option Shape
   | .input i => inputs[i]?
-  | .constant _ => some .scalar
+  | .constant _ => some []
   | .binary _ a b =>
     match env[a]?.join, env[b]?.join with
-    | some x, some y => x.binary y
+    | some x, some y => broadcast x y
     | _, _ => none
-  | .sum a =>
-    match env[a]?.join with
-    | some (.vector _) => some .scalar
-    | _ => none
+  | .unary op a => env[a]?.join.bind op.shape
 
 -- One pass over the nodes, in order.
 def scan (f : List α → Node → α) : List α → List Node → List α
@@ -180,9 +220,12 @@ theorem Graph.value_step (g : Graph) (args : List Datum) (h : g.ordered = true)
   rfl
 
 theorem binary_shape (op : Arith) (x y : Datum) :
-    (x.binary op y).map Datum.shape = x.shape.binary y.shape := by
-  cases x <;> cases y <;> simp [Datum.binary, Datum.shape, Shape.binary]
-  split <;> simp_all
+    (x.binary op y).map Datum.shape = broadcast x.shape y.shape := by
+  simp [Datum.binary, tabulate, Function.comp_def]
+
+theorem unary_shape (op : Unary) (x : Datum) :
+    (x.unary op).map Datum.shape = op.shape x.shape := by
+  simp [Datum.unary, tabulate, Function.comp_def]
 
 theorem scan_map (f : List α → Node → α) (f' : List β → Node → β) (h : α → β)
     (agree : ∀ env n, h (f env n) = f' (env.map h) n) (env : List α) (ns : List Node) :
@@ -205,11 +248,9 @@ theorem shape_agrees (args : List Datum) (env : List (Option Datum)) (n : Node) 
   | binary op a b =>
     simp only [Node.value, Node.shape, join_map]
     cases env[a]?.join <;> cases env[b]?.join <;> simp [binary_shape]
-  | sum a =>
+  | unary op a =>
     simp only [Node.value, Node.shape, join_map]
-    cases env[a]?.join with
-    | none => rfl
-    | some d => cases d <;> rfl
+    cases env[a]?.join <;> simp [unary_shape]
 
 -- Shapes are known without running the program, and accepted inputs give each
 -- node that has a shape a value of this shape.
@@ -220,11 +261,23 @@ theorem Graph.shapes_sound (g : Graph) (args : List Datum) (h : g.Accepts args) 
   rw [Graph.shapes, ← List.map_nil (f := Option.map Datum.shape), ← this, join_map]
   rfl
 
-theorem Datum.elements_length (d : Datum) : d.elements.length = d.shape.extent := by
-  cases d <;> rfl
+/-! ## Elements by position -/
 
--- Out of range is zero. Only accesses inside the range occur in proofs about
--- plans, and the padded leaf of a reduction, which is zero by definition.
-def readZero (xs : Vec) (i : Nat) : Word := xs[i]?.getD 0
+theorem position_coordinates (s : Shape) (i : Nat) (h : i < size s) :
+    position s (coordinates s i) = i := by
+  induction s generalizing i with
+  | nil => simp [size] at h; simp [position, h]
+  | cons n s ih =>
+    have some_ : 0 < size s := Nat.pos_of_mul_pos_left (Nat.zero_lt_of_lt h)
+    rw [coordinates, position, ih _ (Nat.mod_lt _ some_), Nat.mul_comm, Nat.div_add_mod]
+
+theorem coordinates_length (s : Shape) (i : Nat) : (coordinates s i).length = s.length := by
+  induction s generalizing i with
+  | nil => rfl
+  | cons n s ih => simp [coordinates, ih]
+
+theorem tabulate_read (s : Shape) (f : List Nat → Word) (i : Nat) (h : i < size s) :
+    readZero (tabulate s f).elements i = f (coordinates s i) := by
+  simp [tabulate, readZero, h]
 
 end Scone

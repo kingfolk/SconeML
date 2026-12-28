@@ -43,14 +43,14 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 
 | Part | Accepted |
 | --- | --- |
-| inputs | up to 64 vectors and scalars of i32, given by name |
-| operations | constants, `+`, `-`, `*` and `sum` of a vector, in any combination |
-| graph | up to 256 nodes with one result, a vector or a scalar |
+| inputs | up to 64 tensors of i32 with up to 8 axes, given by name |
+| operations | constants, `+`, `-`, `*`, `sum` of all elements, `transpose`, `reshape` and `broadcast`, in any combination |
+| graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
 Everything else is rejected when the plan is compiled: other element types and operations,
-tensors of rank two or more, and views. Vectors that meet in an operation need equal
-lengths. A vector of length one is not repeated, unlike in ordinary programs.
+slices, and sums along one axis of several. Shapes that meet in an operation are compared from
+the last axis, and extents of one are repeated, as in ordinary programs.
 
 `map` and `reduce` place the elementwise stages and the passes of the sums. Both default
 to `Host`. A value that is used once is computed in the stage that uses it, so
@@ -58,18 +58,29 @@ to `Host`. A value that is used once is computed in the stage that uses it, so
 `~fuse:false` to give each operation its own stage, or `~reuse:false` to give each stage
 a new buffer. No choice changes the result.
 
+A view copies nothing. The stage that uses it reads the operand at another index, such as
+`i / 3 + i mod 3 * 5` for the transpose of a matrix with three rows and five columns. The
+result and the operand of a sum need a slot, so a view in their place is copied. A stage goes
+through one view that changes the index at most, and the operand of a second one gets a stage
+of its own. So do values that would be computed again for each repetition.
+
 ## What a program means
 
 [Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
 [Semantics.lean](../proof/Scone/Semantics.lean) does it for graphs. Neither mentions
-devices, buffers or plans, and all theorems refer to them. A value is a scalar or a
-vector of 32-bit words. Arithmetic wraps. `Graph.eval` computes each node once from the
-nodes before it. Operands of unequal lengths have no value, and neither does a graph
-that uses a node before its definition. The empty sum is zero.
+devices, buffers or plans, and all theorems refer to them. A value is a shape with its
+elements, which are 32-bit words in row-major order. Arithmetic wraps. Each operation says
+which element of its operands the element at some coordinates needs: axis `i` of a transpose
+is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
+computes each node once from the nodes before it. Operands whose shapes do not fit have no
+value, and neither does a graph that uses a node before its definition. The empty sum is zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): i32 literals,
-`+`, `-`, `*`, `sum`, `let ... and ... in` with single names, and local functions of
-unlabelled parameters. Names follow the rules of OCaml:
+`+`, `-`, `*`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
+names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
+they are written as arrays of literals: `transpose ~axes:[|1;0|] x`, `reshape ~shape:[|2;-1|] x`.
+As in `[%scone]`, axes can count from the end, one extent of a new shape can be `-1`, and
+`transpose x` reverses all axes. Names follow the rules of OCaml:
 
 - The innermost name counts, also before `sum` or an operator of the same name.
 - Names that are bound together do not see each other, and they differ.
@@ -96,7 +107,7 @@ them leads to a rejection. The binding also requires that the inputs of the plan
 names of the text in the same order, since `Verified.execute` finds inputs by name.
 
 What remains trusted is the OCaml parser and
-[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 60 lines that write each form
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 80 lines that write each form
 of the syntax tree down and change nothing. `Verified.compile` takes a graph that was built
 in another way. Its evidence has an empty source, and its results are those of the graph.
 
@@ -110,17 +121,18 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone5` | the protocol |
+| `scone6` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the length of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs |
+| graph | `2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose |
 | slot | the buffer that holds the result |
-| shape | the shape that the caller gets, a length or `s` |
+| shape | the shape that the caller gets, such as `2x3` or `s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(sub a b)`, `(sum a)`, `(let ((x a) (y b)) body)`,
-`(fun f (x y) body rest)` and `(call f a b)`.
+Other forms of the source are `(sub a b)`, `(sum a)`, `(transpose a)`, `(transpose (1 0) a)`,
+`(reshape (2 -1) a)`, `(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`
+and `(call f a b)`.
 The graph comes from `sconeml_program_i32_graph` and fits in
 `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers separated by
 colons.
@@ -135,7 +147,10 @@ colons.
 **The plan is not trusted, and neither is the planner.** The checker follows which node of
 the graph each slot holds. For a stage it expands the node down to those that its sources
 hold, which gives the expression that the stage has to compute. Fusion, sharing, slot reuse
-and placement therefore need no rules of their own. A slot that was overwritten too early
+and placement therefore need no rules of their own. On the way through a view or a repeated
+operand it computes the index again, by the rules of [Index.lean](../proof/Scone/Index.lean),
+and requires that every index stays inside of the tensor and that no part of it needs more
+than 32 bits. A slot that was overwritten too early
 holds another node, and the expression cannot be built. At the end, the slot of the result
 must hold the result node.
 
@@ -159,7 +174,9 @@ not trusted. After a pipeline was created, `sconeml_kernel_source` returns the t
 Metal compiled, and the plan is rejected if it is not the checked one.
 
 [Metal.lean](../proof/Scone/Metal.lean) says what this text means, for the few forms that
-stages use. An `int` is a signed number and a `uint` is a word whose arithmetic wraps.
+stages use. An `int` is a signed number and a `uint` is a word whose arithmetic wraps. A
+division by zero has no meaning, and the proof shows that the helpers for quotients and
+remainders do not divide by zero.
 `as_type` converts between them without a change of the bits. The operator `?:` evaluates
 only the operand that it selects. A load or store outside of a buffer has no meaning, so a
 proof that a shader has a result also shows that there is none.
@@ -178,12 +195,13 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 
 Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has
-four short functions: `text` and `code` print the instructions of a stage for the checker,
-and `eval` and `stage` execute them. CPU programs outside of `Verified` use LLVM and are
+six short functions: `place`, `text` and `code` print the instructions of a stage for the
+checker, and `index`, `eval` and `stage` execute them. CPU programs outside of `Verified` use LLVM and are
 not part of these proofs.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
-index outside of an array, an overflow of a native integer or a wrong type has no meaning.
+index outside of an array, an overflow of a native integer, a quotient or remainder of
+negative numbers or by zero, and a wrong type have no meaning.
 
 - `code_unique` shows that no two stages have the same text. The tree that the binding
   holds is therefore the one that was accepted, and the printer is not trusted.
@@ -268,7 +286,9 @@ the runtime reports the memory it uses, and that no other code writes to it duri
 declared shapes, arbitrary old contents of the other slots, and any stages that fail.
 
 - `lower_sound` is the central lemma: the expression that the checker builds for a stage
-  gives each element of its node, whatever is fused or shared.
+  gives each element of its node, whatever is fused or shared. For views it uses
+  `unary_index` and `repeated_sound` from [Index.lean](../proof/Scone/Index.lean): the index
+  names the element of the operand that the definition of the view takes.
 - `stage_sound` and `steps_sound` follow the slots through the plan.
 - `plan_sound` concludes that **a result that can be read is the value of the graph, and has
   the shape that the caller gets. If no stage fails, there is a result.** A failed producer

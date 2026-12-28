@@ -584,12 +584,19 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
             "expected an i32 graph with one result, at most 64 inputs and at "
             "most 256 nodes");
     std::string graph;
+    const auto extents = [&](const std::vector<int64_t> &shape) {
+      for (auto extent : shape)
+        graph += ":" + std::to_string(extent);
+    };
     for (const auto &input : g.arguments()) {
-      require(input.shape.size() <= 1 && input.elementCount <= UINT32_MAX,
-              "expected i32 vectors and scalars");
+      require(input.elementCount <= UINT32_MAX,
+              "expected inputs with fewer than 2^32 elements");
       if (&input != &g.arguments().front())
         graph += ",";
-      graph += input.shape.empty() ? "s" : std::to_string(input.elementCount);
+      if (input.shape.empty())
+        graph += "s";
+      for (size_t i = 0; i < input.shape.size(); ++i)
+        graph += (i ? "x" : "") + std::to_string(input.shape[i]);
     }
     graph += ";" + std::to_string(g.result()) + ";";
     for (const auto &node : g.values()) {
@@ -605,11 +612,25 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
         graph += ":" + std::to_string(node.literal);
         break;
       case TensorOp::Sum:
+        // The text has no axis. The only one of a vector is all of them.
+        require(!node.axis || g.values()[node.operands[0]].shape.size() == 1,
+                "unsupported sum along one axis in checked graph");
+        [[fallthrough]];
       case TensorOp::Add:
       case TensorOp::Subtract:
       case TensorOp::Multiply:
         for (auto id : node.operands)
           graph += ":" + std::to_string(id);
+        break;
+      case TensorOp::Transpose:
+        graph += ":" + std::to_string(node.operands[0]);
+        for (size_t i = 0; i < node.shape.size(); ++i)
+          graph += ":" + std::to_string(node.literal >> (4 * i) & 15);
+        break;
+      case TensorOp::Reshape:
+      case TensorOp::Broadcast:
+        graph += ":" + std::to_string(node.operands[0]);
+        extents(node.shape);
         break;
       default:
         throw std::invalid_argument("unsupported operation in checked graph");

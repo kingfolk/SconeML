@@ -5,11 +5,20 @@ file says what such a program means, and checks that a graph has this meaning.
 Neither the PPX nor the builder of graphs is trusted. -/
 namespace Scone
 
+-- An operation on one tensor as it is written. Axes may count from the end, and
+-- one extent of a new shape may be -1.
+inductive Form where
+  | sum
+  | transpose (axes : Option (List Int))  -- without axes, all of them are reversed
+  | reshape (shape : List Int)
+  | broadcast (shape : List Int)
+  deriving DecidableEq
+
 inductive Term where
   | var (x : String)
   | int (n : Word)
   | binary (op : Arith) (a b : Term)
-  | sum (a : Term)
+  | unary (form : Form) (a : Term)
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
   | call (f : String) (args : List Term)
@@ -19,6 +28,24 @@ structure Program where
   body : Term
 
 /-! ## The meaning -/
+
+def natural (n : Int) : Option Nat := if 0 ≤ n then some n.toNat else none
+
+-- The operation that is meant for an operand of shape s.
+def Form.resolve (s : Shape) : Form → Option Unary
+  | .sum => some .sum
+  | .transpose none => some (.transpose (List.range s.length).reverse)
+  | .transpose (some axes) =>
+    (axes.mapM fun a => natural (if a < 0 then a + s.length else a)).map .transpose
+  | .reshape shape =>
+    match shape.mapM natural with
+    | some t => some (.reshape t)
+    | none =>
+      let known := size ((shape.filter (· != -1)).map Int.toNat)
+      if shape.count (-1) = 1 ∧ known > 0 ∧ size s % known = 0 then
+        (shape.mapM fun n => if n = -1 then some (size s / known) else natural n).map .reshape
+      else none
+  | .broadcast shape => (shape.mapM natural).map .broadcast
 
 inductive Meaning (α : Type) where
   | value (a : α)
@@ -43,7 +70,7 @@ def values (names : List String) (vs : List α) : Scope α :=
 structure Domain (α : Type) where
   constant : Word → Option α
   binary : Arith → α → α → Option α
-  sum : α → Option α
+  unary : Form → α → Option α
 
 -- A program has no recursion. The number bounds the depth of the evaluation,
 -- and a program has the same value for all numbers that suffice.
@@ -57,7 +84,7 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
       | _ => none
     | .int k => D.constant k
     | .binary op a b => do D.binary op (← eval D n env a) (← eval D n env b)
-    | .sum a => do D.sum (← eval D n env a)
+    | .unary f a => do D.unary f (← eval D n env a)
     | .bind bs body =>
       if distinct (bs.map Prod.fst) then do
         let vs ← bs.mapM fun b => eval D n env b.2
@@ -74,11 +101,9 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
       | _ => none
 
 def data : Domain Datum where
-  constant k := some (.scalar k)
+  constant k := some (scalar k)
   binary op x y := x.binary op y
-  sum
-    | .vector xs => some (.scalar (Scone.sum xs))
-    | .scalar _ => none
+  unary f x := (f.resolve x.shape).bind fun op => x.unary op
 
 def Program.eval (p : Program) (depth : Nat) (args : List Datum) : Option Datum :=
   if p.params.length = args.length ∧ distinct p.params then
@@ -110,7 +135,7 @@ theorem eval_mono (D : Domain α) (n : Nat) (env : Scope α) (t : Term) (a : α)
       simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨u, hu, v, hv, h⟩ := h
       exact ⟨u, ih _ _ _ hu, v, ih _ _ _ hv, h⟩
-    | sum x =>
+    | unary f x =>
       simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨u, hu, h⟩ := h
       exact ⟨u, ih _ _ _ hu, h⟩
@@ -164,7 +189,7 @@ structure Domain.Refines (D : Domain α) (E : Domain β) (R : α → β → Prop
   constant : ∀ k a, D.constant k = some a → ∃ b, E.constant k = some b ∧ R a b
   binary : ∀ op a a' b b', R a b → R a' b' → ∀ c, D.binary op a a' = some c →
     ∃ d, E.binary op b b' = some d ∧ R c d
-  sum : ∀ a b, R a b → ∀ c, D.sum a = some c → ∃ d, E.sum b = some d ∧ R c d
+  unary : ∀ f a b, R a b → ∀ c, D.unary f a = some c → ∃ d, E.unary f b = some d ∧ R c d
 
 inductive Related (R : α → β → Prop) : Scope α → Scope β → Prop where
   | nil : Related R [] []
@@ -277,11 +302,11 @@ theorem eval_refines {D : Domain α} {E : Domain β} {R : α → β → Prop} (r
       obtain ⟨v', hv', rv⟩ := ih _ _ rel _ _ hv
       obtain ⟨c, hc, rc⟩ := ref.binary op u v u' v' ru rv a h
       exact ⟨c, ⟨u', hu', v', hv', hc⟩, rc⟩
-    | sum x =>
+    | unary f x =>
       simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨u, hu, h⟩ := h
       obtain ⟨u', hu', ru⟩ := ih _ _ rel _ _ hu
-      obtain ⟨c, hc, rc⟩ := ref.sum u u' ru a h
+      obtain ⟨c, hc, rc⟩ := ref.unary f u u' ru a h
       exact ⟨c, ⟨u', hu', hc⟩, rc⟩
     | bind bs body =>
       simp only [Term.eval] at h ⊢
@@ -318,7 +343,7 @@ theorem eval_refines {D : Domain α} {E : Domain β} {R : α → β → Prop} (r
 
 def Node.rename (f : Nat → Nat) : Node → Node
   | .binary op a b => .binary op (f a) (f b)
-  | .sum a => .sum (f a)
+  | .unary op a => .unary op (f a)
   | n => n
 
 -- The first node that is written like node i. A program that computes a value
@@ -332,10 +357,12 @@ def first (names : List Node) (i : Nat) : Nat :=
 def Graph.names (g : Graph) : List Node :=
   scan (fun env n => n.rename (first env)) [] g.nodes
 
-def nodes (names : List Node) : Domain Nat where
+def nodes (names : List Node) (shapes : List (Option Shape)) : Domain Nat where
   constant k := names.findIdx? (· == .constant k)
   binary op a b := names.findIdx? (· == .binary op a b)
-  sum a := names.findIdx? (· == .sum a)
+  unary f a := do
+    let op ← f.resolve (← shapes[a]?.join)
+    names.findIdx? (· == .unary op a)
 
 -- Far more than a program of 256 nodes needs.
 def depth : Nat := 4096
@@ -347,7 +374,8 @@ def checkSource (g : Graph) (p : Program) : Bool :=
     decide (names = g.nodes.map (Node.rename (first names))) &&
     decide (p.params.length = g.inputs.length) && distinct p.params &&
     match inputs with
-    | some ids => p.body.eval (nodes names) depth (values p.params ids) == some (first names g.root)
+    | some ids => p.body.eval (nodes names g.shapes) depth (values p.params ids) ==
+        some (first names g.root)
     | none => false
 
 private theorem rename_value (args : List Datum) (env : List (Option Datum)) (f : Nat → Nat)
@@ -357,7 +385,7 @@ private theorem rename_value (args : List Datum) (env : List (Option Datum)) (f 
   | binary op a b =>
     simp only [Node.rename, Node.value, same a (by simp [Node.operands]),
       same b (by simp [Node.operands])]
-  | sum a => simp only [Node.rename, Node.value, same a (by simp [Node.operands])]
+  | unary op a => simp only [Node.rename, Node.value, same a (by simp [Node.operands])]
   | _ => rfl
 
 private theorem ordered_operands (i : Nat) (ns : List Node) (h : orderedFrom i ns = true)
@@ -464,19 +492,19 @@ theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
     obtain ⟨value, inside⟩ := named_value g args names ordered named n r found
     obtain ⟨d, hd⟩ := defined r inside
     exact ⟨d, value ▸ hd, hd⟩
-  have ref : (nodes names).Refines data (fun r d => (g.values args)[r]?.join = some d) := by
-    refine ⟨fun k r found => ?_, fun op a b x y hx hy r found => ?_, fun a x hx r found => ?_⟩
+  have ref : (nodes names g.shapes).Refines data (fun r d => (g.values args)[r]?.join = some d) := by
+    refine ⟨fun k r found => ?_, fun op a b x y hx hy r found => ?_, fun f a x hx r found => ?_⟩
     · obtain ⟨d, value, hd⟩ := at_ _ r found
       exact ⟨d, value, hd⟩
     · obtain ⟨d, value, hd⟩ := at_ _ r found
       simp only [Node.value, hx, hy] at value
       exact ⟨d, value, hd⟩
-    · obtain ⟨d, value, hd⟩ := at_ _ r found
-      simp only [Node.value, hx] at value
-      refine ⟨d, ?_, hd⟩
-      cases x with
-      | scalar _ => simp at value
-      | vector _ => exact value
+    · simp only [nodes, g.shapes_sound args accepts, hx, Option.map_some, Option.bind_eq_bind,
+        Option.bind_some, Option.bind_eq_some_iff] at found
+      obtain ⟨op, resolved, found⟩ := found
+      obtain ⟨d, value, hd⟩ := at_ _ r found
+      simp only [Node.value, hx, Option.bind_some] at value
+      exact ⟨d, by simp only [data, resolved, Option.bind_some, value], hd⟩
   split at h
   · rename_i ids inputs
     have h := eq_of_beq h
