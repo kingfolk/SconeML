@@ -68,6 +68,8 @@ let text () =
       "(program (x) (sub (add (mul (var x) (f32 3dcccccd)) (f32 447a0000)) (f32 80000000)))";
     [%verified fun x -> matmul (reshape ~shape:[|2;1|] x) (reshape ~shape:[|1;2|] (x - 1.))],
       "(program (x) (matmul (reshape (2 1) (var x)) (reshape (1 2) (sub (var x) (f32 3f800000)))))";
+    [%verified fun x -> max 0. (min x 6.)],
+      "(program (x) (maximum (f32 00000000) (minimum (var x) (f32 40c00000))))";
     (* The smallest normal number, the largest one, and one with 9 digits. *)
     [%verified fun x -> 0x1p-126 - x*3.40282347e+38 + 1.000_000_12],
       "(program (x) (add (sub (f32 00800000) (mul (var x) (f32 7f7fffff))) (f32 3f800001)))"]
@@ -138,6 +140,9 @@ let forms device () =
       "addition", [%verified fun x y s -> let _ = s in x + y], (fun x y -> x + y);
       "subtraction", [%verified fun x y s -> let _ = s in x - y], (fun x y -> x - y);
       "multiplication", [%verified fun x y s -> let _ = s in x * y], (fun x y -> x * y);
+      "a minimum", [%verified fun x y s -> let _ = s in min x y], Int32.min;
+      "a maximum", [%verified fun x y s -> let _ = s in max x y], Int32.max;
+      "a clamp", [%verified fun x y s -> min (max x s) y], (fun x y -> Int32.min (Int32.max x s) y);
       "a nested expression", [%verified fun x y s -> (x*s - y)*(-2147483648) + (s - x*2147483647)*(y + (-1))],
         (fun x y -> (x*s - y)*Int32.min_int + (s - x*Int32.max_int)*(y + (-1l)))])
     [|0l;-1l;Int32.max_int;Int32.min_int|];
@@ -191,6 +196,12 @@ let f32_rules () =
     "the sum",[%verified fun x y s -> let _ = s in x + y],[%scone fun x y s -> let _ = s in x + y];
     "the difference",[%verified fun x y s -> let _ = s in x - y],[%scone fun x y s -> let _ = s in x - y];
     "the product",[%verified fun x y s -> let _ = s in x * y],[%scone fun x y s -> let _ = s in x * y];
+    "the minimum",[%verified fun x y s -> let _ = s in min x y],[%scone fun x y s -> let _ = s in min x y];
+    "the maximum",[%verified fun x y s -> let _ = s in max x y],[%scone fun x y s -> let _ = s in max x y];
+    "the positive part",[%verified fun x y s -> let _ = y in let _ = s in max x 0.],
+      [%scone fun x y s -> let _ = y in let _ = s in max x 0.];
+    "the negative part of a product",[%verified fun x y s -> let _ = s in min 0. (x*y)],
+      [%scone fun x y s -> let _ = s in min 0. (x*y)];
     (* Nothing is contracted, moved or left out. *)
     "a product and a sum",[%verified fun x y s -> x*y + s],[%scone fun x y s -> x*y + s];
     "a product less a product",[%verified fun x y s -> x*y - x*s],[%scone fun x y s -> x*y - x*s];

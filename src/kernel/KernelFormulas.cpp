@@ -72,8 +72,10 @@ Term applyOperation(Terms &t, const Expression &e, const Value &x) {
   case Op::Absolute:
     return t.choose(less(x[0], zero), t.subtract(zero, x[0]), x[0]);
   case Op::Minimum:
+  case Op::OrderedMinimum:
     return t.choose(less(x[1], x[0]), x[1], x[0]);
   case Op::Maximum:
+  case Op::OrderedMaximum:
     return t.choose(less(x[0], x[1]), x[1], x[0]);
   case Op::And:
     return t.bitAnd(x[0], x[1]);

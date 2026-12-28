@@ -18,6 +18,11 @@ private def y : Datum Word := vector [4, 5, 6]
 #guard show_ ((scalar (0x80000000 : Word)).binary (.each .sub) (scalar 1)) == some ([], [0x7fffffff])
 #guard show_ ((scalar (0x10001 : Word)).binary (.each .mul) (vector [0x10001])) == some ([1], [0x20001])
 #guard show_ ((vector []).unary .sum) == some ([], [0])
+-- The order is that of signed numbers.
+#guard show_ ((scalar (0xffffffff : Word)).binary (.each .minimum) (vector [1, 0x80000000])) ==
+  some ([2], [0xffffffff, 0x80000000])
+#guard show_ ((scalar (0xffffffff : Word)).binary (.each .maximum) (vector [1, 0x80000000])) ==
+  some ([2], [1, 0xffffffff])
 
 -- A vector of length one is repeated, but it is no scalar.
 #guard show_ ((vector [1]).binary (.each .add) (vector [1, 2])) == some ([2], [2, 3])

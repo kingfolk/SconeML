@@ -84,6 +84,10 @@ enum class Op : uint8_t {
   Negate,
   Minimum,
   Maximum,
+  // As in tensor programs: -0 is less than +0, a NaN gives a NaN, and subnormal
+  // f32 numbers count as zeros of their sign.
+  OrderedMinimum,
+  OrderedMaximum,
   And, // on bool, And, Or and Select evaluate only what they need
   Or,
   Xor,

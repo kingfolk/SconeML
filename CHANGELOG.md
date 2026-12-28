@@ -9,6 +9,12 @@
   that run at the same time read the same rows and columns. Two 1024x1024 matrices take 15 ms
   instead of 42 ms on an Apple M1, and an ordinary session takes 9 ms. The bits of the results
   stay the same. The protocol of the evidence is `scone11`, so evidence of 0.10.0 needs its own checker.
+- [Checked plans](docs/verified-plans.md#programs) take `min` and `max` of two tensors, so a network can have
+  the layer `max x 0.` between two products.
+- The [kernel language](docs/kernels.md) has `minimum` and `maximum`, which order `-0.` before `0.` and give a
+  NaN for a NaN, as `min` and `max` in tensor programs do. The other ones, `min` and `max`, are a comparison
+  and a selection as before. The [proof of results](docs/kernel-equality.md) now covers tensor programs
+  with `min` and `max` of f32 and f16.
 
 ## 0.10.0 (2026-12-28)
 

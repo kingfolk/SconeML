@@ -43,14 +43,22 @@ let product_of arithmetic a b =
     done;
     arithmetic.(0) !total 0l)
 
-(* Addition, subtraction, multiplication and the sum of any number of terms. *)
-let i32_arithmetic = Int32.[|add;sub;mul|]
+(* Addition, subtraction, multiplication, the lesser and the greater number, and the
+   sum of any number of terms. *)
+let i32_arithmetic =
+  let before a b = Int32.compare a b < 0 in
+  [|Int32.add;Int32.sub;Int32.mul;(fun a b -> if before b a then b else a);(fun a b -> if before a b then b else a)|]
 let i32_sum = Array.fold_left Int32.add 0l
 let value = Int32.float_of_bits
 let f32_arithmetic =
   let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
   let rounded op a b = Int32.bits_of_float (flush (op (flush (value a)) (flush (value b)))) in
-  [|rounded ( +. );rounded ( -. );rounded ( *. )|]
+  (* All zeros are equal and a NaN has no order, so both are cases of their own. *)
+  let before a b = a < b || (a = b && Float.sign_bit a && not (Float.sign_bit b)) in
+  let chosen f a b = if Float.is_nan a then a else if Float.is_nan b then b else f a b in
+  [|rounded ( +. );rounded ( -. );rounded ( *. );
+    rounded (chosen (fun a b -> if before b a then b else a));
+    rounded (chosen (fun a b -> if before a b then b else a))|]
 (* As docs/sum-execution.md says it: chunks of 256 with zeros at the end, eight
    levels in each, no small number and no -0, until one number is left. *)
 let rec f32_sum words =

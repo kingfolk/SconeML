@@ -18,8 +18,8 @@ them. If the checker accepts their text, then
   returns this value or nothing. This holds for every order in which the threads load and store,
   and whatever the memory held before.
 
-For f32 this value depends on what a single addition, subtraction or multiplication gives. The
-theorem holds for every function in this place, so it says that the plan has the operations
+For f32 this value depends on what a single addition, subtraction, multiplication, `min` or `max`
+gives. The theorem holds for every function in this place, so it says that the plan has the operations
 of the program in its order. A13 says which function it is.
 
 The planner, the PPX translation, the graph builder, the kernel parser, the Metal exporter,
@@ -46,7 +46,7 @@ checker requires.
 | A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 | A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
-| A13 | The host and the device compute the same number for each single `+`, `-` and `*` of f32, by [the rules](f32-execution.md#numerical-contract-f32-ftz) of ordinary programs. The rounding mode does not change while a plan runs | `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml` |
+| A13 | The host and the device compute the same number for each single `+`, `-`, `*`, `min` and `max` of f32, by [the rules](f32-execution.md#numerical-contract-f32-ftz) of ordinary programs. The rounding mode does not change while a plan runs | `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
 does not exist or leaves out one of `trust_contracts.ml`.

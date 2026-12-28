@@ -43,7 +43,7 @@ let pure = [
   "lsl","shift_left";"lsr","shift_right_logical";"asr","shift_right";
   "<","less";"<=","less_equal";">","greater";">=","greater_equal";
   "=","equal";"<>","not_equal";"not","not_";
-  "min","min";"max","max";"abs","abs";"fma","fma";"floor","floor";
+  "min","min";"max","max";"minimum","minimum";"maximum","maximum";"abs","abs";"fma","fma";"floor","floor";
   "sqrt","square_root";"exp","exponential";"log","logarithm";"tanh","hyperbolic_tangent";
   "vec2","vec2";"vec4","vec4";"splat2","splat2";"splat4","splat4"]
 let dotted = ["+.","add";"-.","sub";"*.","mul";"/.","div";"~-.","neg"]

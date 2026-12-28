@@ -70,7 +70,7 @@ cases = {
     'integer_matmul': ('matmul 1l 1l', 'Scone.i32'),
     'verified_free': ('[%verified fun x -> x + host]', 'not a name of the program: host'),
     'verified_comptime': ('[%verified fun x -> x + [%comptime 1]]', 'a verified program consists of'),
-    'verified_operation': ('[%verified fun x -> min x 1]', 'its own functions, not min'),
+    'verified_operation': ('[%verified fun x -> min x]', 'its own functions, not min'),
     'verified_half': ('[%verified fun x -> x + 1.0h]', 'a verified program consists of'),
     'verified_halfway': ('[%verified fun x -> x + 16777217.]', 'halfway between two f32 numbers'),
     'verified_huge': ('[%verified fun x -> x + 1e39]', 'finite and not subnormal'),

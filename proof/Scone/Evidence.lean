@@ -26,6 +26,8 @@ private def readNode (arg : String) : Option Node := do
   | [3, a, b] => return .binary (.each .sub) a b
   | [4, a, b] => return .binary (.each .mul) a b
   | [5, a, b] => return .binary .matmul a b
+  | [8, a, b] => return .binary (.each .minimum) a b
+  | [9, a, b] => return .binary (.each .maximum) a b
   | [6, a] => return .unary .sum a
   | [6, a, axis] => return .unary (.sumAxis axis) a
   | 13 :: a :: axes => return .unary (.transpose axes) a
@@ -95,6 +97,10 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "add", a, b] => return .binary (.each .add) (← readTerm n a) (← readTerm n b)
     | .list [.atom "sub", a, b] => return .binary (.each .sub) (← readTerm n a) (← readTerm n b)
     | .list [.atom "mul", a, b] => return .binary (.each .mul) (← readTerm n a) (← readTerm n b)
+    | .list [.atom "minimum", a, b] =>
+      return .binary (.each .minimum) (← readTerm n a) (← readTerm n b)
+    | .list [.atom "maximum", a, b] =>
+      return .binary (.each .maximum) (← readTerm n a) (← readTerm n b)
     | .list [.atom "matmul", a, b] => return .binary .matmul (← readTerm n a) (← readTerm n b)
     | .list [.atom "sum", a] => return .unary (.sum none false) (← readTerm n a)
     | .list [.atom "sum", .atom "keep", a] => return .unary (.sum none true) (← readTerm n a)

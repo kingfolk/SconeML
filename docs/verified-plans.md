@@ -49,12 +49,12 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
+| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as f16, a mix of types, extrema,
-slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
+Everything else is rejected when the plan is compiled, such as f16, a mix of types, `min` and
+`max` of the elements of one tensor, slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
 compared from the last axis, and extents of one are repeated, as in ordinary programs.
 
 `map` and `reduce` place the elementwise stages and those of sums and matrix products. Both default
@@ -102,11 +102,11 @@ A sum adds neighbours until one number is left, and then zero. An odd one out ge
 the bits of the [sum in ordinary programs](sum-execution.md#numerical-contract), and the rounding
 errors grow with the number of passes, not with the number of terms.
 
-What a single `+`, `-` or `*` gives is not proven. In the theorems it is an unknown function `F`
+What a single `+`, `-`, `*`, `min` or `max` gives is not proven. In the theorems it is an unknown function `F`
 of two numbers, and the result holds for every `F`. The host and the GPU must compute the same
 one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary programs. The
 exact result is rounded once to the nearest number, and subnormal operands and results become
-zeros of the same sign. A matrix product starts at zero, rounds each product and each sum, and
+zeros of the same sign. For `min` and `max`, `-0.` is less than `0.`, and a NaN gives a NaN. A matrix product starts at zero, rounds each product and each sum, and
 adds zero at the end, so that no element is `-0.`. The first plan with a GPU stage for f32
 compares the device with the host at the edges of these rules, also for literals such as `1.` that
 a compiler could leave out, and is rejected if they differ. The
@@ -136,7 +136,10 @@ let () =
     (Sys.getenv_opt "SCONEML_METAL_CHECKER")
 ```
 
-Its plan has two stages, the product and the sum with `b`. Lean proves for all inputs of these
+With `max x 0.` between them, two layers are a small network:
+`matmul (max (matmul x v + c) 0.) w + b`.
+
+The plan of the layer has two stages, the product and the sum with `b`. Lean proves for all inputs of these
 shapes that each element of the result is `((0 + x[i;0]*w[0;j]) + x[i;1]*w[1;j] + ...) + 0 + b[j]`
 in this order, and [A13](trusted-base.md#the-assumptions) says what each `+` and `*` gives.
 
@@ -164,8 +167,8 @@ those that are infinite, subnormal, or halfway between two f32 numbers.
 [Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
 [Semantics.lean](../proof/Scone/Semantics.lean) does it for graphs. Neither mentions
 devices, buffers or plans, and all theorems refer to them. A value is a shape with its
-elements in row-major order, which are 32-bit words with wrapping arithmetic, or
-[f32 numbers](#f32). Each operation says
+elements in row-major order, which are 32-bit words with wrapping arithmetic and the order of
+signed numbers, or [f32 numbers](#f32). Each operation says
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
@@ -175,8 +178,8 @@ adding the terms one after another, as `total_fold` proves. Element `[i; j]` of 
 at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
-`+`, `-`, `*`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`, `let ... and ... in` with single
-names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
+`+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
+`let ... and ... in` with single names, and local functions of unlabelled parameters. Axes and shapes are part of the text, so
 they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
 shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
@@ -225,14 +228,14 @@ rejected.
 | --- | --- |
 | `scone11` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5 |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
 | slot | the buffer that holds the result |
 | shape | the shape that the caller gets, such as `2x3` or `s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(matmul a b)`, `(sum a)`,
+Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
 `(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
 `(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
@@ -291,7 +294,9 @@ proof that a shader has a result also shows that there is none.
 - `translate_sound` relates each expression to the checked one. Signed overflow does not
   occur, since the text computes on unsigned words. The text for f32 uses `+`, `-` and `*` of
   `float` with parentheses around each. It switches contraction off, and the backend compiles it
-  without fast math.
+  without fast math. The lesser and the greater of two `int` numbers are defined as in the bodies of
+  their helpers. The helpers for `float` compare the bits as integers. Like `+`, they are one of
+  the unknown functions in the proof.
 - `constant_sound` shows that each number has the bits of the one in the program. The text writes
   the f32 number `1.` as `as_type<float>((1065353216u + (group_count.y - 1u)))`. A stage has one row of
   groups, so this adds zero, but the compiler does not know that. If it sees the number, it

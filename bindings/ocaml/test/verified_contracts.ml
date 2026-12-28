@@ -160,7 +160,8 @@ let random_programs numbers total =
       let x = a.(i) in a.(i) <- a.(j); a.(j) <- x
     done;
     a in
-  let operations = [|"add",add,arithmetic.(0);"sub",sub,arithmetic.(1);"mul",mul,arithmetic.(2)|] in
+  let operations = [|"add",add,arithmetic.(0);"sub",sub,arithmetic.(1);"mul",mul,arithmetic.(2);
+    "minimum",minimum,arithmetic.(3);"maximum",maximum,arithmetic.(4)|] in
   for index = 1 to total do
     let base = match if float then [|0;1;1;1;2|].(int 5) else int 3 with
       | 0 -> [|[|0;1;2;31;32;33;64;65|].(int 8)|]
@@ -221,8 +222,8 @@ let random_programs numbers total =
         let wider = Array.map (fun n -> if n = 1 then 1 + int 3 else n) shape in
         let wider = if int 2 = 0 then Array.append [|1 + int 3|] wider else wider in
         append (Repeated (wider,a)) (tabulate wider (at value))
-      | op ->
-        let b = int (Array.length !pool) and op = op mod 3 in
+      | _ ->
+        let b = int (Array.length !pool) and op = int 5 in
         let _,_,f = operations.(op) and other = !pool.(b) in
         match meet shape (fst other) with
         | Some shape when count shape < 5000 ->
@@ -309,6 +310,8 @@ let f32_programs () =
       [%scone fun m x s -> transpose (m*1e-3) - reshape ~shape:[|5;3|] (m*s) * reshape ~shape:[|5;1|] x];
     "a function",[%verified fun m x s -> let f a b = a*(-2.) - b in f (f m x) (f s x)],
       [%scone fun m x s -> let f a b = a*(-2.) - b in f (f m x) (f s x)];
+    "a clamp",[%verified fun m x s -> min (max (m*x) (-1.)) 2. - max 0. (min x s)],
+      [%scone fun m x s -> min (max (m*x) (-1.)) 2. - max 0. (min x s)];
     "a layer",[%verified fun m x s -> matmul (transpose m) m + x*s],[%scone fun m x s -> matmul (transpose m) m + x*s];
     "a matrix times a vector",[%verified fun m x s -> matmul m (reshape ~shape:[|-1;1|] x) - s],
       [%scone fun m x s -> matmul m (reshape ~shape:[|-1;1|] x) - s];
@@ -421,6 +424,23 @@ let layer () =
       replay ~what:("trace " ^ changed) record false
     end) (mutations events)) configs
 
+(* Two layers with max x 0 between them. *)
+let network () =
+  List.iter (fun (m,k,hidden,n,options) ->
+    let state = Random.State.make [|m;k;hidden;n|] in
+    let numbers shape = tensor_f32 ~shape (Array.init (count shape) (fun _ -> Random.State.float state 2. -. 1.)) in
+    let inputs = [|"x",numbers [|m;k|];"v",numbers [|k;hidden|];"c",numbers [|hidden|];
+      "w",numbers [|hidden;n|];"b",numbers [|n|]|] in
+    let p = Kernel.compile F32 (Array.map (fun (name,x) -> name,shape x) inputs)
+      [%scone fun x v c w b -> matmul (max (matmul x v + c) 0.) w + b] in
+    let expected = bits (execute p inputs) in
+    let name = Printf.sprintf "a network from %d over %d to %d" k hidden n in
+    if metal then require (bits (execute ~backend:Metal p inputs) = expected) (name ^ " differs on Metal");
+    check ~options ~source:[%verified fun x v c w b -> matmul (max (matmul x v + c) 0.) w + b]
+      F32 name p inputs [|m;n|] expected;
+    close_program p)
+    [1,1,1,1,options; 3,5,4,2,options; 2,0,3,1,options; 33,17,9,10,options; 64,784,128,10,[true,true]]
+
 (* Large products have their result in tiles on the GPU. Those at the edge have fewer
    rows or columns. The bits are those of ordinary programs. *)
 let tiles () =
@@ -495,6 +515,10 @@ let sources () =
     "sums", [%verified fun x y s -> x*sum y - sum (x*y) + s], each (fun x _ -> x*total ys - total (each ( * )) + s);
     "unused work", [%verified fun x y s -> let _ = sum (x*y) in x + (-7)*s], each (fun x _ -> x - 7l*s);
     "work written twice", [%verified fun x y s -> (x-y)*(x-y) + s], each (fun x y -> (x-y)*(x-y) + s);
+    "extrema", [%verified fun x y s -> min (x*3) y - max s (max 2 x)],
+      each (fun x y -> Int32.min (x*3l) y - Int32.max s (Int32.max 2l x));
+    "a function with the name of an extremum", [%verified fun x y s -> let max a b = min a (b+1) in max x y - s],
+      each (fun x y -> Int32.min x (y+1l) - s);
     "long literals", [%verified fun x y s -> x*1_000l + y*(-2147483648) - s],
       each (fun x y -> x*1000l + y*Int32.min_int - s)] in
   List.iter (fun (name,source,expected) ->
@@ -695,7 +719,7 @@ let rejections () =
     reject what (fun () -> V.compile ~checker p);
     close_program p)
     ["a comparison", [%scone fun x y -> let _ = y in if x < 3 then x else 0];
-     "a minimum", [%scone fun x y -> let _ = y in min x 3];
+     "a minimum", [%scone fun x y -> let _ = y in min x];
      "a slice", [%scone fun x y -> let _ = y in slice ~axis:0 ~stop:2 x];
      "a maximum along one axis", [%scone fun x y -> let _ = y in max ~axis:0 (reshape ~shape:[|5;1|] x)]];
   let p = Kernel.compile I32 [|"x",[|5|]|] [%scone fun x -> x * (-7) + (-3)] in
@@ -768,7 +792,7 @@ let () =
     "random",(fun () -> random_programs words 160);
     "generated",generated;
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
-    "sources",(fun () -> sources (); names ()); "layer",layer; "tiles",(fun () -> if metal then tiles ());
+    "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in

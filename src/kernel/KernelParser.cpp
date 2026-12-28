@@ -36,6 +36,8 @@ const std::map<std::string_view, Signature> operations{
     {"neg", {Op::Negate, 1, Rule::Same}},
     {"min", {Op::Minimum, 2, Rule::Same}},
     {"max", {Op::Maximum, 2, Rule::Same}},
+    {"minimum", {Op::OrderedMinimum, 2, Rule::Same}},
+    {"maximum", {Op::OrderedMaximum, 2, Rule::Same}},
     {"and", {Op::And, 2, Rule::Bitwise}},
     {"or", {Op::Or, 2, Rule::Bitwise}},
     {"xor", {Op::Xor, 2, Rule::Bitwise}},
@@ -340,6 +342,8 @@ private:
         break;
       case Op::Minimum:
       case Op::Maximum:
+      case Op::OrderedMinimum:
+      case Op::OrderedMaximum:
         result = std::max(bits[0], bits[1]);
         break;
       case Op::Less:

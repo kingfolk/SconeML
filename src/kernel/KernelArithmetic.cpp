@@ -23,6 +23,25 @@ bool less(Element element, uint32_t a, uint32_t b) {
   }
 }
 namespace {
+uint32_t ordered(Element element, bool maximum, uint32_t a, uint32_t b) {
+  if (element == Element::I32 || element == Element::U32)
+    return less(element, a, b) == maximum ? b : a;
+  const bool half = element == Element::F16;
+  const uint32_t sign = half ? 0x8000u : 0x80000000u,
+                 infinity = half ? 0x7c00u : 0x7f800000u;
+  // The bits without the sign order the numbers without it.
+  const auto key = [&](uint32_t x) {
+    const auto magnitude = int64_t(x & (sign - 1));
+    return x & sign ? -1 - magnitude : magnitude;
+  };
+  for (auto *x : {&a, &b})
+    if (!half && !(*x & infinity))
+      *x &= sign;
+  for (const auto x : {a, b})
+    if ((x & (sign - 1)) > infinity)
+      return x;
+  return key(a) < key(b) == maximum ? b : a;
+}
 uint32_t elementary(Op op, uint32_t x) {
   using namespace tensor::elementary;
   if ((x & 0x7fffffffu) < 0x00800000u)
@@ -115,6 +134,9 @@ uint32_t apply(Op op, Element element, Element to, uint32_t a, uint32_t b,
     return less(element, b, a) ? b : a;
   case Op::Maximum:
     return less(element, a, b) ? b : a;
+  case Op::OrderedMinimum:
+  case Op::OrderedMaximum:
+    return ordered(element, op == Op::OrderedMaximum, a, b);
   case Op::Less:
     return less(element, a, b);
   case Op::Convert:

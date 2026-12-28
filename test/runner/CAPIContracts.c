@@ -309,6 +309,11 @@ static void checked_graph(void) {
   assert(graph[0] == 0);
   bad(sconeml_program_f32_graph(NULL, graph, sizeof graph, &e));
   sconeml_program_release(p);
+  ok(sconeml_builder_binary(b, SCONEML_MAXIMUM, total, m, &sum, &e));
+  ok(sconeml_builder_finish(b, sum, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(strrchr(graph, ','), ",9:1:0") == 0);
+  sconeml_program_release(p);
   sconeml_builder_release(b);
   /* The operands of a product have an order. */
   ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));

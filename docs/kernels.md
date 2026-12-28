@@ -32,7 +32,7 @@ input or an i32 index are OCaml type errors at the source line.
 | `1`, `1l`, `1.0`, `1.0h`, `true` | `u32`, `i32`, `f32`, `f16`, `bool`; there are no implicit conversions |
 | `+ - * / mod`, comparisons, `&&`, <code>&#124;&#124;</code>, `not` | the same operators for every number type; `+.` and its relatives require f32 |
 | `land lor lxor lnot lsl lsr asr` | bits of i32 and u32 |
-| `min max abs fma floor sqrt exp log tanh` | `exp`, `log` and `tanh` are the [M24 functions](elementary-functions.md) |
+| `min max minimum maximum abs fma floor sqrt exp log tanh` | `exp`, `log` and `tanh` are the [M24 functions](elementary-functions.md) |
 | `to_f32 e`, `to_i32x4 e`, `bits_u32 e`, ... | value conversion to any element type, and the same bits as another type of that size |
 | `vec2 a b`, `vec4 a b c d`, `splat2 a`, `splat4 a`, `v.x` to `v.w` | vectors from numbers, or from one number for all components, and a component |
 | `x.(i)`, `x.(i) <- e`, `Array.length x` | array access with u32 indices |
@@ -110,7 +110,9 @@ be written or generated without the PPX.
 - **Total operations.** Integers wrap. Division and `mod` by zero give 0, and
   `min_int / -1` wraps. Shift counts are taken modulo 32. Conversions from f32
   round toward zero and saturate, and NaN gives 0. `min a b` is
-  `if b < a then b else a`.
+  `if b < a then b else a`. `minimum` and `maximum` are those of
+  [tensor programs](elementwise-operations.md): -0 is less than +0, a NaN gives
+  a NaN, and subnormal f32 numbers count as zeros. They differ only for floats.
 - **f32 and f16.** `+ - * / sqrt fma` are correctly rounded and never contracted.
   The device may flush subnormal f32 operands and results. It may also leave out an operation
   that changes no other number, such as `x *. 1.`, and then a subnormal `x` stays.

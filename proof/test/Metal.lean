@@ -14,6 +14,10 @@ private def at_ (i : Nat) (e : Expr y) : Option (y.Value exact .i32) :=
 #guard at_ 0 (.arith .add (.bits (.number 0x7fffffff)) (.bits (.number 1))) == some (-2147483648)
 #guard at_ 0 (.arith .mul (.bits (.number 0x10001)) (.bits (.number 0x10001))) == some 0x20001
 #guard at_ 0 (.less (.number 1) (.number 0x80000000)) == some true
+#guard at_ 0 (.arith .minimum (.bits (.number 1)) (.bits (.number 0x80000000))) == some (-2147483648)
+#guard at_ 0 (.arith .maximum (.bits (.number 1)) (.bits (.number 0x80000000))) == some 1
+#guard Expr.text .i32 0 (.arith .minimum (.load 0 .thread) (.load 1 .thread)) == "k_min(a0[global_id.x], a1[global_id.x])"
+#guard Expr.text .f32 0 (.arith .maximum (.load 0 .thread) (.load 1 .thread)) == "k_maximum(a0[global_id.x], a1[global_id.x])"
 
 -- The helpers divide by something else than zero, and correct the result.
 #guard at_ 7 (.quotient .thread (.number 2)) == some 3

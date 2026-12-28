@@ -249,6 +249,8 @@ def Fun.text (f : Fun) : String :=
   arm "Apply (Plus,a,b)" (f.binary .add) ++
   arm "Apply (Minus,a,b)" (f.binary .sub) ++
   arm "Apply (Times,a,b)" (f.binary .mul) ++
+  arm "Apply (Minimum,a,b)" (f.binary .minimum) ++
+  arm "Apply (Maximum,a,b)" (f.binary .maximum) ++
   arm "Padded (at,n)" f.padded
 
 /-! ## The program -/
@@ -341,7 +343,7 @@ def stage (e : Element) (sources : List (List α)) (guard : Int) (terms : Option
 
 def program : String :=
   "(* Written by proof/Scone/Host.lean, which also proves what it computes. *)\n" ++
-  "type operation = Plus | Minus | Times\n" ++
+  "type operation = Plus | Minus | Times | Minimum | Maximum\n" ++
   "type index =\n" ++
   "  | Thread (* i, the element of the output *)\n" ++
   "  | Term (* the position in a sum *)\n" ++
@@ -362,9 +364,12 @@ def program : String :=
   "  add : 'a -> 'a -> 'a;\n" ++
   "  sub : 'a -> 'a -> 'a;\n" ++
   "  mul : 'a -> 'a -> 'a;\n" ++
+  "  minimum : 'a -> 'a -> 'a;\n" ++
+  "  maximum : 'a -> 'a -> 'a;\n" ++
   "}\n\n" ++
   "let i32 =\n" ++
-  "  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul }\n\n" ++
+  "  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;\n" ++
+  "    minimum = Int32.min; maximum = Int32.max }\n\n" ++
   placeFun.text ++ "\n" ++ indexFun.text ++ "\n" ++ textFun.text ++ "\n" ++ evalFun.text ++ "\n" ++
   "let code numbers guard terms formula =\n" ++
   "  \"host \" ^ (if numbers.float then \"f32\" else \"i32\") ^ \" \" ^ string_of_int guard ^ \" \"\n" ++
@@ -489,6 +494,8 @@ private def Tree.tag (e : Element) : Tree → List Char
   | .binary .add .. => ['(', 'a', 'd']
   | .binary .sub .. => ['(', 's', 'u']
   | .binary .mul .. => ['(', 'm', 'u']
+  | .binary .minimum .. => ['(', 'm', 'i']
+  | .binary .maximum .. => ['(', 'm', 'a']
   | .padded .. => ['(', 's', 'e']
 
 private theorem place_tag (e : Place) : ∃ rest, e.text.data = e.tag ++ rest := by

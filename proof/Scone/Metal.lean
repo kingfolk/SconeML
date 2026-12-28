@@ -14,6 +14,12 @@ inductive Ty where
   | data
   | bool
 
+-- The operators that all numbers have. The extrema are calls of helpers.
+inductive Operator where
+  | plus
+  | minus
+  | times
+
 -- Each constructor is one closed form of the text, with its own parentheses.
 -- No rule of precedence is needed to read it. The data are int in these examples.
 inductive Expr : Ty → Type where
@@ -21,11 +27,11 @@ inductive Expr : Ty → Type where
   | rows : Expr .uint                                   -- group_count.y
   | term : Expr .uint                                   -- v1, the counter of the loop after v0
   | number (n : Word) : Expr .uint                      -- 65u
-  | binary (op : Arith) (a b : Expr .uint) : Expr .uint -- (a + b)
+  | binary (op : Operator) (a b : Expr .uint) : Expr .uint -- (a + b)
   | quotient (a b : Expr .uint) : Expr .uint            -- k_div(a, b)
   | remainder (a b : Expr .uint) : Expr .uint           -- k_rem(a, b)
   | bits (a : Expr .uint) : Expr .data                  -- as_type<int>(5u)
-  | arith (op : Arith) (a b : Expr .data) : Expr .data  -- k_int(k_uint(a) + k_uint(b))
+  | arith (op : Arith) (a b : Expr .data) : Expr .data  -- k_int(k_uint(a) + k_uint(b)), k_min(a, b)
   | load (k : Nat) (i : Expr .uint) : Expr .data        -- a0[i]
   | less (a b : Expr .uint) : Expr .bool                -- (a < b)
   | both (a b : Expr .bool) : Expr .bool                -- (a && b)
@@ -49,11 +55,26 @@ def number : {t : Element} → Data F t → t.Number F
   | .i32, n => asUint n
   | .f32, x => x
 
+def Operator.apply : Operator → Word → Word → Word
+  | .plus, a, b => a + b
+  | .minus, a, b => a - b
+  | .times, a, b => a * b
+
+-- The bodies of the helpers for int.
+def kMin (a b : Int) : Int := if b < a then b else a
+def kMax (a b : Int) : Int := if a < b then b else a
+
 -- Signed overflow is undefined, so i32 numbers are added as unsigned ones. An
 -- operation on float is what `Floats` says, since nothing may contract it with
--- another one: see the pragma, and the options of the compiler.
+-- another one: see the pragma, and the options of the compiler. So are the
+-- helpers k_minimum and k_maximum.
 def compute (op : Arith) : {t : Element} → Data F t → Data F t → Data F t
-  | .i32, a, b => asInt (op.apply (asUint a) (asUint b))
+  | .i32, a, b => match op with
+    | .add => asInt (Operator.plus.apply (asUint a) (asUint b))
+    | .sub => asInt (Operator.minus.apply (asUint a) (asUint b))
+    | .mul => asInt (Operator.times.apply (asUint a) (asUint b))
+    | .minimum => kMin a b
+    | .maximum => kMax a b
   | .f32, a, b => F.apply op a b
 
 theorem number_hold (x : t.Number F) : number (hold x) = x := by
@@ -64,7 +85,17 @@ theorem number_hold (x : t.Number F) : number (hold x) = x := by
 theorem compute_hold (op : Arith) (x y : t.Number F) :
     compute op (hold x) (hold y) = hold (op.apply x y) := by
   cases t with
-  | i32 => exact congr (congrArg (asInt <| op.apply · ·) BitVec.ofInt_toInt) BitVec.ofInt_toInt
+  | i32 =>
+    have wraps (o : Operator) : asInt (o.apply (asUint (asInt x)) (asUint (asInt y))) =
+        asInt (o.apply x y) := by
+      rw [show asUint (asInt x) = x from BitVec.ofInt_toInt,
+        show asUint (asInt y) = y from BitVec.ofInt_toInt]
+    cases op with
+    | add => exact wraps .plus
+    | sub => exact wraps .minus
+    | mul => exact wraps .times
+    | minimum => exact (apply_ite asInt (y.toInt < x.toInt) y x).symm
+    | maximum => exact (apply_ite asInt (x.toInt < y.toInt) y x).symm
   | f32 => rfl
 
 abbrev Ty.Value (F : Floats) (t : Element) : Ty → Type
@@ -169,7 +200,7 @@ structure Shader where
 -- The number with these bits, see `Element.hidden`.
 def constant : Element → Word → Expr .data
   | .i32, n => .bits (.number n)
-  | .f32, n => .bits (.binary .add (.number n) (.binary .sub .rows (.number 1)))
+  | .f32, n => .bits (.binary .plus (.number n) (.binary .minus .rows (.number 1)))
 
 -- The body of the loop:
 --   v0 = k_int(k_uint(v0) + k_uint(term));
@@ -260,18 +291,26 @@ def Shader.accesses (s : Shader) : Nat := match s.body with
 
 /-! ## The text -/
 
-def symbol : Arith → String
-  | .add => " + "
-  | .sub => " - "
-  | .mul => " * "
+def Operator.symbol : Operator → String
+  | .plus => " + "
+  | .minus => " - "
+  | .times => " * "
 
 def Element.metal : Element → String
   | .i32 => "int"
   | .f32 => "float"
 
-def Element.combine (op : Arith) (a b : String) : Element → String
-  | .i32 => "k_int(k_uint(" ++ a ++ ")" ++ symbol op ++ "k_uint(" ++ b ++ "))"
-  | .f32 => "(" ++ a ++ symbol op ++ b ++ ")"
+def Element.combine (op : Arith) (a b : String) (t : Element) : String :=
+  let wrapped (o : Operator) := match t with
+    | .i32 => "k_int(k_uint(" ++ a ++ ")" ++ o.symbol ++ "k_uint(" ++ b ++ "))"
+    | .f32 => "(" ++ a ++ o.symbol ++ b ++ ")"
+  let call (name : String) := name ++ "(" ++ a ++ ", " ++ b ++ ")"
+  match op with
+  | .add => wrapped .plus
+  | .sub => wrapped .minus
+  | .mul => wrapped .times
+  | .minimum => call (match t with | .i32 => "k_min" | .f32 => "k_minimum")
+  | .maximum => call (match t with | .i32 => "k_max" | .f32 => "k_maximum")
 
 -- The variables of the sums are v0, v1 and so on, and the counter follows them.
 def Expr.text (t : Element) (sums : Nat) : {y : Ty} → Expr y → String
@@ -279,7 +318,7 @@ def Expr.text (t : Element) (sums : Nat) : {y : Ty} → Expr y → String
   | _, .rows => "group_count.y"
   | _, .term => s!"v{sums}"
   | _, .number n => s!"{n.toNat}u"
-  | _, .binary op a b => "(" ++ a.text t sums ++ symbol op ++ b.text t sums ++ ")"
+  | _, .binary op a b => "(" ++ a.text t sums ++ op.symbol ++ b.text t sums ++ ")"
   | _, .quotient a b => "k_div(" ++ a.text t sums ++ ", " ++ b.text t sums ++ ")"
   | _, .remainder a b => "k_rem(" ++ a.text t sums ++ ", " ++ b.text t sums ++ ")"
   | _, .bits a => s!"as_type<{Element.metal t}>(" ++ a.text t sums ++ ")"
@@ -295,23 +334,39 @@ inductive Helper where
   | convert
   | quotient
   | remainder
+  | minimum
+  | maximum
   deriving DecidableEq
+
+def Element.helper (op : Arith) (t : Element) : List Helper := match op with
+  | .add | .sub | .mul => if t = .i32 then [.convert] else []
+  | .minimum => [.minimum]
+  | .maximum => [.maximum]
 
 def Expr.calls (t : Element) : {y : Ty} → Expr y → List Helper
   | _, .thread | _, .rows | _, .term | _, .number _ => []
   | _, .binary _ a b | _, .less a b | _, .both a b => a.calls t ++ b.calls t
   | _, .quotient a b => .quotient :: (a.calls t ++ b.calls t)
   | _, .remainder a b => .remainder :: (a.calls t ++ b.calls t)
-  | _, .arith _ a b => (if t = .i32 then [.convert] else []) ++ (a.calls t ++ b.calls t)
+  | _, .arith op a b => Element.helper op t ++ (a.calls t ++ b.calls t)
   | _, .bits a | _, .load _ a => a.calls t
   | _, .choose c a b => c.calls t ++ (a.calls t ++ b.calls t)
 
-def helpers (calls : List Helper) : String :=
+-- The helpers for float read the bits. They make subnormal numbers zeros, and
+-- compare integers.
+def helpers (t : Element) (calls : List Helper) : String :=
   let quotient := calls.contains .quotient
   let remainder := calls.contains .remainder
-  (if calls.isEmpty then "" else
+  let minimum := calls.contains .minimum
+  let maximum := calls.contains .maximum
+  (if calls.contains .convert || quotient || remainder then
     "inline int k_int(uint x) { return as_type<int>(x); }\n" ++
-    "inline uint k_uint(int x) { return as_type<uint>(x); }\n") ++
+    "inline uint k_uint(int x) { return as_type<uint>(x); }\n" else "") ++
+  (if t = .f32 && (minimum || maximum) then
+    "inline float k_flush(float x) {\n" ++
+    "  const uint bits = as_type<uint>(x);\n" ++
+    "  return as_type<float>((bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u\n" ++
+    "                                                           : bits);\n}\n" else "") ++
   (if quotient then
     "// The Metal compiler divides before it tests a condition and then assumes that\n" ++
     "// the divisor was valid. So the division never gets an invalid one, and masks\n" ++
@@ -331,7 +386,28 @@ def helpers (calls : List Helper) : String :=
     "  const uint result = k_uint(a / k_divisor(b));\n" ++
     "  return k_int(((result ^ (0u - minus)) + minus) & (zero - 1u));\n}\n" else "") ++
   (if remainder then
-    "inline int k_rem(int a, int b) { return a % k_divisor(b); }\n" else "")
+    "inline int k_rem(int a, int b) { return a % k_divisor(b); }\n" else "") ++
+  match t with
+  | .i32 =>
+    (if minimum then
+      "template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }\n" else "") ++
+    (if maximum then
+      "template <typename T> inline T k_max(T a, T b) { return a < b ? b : a; }\n" else "")
+  | .f32 =>
+    (if minimum || maximum then
+      "// Integers compare the bits, so that no order of floats is left to the Metal\n" ++
+      "// compiler: -0 is less than +0, and a NaN is the result.\n" ++
+      "inline float k_ordered(float a, float b, bool least) {\n" ++
+      "  const int x = as_type<int>(k_flush(a)), y = as_type<int>(k_flush(b));\n" ++
+      "  const int p = x ^ (x >> 31 & 0x7fffffff), q = y ^ (y >> 31 & 0x7fffffff);\n" ++
+      "  const bool first = least ? p < q : q < p;\n" ++
+      "  const bool nan = (x & 0x7fffffff) > 0x7f800000;\n" ++
+      "  const bool other = (y & 0x7fffffff) > 0x7f800000;\n" ++
+      "  return as_type<float>(nan || (first && !other) ? x : y);\n}\n" else "") ++
+    (if minimum then
+      "inline float k_minimum(float a, float b) { return k_ordered(a, b, true); }\n" else "") ++
+    (if maximum then
+      "inline float k_maximum(float a, float b) { return k_ordered(a, b, false); }\n" else "")
 
 def Shader.calls (t : Element) (s : Shader) : List Helper := match s.body with
   | .value value => value.calls t
@@ -358,7 +434,7 @@ def Shader.statements (t : Element) (s : Shader) : String := match s.body with
 
 def Shader.text (t : Element) (s : Shader) : String :=
   "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC FP_CONTRACT OFF\n" ++
-  helpers (s.calls t) ++
+  helpers t (s.calls t) ++
   "kernel void compute_kernel(\n" ++
   String.join ((List.range s.sources).map fun k =>
     s!"    device const {Element.metal t} *a{k} [[buffer({k})]],\n") ++
@@ -378,8 +454,8 @@ def index : Index → Expr .uint
   | .thread => .thread
   | .term => .term
   | .number n => .number (BitVec.ofNat 32 n)
-  | .plus a b => .binary .add (index a) (index b)
-  | .times a n => .binary .mul (index a) (.number (BitVec.ofNat 32 n))
+  | .plus a b => .binary .plus (index a) (index b)
+  | .times a n => .binary .times (index a) (.number (BitVec.ofNat 32 n))
   | .quotient a n => .quotient (index a) (.number (BitVec.ofNat 32 n))
   | .remainder a n => .remainder (index a) (.number (BitVec.ofNat 32 n))
 
@@ -463,11 +539,11 @@ theorem index_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point)
   | plus x y hx hy =>
     simp only [Index.fits, Bool.and_eq_true] at fits
     simp only [index, Expr.reads, eval_bind, eval_pure, hx fits.2.1 (at_left known),
-      hy fits.2.2 (at_right known), Arith.apply, Index.eval, Option.bind_some, BitVec.ofNat_add]
+      hy fits.2.2 (at_right known), Index.eval, Option.bind_some, BitVec.ofNat_add]
     rfl
   | times x n hx =>
     simp only [Index.fits, Bool.and_eq_true] at fits
-    simp only [index, Expr.reads, eval_bind, eval_pure, eval_value, hx fits.2.1 known, Arith.apply,
+    simp only [index, Expr.reads, eval_bind, eval_pure, eval_value, hx fits.2.1 known,
       Index.eval, Option.bind_some, BitVec.ofNat_mul]
     rfl
   | quotient x n hx =>
@@ -493,7 +569,7 @@ theorem constant_sound (b : Buffers (t.Number F)) (r : Registers) (one : r.rows 
   cases t with
   | i32 => rfl
   | f32 =>
-    simp only [constant, Expr.reads, eval_bind, eval_pure, one, Arith.apply]
+    simp only [constant, Expr.reads, eval_bind, eval_pure, one]
     exact congrArg (fun w => some (hold (Arithmetic.word w))) (BitVec.add_zero v)
 
 -- Wrapping on the unsigned bits is the arithmetic of the source language, and

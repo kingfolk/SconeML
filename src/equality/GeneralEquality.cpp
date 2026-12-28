@@ -422,8 +422,8 @@ private:
         {TensorOp::Exponential, Op::Exponential},
         {TensorOp::Logarithm, Op::Logarithm},
         {TensorOp::HyperbolicTangent, Op::HyperbolicTangent},
-        {TensorOp::Minimum, Op::Minimum},
-        {TensorOp::Maximum, Op::Maximum}};
+        {TensorOp::Minimum, Op::OrderedMinimum},
+        {TensorOp::Maximum, Op::OrderedMaximum}};
     const bool isInteger = n.dtype == TensorDType::I32;
     // Programs compute with f32 numbers.
     const auto type = isInteger ? Element::I32 : Element::F32;
@@ -443,11 +443,8 @@ private:
       return narrow(t.choose(isZero, x[2], x[1]));
     }
     const auto found = Operations.find(n.op);
-    if (found == Operations.end() ||
-        (!isInteger &&
-         (n.op == TensorOp::Minimum || n.op == TensorOp::Maximum)))
-      throw Open("proofs for all sizes do not cover min and max of "
-                 "floating-point numbers");
+    if (found == Operations.end())
+      throw Open("proofs for all sizes do not cover this operation");
     if (exact && n.dtype == TensorDType::F32)
       return normalized(found->second, x[0], x[1]);
     const bool compares = n.op == TensorOp::Less || n.op == TensorOp::Equal;
