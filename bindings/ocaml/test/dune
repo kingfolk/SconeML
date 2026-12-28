@@ -135,3 +135,12 @@
  (modules digits_contracts)
  (libraries scone digits)
  (preprocess (pps ppx_scone)))
+
+(executable
+ (name programs_1_0)
+ (modules programs_1_0)
+ (libraries scone)
+ (preprocess (pps ppx_scone)))
+(rule
+ (alias runtest)
+ (action (run ./programs_1_0.exe)))

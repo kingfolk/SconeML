@@ -14,8 +14,11 @@ FIRST_PACKAGE = (0, 4, 0)
 NUMBER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 HEADING = re.compile(rf'^## ({NUMBER}) \((in development|\d{{4}}-\d\d-\d\d)\)$', re.M)
 UNWRITTEN = 'Nothing yet.'
-# Later versions keep the declarations of the header, see test/runner/ABIChecks.py.
-HEADER, RELEASED_HEADER = 'include/sconeml.h', 'test/abi/released.h'
+# Later versions keep what these declare, see docs/compatibility.md.
+INTERFACES = {'include/sconeml.h': 'test/abi/released.h',
+              'bindings/ocaml/lib/scone.mli': 'test/abi/released-scone.mli',
+              'bindings/ocaml/files/safetensors.mli': 'test/abi/released-safetensors.mli',
+              'bindings/ocaml/files/json.mli': 'test/abi/released-json.mli'}
 
 
 class Problem(Exception):
@@ -87,8 +90,9 @@ class Repository:
             raise Problem('CHANGELOG.md: only the first version can be in development')
         if version == number and text in ('', UNWRITTEN):
             raise Problem(f'CHANGELOG.md: {number} says nothing')
-        if version == number and self.read(HEADER) != self.read(RELEASED_HEADER):
-            raise Problem(f'{RELEASED_HEADER}: differs from {HEADER} of the release')
+        for name, copy in INTERFACES.items():
+            if version == number and self.read(name) != self.read(copy):
+                raise Problem(f'{copy}: differs from {name} of the release')
         released = [s[0] for s in sections if s[1] != 'in development']
         if not released:
             raise Problem('CHANGELOG.md: no version was released')
@@ -113,7 +117,8 @@ class Repository:
         self.write('CHANGELOG.md', text.replace(
             f'## {number} (in development)', f'## {number} ({date.isoformat()})', 1))
         self.change(number, number)
-        self.write(RELEASED_HEADER, self.read(HEADER))
+        for name, copy in INTERFACES.items():
+            self.write(copy, self.read(name))
         return self.check()
 
     def develop(self, number):
