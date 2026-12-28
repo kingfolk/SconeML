@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0 (in development)
+
+Nothing yet.
+
 ## 0.9.0 (2026-12-28)
 
 The [checked path](docs/verified-plans.md) now reaches the smallest layer of a network:
