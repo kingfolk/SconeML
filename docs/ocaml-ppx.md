@@ -35,6 +35,8 @@ let () = Array.iter (Printf.printf "%g\n") (values_f32 result)
 Parameter names declare all inputs. `Kernel.compile` accepts the signature in
 any order, requires exactly one entry for each declared name, creates the builder
 in declaration order and closes it after producing an independent program.
+They have ASCII letters, digits and underscores, and are no words of the [text form](tensor-program-cli.md),
+such as `sum`, `matmul` or `axis`. Local names can be any names of OCaml.
 A parameter can name its [type](element-types.md), as in `fun (tokens : i32) x ->
 ...`; such kernels are compiled by `Kernel.compile_any`.
 Tensor binding order at execution remains independent. Constant-only expressions

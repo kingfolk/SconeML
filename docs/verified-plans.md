@@ -16,6 +16,11 @@ After [building the OCaml binding](ocaml-binding.md#build-and-run), run
 Add `--require-metal` to require all four combinations of devices. The CPU
 path runs without a GPU or solver. The GPU stages also need z3.
 
+Some of these programs are random. [One generator](../bindings/ocaml/test/source_generator.ml) writes
+them as OCaml text, with names that hide each other, operators and `sum`, and computes the
+expected results itself. Set `SCONEML_TEST_SEED` to another number than 1 when you build the
+tests to get other programs. A failure names the seed and the program.
+
 ## Example
 
 ```ocaml
@@ -253,9 +258,9 @@ The checker can validate a GPU plan on a machine without a GPU.
 Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each pass
 halves the number of terms of each sum, rounded up. A final odd term is added to zero, the last
 pass also adds zero to its result, and the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
-them. The device queue orders dependent Metal stages. A host read waits for all outstanding
-submissions of the plan, and a host write completes before the next launch. Reads and launches
-propagate errors. The binding attempts to drain outstanding work and closes the private buffers on
+them. The device queue orders dependent Metal stages. Each read and write of the host waits for all
+outstanding submissions of the plan, and a write completes before the next launch. They and the
+launches propagate errors. The binding attempts to drain outstanding work and closes the private buffers on
 exceptional exits too.
 
 ## Metal source
