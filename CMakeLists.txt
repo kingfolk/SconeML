@@ -741,6 +741,8 @@ add_test(NAME documentation_links
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/DocumentationChecks.py)
 add_test(NAME sconeml_cli_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CLIChecks.py --cli $<TARGET_FILE:sconeml>)
+add_test(NAME sconeml_answers_1_0 COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/AnswerChecks.py --cli $<TARGET_FILE:sconeml>)
 # Runs the solver z3.
 add_test(NAME sconeml_check_contracts COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/CheckCommandChecks.py --cli $<TARGET_FILE:sconeml>)

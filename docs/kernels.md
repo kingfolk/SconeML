@@ -173,7 +173,7 @@ T         f32 f16 i32 u32, and with x2 or x4 a vector: f16x4
 E         NAME  (u32 N)  (i32 N)  (f32 0xBITS)  (f16 0xBITS)  (bool true)
           (vector T E...)  (component E N)
           (load ARRAY INDEX [N])  (length ARRAY)  (select E E E)  (convert T E)  (bits T E)
-          add sub mul div rem neg abs min max fma floor sqrt exp log tanh
+          add sub mul div rem neg abs min max minimum maximum fma floor sqrt exp log tanh
           and or xor not shl shr lt le eq ne
           (global_id AXIS) local_id group_id group_count global_count (local_index) (lane) (lane_count) (subgroup_id)
 N         a decimal number, also for u32; BITS are hexadecimal
