@@ -1577,8 +1577,8 @@ module Verified = struct
     let run () =
       Array.iteri (fun i x -> B.copy_in slots.(i) 0 x.data) inputs;
       List.iter (fun (s,k) ->
-        (* A host read drains this plan. Consecutive GPU stages can stay
-           in flight together on the ordered device queue. *)
+        (* Reads and writes of the host drain this plan. Consecutive GPU stages
+           can stay in flight together on the ordered device queue. *)
         let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
         match k with
         | Host_loop -> host element numbers s sources output

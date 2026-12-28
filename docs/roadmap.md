@@ -11,7 +11,8 @@ The aim of this version is that checked plans are practical for programs of f32.
    nearly all of the time of a small one.
 2. [x] M74: `sum` of f32 in [checked plans](verified-plans.md#f32), of all elements and along an axis,
    with the order of additions proven and the bits of ordinary programs.
-3. [ ] M75: Random programs that compare checked plans of f32 with ordinary ones.
+3. [x] M75: Random programs of i32 and f32, also as OCaml text, that compare checked plans with ordinary
+   ones and with a third implementation, and tests with other modes of the processor.
 
 ## The way to version 1.0
 

@@ -153,7 +153,18 @@ let forms device () =
 let f32_edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;0x20000000l;
   0x20000001l;0x33800000l;0x34000000l;0x3effffffl;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x4b800001l;
   0x7f7fffffl;0x7f800000l;0x7fc00000l;0x7f800001l|]
+external set_flushing : bool -> unit = "trust_set_flushing"
 let f32_rules () =
+  (* The host has its rules also if the processor itself makes small numbers zero. *)
+  let flushing source inputs =
+    let plan = V.compile_source ~checker F32 (signature inputs) source in
+    Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+      set_flushing true;
+      let result = Fun.protect ~finally:(fun () -> set_flushing false) (fun () ->
+        require (Sys.opaque_identity 0x1p-1000 *. Sys.opaque_identity 0x1p-60 = 0.) "small numbers are not zero";
+        V.execute plan inputs) in
+      bits result) in
+  let runs = flushing :: List.map (fun device -> f32_run ~device) devices in
   let edges = Array.append f32_edges (Array.map (Int32.logor 0x80000000l) f32_edges) in
   let n = Array.length edges and more = 20_000 and state = Random.State.make [|72|] in
   let int = Random.State.int state in
@@ -171,12 +182,12 @@ let f32_rules () =
     let p = Kernel.compile F32 (signature inputs) definition in
     let expected = bits (execute p inputs) in
     close_program p;
-    List.iter (fun device ->
+    List.iter (fun run ->
       Array.iteri (fun i found ->
         if not (same found expected.(i)) then
           let x,y = pairs.(i) in
           failwith (Printf.sprintf "%s of %08lx and %08lx is %08lx, not %08lx" what x y found expected.(i)))
-        (f32_run ~device source inputs)) devices) [
+        (run source inputs)) runs) [
     "the sum",[%verified fun x y s -> let _ = s in x + y],[%scone fun x y s -> let _ = s in x + y];
     "the difference",[%verified fun x y s -> let _ = s in x - y],[%scone fun x y s -> let _ = s in x - y];
     "the product",[%verified fun x y s -> let _ = s in x * y],[%scone fun x y s -> let _ = s in x * y];
@@ -207,10 +218,10 @@ let f32_rules () =
     let p = Kernel.compile F32 (signature inputs) [%scone fun x y -> matmul x y] in
     let expected = bits (execute p inputs) in
     close_program p;
-    List.iter (fun device ->
+    List.iter (fun run ->
       Array.iteri (fun i found -> if not (same found expected.(i)) then
         failwith (Printf.sprintf "element %d of a product of %s is %08lx, not %08lx" i what found expected.(i)))
-        (f32_run ~device [%verified fun x y -> matmul x y] inputs)) devices) [
+        (run [%verified fun x y -> matmul x y] inputs)) runs) [
     "small numbers",(fun () -> 62 + int 4),(fun () -> 63 + int 4);
     "all numbers",(fun () -> 1 + int 254),(fun () -> 1 + int 254);
     "similar numbers",(fun () -> 126 + int 3),(fun () -> 126 + int 3)];

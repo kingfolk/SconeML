@@ -100,10 +100,27 @@
  (modules gpt2_check)
  (libraries scone gpt2 gpt2_reference unix))
 
+(library
+ (name verified_reference)
+ (modules verified_reference))
+; Random programs as OCaml text, to run them through the parser and both PPX.
+(executable
+ (name source_generator)
+ (modules source_generator)
+ (libraries verified_reference))
+(rule
+ (with-stdout-to generated_sources.ml
+  (run ./source_generator.exe %{env:SCONEML_TEST_SEED=1})))
+(library
+ (name generated_sources)
+ (modules generated_sources)
+ (libraries scone)
+ (flags (:standard -w -a))
+ (preprocess (pps ppx_scone)))
 (executable
  (name verified_contracts)
  (modules verified_contracts)
- (libraries scone unix)
+ (libraries scone unix verified_reference generated_sources)
  (preprocess (pps ppx_scone)))
 
 (executable

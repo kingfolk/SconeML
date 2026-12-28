@@ -369,10 +369,12 @@ void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
 void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
   if (trace) {
     Lock lock(runtime().mutex);
-    if (offset || trace->invalid || !trace->pending.empty() || trace->sealed) {
+    if (offset || trace->invalid || trace->sealed) {
       trace->invalid = true;
       throw std::runtime_error("unexpected verified queue write");
     }
+    // A host stage without sources has no read that waits for the device.
+    trace->complete(lock);
   }
   if (!in.empty() && in.size() == bytes) {
     auto &r = runtime();
@@ -391,8 +393,9 @@ void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
   }
   if (trace) {
     Lock lock(runtime().mutex);
-    // The new live prefix has a host producer, even for partial writes.
-    if (!in.empty())
+    // The new live prefix has a host producer, even if it is a part of the
+    // buffer or empty.
+    if (memory)
       memory->writer = nullptr;
     trace->record('w', {slot, in.size()});
   }

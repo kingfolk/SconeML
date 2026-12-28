@@ -203,6 +203,39 @@ void queueTraces() {
                     std::string::npos,
             "wrong producers of several sources");
   }
+  // A write of the host waits for the launches of its run, as a read does.
+  {
+    auto first = std::make_unique<DeviceBuffer>(4);
+    auto second = std::make_unique<DeviceBuffer>(4);
+    DeviceBuffer *both[] = {first.get(), second.get()};
+    const auto mixed = runtime::traceQueue(both);
+    auto stage = launch({{first.get(), Access::ReadWrite}}, "",
+                        {{1, 1, 1}, {32, 1, 1}});
+    write(*second, std::vector<uint32_t>{5});
+    require(stage->waits && read<uint32_t>(*second)[0] == 5,
+            "a verified write must wait for the device");
+    runtime::finishQueue(*mixed);
+    first.reset();
+    second.reset();
+    const auto text = split(runtime::queueEvents(*mixed)).second;
+    const auto start = std::to_string(std::stoull(text.substr(2)));
+    require(text == "g:" + start + ":0:1:1:1:32:1:1,c:" + start +
+                        ",w:1:4,r:1:4:0,s,d:0,d:1",
+            "wrong order of a host write and completions");
+  }
+  // The host also produces the empty tensor that it writes over another one.
+  {
+    auto reused = std::make_unique<DeviceBuffer>(4);
+    DeviceBuffer *one[] = {reused.get()};
+    const auto empty = runtime::traceQueue(one);
+    launch({{reused.get(), Access::ReadWrite}}, "", {{1, 1, 1}, {32, 1, 1}});
+    reused->write(0, {});
+    reused->read(0, {});
+    runtime::finishQueue(*empty);
+    reused.reset();
+    require(split(runtime::queueEvents(*empty)).second.ends_with(",w:0:0,r:0:0:0,s,d:0"),
+            "wrong producer of an empty tensor");
+  }
   // Memory that a dropped buffer leaves in use is not given to a run.
   {
     auto dropped = std::make_unique<DeviceBuffer>(4096);
