@@ -99,6 +99,26 @@ jobs:
           opam exec --set-switch --switch sconeml -- \
             tools/validate-package.sh dist/sconeml-*-macos-arm64.tar.xz --require-metal
 
+      # What docs/trusted-base.md assumes about the device. No other job has Lean and Metal.
+      - name: Check plans of the packaged library with Lean and Metal
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" \
+            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-darwin_aarch64.tar.zst
+          echo "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf  $RUNNER_TEMP/lean.tar.zst" | shasum -a 256 -c -
+          zstd -dc "$RUNNER_TEMP/lean.tar.zst" | tar -xf - -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/lean-4.24.0-darwin_aarch64/bin:$PATH"
+          (cd proof && lake build)
+          python3 proof/check.py
+          mkdir "$RUNNER_TEMP/package"
+          tar -xf dist/sconeml-*-macos-arm64.tar.xz -C "$RUNNER_TEMP/package" --strip-components 1
+          export SCONEML_INCLUDE_DIR="$RUNNER_TEMP/package/include" SCONEML_LIBRARY_DIR="$RUNNER_TEMP/package/lib"
+          opam exec --set-switch --switch sconeml -- dune build --root bindings/ocaml \
+            ./test/verified_contracts.exe ./test/trust_contracts.exe
+          checker="$PWD/proof/.lake/build/bin/sconeml-proof"
+          tests=bindings/ocaml/_build/default/test
+          "$tests/verified_contracts.exe" "$checker" --require-metal
+          python3 bindings/ocaml/test/check_trust.py --tests "$tests/trust_contracts.exe" "$checker" --require-metal
+
       - name: Keep the package
         uses: actions/upload-artifact@v7
         with:

@@ -21,8 +21,8 @@ opam exec --switch sconeml -- tools/validate-ocaml.sh build
 opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
-The switch creation commands are one-time setup; reuse an existing compatible
-switch instead. The package requires OCaml >=5.4, Dune >=3.15 and ppxlib >=0.39. CI tests
+The last command needs the [checker of verified plans](testing.md). The switch creation commands
+are one-time setup; reuse an existing compatible switch instead. The package requires OCaml >=5.4, Dune >=3.15 and ppxlib >=0.39. CI tests
 the latest OCaml on macOS and 5.4 on Linux. The script sets absolute `SCONEML_INCLUDE_DIR` and
 `SCONEML_LIBRARY_DIR` for Dune's C stubs and linker, builds all binding targets,
 always executes the tests (not just a cached test alias) and checks negative

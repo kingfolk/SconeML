@@ -90,8 +90,10 @@ one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary
 exact result is rounded once to the nearest number, and subnormal operands and results become
 zeros of the same sign. A matrix product starts at zero, rounds each product and each sum, and
 adds zero at the end, so that no element is `-0.`. The first plan with a GPU stage for f32
-compares the device with the host at the edges of these rules, and is rejected if they differ. [A
-test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked plan
+compares the device with the host at the edges of these rules, and is rejected if they differ. The
+host rounds to nearest only if the thread is in this mode, which is the usual one and which C code
+can change. In another mode this comparison and plans with a host stage raise `Invalid_argument`.
+[A test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked plan
 returns the bits of the ordinary program. All NaNs count as one number, and their bits can differ.
 A view keeps subnormal numbers.
 

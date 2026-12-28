@@ -10,7 +10,8 @@ is not proven, but one of the 13 [assumptions with a test](docs/trusted-base.md#
 - [Checked plans](docs/verified-plans.md#programs) take programs of f32 with `+`, `-`, `*`, `matmul` of
   two matrices and views. Lean proves that a plan has the operations of the program in its order.
   The first plan with a GPU stage for f32 compares the device with the host, and is rejected if
-  they round differently. There is no `sum` of f32 yet.
+  they round differently. Stages on the host need the usual rounding mode, to nearest. There is no
+  `sum` of f32 yet.
 - They also take tensors with up to 8 axes, `transpose`, `reshape`, `broadcast`, and shapes that
   repeat along axes of extent one. Lean proves that each stage reads the right elements. `sum`
   along one axis works for i32.
@@ -25,6 +26,8 @@ is not proven, but one of the 13 [assumptions with a test](docs/trusted-base.md#
   `SCONEML_I32_GRAPH_CAPACITY` is larger.
 - The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
   for 0.9.0. Evidence of version 0.8 can only be replayed with the checker of 0.8.
+- `tools/validate-ocaml.sh --require-metal` fails without `SCONEML_METAL_CHECKER`. Before, it left
+  out all tests of checked plans. The package for a release is now checked with them too.
 
 ## 0.8.0 (2026-12-27)
 

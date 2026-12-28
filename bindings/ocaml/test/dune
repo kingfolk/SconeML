@@ -110,4 +110,5 @@
  (name trust_contracts)
  (modules trust_contracts)
  (libraries scone unix)
+ (foreign_stubs (language c) (names trust_stubs))
  (preprocess (pps ppx_scone)))
