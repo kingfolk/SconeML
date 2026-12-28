@@ -39,7 +39,7 @@ checker requires.
 | A3 | The path given as `checker` leads to the checker built from these files. Each of its answers arrives unchanged, and is for the request with its number | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
 | A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slot of the result | `evidence` in `bindings/ocaml/test/verified_contracts.ml` |
 | A5 | OCaml runs the few forms of `host_stage.ml` as `Host.lean` says | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |
-| A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |
+| A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
 | A8 | The device runs each thread of a grid to its end. If the threads do not race, their loads and stores have the effect of some order of them. Stages that share a buffer run one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
 | A9 | Copies between OCaml arrays and device memory keep every bit | `copies` in `bindings/ocaml/test/trust_contracts.ml` |

@@ -1,4 +1,4 @@
-import Scone.Index
+import Scone.Tiles
 
 /- Plans. A slot holds the live prefix of a value, whatever the capacity of
 its buffer. The checker follows which node of the graph each slot holds.
@@ -105,6 +105,22 @@ def Formula.fits (limit : Point) : Formula → Bool
   | .binary _ x y => x.fits limit && y.fits limit
   | .padded e n => e.fits limit && decide (n < 2^32)
 
+-- See Index.place.
+def Formula.place (f : Formula) (row column : Index) (n : Nat) : Formula := match f with
+  | .load k e => .load k (e.place row column n)
+  | .constant v => .constant v
+  | .binary op x y => .binary op (x.place row column n) (y.place row column n)
+  | .padded e k => .padded (e.place row column n) k
+
+theorem Formula.place_eval (fetch : Nat → Nat → α) (f : Formula) (row column : Index) (n : Nat)
+    (p : Point) (inside : column.eval p < n) : (f.place row column n).evalAt fetch p =
+      f.evalAt fetch ⟨row.eval p * n + column.eval p, p.term⟩ := by
+  induction f with
+  | load k e => simp only [place, evalAt, e.place_eval row column n p inside]
+  | constant v => rfl
+  | binary op x y hx hy => simp only [place, evalAt, hx, hy]
+  | padded e k => simp only [place, evalAt, e.place_eval row column n p inside]
+
 -- Only the terms of a sum have a position.
 def Formula.counts : Formula → Bool
   | .load _ e | .padded e _ => e.counts
@@ -129,6 +145,7 @@ structure Step where
   dst : Nat
   count : Nat               -- number of terms of each sum
   guard : Nat               -- length of the output
+  columns : Nat             -- of a result in tiles, or 0 if the thread i has the element i
   groups : Nat
   srcs : List (Nat × Nat)   -- slot, and the version that it must hold
   deriving Repr
@@ -136,6 +153,24 @@ structure Step where
 def Step.terms (t : Step) : Option Nat := if t.kind = .fold then some t.count else none
 
 def Step.limit (t : Step) : Point := ⟨t.guard, t.terms.getD 1⟩
+
+def Step.rows (t : Step) : Nat := t.guard / t.columns
+
+-- An element that a thread computes. It has its own formula, over the index of
+-- the thread. A thread at the edge of a result has fewer elements: only those with
+-- all of these indices below their bounds.
+structure Lane where
+  formula : Formula
+  element : Index
+  inside : List (Index × Nat)
+
+-- A lane past the edge computes the number of another element and does not store it.
+def Step.lanes (t : Step) (f : Formula) : List Lane :=
+  if t.columns = 0 then [⟨f, .thread, []⟩] else (List.range 8).map fun i =>
+    let row := tileRow t.columns (i / 2)
+    let column := tileColumn t.columns (i % 2)
+    ⟨f.place (.remainder row t.rows) (.remainder column t.columns) t.columns,
+      .plus (.times row t.columns) column, [(row, t.rows), (column, t.columns)]⟩
 
 inductive Content where
   | node (id : Nat)
@@ -195,10 +230,19 @@ structure Stage where
   formula : Formula
   limits : List Nat         -- live length of each source
 
+-- The threads that compute something, with the terms of each element.
+def Step.points (t : Step) : Point :=
+  ⟨if t.columns = 0 then t.guard else t.groups * width t.gpu, t.terms.getD 1⟩
+
+def Lane.fits (limit : Point) (l : Lane) : Bool :=
+  l.formula.fits limit && l.element.fits limit &&
+    l.inside.all fun (e, n) => e.fits limit && decide (n < 2^32)
+
 -- What makes every number of a stage a 32-bit word. A loop also counts up to
 -- the number of terms, which it compares as a signed number.
 def Step.Sized (t : Step) (f : Formula) : Prop :=
-  f.fits t.limit = true ∧ t.terms.getD 0 < 2^31 ∧ (t.terms = none → f.counts = false)
+  f.fits t.limit = true ∧ t.terms.getD 0 < 2^31 ∧ (t.terms = none → f.counts = false) ∧
+  ∀ l ∈ t.lanes f, l.fits t.points = true
 
 instance (t : Step) (f : Formula) : Decidable (t.Sized f) := by
   unfold Step.Sized; infer_instance
@@ -206,12 +250,20 @@ instance (t : Step) (f : Formula) : Decidable (t.Sized f) := by
 def heldBy (env : Slots) (t : Step) : List (Option Content) :=
   t.srcs.map (fun s => (env s.1).map Entry.content)
 
+-- A sum on the device can have its result in tiles.
+def Step.Divided (t : Step) : Prop :=
+  if t.columns = 0 then t.groups = (t.guard + width t.gpu - 1) / width t.gpu
+  else t.gpu = true ∧ t.kind = .fold ∧ t.guard = t.rows * t.columns ∧
+    t.groups = tiles t.rows * tiles t.columns
+
+instance (t : Step) : Decidable t.Divided := by
+  unfold Step.Divided; infer_instance
+
 def Step.Placed (t : Step) (inputs : Nat) (env : Slots) : Prop :=
   inputs ≤ t.dst ∧ t.dst < maxSlots ∧ t.srcs.length ≤ maxSources ∧
   (∀ s ∈ t.srcs, s.1 ≠ t.dst) ∧
   (∀ s ∈ t.srcs, (env s.1).map Entry.version = some s.2) ∧
-  t.groups = (t.guard + width t.gpu - 1) / width t.gpu ∧
-  t.groups * width t.gpu < 2^32
+  t.Divided ∧ t.groups * width t.gpu < 2^32
 
 instance (t : Step) (inputs : Nat) (env : Slots) : Decidable (t.Placed inputs env) := by
   unfold Step.Placed; infer_instance
@@ -390,7 +442,7 @@ theorem collect_total {β : Type} (xs : List (Option β)) (h : ∀ x ∈ xs, x.i
 def Stage.sources (s : Stage) (mem : Memory α) : Option (List (List α)) :=
   collect (s.step.srcs.map (fun s => mem s.1))
 
--- Every active thread stores the value of the lowered expression, or the sum of
+-- Each element is the value of the lowered expression, or the sum of
 -- its values. Adding zero to a sum changes only -0.
 def Stage.value (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
   match s.step.terms with
@@ -505,7 +557,7 @@ theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
     · contradiction
 
 -- Element e of the row k of a matrix is inside if the row is.
-private theorem row_below (n width k e : Nat) (low : e < width) :
+theorem row_below (n width k e : Nat) (low : e < width) :
     k * width + e < n * width ↔ k < n := by
   constructor
   · intro h

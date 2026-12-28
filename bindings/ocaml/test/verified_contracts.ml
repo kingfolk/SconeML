@@ -421,6 +421,34 @@ let layer () =
       replay ~what:("trace " ^ changed) record false
     end) (mutations events)) configs
 
+(* Large products have their result in tiles on the GPU. Those at the edge have fewer
+   rows or columns. The bits are those of ordinary programs. *)
+let tiles () =
+  let test name source definition inputs columns =
+    let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+    let p = Kernel.compile F32 signature definition in
+    let expected = bits (execute p inputs) in
+    require (bits (execute ~backend:Metal p inputs) = expected) (name ^ " differs on Metal");
+    close_program p;
+    let plan = V.compile_source ~checker ~map:GPU ~reduce:GPU F32 signature source in
+    let used = List.filter_map (fun text -> match String.split_on_char ':' text with
+      | "2" :: _ :: "1" :: _ :: _ :: _ :: columns :: _ -> Some (int_of_string columns)
+      | _ -> None) (V.evidence plan) in
+    require (used = columns) (name ^ " has other tiles");
+    let result,record = V.execute_with_evidence plan inputs in
+    V.close plan;
+    require (bits result = expected) (name ^ " differs");
+    replay (Array.of_list record) true in
+  let matrix m n = tensor_f32 ~shape:[|m;n|] (Array.init (m*n) (fun i -> float (i*i mod 1009 - 504) *. 0.0625e-2)) in
+  List.iter (fun (m,k,n,columns) ->
+    test (Printf.sprintf "a product of %dx%d and %dx%d" m k k n)
+      [%verified fun x w -> matmul x w] [%scone fun x w -> matmul x w] [|"x",matrix m k;"w",matrix k n|] [columns])
+    [333,307,337,337; 2049,1000,17,17; 16,1024,2048,2048; 512,128,512,512; 512,127,512,0; 4096,1024,15,0];
+  (* The operands can be computed in the same stage, with other indices. *)
+  test "a layer with a transposed operand" [%verified fun x w b -> matmul (transpose x) (w*2.) + b]
+    [%scone fun x w b -> matmul (transpose x) (w*2.) + b]
+    [|"x",matrix 307 333;"w",matrix 307 337;"b",tensor_f32 ~shape:[|337|] (Array.init 337 float)|] [337]
+
 (* Any variable can have the name that stands before i32 literals in the text. Such a
    literal in an f32 program still gives a message about it. *)
 let names () =
@@ -675,7 +703,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone10 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone11 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -740,7 +768,7 @@ let () =
     "random",(fun () -> random_programs words 160);
     "generated",generated;
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
-    "sources",(fun () -> sources (); names ()); "layer",layer;
+    "sources",(fun () -> sources (); names ()); "layer",layer; "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in

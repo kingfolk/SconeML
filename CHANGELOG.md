@@ -5,6 +5,10 @@
 - Lean proves that the threads of a stage of a [checked plan](docs/verified-plans.md#parallel-execution)
   have no data race, and that the result is the same for every order of their loads and stores. Before,
   the proof was about threads that run one after another, in any order.
+- Large products of [checked plans](docs/verified-plans.md#programs) are faster on the GPU, since threads
+  that run at the same time read the same rows and columns. Two 1024x1024 matrices take 15 ms
+  instead of 42 ms on an Apple M1, and an ordinary session takes 9 ms. The bits of the results
+  stay the same. The protocol of the evidence is `scone11`, so evidence of 0.10.0 needs its own checker.
 
 ## 0.10.0 (2026-12-28)
 

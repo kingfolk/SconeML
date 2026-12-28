@@ -1029,7 +1029,9 @@ module Verified = struct
      element, or the terms of sums in the order of a pass. *)
   type kind = Map | Pass | Along | Arrange
   type step = {
-    kind : kind; node : int; device : device; dst : int; count : int; guard : int; groups : int;
+    kind : kind; node : int; device : device; dst : int; count : int; guard : int;
+    columns : int; (* of a result in tiles, or 0 if thread i has element i *)
+    groups : int;
     sources : (int * int) list; (* slot and version *)
     limits : int list; formula : H.formula
   }
@@ -1264,6 +1266,36 @@ module Verified = struct
       let x = build a left in H.Apply (H.Times,x,build b right)
     | _ -> build r H.Thread
 
+  (* A product in tiles, as Tiles.lean. A thread has the elements in [r] of 4 rows
+     and [c] of 2 columns, and a group of 32 threads has a tile of 16 x 16. *)
+  let tiles n = (n+15)/16
+  let tile_row n r = H.Sum (H.Sum (H.Product (H.Quotient (H.Thread,32*tiles n),16),
+    H.Product (H.Quotient (H.Remainder (H.Thread,32),8),4)),H.Number r)
+  let tile_column n c = H.Sum (H.Sum (H.Product (H.Remainder (H.Quotient (H.Thread,32),tiles n),16),
+    H.Product (H.Remainder (H.Thread,8),2)),H.Number c)
+  (* A small result has too few tiles for the device, and the checker reads the
+     longer text of a kernel with tiles in each run. The place of an element past
+     the edge is also a 32-bit word. *)
+  let in_tiles m k n =
+    min m n >= 16 && m*n >= 1 lsl 15 && m*k*n >= 1 lsl 25 && m*n < 1 lsl 30
+  let rec place_index row column n e =
+    let place = place_index row column n in
+    match e with
+    | H.Quotient (H.Thread,k) when k = n -> row
+    | H.Remainder (H.Thread,k) when k = n -> column
+    | H.Thread -> H.Sum (H.Product (row,n),column)
+    | H.Term | H.Number _ -> e
+    | H.Sum (a,b) -> let a = place a in H.Sum (a,place b)
+    | H.Product (a,k) -> H.Product (place a,k)
+    | H.Quotient (a,k) -> H.Quotient (place a,k)
+    | H.Remainder (a,k) -> H.Remainder (place a,k)
+  let rec place_formula row column n = function
+    | H.Load (k,e) -> H.Load (k,place_index row column n e)
+    | H.Word bits -> H.Word bits
+    | H.Apply (op,x,y) ->
+      let x = place_formula row column n x in H.Apply (op,x,place_formula row column n y)
+    | H.Padded (e,k) -> H.Padded (place_index row column n e,k)
+
   let max_slots = 65 and max_steps = 128
   let plan g ~map ~reduce ~fuse ~reuse =
     let stored,reads = partition g fuse in
@@ -1286,12 +1318,12 @@ module Verified = struct
     let release slot = if slot >= inputs then used.(slot) <- false in
     let place = Array.make count (0,0) in
     let steps = ref [] and version = ref 0 in
-    let stage kind ~device ~node ~count ~guard ~sources ~limits formula =
+    let stage ?(columns=0) kind ~device ~node ~count ~guard ~sources ~limits formula =
       let dst = acquire () and width = if device = GPU then 32 else 1 in
       incr version;
       if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
-      steps := { kind;node;device;dst;count;guard;groups=(guard+width-1)/width;
-                 sources;limits;formula } :: !steps;
+      let groups = if columns = 0 then (guard+width-1)/width else tiles (guard/columns)*tiles columns in
+      steps := { kind;node;device;dst;count;guard;columns;groups;sources;limits;formula } :: !steps;
       dst,!version in
     (* A pass adds neighbours among the terms of [width] sums. The last one also
        adds zero, which changes only -0. *)
@@ -1316,7 +1348,10 @@ module Verified = struct
            | Fold (axis,a) -> Along,reduce,g.shapes.(a).(axis)
            | Matmul (_,b) -> Along,reduce,g.shapes.(b).(0)
            | _ -> Map,map,guard in
-         place.(i) <- stage kind ~device ~node:i ~count ~guard
+         let columns = match node,g.shapes.(i) with
+           | Matmul _,[|m;n|] when device = GPU && in_tiles m count n -> n
+           | _ -> 0 in
+         place.(i) <- stage ~columns kind ~device ~node:i ~count ~guard
            ~sources:(read ()) ~limits:(limits ()) (lower g reads.(i) i)
        | Sum a ->
          let shape = g.shapes.(a) in
@@ -1333,7 +1368,7 @@ module Verified = struct
 
   let encode s =
     String.concat ":" (List.map string_of_int
-      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2 | Arrange -> 3);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.groups]
+      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2 | Arrange -> 3);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.columns;s.groups]
        @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
@@ -1342,12 +1377,30 @@ module Verified = struct
     | Host -> H.code numbers s.guard (terms s) s.formula
     | GPU ->
       let name = C.element_name element and text = H.text numbers.H.float true in
-      let value = text s.formula and zero = text (H.Word 0l) in
+      let zero = text (H.Word 0l) in
       let store = match terms s with
-        | None -> Printf.sprintf "(store y (global_id 0) %s)\n" value
-        | Some n -> Printf.sprintf
-          "(var total %s)\n(for term (u32 0) (sub (u32 %d) (u32 1))\n\
-           (set total (add total %s))\n)\n(store y (global_id 0) (add total %s))\n" zero n value zero in
+        | None -> Printf.sprintf "(store y (global_id 0) %s)\n" (text s.formula)
+        | Some n ->
+          (* The value of each element of a thread, its place, and a test for the edge. *)
+          let lanes = if s.columns = 0 then [s.formula,H.Thread,None] else
+            let rows = s.guard/s.columns in
+            List.init 8 (fun i ->
+              let row = tile_row s.columns (i/2) and column = tile_column s.columns (i mod 2) in
+              place_formula (H.Remainder (row,rows)) (H.Remainder (column,s.columns)) s.columns s.formula,
+              H.Sum (H.Product (row,s.columns),column),
+              Some (Printf.sprintf "(and (lt %s (u32 %d)) (lt %s (u32 %d)))"
+                (H.place row) rows (H.place column) s.columns)) in
+          let each f = String.concat "" (List.mapi f lanes) in
+          String.concat "" [
+            each (fun i _ -> Printf.sprintf "(var total%d %s)\n" i zero);
+            Printf.sprintf "(for term (u32 0) (sub (u32 %d) (u32 1))\n" n;
+            each (fun i (value,_,_) -> Printf.sprintf "(set total%d (add total%d %s))\n" i i (text value));
+            ")\n";
+            each (fun i (_,at,inside) ->
+              let store = Printf.sprintf "(store y %s (add total%d %s))\n" (H.place at) i zero in
+              match inside with
+              | None -> store
+              | Some test -> Printf.sprintf "(if %s (then\n%s))\n" test store)] in
       let each f = String.concat "" (List.mapi f s.limits) in
       String.concat "" [
         "(kernel stage (group 32 1 1)\n";
@@ -1356,7 +1409,7 @@ module Verified = struct
         "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n";
         each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
         Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
-        Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" s.guard;
+        Printf.sprintf "(if (lt (global_id 0) (u32 %d)) (then\n" (if s.columns = 0 then s.guard else 32*s.groups);
         store;
         "))\n)"]
 
@@ -1463,10 +1516,10 @@ module Verified = struct
     let same a b = Int32.bits_of_float a = Int32.bits_of_float b || (Float.is_nan a && Float.is_nan b) in
     List.for_all (fun (kind,length,formula) ->
       let guard = count/length in
-      let s = { kind;node=0;device=GPU;dst=0;count=length;guard;groups=(guard+31)/32;
+      let s = { kind;node=0;device=GPU;dst=0;count=length;guard;columns=0;groups=(guard+31)/32;
                 sources=[];limits=[count;count];formula } in
       let buffers = List.init 3 (fun _ -> B.create C.F32 count) in
-      let kernel = C.verified_raw (code (Format (C.F32,f32)) s) 1 None (C.milliseconds 5.) in
+      let kernel = C.create_raw (code (Format (C.F32,f32)) s) 1 false in
       Fun.protect ~finally:(fun () -> C.close_raw kernel; List.iter B.close buffers) (fun () ->
         let output = List.nth buffers 2 and sources = List.filteri (fun k _ -> k < 2) buffers in
         List.iteri (fun k b -> B.write C.F32 b (pair k)) sources;
@@ -1511,17 +1564,17 @@ module Verified = struct
     if float && List.exists (fun s -> s.device = GPU) steps then require_device ();
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone10";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone11";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone10" arguments;
+    check checker "scone11" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->
         let run = match s.device with
           | Host -> Host_loop
           | GPU when s.groups = 0 -> Empty_grid
-          | GPU -> Metal_grid (C.verified_raw text 1 None (C.milliseconds 5.)) in
+          | GPU -> Metal_grid (C.create_raw text 1 false) in
         code := (s,run) :: !code;
         (* The text that Metal compiled must be the one that was checked. *)
         match run with

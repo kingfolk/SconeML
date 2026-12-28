@@ -42,7 +42,7 @@ cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/proof" "$checker_dir/"
 echo "$checker_dir/proof/.lake/build/bin/sconeml-proof"
 ```
 
-Supply that executable path as `~checker`. Metal stages also require z3.
+Supply that executable path as `~checker`.
 
 ## C and the command line
 

@@ -14,7 +14,7 @@ python3 proof/check.py
 After [building the OCaml binding](ocaml-binding.md#build-and-run), run
 `bindings/ocaml/_build/default/test/verified_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"`.
 Add `--require-metal` to require all four combinations of devices. The CPU
-path runs without a GPU or solver. The GPU stages also need z3.
+path runs without a GPU. No path needs a solver.
 
 Some of these programs are random. [One generator](../bindings/ocaml/test/source_generator.ml) writes
 them as OCaml text, with names that hide each other, operators and `sum`, and computes the
@@ -81,9 +81,15 @@ has no buffer for the products in the order of `m`.
 A matrix product is such a sum too: the thread of an element multiplies a row by a column and
 adds the products from the first to the last. An operand that is an input or a view of one
 is read directly, such as `transpose w`. Any other one gets a slot, since the product reads each
-element many times. This is the simplest kernel for a product. Those of
-[ordinary programs](matmul-execution.md) share loads between threads and are faster
-for large matrices, but they are not proven.
+element many times.
+
+Large products have their result in tiles on the GPU. A thread computes 4 rows of 2 elements,
+and a group of 32 threads a tile of 16x16. So the threads that run at the same time read the same
+few rows and columns, and the device loads less. A thread at the edge has fewer elements. The
+terms of each element are added in the same order as before, so the result has the same bits. The
+planner does this from 2<sup>25</sup> multiplications on, if the result has at least 2<sup>15</sup>
+elements and 16 rows and columns. The kernels of [ordinary programs](matmul-execution.md) also share
+loads through the memory of a group and are still faster, but they are not proven.
 
 ## f32
 
@@ -140,14 +146,14 @@ result copied, against an ordinary [session](metal-sessions.md) that gives the s
 | `x` times `w` | Ordinary session | Checked plan, GPU | Checked plan, host |
 | --- | --- | --- | --- |
 | 1x1 times 1x1 | 0.2 ms | 0.3 ms | 0.1 ms |
-| 64x784 times 784x10 | 0.4 ms | 0.4 ms | 24 ms |
-| 256x256 times 256x256 | 0.5 ms | 2 ms | 810 ms |
+| 64x784 times 784x10 | 0.4 ms | 0.5 ms | 25 ms |
+| 256x256 times 256x256 | 0.5 ms | 2 ms | 840 ms |
 | 784x784 times 784x100 | 2 ms | 3 ms | not measured |
-| 1024x1024 times 1024x1024 | 7 ms | 42 ms | not measured |
+| 1024x1024 times 1024x1024 | 9 ms | 15 ms | not measured |
 
-The check of a run takes about 0.1 ms. For large matrices the simple loop is slower than the
-kernels of ordinary programs. The host stages are for tests and small inputs. Compiling the plan
-for the GPU takes about 60 ms, and more for the first one of a process.
+The check of a run takes about 0.1 ms, and 0.4 ms if a product is in tiles, since its text is
+longer. The host stages are for tests and small inputs. Compiling the plan for the GPU takes about
+15 ms, and more for the first one of a process.
 `bindings/ocaml/bench/verified_bench.ml` measures all of this.
 
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
@@ -212,12 +218,12 @@ in another way. Its evidence has an empty source, and its results are those of t
 `Verified.evidence`. Pass the list as an argument vector. Some arguments contain
 spaces and newlines. Every value has one spelling, and arguments with another one, such as
 a leading zero, are rejected. Use the matching checker for each binding: the protocols
-`scone1` of version 0.7, those up to `scone9` of version 0.9 and those of development builds are
+`scone1` of version 0.7, `scone9` of version 0.9, `scone10` of version 0.10 and all others are
 rejected.
 
 | Argument | Meaning |
 | --- | --- |
-| `scone10` | the protocol |
+| `scone11` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5 |
 | slot | the buffer that holds the result |
@@ -237,7 +243,7 @@ separated by colons.
 | --- | --- |
 | kind, node | elementwise stage (0) that computes the node, pass (1) of the sum with this node ID, loop (2) over the terms of an i32 sum along an axis or of a matrix product, or the terms of a sum along an axis in the order of a pass (3) |
 | gpu, dst | device bit, output slot |
-| count, guard, groups | number of terms of each sum in the source of a pass, or that a loop adds or a stage of kind 3 writes, and for an elementwise stage the output length again; output length; number of groups |
+| count, guard, columns, groups | number of terms of each sum in the source of a pass, or that a loop adds or a stage of kind 3 writes, and for an elementwise stage the output length again; output length; number of columns of a result in tiles, or 0 if each thread has one element; number of groups |
 | slot, version, ... | for each source its slot and the stage that must have written it, counted from 1. Inputs have version 0 and stay in the first slots |
 
 **The plan is not trusted, and neither is the planner.** The checker follows which node of
@@ -255,7 +261,11 @@ From the expression Lean writes the instructions itself and requires equal bytes
 expression of the element or of one term. A Metal text is the exact kernel passed to the C API.
 The checker can validate a GPU plan on a machine without a GPU.
 
-Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. Each pass
+Width is 1 on the CPU and 32 on Metal. Each output element has exactly one writer. A result in
+tiles is one of a loop on Metal, and has a group for each 16 rows and 16 columns that begin. Its
+expressions are those of the elements of a thread, where the index of an element is replaced by a
+row and a column. Past the edge they take the remainder by the number of rows or columns, so all
+loads stay inside, and nothing is stored. Each pass
 halves the number of terms of each sum, rounded up. A final odd term is added to zero, the last
 pass also adds zero to its result, and the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
 them. The device queue orders dependent Metal stages. Each read and write of the host waits for all
@@ -275,7 +285,7 @@ stages use. An `int` is a signed number and a `uint` is a word whose arithmetic 
 division by zero has no meaning, and the proof shows that the helpers for quotients and
 remainders do not divide by zero.
 `as_type` converts between them without a change of the bits. The operator `?:` evaluates
-only the operand that it selects. A load or store outside of a buffer has no meaning, so a
+only the operand that it selects, and `&&` its second operand only if the first is true. A load or store outside of a buffer has no meaning, so a
 proof that a shader has a result also shows that there is none.
 
 - `translate_sound` relates each expression to the checked one. Signed overflow does not
@@ -287,10 +297,13 @@ proof that a shader has a result also shows that there is none.
   groups, so this adds zero, but the compiler does not know that. If it sees the number, it
   replaces `x*1.` by `x`, and then a subnormal `x` does not become zero.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
-  counter names each term once, and that the terms are added in ascending order.
+  counter names each term once, and that the terms are added in ascending order. A loop of a
+  product in tiles does this for eight elements at the same time.
+- `tile_own` and `tile_covered` from [Tiles.lean](../proof/Scone/Tiles.lean) show that each element
+  of a result in tiles belongs to exactly one thread, for all numbers of rows and columns.
 - `thread_sound` shows that a thread alone loads only from the checked parts of its sources, and
-  stores exactly the element of its stage, or nothing past the output length. Indices do not wrap
-  for all lengths that the checker accepts.
+  stores exactly its own elements of the stage, but nothing past the edge of the output. Indices do
+  not wrap for all lengths that the checker accepts.
 - `run_sound` runs [all threads at the same time](#parallel-execution), for all buffers that are at
   least as long as the checked lengths, and gets the output of the stage. The
   [memory of a run](#memory-of-a-run) meets this condition.
@@ -447,7 +460,7 @@ same address, and at least one of them stores.
   the others. A thread can store many elements, and can read its own results.
 - `step_bounded` shows that a stage reads only the checked parts of its sources, which are other
   slots than its output, and `layout_apart` that slots do not overlap. Each thread
-  stores only its own element. So `run_sound` can use `race_free` for all shaders of a plan.
+  stores only its own elements. So `run_sound` can use `race_free` for all shaders of a plan.
 - `thread_ends` gives a number of accesses after which each thread has ended. The result does not
   depend on turns after that.
 - `audit_sound` matches all submitted grids in order to the nonempty GPU stages.
@@ -466,5 +479,6 @@ a race no thread can see this, which is part of assumption
 statement about what the binding gives to the checker. [What the proofs assume](trusted-base.md)
 has this statement in words, a list of everything that it takes for granted with a test for
 each point, and the switch `Verified.require_proofs` for processes that must run nothing
-else. This opt-in path uses no automatic tuning, fast math or implicit fallback. Metal stages
-additionally pass [kernel verification](kernel-verification.md).
+else. This opt-in path uses no automatic tuning, fast math or implicit fallback. It does not need
+[kernel verification](kernel-verification.md): Lean proves for the final text of each stage that
+threads do not race, that indices stay inside the buffers and that loops end.

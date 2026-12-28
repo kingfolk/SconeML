@@ -45,7 +45,7 @@ private def quick (s : Threads α) (turns : List Nat) : Option (Flat α) := do
 
 -- 65 numbers in pairs, for two groups of 32 threads. The output follows the source.
 private def stage : Stage :=
-  ⟨⟨.reduce, 1, true, 2, 65, 33, 2, [(1, 1)]⟩, .pair 65 1, [65]⟩
+  ⟨⟨.reduce, 1, true, 2, 65, 33, 0, 2, [(1, 1)]⟩, .pair 65 1, [65]⟩
 private def exact : Floats := ⟨Unit, fun _ => (), fun _ _ _ => ()⟩  -- not used for i32
 private def pairs (output : Range) (turns : List Nat) : Option (List Word) :=
   (quick ⟨fun a => (if a < 65 then 1 else 77 : Word), 64,
