@@ -3,6 +3,26 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 0.10.0 (in development)
+
+The aim of this version is that checked plans are practical for programs of f32.
+
+1. [ ] M73: One checker process for all plans and runs of a program. Starting one for each run took
+   nearly all of the time of a small one.
+2. [ ] M74: `sum` of f32 in [checked plans](verified-plans.md#f32), of all elements and along an axis,
+   with the order of additions proven and the bits of ordinary programs.
+3. [ ] M75: Random programs that compare checked plans of f32 with ordinary ones.
+
+## The way to version 1.0
+
+- 0.11.0: a proof that no two threads of a stage use the same memory in a wrong way, then checked
+  matmuls with blocks, shared memory and barriers, and one real network that runs in checked plans.
+  The bits of single f32 operations follow if there is time.
+- 1.0: the OCaml interface, the syntax of the PPX and the JSON of the command line stay as they are,
+  and so does the C ABI. There is a list of the programs that 1.0 must accept, a rule for the versions of
+  checkers and their evidence, and one page about what ordinary programs, verified kernels
+  and checked plans guarantee.
+
 ## Version 0.9.0
 
 The aim of this version is a checked path for `matmul x w + b` of f32, the smallest layer of a
@@ -18,9 +38,6 @@ network, from the source text to the result.
    thread for each element.
 5. [x] The whole path for [`matmul x w + b`](verified-plans.md#f32), with a test that compares the
    finished layer with ordinary programs on both devices.
-
-Later: blocks, shared memory and barriers in checked matmuls, a proof for the bits of single f32
-operations, and gradients.
 
 ## Version 0.8.0
 
