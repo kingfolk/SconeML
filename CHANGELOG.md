@@ -10,10 +10,12 @@
 - Checked plans also take [programs of f32](docs/verified-plans.md#f32) with `+`, `-`, `*`, `matmul` of
   two matrices and views, so [a layer `matmul x w + b`](docs/verified-plans.md#f32) is checked from
   its text to the bits of the result. A matrix product has one thread for each element, which adds
-  the products in ascending order, and is slower than in ordinary programs. Lean proves that a plan has the operations of the program in its order. The rounding of a single
-  one is an [assumption with a test](docs/trusted-base.md#the-assumptions). In OCaml, `Verified.t` and
+  the products in ascending order, and is slower than in ordinary programs. Lean proves that a plan
+  has the operations of the program in its order. The rounding of a single one is an [assumption with a test](docs/trusted-base.md#the-assumptions). In OCaml, `Verified.t` and
   `Verified.source` have the type of the elements as a parameter, and `Verified.compile_source`
   takes it before the shapes, as `Kernel.compile` does. C has `sconeml_program_f32_graph`.
+- `tools/validate-ocaml.sh --require-metal` fails without `SCONEML_METAL_CHECKER`. Before, it left
+  out all tests of checked plans. The package for a release is now checked with them too.
 
 ## 0.8.0 (2026-12-27)
 

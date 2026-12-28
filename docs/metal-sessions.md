@@ -167,7 +167,8 @@ For the one-shot resident path, native `prepareMs` includes the
 temporary executor and queue setup. These are observations, not timing thresholds or speedup claims.
 
 Run `tools/validate.sh build --require-metal` and
-`opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal`.
+`opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal`, which needs the
+[checker of verified plans](testing.md).
 The contracts exercise 160 C++, 64 C ABI and 160 OCaml main fixture repeats,
 plus ownership, changed inputs, rejection/recovery, i32 wrapping, zero producers,
 multi-pass sums, explicit stub behavior and OCaml domain/GC use. Independent

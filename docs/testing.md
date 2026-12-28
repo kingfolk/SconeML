@@ -13,12 +13,16 @@ Two scripts add the rest. They install nothing and use neither the network nor G
 
 ```sh
 tools/validate.sh build --require-metal
+(cd proof && lake build && python3 check.py)
+export SCONEML_METAL_CHECKER="$PWD/proof/.lake/build/bin/sconeml-proof"
 opam exec --switch sconeml -- tools/validate-ocaml.sh build --require-metal
 ```
 
 The first builds everything, runs CTest, and then every check of the device in a mode that
 fails without one. The second tests the [OCaml binding](ocaml-binding.md), its syntax and the
-examples in these [documents](#documents). `SCONEML_JOBS` sets the number of parallel jobs, 3 by
+examples in these [documents](#documents). It also tests [checked plans](verified-plans.md) if
+`SCONEML_METAL_CHECKER` names their checker, which Lean 4.24.0 builds; with `--require-metal` it
+fails without one. `SCONEML_JOBS` sets the number of parallel jobs, 3 by
 default.
 
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with

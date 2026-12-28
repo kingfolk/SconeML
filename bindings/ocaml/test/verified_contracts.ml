@@ -408,6 +408,26 @@ let layer () =
       replay ~what:("trace " ^ changed) record false
     end) (mutations events)) configs
 
+(* Any variable can have the name that stands before i32 literals in the text. Such a
+   literal in an f32 program still gives a message about it. *)
+let names () =
+  let x = tensor_f32 ~shape:[|2|] [|2.;-3.|] in
+  let compile source inputs = V.compile_source ~checker F32 (Array.map (fun (name,x) -> name,shape x) inputs) source in
+  List.iter (fun (source,inputs,expected) ->
+    let plan = compile source inputs in
+    require (values_f32 (V.execute plan inputs) = expected) "a program with the name int differs";
+    V.close plan) [
+    [%verified fun int -> int + 1.],[|"int",x|],[|3.;-2.|];
+    [%verified fun int w -> int * w],[|"int",x;"w",x|],[|4.;9.|];
+    [%verified fun x -> let int = x * x in int - 1.],[|"x",x|],[|3.;8.|];
+    [%verified fun x -> let int int ( - ) = int * ( - ) in int x x],[|"x",x|],[|4.;9.|];
+    [%verified fun x -> let f int y = int - y in f x (-1.)],[|"x",x|],[|3.;-2.|]];
+  List.iter (fun source -> match compile source [|"x",x|] with
+    | exception Invalid_argument message when message = "a verified f32 program has f32 literals, such as 2.0" -> ()
+    | exception e -> failwith (Printexc.to_string e)
+    | _ -> failwith "an i32 literal in an f32 program")
+    [[%verified fun x -> x + 1]; [%verified fun x -> let int = x in int * (-12)]]
+
 (* Programs as they are written. The result is that of plain OCaml. *)
 let sources () =
   let n = 5 in
@@ -648,6 +668,28 @@ let rejections () =
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
       reject "a run without a verdict" (fun () -> V.run c (vector (Array.make 5 0l)))));
   reject "a checker that says nothing" (fun () -> V.compile ~checker:"/usr/bin/true" p);
+  close_program p;
+  (* The types of these tensors are not known to OCaml. All have the right shape. *)
+  let ints = any_tensor (tensor_i32 ~shape:[|2|] [|1l;2l|])
+  and floats = any_tensor (tensor_f32 ~shape:[|2|] [|1.;2.|])
+  and halves = any_tensor (tensor_f16 ~shape:[|2|] [|1.;2.|]) in
+  let typed name p right expected wrong =
+    List.iter (fun (map,reduce) ->
+      let c = V.compile ~checker ~map ~reduce p in
+      require (bits (V.run c right) = expected) (name ^ " differs");
+      List.iter (fun (other,x) -> match V.run c x with
+        | exception Invalid_argument message when message = Printf.sprintf "input x is %s, not %s" other name -> ()
+        | exception e -> failwith (Printexc.to_string e)
+        | _ -> failwith (Printf.sprintf "%s in a program of %s" other name)) wrong;
+      V.close c) configs;
+    close_program p in
+  let signature = [|"x",[|2|]|] in
+  typed "i32" (Kernel.compile_any I32 signature [%scone fun x -> x + 1]) ints [|2l;3l|]
+    ["f32",floats;"f16",halves];
+  typed "f32" (Kernel.compile_any F32 signature [%scone fun x -> x + 1.]) floats [|0x40000000l;0x40400000l|]
+    ["i32",ints;"f16",halves];
+  let p = Kernel.compile_any F32 [|"x",[|2|];"n",[|2|]|] [%scone fun x (n : i32) -> let _ = n in x + 1.] in
+  reject "inputs of two types" (fun () -> V.compile ~checker p);
   close_program p
 
 (* A plan works again with other data, and not with what is left of the old. *)
@@ -668,7 +710,7 @@ let () =
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
     "floats",(fun () -> f32_programs (); random_programs floats 120);
-    "sources",sources; "layer",layer;
+    "sources",(fun () -> sources (); names ()); "layer",layer;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in

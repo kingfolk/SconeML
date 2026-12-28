@@ -46,7 +46,7 @@ checker requires.
 | A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 | A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
-| A13 | The host and the device compute the same number for each single `+`, `-` and `*` of f32, by [the rules](f32-execution.md#numerical-contract-f32-ftz) of ordinary programs | `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
+| A13 | The host and the device compute the same number for each single `+`, `-` and `*` of f32, by [the rules](f32-execution.md#numerical-contract-f32-ftz) of ordinary programs. The rounding mode does not change while a plan runs | `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
 does not exist or leaves out one of `trust_contracts.ml`.

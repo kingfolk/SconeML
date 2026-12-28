@@ -7,6 +7,12 @@ if [[ "$#" -gt 2 || ( -n "$task_mode" && "$task_mode" != "--require-metal" ) ]];
   printf 'usage: tools/validate-ocaml.sh [BUILD_DIR] [--require-metal]\n' >&2
   exit 2
 fi
+# A complete run includes the checked plans, so it does not start without their checker.
+if [[ -n "$task_mode" && ! -x "${SCONEML_METAL_CHECKER:-}" ]]; then
+  printf '%s needs SCONEML_METAL_CHECKER, the path of a built sconeml-proof: see docs/testing.md\n' \
+    "$task_mode" >&2
+  exit 2
+fi
 task_build="$(cd "$task_build" && pwd)"
 export SCONEML_INCLUDE_DIR="$task_root/include"
 export SCONEML_LIBRARY_DIR="$task_build"

@@ -290,6 +290,40 @@ let order () =
     done;
     V.close plan) devices
 
+(* The rules of f32 need the rounding to nearest on the host. C code can change it
+   for a thread. Then the host stops instead of computing other numbers, and the GPU
+   gives the same bits as before. *)
+external set_rounding : int -> unit = "trust_set_rounding"
+let f32_rounding () =
+  let one x = tensor_f32 ~shape:[|1;1|] [|x|] in
+  let inputs = [|"x",one 1.;"w",one 1.;"b",tensor_f32 ~shape:[|1|] [|0x1p-30|]|] in
+  let source = [%verified fun x w b -> matmul x w + b] in
+  let layer device = V.compile_source ~checker ~map:device ~reduce:device F32 (signature inputs) source in
+  let expected = [|0x3f800000l|] in
+  let refused what f = match f () with
+    | exception Invalid_argument message when message = "f32 stages on the host need the rounding mode to nearest" -> ()
+    | exception e -> failwith (what ^ " failed with " ^ Printexc.to_string e)
+    | _ -> failwith (what ^ " ran with another rounding") in
+  let integers = [|"x",vector [|1l;2l|]|] in
+  let host = layer V.Host in
+  let other mode f = set_rounding mode; Fun.protect ~finally:(fun () -> set_rounding 0) f in
+  List.iter (fun mode -> other mode (fun () ->
+    refused "a host plan" (fun () -> V.execute host inputs);
+    (* No f32 plan has used the device yet, so this one has to compare it with the host. *)
+    if metal then refused "the comparison with the device" (fun () -> V.close (layer V.GPU));
+    require (run [%verified fun x -> x + 1] integers = [|2l;3l|]) "i32 needs no rounding")) [1;2;3];
+  require (bits (V.execute host inputs) = expected) "the host differs after another rounding";
+  V.close host;
+  if metal then begin
+    let device = layer V.GPU in
+    let mixed = V.compile_source ~checker ~map:V.Host ~reduce:V.GPU F32 (signature inputs) source in
+    List.iter (fun mode -> other mode (fun () ->
+      refused "a plan with one host stage" (fun () -> V.execute mixed inputs);
+      require (bits (V.execute device inputs) = expected) "the device depends on the rounding of the host")) [1;2;3];
+    require (bits (V.execute mixed inputs) = expected) "a mixed plan differs after another rounding";
+    V.close device; V.close mixed
+  end
+
 (* Copies keep every bit, for all lengths. *)
 let copies () =
   let state = Random.State.make [|68|] in
@@ -394,6 +428,6 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies;
+    @ ["f32_rounding",f32_rounding; "f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies;
       "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")
