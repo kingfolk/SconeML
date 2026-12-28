@@ -1,17 +1,26 @@
 # Changelog
 
-## 0.10.0 (in development)
+## 0.10.0 (2026-12-28)
+
+[Checked plans](docs/verified-plans.md) of f32 are now practical for small programs: they have `sum`,
+and the check of a run takes about 0.1 ms. For large matrix products they are still much slower than
+[sessions](docs/metal-sessions.md).
 
 - Checked plans of f32 can have [`sum`](docs/verified-plans.md#f32), of all elements or along one axis.
   Lean proves the order of the additions, and the results have the bits of ordinary programs.
-  The protocol of the evidence is `scone10`, so evidence of 0.9.0 needs its own checker.
-- Checked plans keep [one checker process](docs/verified-plans.md#the-checker-process) for many
-  plans and runs instead of starting one each time. A small run on the GPU takes 0.3 ms instead of
-  5 ms. `sconeml-proof serve` answers requests on its standard input, with the same words as
+- They keep [one checker process](docs/verified-plans.md#the-checker-process) for many plans and
+  runs instead of starting one each time. A small run on the GPU takes 0.3 ms instead of 5 ms on an
+  Apple M1. `sconeml-proof serve` answers requests on its standard input, with the same words as
   a single check. A rejection now names the reason that the checker gave.
 - Fixed: a checked plan with stages on both devices could fail with `unexpected verified queue write`
   if a stage on the host had only constants. The host now waits for the device before
-  it writes, as it did before it reads. [Random programs](docs/verified-plans.md) as OCaml text found this.
+  it writes, as it did before it reads.
+- Fixed: the checker could reject a run with an empty tensor, if the host wrote it into
+  the memory of an earlier stage on the GPU. [Random programs](docs/verified-plans.md) as OCaml text
+  found both faults, which never gave a wrong result.
+- The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
+  for 0.10.0. The evidence has a new protocol, `scone10`, and evidence of 0.9.0 can only be replayed with the
+  checker of 0.9.0.
 
 ## 0.9.0 (2026-12-28)
 
