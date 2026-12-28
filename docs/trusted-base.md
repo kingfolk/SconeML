@@ -15,8 +15,8 @@ them. If the checker accepts their text, then
 - the program has a value for all inputs of the declared type and shapes, by the
   [definition of the language](verified-plans.md#what-a-program-means), and
 - a run of this plan in the [memory](verified-plans.md#memory-of-a-run) of these events
-  returns this value or nothing. This holds for every order of the threads and whatever the
-  memory held before.
+  returns this value or nothing. This holds for every order in which the threads load and store,
+  and whatever the memory held before.
 
 For f32 this value depends on what a single addition, subtraction or multiplication gives. The
 theorem holds for every function in this place, so it says that the plan has the operations
@@ -41,7 +41,7 @@ checker requires.
 | A5 | OCaml runs the few forms of `host_stage.ml` as `Host.lean` says | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |
 | A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
-| A8 | The device runs each thread of a grid, and stages that share a buffer one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
+| A8 | The device runs each thread of a grid to its end. If the threads do not race, their loads and stores have the effect of some order of them. Stages that share a buffer run one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
 | A9 | Copies between OCaml arrays and device memory keep every bit | `copies` in `bindings/ocaml/test/trust_contracts.ml` |
 | A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |

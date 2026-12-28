@@ -200,15 +200,16 @@ theorem accepted_text (trace : String) (rest : List String)
 /-- The theorem about the whole path. The binding has a program, a graph, a plan
 with its code, and the events of a run, and gives their text to the checker. If
 the checker accepts it, the program has a value for all inputs of the declared
-shapes, and a result that such a run returns is this value: for every order of
-the threads, whatever the memory held before, and also if some stages may fail.
+shapes, and a result that such a run returns is this value: for every order of the
+loads and stores of all threads, whatever the memory held before, and also if some
+stages may fail.
 
 `F` is what the machine computes for a single `+`, `-` or `*` of f32 numbers. The
 theorem holds for each `F`, so a result has exactly the operations of the program
 in its order. Programs of i32 do not depend on it.
 
 The hypotheses `Printed` and `Complete` say that the binding holds the trees that
-it printed and that the device runs each thread of a grid once. What else is
+it printed and that the device runs each thread of a grid to its end. What else is
 assumed is not visible here: see docs/trusted-base.md. -/
 theorem verified (F : Floats) (program : Program) (e : Evidence) (events : List Event)
     (source : e.program = some program) (plain : e.plain = true)
@@ -217,10 +218,10 @@ theorem verified (F : Floats) (program : Program) (e : Evidence) (events : List 
       ∀ inputs : List (Datum (e.graph.element.Number F)),
         inputs.map Datum.shape = e.graph.inputs →
         ∃ value, program.Means inputs value ∧ value.shape = e.plan.shape ∧
-          ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool)
+          ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool)
             (memory : Flat (e.graph.element.Number F)),
-            Printed e.graph.element held stages 1 → Complete order stages 1 →
-            let result := process e.plan stages held order (layout (blocks events)) success
+            Printed e.graph.element held stages 1 → Complete e.graph.element turns stages 1 →
+            let result := process e.plan stages held turns (layout (blocks events)) success
               inputs memory
             (∀ v, result = some v → v = value.elements) ∧
             (succeeds success stages 1 = true → result = some value.elements) := by

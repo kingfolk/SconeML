@@ -6,7 +6,7 @@ private def b : Buffers Word := ⟨fun _ => 3, fun k i => BitVec.ofNat 32 (10*k 
 private def exact : Floats := ⟨Unit, fun _ => (), fun _ _ _ => ()⟩  -- not used for i32
 private def words (xs : Option (List (Element.i32.Number exact))) : Option (List Word) := xs
 private def at_ (i : Nat) (e : Expr y) : Option (y.Value exact .i32) :=
-  e.eval (t := .i32) b { thread := BitVec.ofNat 32 i, rows := 1 }
+  (e.reads (t := .i32) { thread := BitVec.ofNat 32 i, rows := 1 }).eval b
 
 -- An int is signed, a uint is not, and as_type keeps the bits.
 #guard at_ 0 (.bits (.number 0xffffffff)) == some (-1)
@@ -29,10 +29,15 @@ private def at_ (i : Nat) (e : Expr y) : Option (y.Value exact .i32) :=
 #guard at_ 3 (.choose (.less .thread (.number 3)) (.load 1 .thread) (.bits (.number 7))) == some 7
 #guard at_ 2 (.choose (.less .thread (.number 3)) (.load 1 .thread) (.bits (.number 7))) == some 12
 
--- A thread stores one element, or nothing past the guard. It has no result if
--- the output is too short.
+-- The buffers of b are parts of one memory, and the output follows them. A thread
+-- stores one element, or nothing past the guard. It has no result if the output is
+-- too short.
+private def memory : Flat Word := fun a => if a < 6 then BitVec.ofNat 32 (10*(a/3) + a%3) else 99
+private def parts (k : Nat) : Range := ⟨3*k, 3⟩
 private def add : Shader := ⟨2, 2, none, .arith .add (.load 0 .thread) (.load 1 .thread)⟩
-private def out (id capacity : Nat) := words <| (add.thread (F := exact) (t := .i32) b 1 capacity (fun _ => (99 : Word)) id).map (List.map · [0, 1, 2])
+private def out (id capacity : Nat) := words <|
+  (Threads.run ⟨memory, 1, fun _ => add.thread (F := exact) (t := .i32) parts ⟨6, capacity⟩ 1 id⟩
+    [0, 0, 0]).map (List.map · [6, 7, 8])
 #guard out 1 2 == some [99, 12, 99]
 #guard out 2 2 == some [99, 99, 99]
 #guard out 1 1 == none
@@ -40,30 +45,34 @@ private def out (id capacity : Nat) := words <| (add.thread (F := exact) (t := .
 
 -- A loop adds one load for each value of its counter. Without a loop there is none.
 private def row (guard terms : Word) : Shader := ⟨1, guard, some terms, .load 0 .term⟩
-private def sums (s : Shader) := words <| (s.thread (F := exact) (t := .i32) b 1 3 (fun _ => (99 : Word)) 0).map (List.map · [0, 1])
+private def sums (s : Shader) := words <|
+  (s.run (F := exact) (t := .i32) parts ⟨6, 3⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate s.accesses 0) memory).map
+    (List.map · [6, 7])
 #guard sums (row 1 3) == some [3, 99]
 #guard sums (row 1 0) == some [0, 99]
 #guard sums (row 1 4) == none
 #guard sums (row 0 4) == some [99, 99]
 #guard sums { row 1 3 with terms := none } == none
-#guard loop (F := exact) (t := .i32) b { thread := 0, rows := 1 } (.bits (.number 0x7fffffff)) 2 1 0 == some (-1)
+#guard (loop (F := exact) (t := .i32) { thread := 0, rows := 1 } (.bits (.number 0x7fffffff)) 2 1 0).eval b ==
+  some (-1)
 
 -- The same shader for f32. Each operation is one of the machine, in the order of the text.
 -- Numbers that are the text of their computation show the order of operations.
 private def symbols : Floats := ⟨String, hex, fun op a b => s!"({a} {op.name} {b})"⟩
-private def names : Buffers (Element.f32.Number symbols) :=
-  ⟨fun _ => 3, fun k i => s!"{["a", "b"].getD k ""}{i}"⟩
+private def names : Flat (Element.f32.Number symbols) := fun a =>
+  if a < 6 then s!"{["a", "b"].getD (a/3) ""}{a%3}" else "old"
 private instance : BEq (Element.f32.Number symbols) := inferInstanceAs (BEq String)
 private def scaled : Shader :=
   ⟨2, 2, none, .arith .add (.arith .mul (.load 0 .thread) (constant .f32 0x3f000000)) (.load 1 .thread)⟩
 #guard scaled.value.text .f32 ==
   "((a0[global_id.x] * as_type<float>((1056964608u + (group_count.y - 1u)))) + a1[global_id.x])"
-#guard (scaled.thread names 1 2 (fun _ => "old") 1).map (List.map · [0, 1, 2]) ==
-  some ["old", "((a1 mul 3f000000) add b1)", "old"]
-#guard ((row 1 2).thread names 1 1 (fun _ => "old") 0).map (· 0) == some "(((00000000 add a0) add a1) add 00000000)"
+private def one (s : Shader) (rows id : Nat) :=
+  (Threads.run ⟨names, 1, fun _ => s.thread parts ⟨6, 3⟩ rows id⟩ [0, 0, 0]).map (List.map · [6, 7, 8])
+#guard one scaled 1 1 == some ["old", "((a1 mul 3f000000) add b1)", "old"]
+#guard one (row 1 2) 1 0 == some ["(((00000000 add a0) add a1) add 00000000)", "old", "old"]
 
 -- The number is the one of the program only in a grid with one row of groups, as stages have.
-#guard (scaled.thread names 2 2 (fun _ => "old") 1).map (List.map · [1]) == some ["((a1 mul 3f000001) add b1)"]
+#guard one scaled 2 1 == some ["old", "((a1 mul 3f000001) add b1)", "old"]
 #guard (constant .i32 5).text .i32 == "as_type<int>(5u)"
 
 /-- info: 'Scone.Metal.run_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -286,12 +286,13 @@ proof that a shader has a result also shows that there is none.
   the f32 number `1.` as `as_type<float>((1065353216u + (group_count.y - 1u)))`. A stage has one row of
   groups, so this adds zero, but the compiler does not know that. If it sees the number, it
   replaces `x*1.` by `x`, and then a subnormal `x` does not become zero.
-- `thread_sound` shows that each thread stores exactly the element of its stage, or nothing
-  past the output length. Indices do not wrap for all lengths that the checker accepts.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
   counter names each term once, and that the terms are added in ascending order.
-- `run_sound` runs all threads of the grid in any order, for all buffers that are at least
-  as long as the checked lengths, and gets the output of the stage. The
+- `thread_sound` shows that a thread alone loads only from the checked parts of its sources, and
+  stores exactly the element of its stage, or nothing past the output length. Indices do not wrap
+  for all lengths that the checker accepts.
+- `run_sound` runs [all threads at the same time](#parallel-execution), for all buffers that are at
+  least as long as the checked lengths, and gets the output of the stage. The
   [memory of a run](#memory-of-a-run) meets this condition.
 
 The Metal compiler, its reading of these forms and the hardware remain assumptions.
@@ -434,29 +435,30 @@ use only the three standard axioms of Lean.
 
 ## Parallel execution
 
-[The lane model](../proof/Scone/Interleaving.lean) allows each stage to
-finish its lanes in any permutation of the complete grid. This includes
-the inactive lanes of a partial last group. The check is symbolic. It
-requires neither a log of thread timings nor enumeration of the grid.
+The threads of a stage use one memory at the same time. In
+[the model](../proof/Scone/Threads.lean) a thread does one load or store after another, and the
+device chooses for each access which thread does it. So between two loads of a sum, other
+threads can store their results. A data race has no meaning: two threads are about to access the
+same address, and at least one of them stores.
 
-- `audit_sound` matches all submitted grids in order to the nonempty GPU
-  stages. `global_ids` maps the group and local coordinates to each global
-  thread index exactly once.
-- `plan_bounded` and `read_addresses` show that selected loads stay within the live
-  prefixes of their sources and cannot alias the destination. `prefix_reads` permits
-  arbitrary stale data in the source tails. `stores_sound` proves that the active
-  prefix gets the lowered values and all other destinations stay unchanged.
+- `race_free` is the theorem about such threads, whatever they compute. If no thread stores to an
+  address that another one uses, then no race occurs for any order of the accesses, and all
+  orders lead to the same memory: each address has what its own thread stores there without
+  the others. A thread can store many elements, and can read its own results.
+- `step_bounded` shows that a stage reads only the checked parts of its sources, which are other
+  slots than its output, and `layout_apart` that slots do not overlap. Each thread
+  stores only its own element. So `run_sound` can use `race_free` for all shaders of a plan.
+- `thread_ends` gives a number of accesses after which each thread has ended. The result does not
+  depend on turns after that.
+- `audit_sound` matches all submitted grids in order to the nonempty GPU stages.
 - `total_tree` relates the passes of a sum to a fixed binary tree and the
   [strided scratch model](../proof/Scone/Parallel.lean), for i32 and f32. Missing leaves are zero. It
   needs only that zero and zero are zero.
-- `parallel_translation_sound` ties the recorded grids, queue lifetime,
-  exact instruction strings and the value of the graph together. The result is
-  independent of the lane order even when slots are reused. A failed
-  stage still invalidates the result.
 
-The model assumes each dispatched lane executes once, with immutable
-sources for that stage. It covers the generated stages.
-It makes no claim about arbitrary kernels with barriers.
+The proof is for all grids at once. The checker does not count threads or accesses, and it needs no
+log of their timing. A device can also delay or combine loads and stores in its caches. Without
+a race no thread can see this, which is part of assumption
+[A8](trusted-base.md#the-assumptions).
 
 ## Trust boundary
 

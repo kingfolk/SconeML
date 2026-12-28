@@ -1,5 +1,5 @@
 import Scone.Decimal
-import Scone.Interleaving
+import Scone.Accesses
 
 /- The host executor. This file writes the OCaml source of the executor, says
 what its few forms mean, and proves what it computes. The binding compiles
