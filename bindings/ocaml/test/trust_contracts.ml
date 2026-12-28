@@ -381,6 +381,11 @@ let only_proofs () =
     | () -> failwith (name ^ " ran without a proof")) entries;
   require (bits (V.execute plan inputs) = [|2l;3l;4l|] && run source inputs = [|2l;3l;4l|])
     "a proven program was stopped";
+  let ones shape = tensor_f32 ~shape (Array.make (Array.fold_left ( * ) 1 shape) 1.) in
+  List.iter (fun device ->
+    let layer = f32_run ~device [%verified fun x w b -> matmul x w + b]
+      [|"x",ones [|2;3|];"w",ones [|3;1|];"b",ones [|1|]|] in
+    require (layer = Array.make 2 (Int32.bits_of_float 4.)) "a proven layer was stopped") devices;
   List.iter V.close [graph;plan];
   close (); Compute.close kernel; Compute.close_verified safe; close_program p
 

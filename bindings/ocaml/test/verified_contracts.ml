@@ -366,6 +366,48 @@ let f32_programs () =
   changed "00000000";
   List.iter (fun text -> reject text (fun () -> changed text)) ["80000000";"00000001";"0";"0x000000"]
 
+(* A layer of a network, matmul x w + b, from its text to the bits of the result. These
+   are compared with a loop in OCaml and with ordinary programs on both devices. *)
+let layer () =
+  let source = [%verified fun x w b -> matmul x w + b] and definition = [%scone fun x w b -> matmul x w + b] in
+  let plus,times = floats.arithmetic.(0),floats.arithmetic.(2) in
+  List.iter (fun (m,k,n,options) ->
+    let state = Random.State.make [|m;k;n|] in
+    let numbers count = Array.init count (fun _ -> Int32.bits_of_float (Random.State.float state 2. -. 1.)) in
+    let x = numbers (m*k) and w = numbers (k*n) and b = numbers n in
+    let expected = Array.init (m*n) (fun e ->
+      let total = ref 0l in
+      for term = 0 to k-1 do
+        total := plus !total (times x.(e/n*k + term) w.(term*n + e mod n))
+      done;
+      plus (plus !total 0l) b.(e mod n)) in
+    let inputs = [|"x",tensor F32 ~shape:[|m;k|] x;"w",tensor F32 ~shape:[|k;n|] w;"b",tensor F32 ~shape:[|n|] b|] in
+    let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+    let p = Kernel.compile F32 signature definition in
+    let name = Printf.sprintf "a layer from %d to %d" k n in
+    require (bits (execute p inputs) = expected) (name ^ " differs in an ordinary program");
+    if metal then require (bits (execute ~backend:Metal p inputs) = expected) (name ^ " differs on Metal");
+    check ~options ~source F32 name p inputs [|m;n|] expected;
+    close_program p)
+    [1,1,1,options; 3,5,2,options; 2,0,3,options; 0,4,3,options; 33,17,9,options; 1,784,10,[true,true]; 64,784,10,[true,true]];
+  (* The plan has two stages, and the record of a run names the producer of each source. *)
+  let inputs = [|"x",tensor_f32 ~shape:[|2;3|] [|1.;2.;3.;4.;5.;6.|];
+    "w",tensor_f32 ~shape:[|3;2|] [|0.5;0.;0.;0.5;1.;-1.|];"b",tensor_f32 ~shape:[|2|] [|0.25;-0.25|]|] in
+  let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+  List.iter (fun (map,reduce) ->
+    let plan = V.compile_source ~checker ~map ~reduce F32 signature source in
+    require (List.length (V.evidence plan) = 5 + 3*2) "a layer has two stages";
+    let result,record = V.execute_with_evidence plan inputs in
+    V.close plan;
+    require (values_f32 result = [|3.75;-2.25;8.25;-3.75|]) "a layer with known results differs";
+    let record = Array.of_list record in
+    replay record true;
+    let events = record.(1) in
+    List.iter (fun changed -> if changed <> events && not (longer events changed) then begin
+      record.(1) <- changed;
+      replay ~what:("trace " ^ changed) record false
+    end) (mutations events)) configs
+
 (* Programs as they are written. The result is that of plain OCaml. *)
 let sources () =
   let n = 5 in
@@ -626,7 +668,7 @@ let () =
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
     "floats",(fun () -> f32_programs (); random_programs floats 120);
-    "sources",sources;
+    "sources",sources; "layer",layer;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); rejections ())] in
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in
