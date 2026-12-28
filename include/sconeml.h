@@ -310,10 +310,12 @@ sconeml_status sconeml_program_affine_i32(
     int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
 /* Snapshot a one-output i32 graph for the independent checker. It has at most
  * 64 inputs and 256 nodes. ASCII: shape,...;result id;op:operand:...,... with
- * the length of each input, or s for a scalar. INPUT stores its argument
- * index, CONSTANT its bits, ADD/SUB/MUL two operand ids and SUM its operand.
- * The buffer includes a final NUL. */
-#define SCONEML_I32_GRAPH_CAPACITY 4096u
+ * the extents of each input as in 2x3, or s for a scalar. INPUT stores its
+ * argument index, CONSTANT its bits, ADD/SUB/MUL two operand ids and SUM of all
+ * elements its operand. TRANSPOSE stores its operand and the axes of the
+ * result, RESHAPE and BROADCAST their operand and shape. The buffer includes a
+ * final NUL. */
+#define SCONEML_I32_GRAPH_CAPACITY 32768u
 sconeml_status sconeml_program_i32_graph(const sconeml_program *, char *out,
                                          size_t capacity,
                                          sconeml_error *) SCONEML_NOEXCEPT;

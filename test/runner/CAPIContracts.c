@@ -254,6 +254,43 @@ static void several_results(void) {
   sconeml_program_release(p);
   sconeml_program_release(imported);
 }
+/* The text for the checker names every shape and view. It has no sum along one
+ * axis of a matrix, so there is no text for such a program. */
+static void checked_graph(void) {
+  sconeml_builder *b = NULL;
+  sconeml_program *p = NULL;
+  int64_t matrix[] = {2, 3}, axes[] = {1, 0}, flat[] = {-1}, wide[] = {4, 6};
+  sconeml_argument args[] = {{"m", matrix, 2, 6}, {"s", NULL, 0, 1}};
+  size_t m, turned, line, wider, sum, rows, column, total;
+  ok(sconeml_builder_create(SCONEML_I32, args, 2, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_transpose(b, m, axes, 2, &turned, &e));
+  ok(sconeml_builder_reshape(b, turned, flat, 1, &line, &e));
+  ok(sconeml_builder_broadcast(b, line, wide, 2, &wider, &e));
+  ok(sconeml_builder_sum(b, wider, 0, 0, &sum, &e));
+  char graph[SCONEML_I32_GRAPH_CAPACITY];
+  ok(sconeml_builder_finish(b, sum, &p, &e));
+  ok(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3,s;5;0:0,0:1,13:0:1:0,14:2:6,25:3:4:6,6:4") == 0);
+  sconeml_program_release(p);
+  ok(sconeml_builder_sum(b, m, 1, 0, &rows, &e));
+  ok(sconeml_builder_finish(b, rows, &p, &e));
+  bad(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
+  /* The only axis of a vector is all of them. */
+  ok(sconeml_builder_create(SCONEML_I32, args, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_reshape(b, m, flat, 1, &column, &e));
+  ok(sconeml_builder_sum(b, column, 1, 0, &total, &e));
+  ok(sconeml_builder_finish(b, total, &p, &e));
+  ok(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;2;0:0,14:0:6,6:1") == 0);
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
+}
+
 int main(int argc, char **argv) {
   int strict = argc == 2 && strcmp(argv[1], "--require-metal") == 0;
   assert(argc == 1 || strict);
@@ -262,6 +299,7 @@ int main(int argc, char **argv) {
   types();
   gradients();
   several_results();
+  checked_graph();
   sconeml_builder *b = NULL;
   sconeml_program *p = NULL;
   sconeml_result *r = NULL;

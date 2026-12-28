@@ -6,7 +6,7 @@ import Scone.Source
 stages the OCaml text. -/
 namespace Scone
 
-open Metal (Buffers fitsWords)
+open Metal (Buffers)
 
 -- The host reads the live prefix of each source, and writes the whole result.
 def hostReads (s : Stage) (b : Buffers) : Option (List (List Word)) :=
@@ -32,7 +32,6 @@ private theorem reads_sound (s : Stage) (b : Buffers) (sources : ∀ k, s.limit 
 
 theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers) (capacity : Nat)
     (old : Storage) (bounded : s.Bounded)
-    (fits : (!s.step.gpu || fitsWords s.step.guard s.formula) = true)
     (text : s.step.gpu = false → Host.code held.1 held.2 = some (emit s))
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (perm : order.Perm s.step.grid.lanes) :
@@ -41,8 +40,7 @@ theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers)
   cases gpu : s.step.gpu with
   | true =>
     rw [if_pos rfl]
-    exact Metal.run_sound s order b capacity old bounded (by simpa [gpu] using fits) sources
-      output perm
+    exact Metal.run_sound s order b capacity old bounded sources output perm
   | false =>
     rw [if_neg (by decide), reads_sound s b sources]
     generalize reads : (List.range s.limits.length).map
@@ -123,7 +121,7 @@ def process (p : Plan) (stages : List Stage) (held : Nat → Held) (order : Nat 
     (l : Layout) (success : Nat → Bool) (args : List Datum) (m : Flat) : Option Vec := do
   let m ← load l args 0 m
   let m ← launch held order l success stages 1 m
-  m.read l p.slot p.shape.extent
+  m.read l p.slot (size p.shape)
 
 -- The binding sends the text of what it holds to the checker.
 def Printed (held : Nat → Held) : List Stage → Nat → Prop
@@ -207,18 +205,6 @@ variable (g : Graph) (vals : List (Option Datum))
 def Stored (env : Slots) (l : Layout) (m : Flat) : Prop :=
   ∀ slot e, env slot = some e → ∃ v, Represents g vals e.content v ∧ m.Has l slot v
 
-private theorem checked_stage (shapes : List (Option Shape)) (env : Slots) (t : Step) (s : Stage)
-    (c : Content) (h : checkStep g shapes env t = some (s, c)) :
-    s.step = t ∧ s.limits = (heldBy env t).map (fun c => (live shapes c).getD 0) ∧
-      t.Placed g.inputs.length env := by
-  unfold checkStep at h
-  split at h
-  · rename_i placed
-    simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at h
-    obtain ⟨_, _, _, rfl, _⟩ := h
-    exact ⟨rfl, rfl, placed⟩
-  · contradiction
-
 -- One stage on the shared memory.
 private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
@@ -227,13 +213,12 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     (h : checkStep g shapes env t = some (s, c)) (l : Layout) (apart : l.Apart) (m : Flat)
     (stored : Stored g vals env l m) (held : Held) (order : List Lane)
     (room : s.step.guard ≤ l.capacity s.step.dst)
-    (fits : (!s.step.gpu || fitsWords s.step.guard s.formula) = true)
     (text : s.step.gpu = false → Host.code held.1 held.2 = some (emit s))
     (perm : order.Perm s.step.grid.lanes) :
     ∃ out, s.device held order ⟨fun k => l.capacity (s.slot k), fun k => m.view l (s.slot k)⟩
         (l.capacity s.step.dst) (m.view l s.step.dst) = some out ∧
       Stored g vals (env.set t.dst ⟨c, version⟩) l (m.store l s.step.dst out) := by
-  obtain ⟨same, limits, placed⟩ := checked_stage g shapes env t s c h
+  obtain ⟨placed, _, _, same, limits⟩ := checkStep_parts g shapes env t s c h
   have bounded := step_bounded g shapes env t s c h
   -- The data of each source, read back from the memory.
   let length (slot : Nat) := (live shapes ((env slot).map Entry.content)).getD 0
@@ -265,7 +250,7 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
       obtain ⟨_, _, _, has⟩ := source x (List.mem_of_getElem? hk)
       rw [len, slot]
       exact has.1
-  refine ⟨_, device_sound s held order ⟨_, _⟩ _ _ bounded fits text sources room perm, ?_⟩
+  refine ⟨_, device_sound s held order ⟨_, _⟩ _ _ bounded text sources room perm, ?_⟩
   have output : ∀ i, i < s.step.guard →
       stores s (fun k => m.view l (s.slot k)) order (m.view l s.step.dst) i =
         readZero (s.output (t.srcs.map fun x => data x.1)) i := by
@@ -318,7 +303,6 @@ theorem launch_sound (args : List Datum) (shapes : List (Option Shape))
     (version : Nat) (m : Flat)
     (h : checkSteps g shapes env version ts = some (env', stages))
     (room : ∀ s ∈ stages, s.step.guard ≤ l.capacity s.step.dst)
-    (fits : ∀ s ∈ stages, (!s.step.gpu || fitsWords s.step.guard s.formula) = true)
     (printed : Printed held stages version) (complete : Complete order stages version)
     (stored : Stored g vals env l m) :
     (∀ m', launch held order l success stages version m = some m' → Stored g vals env' l m') ∧
@@ -338,13 +322,13 @@ theorem launch_sound (args : List Datum) (shapes : List (Option Shape))
       obtain ⟨_, rest, tail, rfl, rfl⟩ := h
       obtain ⟨out, eq, next⟩ := stage_stored g vals args shapes step typed env t s c version
         checked l apart m stored (held version) (order version) (room s (by simp))
-        (fits s (by simp)) printed.1 complete.1
+        printed.1 complete.1
       rw [launch, succeeds]
       cases success version with
       | false => simp
       | true =>
         simp only [if_true, eq, Option.bind_eq_bind, Option.bind_some, Bool.true_and]
-        exact ih _ _ _ _ tail (fun u hu => room u (by simp [hu])) (fun u hu => fits u (by simp [hu]))
+        exact ih _ _ _ _ tail (fun u hu => room u (by simp [hu]))
           printed.2 complete.2 next
     · contradiction
 
@@ -412,7 +396,7 @@ instance decideTaken : (slots : List Nat) → (es : List Event) → Decidable (T
 -- The blocks are disjoint and hold everything that the plan stores.
 def Placed (g : Graph) (ss : List Stage) (bs : List Block) : Prop :=
   (∀ b ∈ bs, 4 ∣ b.start) ∧ bs.Pairwise Block.apart ∧
-  (∀ x ∈ g.inputs.zipIdx, x.1.extent ≤ (layout bs).capacity x.2) ∧
+  (∀ x ∈ g.inputs.zipIdx, size x.1 ≤ (layout bs).capacity x.2) ∧
   ∀ s ∈ ss, s.step.guard ≤ (layout bs).capacity s.step.dst
 
 instance (g : Graph) (ss : List Stage) (bs : List Block) : Decidable (Placed g ss bs) := by
@@ -486,8 +470,8 @@ theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code source
   obtain ⟨stages, compiled, text, trace⟩ := validated_run g p code _ valid
   obtain ⟨safe, grids⟩ := audit_sound trace
   simp only [compiled, Option.any_some, Metal.validateSources, Bool.and_eq_true,
-    decide_eq_true_eq, List.all_eq_true] at more
-  obtain ⟨⟨texts, fits⟩, aligned, apart, inputs, room⟩ := more
+    decide_eq_true_eq] at more
+  obtain ⟨texts, aligned, apart, inputs, room⟩ := more
   have apart := layout_apart _ aligned apart
   generalize layout (blocks events) = l at inputs room apart
   have whole := compiled
@@ -513,7 +497,7 @@ theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code source
           have := inputs (e.shape, i) (by
             rw [List.mem_iff_getElem?]
             exact ⟨i, by simp [at_]⟩)
-          simpa [Datum.elements_length] using this)
+          simpa [Datum.sized] using this)
         have stored : Stored g (g.values args) (initial g) l m1 := by
           intro slot e he
           unfold initial at he
@@ -531,15 +515,15 @@ theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code source
           · contradiction
         obtain ⟨some_, total⟩ := launch_sound g (g.values args) args g.shapes
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
-          held order l apart success p.steps _ _ _ 1 m1 steps room fits printed complete stored
+          held order l apart success p.steps _ _ _ 1 m1 steps room printed complete stored
         have final : ∀ m2, launch held order l success stages' 1 m1 = some m2 →
-            m2.read l p.slot p.shape.extent = some d.elements := by
+            m2.read l p.slot (size p.shape) = some d.elements := by
           intro m2 eq
           obtain ⟨v, ⟨d', hd', rfl⟩, has⟩ := some_ m2 eq p.slot _ he
           rw [value] at hd'
           cases hd'
           have := Flat.read_has m2 l p.slot _ has
-          rwa [Datum.elements_length, shape] at this
+          rwa [Datum.sized, shape] at this
         simp only [process, loaded, Option.bind_eq_bind, Option.bind_some]
         constructor
         · intro v hv

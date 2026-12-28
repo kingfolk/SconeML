@@ -27,6 +27,13 @@ let integer ~loc text =
   | Some n -> Int32.to_string n
   | None -> fail ~loc "integer literal outside signed i32 range"
 
+(* Axes and extents. They are part of the operation, so they are literals. *)
+let integers e = match e.pexp_desc with
+  | Pexp_array items -> list (List.map (fun item -> match item.pexp_desc with
+    | Pexp_constant (Pconst_integer (digits,None)) -> integer ~loc:item.pexp_loc digits
+    | _ -> fail ~loc:item.pexp_loc "expected an integer literal") items)
+  | _ -> fail ~loc:e.pexp_loc "expected an array of integer literals, such as [|2;3|]"
+
 (* The names in scope come before the operations of the same name. *)
 let rec term scope e =
   let loc = e.pexp_loc in
@@ -42,6 +49,11 @@ let rec term scope e =
     list ["let";list (List.map (fun b -> list [name b.pvb_pat;term scope b.pvb_expr]) bindings);
       term (names @ scope) body]
   | Pexp_ident {txt=Lident x;_} -> fail ~loc ("not a name of the program: " ^ x)
+  | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident ("transpose" | "reshape" | "broadcast" as f);_};_},
+      [Labelled label,numbers;Nolabel,a]) when not (List.mem f scope) ->
+    if label <> (if f = "transpose" then "axes" else "shape") then
+      fail ~loc:numbers.pexp_loc ("not an argument of " ^ f ^ ": " ^ label);
+    list [f;integers numbers;term scope a]
   | Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident f;_};_},args) ->
     let args = List.map (function
       | Nolabel,a -> a
@@ -52,8 +64,9 @@ let rec term scope e =
      | "-",[a;b] -> list ["sub";term scope a;term scope b]
      | "*",[a;b] -> list ["mul";term scope a;term scope b]
      | "sum",[a] -> list ["sum";term scope a]
-     | _ -> fail ~loc ("a verified program has +, -, *, sum and its own functions, not " ^ f))
-  | _ -> fail ~loc "a verified program consists of names, i32 literals, +, -, *, sum, let and local functions"
+     | "transpose",[a] -> list ["transpose";term scope a]
+     | _ -> fail ~loc ("a verified program has +, -, *, sum, transpose, reshape, broadcast and its own functions, not " ^ f))
+  | _ -> fail ~loc "a verified program consists of names, i32 literals, +, -, *, operations on tensors, let and local functions"
 
 let program e = match e.pexp_desc with
   | Pexp_function (params,None,Pfunction_body body) when params <> [] ->

@@ -1017,9 +1017,10 @@ module Verified = struct
   module B = C.Buffer
   module H = Host_stage (* written and proven by Lean *)
   type device = Host | GPU
+  type view = Transpose of int array | Reshape | Broadcast
   type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
-  (* A shape is the length of a vector, or None for a scalar. *)
-  type graph = { inputs : int option array; root : int; nodes : node array; shapes : int option array }
+    | View of view * int
+  type graph = { inputs : int array array; root : int; nodes : node array; shapes : int array array }
   type step = {
     reduce : bool; node : int; device : device; dst : int; count : int; guard : int; groups : int;
     sources : (int * int) list; (* slot and version *)
@@ -1036,85 +1037,160 @@ module Verified = struct
   external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> string = "scone_graph_i32"
 
-  let extent = Option.value ~default:1
-  let shape_text = function None -> "s" | Some n -> string_of_int n
+  let elements = Array.fold_left ( * ) 1
+  let shape_text = function
+    | [||] -> "s"
+    | shape -> String.concat "x" (Array.to_list (Array.map string_of_int shape))
 
   (* Nothing below is trusted. The checker derives all of it again from the
      text of the graph, so a mistake here can only lead to a rejection. *)
+  let broadcast a b =
+    let rank = max (Array.length a) (Array.length b) in
+    Array.init rank (fun i ->
+      let extent s =
+        let missing = rank - Array.length s in
+        if i < missing then 1 else s.(i-missing) in
+      match extent a,extent b with
+      | m,n when m = n || n = 1 -> m
+      | 1,n -> n
+      | _ -> invalid_arg "verified operands must broadcast")
+
   let parse text =
     let fields c text = if text = "" then [||] else Array.of_list (String.split_on_char c text) in
     match String.split_on_char ';' text with
     | [inputs;root;nodes] ->
-      let inputs = Array.map (function "s" -> None | n -> Some (int_of_string n)) (fields ',' inputs) in
+      let shape = function "s" -> [||] | text -> Array.map int_of_string (fields 'x' text) in
+      let inputs = Array.map shape (fields ',' inputs) in
       let nodes = Array.map (fun node ->
-        match Array.map int_of_string (fields ':' node) with
-        | [|0;i|] -> Input i
-        | [|1;bits|] -> Constant (Int32.of_int bits)
-        | [|2;a;b|] -> Binary (H.Plus,a,b)
-        | [|3;a;b|] -> Binary (H.Minus,a,b)
-        | [|4;a;b|] -> Binary (H.Times,a,b)
-        | [|6;a|] -> Sum a
-        | _ -> invalid_arg "unsupported node in a verified graph") (fields ',' nodes) in
-      let shapes = Array.make (Array.length nodes) None in
-      Array.iteri (fun i node -> shapes.(i) <- match node with
-        | Input k -> inputs.(k)
-        | Constant _ | Sum _ -> None
-        | Binary (_,a,b) ->
-          (match shapes.(a),shapes.(b) with
-           | None,shape | shape,None -> shape
-           | Some n,Some m when n = m -> Some n
-           | _ -> invalid_arg "verified vectors must have equal lengths")) nodes;
+        Array.to_list (Array.map int_of_string (fields ':' node))) (fields ',' nodes) in
+      let shapes = Array.make (Array.length nodes) [||] in
+      let nodes = Array.mapi (fun i node ->
+        let node,shape = match node with
+          | [0;k] -> Input k,inputs.(k)
+          | [1;bits] -> Constant (Int32.of_int bits),[||]
+          | [2;a;b] -> Binary (H.Plus,a,b),broadcast shapes.(a) shapes.(b)
+          | [3;a;b] -> Binary (H.Minus,a,b),broadcast shapes.(a) shapes.(b)
+          | [4;a;b] -> Binary (H.Times,a,b),broadcast shapes.(a) shapes.(b)
+          | [6;a] -> Sum a,[||]
+          | 13 :: a :: axes ->
+            let axes = Array.of_list axes in
+            View (Transpose axes,a),Array.map (fun axis -> shapes.(a).(axis)) axes
+          | 14 :: a :: shape -> View (Reshape,a),Array.of_list shape
+          | 25 :: a :: shape -> View (Broadcast,a),Array.of_list shape
+          | _ -> invalid_arg "unsupported node in a verified graph" in
+        shapes.(i) <- shape;
+        node) nodes in
       { inputs; root = int_of_string root; nodes; shapes }
     | _ -> invalid_arg "malformed graph snapshot"
 
+  let strides shape =
+    let result = Array.make (Array.length shape) 1 in
+    for i = Array.length shape-2 downto 0 do result.(i) <- result.(i+1)*shape.(i+1) done;
+    result
+
+  (* The place of element [e] of a tensor of this shape, if a step along axis i
+     moves by [steps.(i)]. The axis adds [e / divide mod extent * step], so axes
+     that lie next to each other in both tensors are one axis. As Index.lean. *)
+  let strided shape steps e =
+    let count = elements shape and divides = strides shape in
+    let join i extent rest =
+      let divide = divides.(i) and step = steps.(i) in
+      if extent = 1 || step = 0 then rest else match rest with
+        | (d,n,s) :: rest when divide = n*d && step = n*s -> (d,extent*n,s) :: rest
+        | _ -> (divide,extent,step) :: rest in
+    let term (divide,extent,step) =
+      let e = if divide = 1 then e else H.Quotient (e,divide) in
+      let e = if count <= divide*extent then e else H.Remainder (e,extent) in
+      if step = 1 then e else H.Product (e,step) in
+    let rec add = function
+      | [] -> H.Number 0
+      | [e] -> e
+      | e :: rest -> H.Sum (e,add rest) in
+    if count = 0 then H.Number 0
+    else add (List.map term
+      (Array.fold_right (fun (i,extent) -> join i extent) (Array.mapi (fun i n -> i,n) shape) []))
+
+  let repeated operand shape =
+    let missing = Array.length shape - Array.length operand and steps = strides operand in
+    strided shape (Array.mapi (fun i _ ->
+      if i < missing || operand.(i-missing) = 1 then 0 else steps.(i-missing)) shape)
+
+  (* The element of operand [a] that element [e] of node [i] needs. *)
+  let locate g i a e = match g.nodes.(i) with
+    | View (Reshape,_) -> e
+    | View (Transpose axes,_) ->
+      let steps = strides g.shapes.(a) in
+      strided g.shapes.(i) (Array.map (fun axis -> steps.(axis)) axes) e
+    | _ -> repeated g.shapes.(a) g.shapes.(i) e
+
   (* Which nodes get a slot, and the slots that the stage of each node reads.
-     All others are computed again by the stages that need them. *)
+     All others are computed again by the stages that need them. A view is only
+     another index, so it has no slot unless a sum or the result needs one. *)
   let max_sources = 8 and max_operations = 32
   let partition g fuse =
     let count = Array.length g.nodes in
     let live = Array.make count false and uses = Array.make count 0 in
+    let whole = Array.make count (not fuse) in
     live.(g.root) <- true;
+    whole.(g.root) <- true;
     for i = count-1 downto 0 do
-      let use a = live.(a) <- true; uses.(a) <- uses.(a) + 1 in
+      let use times a = live.(a) <- true; uses.(a) <- uses.(a) + times in
       if live.(i) then match g.nodes.(i) with
-        | Binary (_,a,b) -> use a; use b
-        | Sum a -> use a; uses.(a) <- 2
+        | Binary (_,a,b) -> use 1 a; use 1 b
+        | Sum a -> use 1 a; whole.(a) <- true
+        | View (_,a) -> use (if whole.(i) then 1 else uses.(i)) a
         | Input _ | Constant _ -> ()
     done;
     let stored = Array.mapi (fun i node -> match node with
       | Input _ | Sum _ -> true
       | Constant _ -> i = g.root
-      | Binary _ -> i = g.root || not fuse || uses.(i) > 1) g.nodes in
+      | View _ -> whole.(i)
+      | Binary _ -> whole.(i) || uses.(i) > 1) g.nodes in
     let reads = Array.make count [] and size = Array.make count 0 in
+    (* Views on the way to a source. Each can multiply the terms of an index. *)
+    let views = Array.make count 0 in
     let leaves a = if stored.(a) then [a] else reads.(a) in
-    let cost a = if stored.(a) then 0 else size.(a) in
-    Array.iteri (fun i node -> if live.(i) then match node with
+    let cost costs a = if stored.(a) then 0 else costs.(a) in
+    let moves i a = match locate g i a H.Thread with
+      | H.Thread | H.Number _ -> 0
+      | _ -> 1 in
+    let repeats i a =
+      cost size a > 0 && g.shapes.(a) <> [||] && elements g.shapes.(a) < elements g.shapes.(i) in
+    let keep a = match g.nodes.(a) with
+      | Binary _ | View _ -> stored.(a) <- true
+      | _ -> () in
+    Array.iteri (fun i node -> if live.(i) then
+      let compute operations operands =
+        let collect () =
+          reads.(i) <- List.fold_left (fun known a ->
+            known @ List.filter (fun x -> not (List.mem x known)) (leaves a)) [] operands;
+          size.(i) <- List.fold_left (fun n a -> n + cost size a) operations operands;
+          views.(i) <- List.fold_left (fun n a -> max n (cost views a + moves i a)) 0 operands in
+        List.iter (fun a -> if repeats i a then keep a) operands;
+        collect ();
+        if List.length reads.(i) > max_sources || size.(i) > max_operations || views.(i) > 1
+        then (List.iter keep operands; collect ()) in
+      match node with
       | Input _ | Constant _ -> ()
       | Sum a -> reads.(i) <- [a]
-      | Binary (_,a,b) ->
-        let collect () =
-          reads.(i) <- leaves a @ List.filter (fun x -> not (List.mem x (leaves a))) (leaves b);
-          size.(i) <- 1 + cost a + cost b in
-        collect ();
-        if List.length reads.(i) > max_sources || size.(i) > max_operations then begin
-          List.iter (fun x -> match g.nodes.(x) with
-            | Binary _ -> stored.(x) <- true
-            | _ -> ()) [a;b];
-          collect ()
-        end) g.nodes;
+      | Binary (_,a,b) -> compute 1 [a;b]
+      | View (_,a) -> compute 0 [a]) g.nodes;
     Array.map2 (&&) live stored,reads
 
-  let lower g sources =
+  let lower g sources r =
     let rec position k r = function
       | [] -> None
       | x :: rest -> if x = r then Some k else position (k+1) r rest in
-    let rec build r = match position 0 r sources with
-      | Some k -> H.Load (k,g.shapes.(r) = None)
-      | None -> match g.nodes.(r) with
+    let rec build r e = match position 0 r sources with
+      | Some k -> H.Load (k,e)
+      | None ->
+        let operand a = build a (locate g r a e) in
+        match g.nodes.(r) with
         | Constant bits -> H.Word bits
-        | Binary (op,a,b) -> let x = build a in H.Apply (op,x,build b)
+        | Binary (op,a,b) -> let x = operand a in H.Apply (op,x,operand b)
+        | View (_,a) -> operand a
         | Input _ | Sum _ -> assert false in
-    build
+    build r H.Thread
 
   let max_slots = 65 and max_steps = 128
   let plan g ~map ~reduce ~fuse ~reuse =
@@ -1148,20 +1224,21 @@ module Verified = struct
     Array.iteri (fun i node -> if stored.(i) then begin
       (match node with
        | Input k -> place.(i) <- k,0
-       | Constant _ | Binary _ ->
-         let guard = extent g.shapes.(i) in
+       | Constant _ | Binary _ | View _ ->
+         let guard = elements g.shapes.(i) in
          place.(i) <- stage ~reduce:false ~device:map ~node:i ~count:guard ~guard
            ~sources:(List.map (fun a -> place.(a)) reads.(i))
-           ~limits:(List.map (fun a -> extent g.shapes.(a)) reads.(i)) (lower g reads.(i) i)
+           ~limits:(List.map (fun a -> elements g.shapes.(a)) reads.(i)) (lower g reads.(i) i)
        | Sum a ->
          let rec passes source count =
            let guard = max 1 ((count+1)/2) in
+           let left = H.Product (H.Thread,2) in
            let result = stage ~reduce:true ~device:reduce ~node:i ~count ~guard
              ~sources:[source] ~limits:[count]
-             (H.Apply (H.Plus,H.Padded (false,count),H.Padded (true,count))) in
+             (H.Apply (H.Plus,H.Padded (left,count),H.Padded (H.Sum (left,H.Number 1),count))) in
            if source <> place.(a) then release (fst source);
            if guard = 1 then result else passes result guard in
-         place.(i) <- passes place.(a) (extent g.shapes.(a)));
+         place.(i) <- passes place.(a) (elements g.shapes.(a)));
       List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
     end) g.nodes;
     List.rev !steps,fst place.(g.root)
@@ -1217,10 +1294,10 @@ module Verified = struct
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
     let texts = List.map code steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone5";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone6";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone5" arguments;
+    check checker "scone6" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->
@@ -1259,7 +1336,6 @@ module Verified = struct
     let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources in
     B.write C.I32 output (H.stage (Array.of_list (List.rev xs)) s.guard s.formula)
 
-  let dimensions = function None -> [||] | Some n -> [|n|]
   let execute_with_evidence p inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
     permit (List.nth p.arguments 1);
@@ -1268,14 +1344,14 @@ module Verified = struct
     let inputs = Array.mapi (fun i name ->
       match List.filter (fun (n,_) -> n = name) (Array.to_list inputs) with
       | [_,(x : i32 tensor)] ->
-        if x.dimensions <> dimensions p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
+        if x.dimensions <> p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
         x
       | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.names in
     (* Sizes are the maxima of all live prefixes assigned to each slot.
        Slots are private to this invocation, including exceptional exits. *)
     let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length inputs-1) p.code in
     let sizes = Array.make (last_slot+1) 1 in
-    Array.iteri (fun i shape -> sizes.(i) <- max 1 (extent shape)) p.graph.inputs;
+    Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) p.graph.inputs;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
     let slots = Array.map (B.create C.I32) sizes in
     let run () =
@@ -1292,7 +1368,7 @@ module Verified = struct
           B.with_all memories (fun () ->
             C.launch_raw Checked grid (Array.of_list (List.map (fun m -> m.B.handle) memories)) [||] s.groups 1 1)) p.code;
       let shape = p.graph.shapes.(p.graph.root) in
-      tensor_i32 ~shape:(dimensions shape) (B.read C.I32 ~count:(extent shape) slots.(p.slot)) in
+      tensor_i32 ~shape (B.read C.I32 ~count:(elements shape) slots.(p.slot)) in
     let result,trace =
       Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
         let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in

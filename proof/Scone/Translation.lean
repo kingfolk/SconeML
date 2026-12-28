@@ -13,16 +13,22 @@ def Arith.name : Arith → String
   | .sub => "sub"
   | .mul => "mul"
 
+def Index.text : Index → String
+  | .thread => gid
+  | .number n => u32 n
+  | .plus a b => "(add " ++ a.text ++ " " ++ b.text ++ ")"
+  | .times a n => "(mul " ++ a.text ++ " " ++ u32 n ++ ")"
+  | .quotient a n => "(div " ++ a.text ++ " " ++ u32 n ++ ")"
+  | .remainder a n => "(rem " ++ a.text ++ " " ++ u32 n ++ ")"
+
 -- The host executes a typed expression tree. The GPU receives exactly
 -- the bytes below as input to the kernel parser. No whitespace is ignored.
 def Formula.text : Formula → String
-  | .load k scalar => s!"(load x{k} " ++ (if scalar then u32 0 else gid) ++ ")"
+  | .load k e => s!"(load x{k} " ++ e.text ++ ")"
   | .constant k => "(i32 " ++ decimal k.toInt ++ ")"
   | .binary op x y => s!"({op.name} " ++ text x ++ " " ++ text y ++ ")"
-  | .padded right n =>
-    let base := "(mul " ++ gid ++ " (u32 2))"
-    let j := if right then "(add " ++ base ++ " (u32 1))" else base
-    "(select (lt " ++ j ++ " " ++ u32 n ++ ") (load x0 " ++ j ++ ") (i32 0))"
+  | .padded e n =>
+    "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") (i32 0))"
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 

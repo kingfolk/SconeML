@@ -2,16 +2,16 @@ import Scone
 open Scone
 
 -- y = x * 2 and then x + y, on the host.
-private def double : Host.Tree := .binary .mul (.load 0 false) (.constant 2)
-private def total : Host.Tree := .binary .add (.load 0 false) (.load 1 false)
+private def double : Host.Tree := .binary .mul (.load 0 .thread) (.constant 2)
+private def total : Host.Tree := .binary .add (.load 0 .thread) (.load 1 .thread)
 private def stages : List Stage :=
-  [⟨⟨.map, 0, false, 1, 3, 3, 3, [(0, 0)]⟩, .binary .mul (.load 0 false) (.constant 2), [3]⟩,
-   ⟨⟨.map, 0, false, 2, 3, 3, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 false) (.load 1 false),
+  [⟨⟨.map, 0, false, 1, 3, 3, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3]⟩,
+   ⟨⟨.map, 0, false, 2, 3, 3, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
     [3, 3]⟩]
 private def held (version : Nat) : Held := (3, if version = 1 then double else total)
 private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true) :=
-  process ⟨[], 2, .vector 3⟩ stages held (fun _ => []) (layout bs) success
-    [.vector [1, 2, 3]] (fun _ => old)
+  process ⟨[], 2, [3]⟩ stages held (fun _ => []) (layout bs) success
+    [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun _ => old)
 
 private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩]
 #guard run good == some [3, 6, 9]
@@ -24,7 +24,7 @@ private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 3
 #guard run [⟨0, 16, 8, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 #guard run [⟨0, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 
-private def graph : Graph := ⟨[.vector 3], 0, [.input 0]⟩
+private def graph : Graph := ⟨[[3]], 0, [.input 0]⟩
 #guard decide (Placed graph stages good)
 #guard !decide (Placed graph stages [⟨0, 0, 16, 0⟩, ⟨1, 4, 16, 0⟩, ⟨2, 32, 12, 0⟩])
 #guard !decide (Placed graph stages [⟨0, 2, 14, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩])

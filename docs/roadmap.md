@@ -3,6 +3,21 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 0.9.0 (in development)
+
+The aim of this version is a checked path for `matmul x w + b` of f32, the smallest layer of a
+network, from the source text to the result.
+
+1. [x] M69: Tensors of any rank, repeated axes, `transpose`, `reshape` and `broadcast` in
+   [checked plans](verified-plans.md#programs).
+2. [ ] M70: `sum` along one axis.
+3. [ ] M71, first part: `matmul` as a fold in ascending order, one thread for each element.
+4. [ ] M72, first part: f32. The order of the operations is proven to be that of the source.
+   The rounding of a single addition or multiplication is an assumption with a test.
+
+Later: blocks, shared memory and barriers in checked matmuls, a proof for the bits of single f32
+operations, and gradients.
+
 ## Version 0.8.0
 
 The aim of this version is a small language whose [checked path](verified-plans.md) is

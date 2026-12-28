@@ -31,8 +31,8 @@ theorem global_ids (t : Step) (order : List Lane) (perm : order.Perm t.grid.lane
 -- The accesses (source k, element j) of thread i. Those of a branch that is
 -- not selected do not occur.
 def Formula.reads (i k j : Nat) : Formula → Prop
-  | .load s scalar => s = k ∧ (if scalar then 0 else i) = j
-  | .padded right n => k = 0 ∧ (if right then 2*i+1 else 2*i) = j ∧ j < n
+  | .load s e => s = k ∧ e.eval i = j
+  | .padded e n => k = 0 ∧ e.eval i = j ∧ j < n
   | .constant _ => False
   | .binary _ a b => reads i k j a ∨ reads i k j b
 
@@ -44,34 +44,47 @@ structure Stage.Bounded (s : Stage) : Prop where
   indexed : s.step.groups * width s.step.gpu < 2^32
   apart : ∀ x ∈ s.step.srcs, x.1 ≠ s.step.dst
   inside : ∀ i k j, i < s.step.guard → s.formula.reads i k j → j < s.limit k
+  fits : s.formula.fits s.step.guard = true
 
 private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
-    (held : List (Option Content)) (fuel r : Nat) (f : Formula)
-    (h : lower g shapes held fuel r = some f) (i k j : Nat) (reads : f.reads i k j) :
-    ∃ q, held[k]? = some (some (.node q)) ∧ (if isScalar shapes q then 0 else i) = j := by
-  induction fuel generalizing r f with
+    (held : List (Option Content)) (limit fuel r : Nat) (e : Index) (f : Formula)
+    (h : lower g shapes held limit fuel r e = some f) (i k j : Nat) (active : i < limit)
+    (reads : f.reads i k j) :
+    ∃ q s, held[k]? = some (some (.node q)) ∧ shapes[q]?.join = some s ∧ j < size s := by
+  induction fuel generalizing r e f with
   | zero => simp [lower] at h
   | succ fuel ih =>
     rw [lower] at h
     split at h
-    · rename_i s found
-      simp only [Option.some.injEq] at h
-      subst h
-      obtain ⟨hk, eq, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
-      obtain ⟨rfl, index⟩ := reads
-      refine ⟨r, ?_, index⟩
-      rw [List.getElem?_eq_getElem hk]
-      simpa using eq
-    · split at h
-      · simp only [Option.some.injEq] at h
-        subst h
-        exact reads.elim
-      · split at h
-        · rename_i x y hx hy
+    · contradiction
+    · rename_i shape typed
+      split at h
+      · rename_i within
+        split at h
+        · rename_i found
           simp only [Option.some.injEq] at h
           subst h
-          exact reads.elim (ih _ x hx) (ih _ y hy)
-        · contradiction
+          obtain ⟨hk, eq, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
+          obtain ⟨rfl, rfl⟩ := reads
+          refine ⟨r, shape, ?_, typed, e.within_sound limit _ i active within⟩
+          rw [List.getElem?_eq_getElem hk]
+          simpa using eq
+        · split at h
+          · simp only [Option.some.injEq] at h
+            subst h
+            exact reads.elim
+          · split at h
+            · split at h
+              · rename_i x y hx hy
+                simp only [Option.some.injEq] at h
+                subst h
+                exact reads.elim (ih _ _ x hx) (ih _ _ y hy)
+              · contradiction
+            · contradiction
+          · split at h
+            · exact ih _ _ f h reads
+            · contradiction
+          · contradiction
       · contradiction
 
 private theorem limit_get (held : List (Option Content)) (shapes : List (Option Shape))
@@ -81,80 +94,67 @@ private theorem limit_get (held : List (Option Content)) (shapes : List (Option 
 
 theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step)
     (s : Stage) (c : Content) (h : checkStep g shapes env t = some (s, c)) : s.Bounded := by
-  unfold checkStep at h
-  split at h
-  · rename_i placed
-    simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at h
-    obtain ⟨f, c', result, rfl, rfl⟩ := h
-    obtain ⟨_, _, _, apart, _, groups, indexed⟩ := placed
-    refine ⟨?_, indexed, apart, ?_⟩
-    · simp only [groups]
-      have positive : 0 < width t.gpu := by unfold width; split <;> decide
-      have := Nat.div_add_mod (t.guard + width t.gpu - 1) (width t.gpu)
-      have := Nat.mod_lt (t.guard + width t.gpu - 1) positive
-      rw [Nat.mul_comm]
-      omega
-    · intro i k j active reads
-      simp only at active reads
-      cases kind : t.kind with
-      | map =>
-        rw [kind] at result
-        simp only [checkMap] at result
+  obtain ⟨placed, result, fits, same, limits⟩ := checkStep_parts g shapes env t s c h
+  obtain ⟨_, _, _, apart, _, groups, indexed⟩ := placed
+  refine ⟨?_, by rw [same]; exact indexed, by rw [same]; exact apart, ?_, by rw [same]; exact fits⟩
+  · simp only [same, groups]
+    have positive : 0 < width t.gpu := by unfold width; split <;> decide
+    have := Nat.div_add_mod (t.guard + width t.gpu - 1) (width t.gpu)
+    have := Nat.mod_lt (t.guard + width t.gpu - 1) positive
+    rw [Nat.mul_comm]
+    omega
+  · intro i k j active reads
+    rw [same] at active
+    simp only [Stage.limit, limits]
+    unfold checkKind at result
+    split at result
+    · simp only [checkMap] at result
+      split at result
+      · rename_i lowered
         split at result
-        · split at result
-          · rename_i ok
-            simp only [Option.some.injEq, Prod.mk.injEq] at result
-            obtain ⟨rfl, rfl⟩ := result
-            obtain ⟨q, held, index⟩ := lower_reads _ _ _ _ _ _ (by assumption) i k j reads
-            have fit := List.all_eq_true.mp ok.2.2 _ (List.mem_of_getElem? held)
-            simp only [Stage.limit]
-            rw [limit_get _ _ _ _ held]
-            simp only [fits, Bool.or_eq_true, beq_iff_eq] at fit
-            rcases fit with fit | fit
-            · simp [isScalar, fit] at index
-              subst index
-              simp [live, fit, Shape.extent]
-            · simp [isScalar, fit] at index
-              subst index
-              simpa [live, fit, Shape.extent] using active
-          · contradiction
+        · simp only [Option.some.injEq, Prod.mk.injEq] at result
+          obtain ⟨rfl, rfl⟩ := result
+          obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ lowered i k j
+            active reads
+          rw [limit_get _ _ _ _ held]
+          simpa [live, typed] using inside
         · contradiction
-      | reduce =>
-        rw [kind] at result
-        simp only [checkReduce] at result
+      · contradiction
+    · simp only [checkReduce] at result
+      split at result
+      · rename_i a c'' node held
         split at result
-        · rename_i a c'' node held
+        · rename_i n len
           split at result
-          · rename_i n len
-            split at result
-            · simp only [Option.some.injEq, Prod.mk.injEq] at result
-              obtain ⟨rfl, rfl⟩ := result
-              have length : live shapes (some c'') = some n := by
-                cases c'' with
-                | node r =>
-                  simp only [passLength] at len
-                  split at len
-                  · split at len
-                    · rename_i shape
-                      simp_all [live, Shape.extent]
+          · simp only [Option.some.injEq, Prod.mk.injEq] at result
+            obtain ⟨formula, _⟩ := result
+            rw [← formula] at reads
+            have length : live shapes (some c'') = some n := by
+              cases c'' with
+              | node r =>
+                simp only [passLength] at len
+                split at len
+                · split at len
+                  · rename_i shape
+                    split at len
                     · contradiction
+                    · simpa [live, shape] using len
                   · contradiction
-                | pass s' n' =>
-                  simp only [passLength] at len
-                  split at len
-                  · simpa [live] using len
-                  · contradiction
-              have at_ : (heldBy env t)[0]? = some (some c'') := by rw [held]; rfl
-              have : k = 0 ∧ j < n := by
-                rcases reads with ⟨rfl, _, h⟩ | ⟨rfl, _, h⟩ <;> exact ⟨rfl, h⟩
-              obtain ⟨rfl, inside⟩ := this
-              simp only [Stage.limit]
-              rw [limit_get _ _ _ _ at_, length]
-              exact inside
-            · contradiction
+                · contradiction
+              | pass s' n' =>
+                simp only [passLength] at len
+                split at len
+                · simpa [live] using len
+                · contradiction
+            have at_ : (heldBy env t)[0]? = some (some c'') := by rw [held]; rfl
+            have : k = 0 ∧ j < n := by
+              rcases reads with ⟨rfl, _, h⟩ | ⟨rfl, _, h⟩ <;> exact ⟨rfl, h⟩
+            obtain ⟨rfl, inside⟩ := this
+            rw [limit_get _ _ _ _ at_, length]
+            exact inside
           · contradiction
         · contradiction
-  · contradiction
+      · contradiction
 
 theorem steps_bounded (g : Graph) (shapes : List (Option Shape)) (ts : List Step)
     (env env' : Slots) (version : Nat) (stages : List Stage)
@@ -246,8 +246,8 @@ theorem fetch_congr (a b : Nat → Storage) (i : Nat) (f : Formula)
   induction f with
   | load => exact agree _ _ ⟨rfl, rfl⟩
   | constant => rfl
-  | padded right n =>
-    by_cases inside : (if right then 2*i+1 else 2*i) < n
+  | padded e n =>
+    by_cases inside : e.eval i < n
     · simp only [Formula.evalAt, if_pos inside]
       exact agree _ _ ⟨rfl, rfl, inside⟩
     · simp only [Formula.evalAt, if_neg inside]

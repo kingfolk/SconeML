@@ -11,6 +11,33 @@ let configs = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host
 let options = [true,true;false,false;true,false;false,true]
 let vector values = tensor_i32 ~shape:[|Array.length values|] values
 let scalar value = tensor_i32 ~shape:[||] [|value|]
+let count = Array.fold_left ( * ) 1
+
+(* What the operations mean, on a shape and its elements in row-major order. *)
+let coordinates shape i =
+  let rest = ref i and result = Array.make (Array.length shape) 0 in
+  for axis = Array.length shape-1 downto 0 do
+    result.(axis) <- !rest mod shape.(axis);
+    rest := !rest/shape.(axis)
+  done;
+  result
+let tabulate shape f = shape,Array.init (count shape) (fun i -> f (coordinates shape i))
+let at (shape,elements) place =
+  let missing = Array.length place - Array.length shape and position = ref 0 in
+  Array.iteri (fun axis n ->
+    position := !position*n + if n = 1 then 0 else place.(axis+missing)) shape;
+  elements.(!position)
+let meet a b =
+  let rank = max (Array.length a) (Array.length b) in
+  let extent s i = let i = i - rank + Array.length s in if i < 0 then 1 else s.(i) in
+  let result = Array.init rank (fun i -> let m = extent a i in if m = 1 then extent b i else m) in
+  let fits s = Array.for_all Fun.id (Array.init rank (fun i -> List.mem (extent s i) [1;result.(i)])) in
+  if fits a && fits b then Some result else None
+let transposed axes (shape,elements) =
+  tabulate (Array.map (Array.get shape) axes) (fun place ->
+    let source = Array.make (Array.length axes) 0 in
+    Array.iteri (fun i axis -> source.(axis) <- place.(i)) axes;
+    at (shape,elements) source)
 
 (* Replay the exact arguments captured by the implementation, or a change of
    them that must be rejected. *)
@@ -108,62 +135,110 @@ let programs half () =
 
 (* Random programs with sharing. Their values are computed beside the graph, not
    by a backend. Half of them come with a syntax tree, where each node has a name. *)
-type made = Word of int32 | Total of int | Pair of (int * int * int)
-let random_programs count =
+type made = Word of int32 | Total of int | Pair of int * int * int
+  | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
+let random_programs total =
   let state = Random.State.make [|64|] in
   let int = Random.State.int state in
   let word () = match int 4 with
     | 0 -> Int32.of_int (int 7 - 3)
     | 1 -> Int32.min_int
     | _ -> Random.State.bits32 state in
+  let shuffled n =
+    let a = Array.init n Fun.id in
+    for i = n-1 downto 1 do
+      let j = int (i+1) in
+      let x = a.(i) in a.(i) <- a.(j); a.(j) <- x
+    done;
+    a in
   let operations = [|"add",add,Int32.add;"sub",sub,Int32.sub;"mul",mul,Int32.mul|] in
-  for index = 1 to count do
-    let n = [|0;1;2;31;32;33;64;65|].(int 8) in
-    let shapes = Array.init (1 + int 4) (fun i -> if i = 0 || int 3 > 0 then Some n else None) in
-    let extent = Option.value ~default:1 and dims = function None -> [||] | Some n -> [|n|] in
+  for index = 1 to total do
+    let base = match int 3 with
+      | 0 -> [|[|0;1;2;31;32;33;64;65|].(int 8)|]
+      | 1 -> Array.init 2 (fun _ -> [|1;2;3;5;8;33|].(int 6))
+      | _ -> Array.init (3 + int 2) (fun _ -> if int 20 = 0 then 0 else 1 + int 4) in
+    let shapes = Array.init (1 + int 4) (fun i ->
+      if i = 0 then base else match int 4 with
+        | 0 -> [||]
+        | 1 -> Array.map (fun n -> if int 2 = 0 then 1 else n) base
+        | 2 -> let drop = int (Array.length base) in Array.sub base drop (Array.length base-drop)
+        | _ -> base) in
     let name i = Printf.sprintf "v%d" i in
-    let data = Array.map (fun shape -> Array.init (extent shape) (fun _ -> word ())) shapes in
+    let data = Array.map (fun shape -> Array.init (count shape) (fun _ -> word ())) shapes in
     let pool = ref (Array.map2 (fun shape x -> shape,x) shapes data) and made = ref [] in
-    let append node shape values =
-      made := node :: !made; pool := Array.append !pool [|shape,values|] in
+    let append node value = made := node :: !made; pool := Array.append !pool [|value|] in
     for _ = 1 to 1 + int 14 do
       let a = int (Array.length !pool) in
-      match int 8,!pool.(a) with
-      | 0,_ -> let k = word () in append (Word k) None [|k|]
-      | (1 | 2),(Some _,x) -> append (Total a) None [|Array.fold_left Int32.add 0l x|]
-      | op,(sa,x) ->
-        let b = int (Array.length !pool) in
-        let sb,y = !pool.(b) and op = op mod 3 in
-        let _,_,f = operations.(op) and shape = if sa = None then sb else sa in
-        let at x s i = x.(if s = None then 0 else i) in
-        append (Pair (op,a,b)) shape (Array.init (extent shape) (fun i -> f (at x sa i) (at y sb i)))
+      let (shape,x) as value = !pool.(a) in
+      let rank = Array.length shape in
+      match int 14 with
+      | 0 -> let k = word () in append (Word k) ([||],[|k|])
+      | (1 | 2) when rank > 0 -> append (Total a) ([||],[|Array.fold_left Int32.add 0l x|])
+      | 3 when rank > 0 ->
+        let axes = shuffled rank in
+        let written = Array.map (fun axis -> if int 3 = 0 then axis-rank else axis) axes in
+        append (Transposed (Some written,a)) (transposed axes value)
+      | 4 -> append (Transposed (None,a)) (transposed (Array.init rank (fun i -> rank-1-i)) value)
+      | 5 | 6 ->
+        (* Splits an axis, joins two or adds one. *)
+        let shape = match int 3 with
+          | 0 when rank > 1 ->
+            let i = int (rank-1) in
+            Array.concat [Array.sub shape 0 i;[|shape.(i)*shape.(i+1)|];Array.sub shape (i+2) (rank-i-2)]
+          | 1 when rank > 0 && rank < 7 && shape.(rank-1) mod 2 = 0 ->
+            Array.append (Array.sub shape 0 (rank-1)) [|2;shape.(rank-1)/2|]
+          | _ when rank < 7 -> let i = int (rank+1) in
+            Array.concat [Array.sub shape 0 i;[|1|];Array.sub shape i (rank-i)]
+          | _ -> [|count shape|] in
+        let written = Array.copy shape in
+        if Array.for_all ((<>) 0) shape && int 2 = 0 then written.(int (Array.length shape)) <- -1;
+        append (Reshaped (written,a)) (shape,x)
+      | 7 when count shape < 500 && rank < 7 ->
+        let wider = Array.map (fun n -> if n = 1 then 1 + int 3 else n) shape in
+        let wider = if int 2 = 0 then Array.append [|1 + int 3|] wider else wider in
+        append (Repeated (wider,a)) (tabulate wider (at value))
+      | op ->
+        let b = int (Array.length !pool) and op = op mod 3 in
+        let _,_,f = operations.(op) and other = !pool.(b) in
+        match meet shape (fst other) with
+        | Some shape when count shape < 5000 ->
+          append (Pair (op,a,b)) (tabulate shape (fun place -> f (at value place) (at other place)))
+        | _ -> ()
     done;
     let made = List.rev !made and shape,expected = !pool.(Array.length !pool - 1) in
     let define builder =
       let nodes = List.fold_left (fun nodes node -> Array.append nodes [|match node with
         | Word k -> i32 builder k
         | Total a -> sum nodes.(a)
-        | Pair (op,a,b) -> let _,f,_ = operations.(op) in f nodes.(a) nodes.(b)|])
+        | Pair (op,a,b) -> let _,f,_ = operations.(op) in f nodes.(a) nodes.(b)
+        | Transposed (axes,a) -> transpose ?axes nodes.(a)
+        | Reshaped (shape,a) -> reshape ~shape nodes.(a)
+        | Repeated (shape,a) -> broadcast ~shape nodes.(a)|])
         (Array.mapi (fun i _ -> input builder i) shapes) made in
       nodes.(Array.length nodes - 1) in
     let names = Array.mapi (fun i _ -> name i) shapes in
+    let numbers ns = "(" ^ String.concat " " (Array.to_list (Array.map string_of_int ns)) ^ ")" in
     let _,text = List.fold_left (fun (i,text) node ->
       i+1,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" (name i) (match node with
         | Word k -> Printf.sprintf "(int %ld)" k
         | Total a -> Printf.sprintf "(sum (var %s))" (name a)
         | Pair (op,a,b) -> let op,_,_ = operations.(op) in
-          Printf.sprintf "(%s (var %s) (var %s))" op (name a) (name b)) rest))
+          Printf.sprintf "(%s (var %s) (var %s))" op (name a) (name b)
+        | Transposed (None,a) -> Printf.sprintf "(transpose (var %s))" (name a)
+        | Transposed (Some axes,a) -> Printf.sprintf "(transpose %s (var %s))" (numbers axes) (name a)
+        | Reshaped (shape,a) -> Printf.sprintf "(reshape %s (var %s))" (numbers shape) (name a)
+        | Repeated (shape,a) -> Printf.sprintf "(broadcast %s (var %s))" (numbers shape) (name a)) rest))
       (Array.length shapes,Fun.id) made in
     let last = name (Array.length !pool - 1) in
     let text = Printf.sprintf "(program (%s) %s)" (String.concat " " (Array.to_list names))
       (text (Printf.sprintf "(var %s)" last)) in
     let definition = Kernel.make names define in
-    let p = Kernel.compile I32 (Array.mapi (fun i shape -> name i,dims shape) shapes) definition in
+    let p = Kernel.compile I32 (Array.mapi (fun i shape -> name i,shape) shapes) definition in
     let source = if index mod 2 = 0 then Some (V.source text definition) else None in
     let configs = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
-    check ~configs ~options:[List.nth options (index mod 4)] ?source (Printf.sprintf "random program %d" index)
-      p (Array.mapi (fun i shape -> name i,tensor_i32 ~shape:(dims shape) data.(i)) shapes)
-      (dims shape) expected;
+    (try check ~configs ~options:[List.nth options (index mod 4)] ?source (Printf.sprintf "random program %d" index)
+      p (Array.mapi (fun i shape -> name i,tensor_i32 ~shape data.(i)) shapes) shape expected
+     with exn -> failwith (Printf.sprintf "random program %d, %s: %s" index text (Printexc.to_string exn)));
     close_program p
   done
 
@@ -201,7 +276,47 @@ let sources () =
       let plan = V.compile_source ~checker ~map ~reduce signature source in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
         require (bits (V.execute plan inputs) = expected) (name ^ " differs"))) configs) accepted;
+  (* Matrices. Their elements depend on the row and the column. *)
+  let rows = 3 and columns = 5 in
+  let matrix f = tensor_i32 ~shape:[|rows;columns|]
+    (Array.init Stdlib.(rows*columns) (fun i -> Int32.of_int (f (i/columns) (i mod columns)))) in
+  let m = matrix (fun i j -> Stdlib.(100*i + 7*j - 50)) in
+  let inputs = [|"m",m;"x",vector xs;"s",scalar s|] in
+  let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+  let m i j = (bits m).(Stdlib.(i*columns + j)) in
+  let table a b f = Array.init Stdlib.(a*b) (fun i -> f (i/b) (i mod b)) in
+  List.iter (fun (name,source,dims,expected) ->
+    let configs = if metal then V.[Host,Host;GPU,Host;GPU,GPU] else V.[Host,Host] in
+    List.iter (fun (map,reduce) ->
+      let plan = V.compile_source ~checker ~map ~reduce signature source in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        let result = V.execute plan inputs in
+        require (shape result = dims && bits result = expected) (name ^ " differs"))) configs) [
+    "a vector for each row", [%verified fun m x s -> m*x + s], [|rows;columns|],
+      table rows columns (fun i j -> m i j * xs.(j) + s);
+    "a transpose", [%verified fun m x s -> let _ = x+s in transpose m], [|columns;rows|],
+      table columns rows (fun j i -> m i j);
+    "a vector for each column", [%verified fun m x s -> transpose m * reshape ~shape:[|-1;1|] x - s],
+      [|columns;rows|], table columns rows (fun j i -> m i j * xs.(j) - s);
+    "views of a computed matrix", [%verified fun m x s ->
+        let a = m*x in transpose (a - s) + reshape ~shape:[|5;3|] a], [|columns;rows|],
+      table columns rows (fun j i ->
+        let k = Stdlib.(j*rows + i) in
+        m i j * xs.(j) - s + m (k/columns) (k mod columns) * xs.(k mod columns));
+    "all products of two vectors", [%verified fun m x s ->
+        let _ = m in reshape ~shape:[|5;1|] x * (x + s)], [|columns;columns|],
+      table columns columns (fun i j -> xs.(i) * (xs.(j) + s));
+    "the sum of a view", [%verified fun m x s -> sum (transpose m * 3) - sum (broadcast ~shape:[|2;5|] x) + s], [||],
+      [|total (table rows columns m) * 3l - 2l * total xs + s|];
+    "a function of views", [%verified fun m x s ->
+        let t a = transpose ~axes:[|-1;0|] a in t (t (t m) + x) * s], [|columns;rows|],
+      table columns rows (fun j i -> (m i j + xs.(j)) * s)];
+  let plan = V.compile_source ~checker ~map:(if metal then GPU else Host) signature
+    [%verified fun m x s -> transpose (m*x) - s] in
+  replay_mutations plan ~exempt:(fun i changed -> i = 5 && List.nth (String.split_on_char ':' changed) 3 = "4");
+  V.close plan;
   (* The text must be that of the graph, whichever of them is wrong. *)
+  let signature = [|"x",[|n|];"y",[|n|];"s",[||]|] in
   let honest = [%scone fun x y s -> let d = x-y in d*d + s] in
   let compile text = V.close (V.compile_source ~checker signature (V.source text honest)) in
   let text = "(program (x y s) (let ((d (sub (var x) (var y)))) (add (mul (var d) (var d)) (var s))))" in
@@ -338,18 +453,14 @@ let rejections () =
     close_program p)
     ["a comparison", [%scone fun x y -> let _ = y in if x < 3 then x else 0];
      "a minimum", [%scone fun x y -> let _ = y in min x 3];
-     "a vector of length one as a scalar", [%scone fun x y -> x*y];
-     "a sum that keeps its axis", [%scone fun x y -> let _ = y in sum ~keep:true x];
-     "a view", [%scone fun x y -> let _ = y in reshape ~shape:[|5;1|] x]];
-  let p = Kernel.compile I32 [|"x",[|2;2|]|] [%scone fun x -> x+1] in
-  reject "a matrix" (fun () -> V.compile ~checker p);
-  close_program p;
+     "a slice", [%scone fun x y -> let _ = y in slice ~axis:0 ~stop:2 x];
+     "a sum along one axis", [%scone fun x y -> let _ = y in sum ~axis:0 (reshape ~shape:[|5;1|] x)]];
   let p = Kernel.compile I32 [|"x",[|5|]|] [%scone fun x -> x * (-7) + (-3)] in
   (* A compile-time verdict alone cannot authorize a returned tensor. *)
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\necho 'scone5 accepted'\n");
+      output_string out "#!/bin/sh\necho 'scone6 accepted'\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
