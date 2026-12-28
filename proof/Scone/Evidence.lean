@@ -22,9 +22,10 @@ private def readNode (arg : String) : Option Node := do
   match ← (arg.splitOn ":").mapM String.toNat? with
   | [0, i] => return .input i
   | [1, k] => if k < 2^32 then return .constant (BitVec.ofNat 32 k) else none
-  | [2, a, b] => return .binary .add a b
-  | [3, a, b] => return .binary .sub a b
-  | [4, a, b] => return .binary .mul a b
+  | [2, a, b] => return .binary (.each .add) a b
+  | [3, a, b] => return .binary (.each .sub) a b
+  | [4, a, b] => return .binary (.each .mul) a b
+  | [5, a, b] => return .binary .matmul a b
   | [6, a] => return .unary .sum a
   | [6, a, axis] => return .unary (.sumAxis axis) a
   | 13 :: a :: axes => return .unary (.transpose axes) a
@@ -90,9 +91,10 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "var", .atom x] => some (.var x)
     | .list [.atom "int", .atom k] => do return .number .i32 (BitVec.ofInt 32 (← k.toInt?))
     | .list [.atom "f32", .atom k] => do return .number .f32 (← readHex k)
-    | .list [.atom "add", a, b] => return .binary .add (← readTerm n a) (← readTerm n b)
-    | .list [.atom "sub", a, b] => return .binary .sub (← readTerm n a) (← readTerm n b)
-    | .list [.atom "mul", a, b] => return .binary .mul (← readTerm n a) (← readTerm n b)
+    | .list [.atom "add", a, b] => return .binary (.each .add) (← readTerm n a) (← readTerm n b)
+    | .list [.atom "sub", a, b] => return .binary (.each .sub) (← readTerm n a) (← readTerm n b)
+    | .list [.atom "mul", a, b] => return .binary (.each .mul) (← readTerm n a) (← readTerm n b)
+    | .list [.atom "matmul", a, b] => return .binary .matmul (← readTerm n a) (← readTerm n b)
     | .list [.atom "sum", a] => return .unary (.sum none false) (← readTerm n a)
     | .list [.atom "sum", .atom "keep", a] => return .unary (.sum none true) (← readTerm n a)
     | .list [.atom "sum", .list [.atom axis], a] =>

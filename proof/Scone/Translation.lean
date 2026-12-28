@@ -55,7 +55,7 @@ def store (t : Element) (s : Stage) : String := match s.step.terms with
     "(var total " ++ t.literal 0 ++ ")\n" ++
     "(for " ++ counter ++ " (u32 0) (sub " ++ u32 n ++ " (u32 1))\n" ++
     "(set total (add total " ++ s.formula.text t ++ "))\n)\n" ++
-    "(store y " ++ gid ++ " total)\n"
+    "(store y " ++ gid ++ " (add total " ++ t.literal 0 ++ "))\n"
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 

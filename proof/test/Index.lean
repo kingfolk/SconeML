@@ -33,6 +33,16 @@ private def terms (s : Shape) (axis : Nat) : String := (along s axis .thread).te
 #guard terms [1, 3, 1] 1 == "term"
 #guard terms [0, 3] 1 == "term"
 
+-- The same for a product of matrices with the shapes [m, k] and [k, n].
+private def factors (m k n : Nat) : String × String :=
+  ((leftIndex m k n .thread).text, (rightIndex m k n .thread).text)
+#guard factors 2 3 4 == ("(add (mul (div (global_id 0) (u32 4)) (u32 3)) term)",
+  "(add (rem (global_id 0) (u32 4)) (mul term (u32 4)))")
+#guard factors 1 3 4 == ("term", "(add (global_id 0) (mul term (u32 4)))")
+#guard factors 2 3 1 == ("(add (mul (global_id 0) (u32 3)) term)", "term")
+#guard factors 2 1 4 == ("(add (div (global_id 0) (u32 4)) term)",
+  "(add (rem (global_id 0) (u32 4)) (mul term (u32 4)))")
+
 -- All bounds are for 32-bit words, also inside of an index.
 #guard (Index.times .thread 2).fits ⟨2^31, 1⟩
 #guard !(Index.times .thread 2).fits ⟨2^31 + 1, 1⟩

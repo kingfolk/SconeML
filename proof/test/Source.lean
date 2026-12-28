@@ -3,8 +3,8 @@ open Scone
 
 private def x : Term := .var "x"
 private def y : Term := .var "y"
-private def add := Term.binary .add
-private def mul := Term.binary .mul
+private def add := Term.binary (.each .add)
+private def mul := Term.binary (.each .mul)
 private def one : List (Datum Word) := [Scone.scalar 5, Scone.scalar 7]
 private def vector (xs : List Word) : Datum Word := tabulate [xs.length] fun cs => xs.getD (cs.getD 0 0) 0
 private def tensor (s : Shape) : Datum Word := tabulate s fun cs => BitVec.ofNat 32 (position s cs)
@@ -49,7 +49,7 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 
 -- An inner name hides an outer one, and names bound together do not see each other.
 #guard run (.bind [("x", add x x)] (.bind [("x", add x x)] x)) == some ([], [20])
-#guard run (.bind [("x", y), ("y", x)] (.binary .sub x y)) == some ([], [2])
+#guard run (.bind [("x", y), ("y", x)] (.binary (.each .sub) x y)) == some ([], [2])
 #guard run (.bind [("x", y), ("z", x)] (.var "z")) == some ([], [5])
 #guard run (.bind [("z", x), ("z", y)] (.var "z")) == none
 #guard run (.bind [("_", x), ("_", y)] x) == some ([], [5])
@@ -71,9 +71,9 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 
 -- (x + y) * (x + y), with the sum shared or built twice.
 private def shared : Graph := ⟨.i32, [[], []], 3,
-  [.input 0, .input 1, .binary .add 0 1, .binary .mul 2 2]⟩
+  [.input 0, .input 1, .binary (.each .add) 0 1, .binary (.each .mul) 2 2]⟩
 private def twice : Graph := ⟨.i32, [[], []], 4,
-  [.input 0, .input 1, .binary .add 0 1, .binary .add 0 1, .binary .mul 2 3]⟩
+  [.input 0, .input 1, .binary (.each .add) 0 1, .binary (.each .add) 0 1, .binary (.each .mul) 2 3]⟩
 private def square : Program := ⟨["x", "y"], .bind [("s", add x y)] (mul (.var "s") (.var "s"))⟩
 private def expanded : Program := ⟨["x", "y"], mul (add x y) (add x y)⟩
 #guard checkSource shared square && checkSource twice square
@@ -113,7 +113,7 @@ private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
 
 -- A literal has the type of the tensors.
 private def plus (t : Element) (k : Word) : Graph :=
-  ⟨t, [[2]], 2, [.input 0, .constant k, .binary .add 0 1]⟩
+  ⟨t, [[2]], 2, [.input 0, .constant k, .binary (.each .add) 0 1]⟩
 private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.number t k)⟩
 #guard run (add x (.number .i32 2)) == some ([], [7])
 #guard run (add x (.number .f32 2)) == none
@@ -121,6 +121,14 @@ private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.numb
 #guard !checkSource (plus .i32 2) (literal .f32 2) && !checkSource (plus .f32 2) (literal .i32 2)
 -- The zeros of f32 are different numbers.
 #guard !checkSource (plus .f32 0) (literal .f32 0x80000000)
+-- The operands of a matrix product have an order.
+private def product (a b : Nat) : Graph :=
+  ⟨.f32, [[2, 2], [2, 2]], 2, [.input 0, .input 1, .binary .matmul a b]⟩
+#guard checkSource (product 0 1) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
+#guard !checkSource (product 1 0) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
+#guard !checkSource (product 0 1) ⟨["x", "y"], .binary (.each .mul) (.var "x") (.var "y")⟩
+#guard !checkSource { product 0 1 with element := .i32 }
+  ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 -- A sum of f32 is not in the language yet.
 #guard !checkSource { view .sum with element := .f32 } (written (.sum none false))
 #guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))

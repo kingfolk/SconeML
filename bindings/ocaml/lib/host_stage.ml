@@ -70,10 +70,12 @@ let code numbers guard terms formula =
   ^ text numbers.float formula
 
 let sum numbers n f =
+  let zero = numbers.word 0l in
   let rec from term total =
-    if term < n then from (term + 1) (numbers.add total (f term)) else total
+    if term < n then from (term + 1) (numbers.add total (f term))
+    else numbers.add total zero
   in
-  from 0 (numbers.word 0l)
+  from 0 zero
 
 let stage numbers sources guard terms formula =
   Array.init guard (fun i ->

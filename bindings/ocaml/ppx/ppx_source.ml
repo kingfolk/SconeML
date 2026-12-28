@@ -94,9 +94,10 @@ let rec term scope e =
      | "+",[a;b] -> list ["add";term scope a;term scope b]
      | "-",[a;b] -> list ["sub";term scope a;term scope b]
      | "*",[a;b] -> list ["mul";term scope a;term scope b]
+     | "matmul",[a;b] -> list ["matmul";term scope a;term scope b]
      | "sum",[a] -> list ["sum";term scope a]
      | "transpose",[a] -> list ["transpose";term scope a]
-     | _ -> fail ~loc ("a verified program has +, -, *, sum, transpose, reshape, broadcast and its own functions, not " ^ f))
+     | _ -> fail ~loc ("a verified program has +, -, *, matmul, sum, transpose, reshape, broadcast and its own functions, not " ^ f))
   | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let and local functions"
 
 let program e = match e.pexp_desc with

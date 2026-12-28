@@ -69,7 +69,9 @@ private def names : List (List (Element.f32.Number symbols)) := [["a", "b"], ["c
   some "host f32 2 (mul (add (load x0 (global_id 0)) (f32 0xfffffffb)) (load x1 (u32 0)))"
 #guard stage .f32 names 2 none tree ==
   some ["((a add fffffffb) mul c)", "((b add fffffffb) mul c)"]
-#guard stage .f32 names 1 (some 2) (.load 0 .term) == some ["((00000000 add a) add b)"]
+#guard stage .f32 names 1 (some 2) (.load 0 .term) == some ["(((00000000 add a) add b) add 00000000)"]
+#guard stage .f32 names 1 (some 2) (.binary .mul (.load 0 .term) (.load 1 (.number 0))) ==
+  some ["(((00000000 add (a mul c)) add (b mul c)) add 00000000)"]
 #guard stage .i32 names 2 none tree == none  -- the operations of another type
 
 /-- info: 'Scone.Host.stage_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/

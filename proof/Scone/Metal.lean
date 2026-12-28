@@ -141,7 +141,9 @@ decreasing_by
 def Shader.result (s : Shader) (b : Buffers (t.Number F)) (thread : Word) : Option (Data F t) :=
   match s.terms with
   | none => s.value.eval b ⟨thread, none⟩
-  | some last => loop b thread s.value last (hold (Arithmetic.word 0)) 0
+  | some last => do
+    let zero : Data F t := hold (Arithmetic.word 0)
+    return compute .add (← loop b thread s.value last zero 0) zero
 
 -- One thread of the grid: if (global_id.x < guard) output[global_id.x] = result;
 def Shader.thread (s : Shader) (b : Buffers (t.Number F)) (capacity : Nat)
@@ -238,7 +240,8 @@ def Shader.body (t : Element) (s : Shader) : String := match s.terms with
     s!"    const uint v1_end = {last.toNat}u;\n" ++
     "    for (uint v1 = 0u; v1 < v1_end; ++v1) {\n" ++
     "      v0 = " ++ Element.combine .add "v0" (s.value.text t) t ++ ";\n    }\n" ++
-    s!"    a{s.sources}[global_id.x] = v0;\n"
+    s!"    a{s.sources}[global_id.x] = " ++
+      Element.combine .add "v0" s!"as_type<{Element.metal t}>(0u)" t ++ ";\n"
 
 def Shader.text (t : Element) (s : Shader) : String :=
   "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC FP_CONTRACT OFF\n" ++
@@ -407,7 +410,10 @@ theorem result_sound (s : Stage) (b : Buffers (t.Number F)) (bounded : s.Bounded
       fun k j h => Nat.lt_of_lt_of_le (bounded.inside _ k j point h) (sources k)
   | some n =>
     simp only [Option.map_some, fold, List.range_eq_range']
-    exact loop_sound s b bounded n i terms active sources 0 (by omega) zero
+    have sum := loop_sound s b bounded n i terms active sources 0 (by omega) zero
+    simp only [show hold (Arithmetic.word 0) = hold (zero : t.Number F) from rfl]
+    rw [show (0 : Word) = BitVec.ofNat 32 0 from rfl, sum]
+    simp only [Option.bind_eq_bind, Option.bind_some, Option.pure_def, compute_hold, Nat.sub_zero]
 
 theorem thread_sound (s : Stage) (b : Buffers (t.Number F)) (capacity : Nat) (out : Storage (t.Number F)) (id : Nat)
     (bounded : s.Bounded)

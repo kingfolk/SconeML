@@ -399,6 +399,40 @@ theorem along_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length)
   · rename_i zero; rw [zero]; simp [Index.eval]
   · rfl
 
+-- What term k of element e of a matrix product reads in the left matrix, which
+-- has shape [m, k], and in the right one, which has shape [k, n].
+def leftIndex (m k n : Nat) (e : Index) : Index := along [m, k] 1 (strided [m, n] [1, 0] e)
+def rightIndex (m k n : Nat) (e : Index) : Index := along [k, n] 0 (strided [m, n] [0, 1] e)
+
+theorem left_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [m, k]) (e : Index) (p : Point)
+    (low : e.eval p < size [m, n]) :
+    readZero x.elements ((leftIndex m k n e).eval p) =
+      x.at [(coordinates [m, n] (e.eval p)).getD 0 0, p.term] := by
+  have row : (strided [m, n] [1, 0] e).eval p = e.eval p / n := by
+    simp [strided_sound _ _ _ _ low, coordinates, dot, size]
+  have below : e.eval p / n < m := Nat.div_lt_of_lt_mul (by simpa [size, Nat.mul_comm] using low)
+  have := along_sound x 1 (by simp [shape]) (strided [m, n] [1, 0] e) p
+    (by simpa [shape, size, row] using below)
+  rw [shape] at this
+  rw [leftIndex, this, row]
+  simp [coordinates, size]
+
+theorem right_sound (x : Datum α) (m k n : Nat) (shape : x.shape = [k, n]) (e : Index) (p : Point)
+    (low : e.eval p < size [m, n]) :
+    readZero x.elements ((rightIndex m k n e).eval p) =
+      x.at [p.term, (coordinates [m, n] (e.eval p)).getD 1 0] := by
+  have column : (strided [m, n] [0, 1] e).eval p = e.eval p % n := by
+    simp [strided_sound _ _ _ _ low, coordinates, dot, size]
+  have some_ : 0 < n := by
+    apply Nat.pos_of_ne_zero
+    rintro rfl
+    simp [size] at low
+  have := along_sound x 0 (by simp [shape]) (strided [m, n] [0, 1] e) p
+    (by simpa [shape, size, column] using Nat.mod_lt _ some_)
+  rw [shape] at this
+  rw [rightIndex, this, column]
+  simp [coordinates, size]
+
 theorem unary_index (op : Unary) (x d : Datum α) (h : x.unary op = some d) (e e' : Index)
     (index : op.index x.shape d.shape e = some e') (p : Point) (inside : e.eval p < size d.shape) :
     readZero x.elements (e'.eval p) = readZero d.elements (e.eval p) := by

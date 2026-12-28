@@ -254,8 +254,8 @@ static void several_results(void) {
   sconeml_program_release(p);
   sconeml_program_release(imported);
 }
-/* The text for the checker names every shape and view. It has no sum along one
- * axis of a matrix, so there is no text for such a program. */
+/* The text for the checker names every operation, shape and view. There is none
+ * for an operation that the checker does not know. */
 static void checked_graph(void) {
   sconeml_builder *b = NULL;
   sconeml_program *p = NULL;
@@ -308,6 +308,16 @@ static void checked_graph(void) {
   bad(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
   assert(graph[0] == 0);
   bad(sconeml_program_f32_graph(NULL, graph, sizeof graph, &e));
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
+  /* The operands of a product have an order. */
+  ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_transpose(b, m, axes, 2, &turned, &e));
+  ok(sconeml_builder_binary(b, SCONEML_MATMUL, turned, m, &sum, &e));
+  ok(sconeml_builder_finish(b, sum, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;2;0:0,13:0:1:0,5:1:0") == 0);
   sconeml_program_release(p);
   sconeml_builder_release(b);
 }

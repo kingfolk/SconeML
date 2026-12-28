@@ -22,7 +22,7 @@ let floats values = tensor_f32 ~shape:[|Array.length values|] (Array.map Int32.f
 let same a b =
   a = b || (Float.is_nan (Int32.float_of_bits a) && Float.is_nan (Int32.float_of_bits b))
 let f32_run ~device source inputs =
-  let plan = V.compile_source ~checker ~map:device F32 (signature inputs) source in
+  let plan = V.compile_source ~checker ~map:device ~reduce:device F32 (signature inputs) source in
   Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (V.execute plan inputs))
 
 (* What the checker reads is what was written, for each form of the language. *)
@@ -66,6 +66,8 @@ let text () =
     require (found = expected) (Printf.sprintf "the text is %s, not %s" found expected)) [
     [%verified fun x -> x*0.1 + 1e3 - (-0.)],
       "(program (x) (sub (add (mul (var x) (f32 3dcccccd)) (f32 447a0000)) (f32 80000000)))";
+    [%verified fun x -> matmul (reshape ~shape:[|2;1|] x) (reshape ~shape:[|1;2|] (x - 1.))],
+      "(program (x) (matmul (reshape (2 1) (var x)) (reshape (1 2) (sub (var x) (f32 3f800000)))))";
     (* The smallest normal number, the largest one, and one with 9 digits. *)
     [%verified fun x -> 0x1p-126 - x*3.40282347e+38 + 1.000_000_12],
       "(program (x) (add (sub (f32 00800000) (mul (var x) (f32 7f7fffff))) (f32 3f800001)))"]
@@ -82,8 +84,8 @@ let checkers () =
       Out_channel.with_open_text path (fun out -> output_string out ("#!/bin/sh\n" ^ script ^ "\n"));
       Unix.chmod path 0o700;
       reject script (fun () -> compile path)))
-    ["echo 'scone8 accepted'; exit 1"; "echo 'scone8 accepted'; kill -9 $$"; "echo 'queue accepted'";
-     "echo 'scone8 accepted.'"; "echo 'scone8 accepted' >&2"; "exit 0"]
+    ["echo 'scone9 accepted'; exit 1"; "echo 'scone9 accepted'; kill -9 $$"; "echo 'queue accepted'";
+     "echo 'scone9 accepted.'"; "echo 'scone9 accepted' >&2"; "exit 0"]
 
 (* All operations on all pairs of critical words, alone and nested in one stage,
    and passes over odd lengths. *)
@@ -148,7 +150,28 @@ let f32_rules () =
     "sums from both sides",[%verified fun x y s -> (x + y) + s - (x + (y + s))],
       [%scone fun x y s -> (x + y) + s - (x + (y + s))];
     "neutral operands",[%verified fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)],
-      [%scone fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)]]
+      [%scone fun x y s -> let _ = s in (x + 0.)*1. - (0. - y)*(-1.)]];
+  (* The terms of a matrix product are near 2^-126, or of any size. *)
+  let rows = 48 and terms = 5 and columns = 40 in
+  let matrix shape exponent = tensor_f32 ~shape (Array.init (shape.(0)*shape.(1)) (fun _ ->
+    Int32.float_of_bits (if int 40 = 0 then edges.(int n) else number (exponent ())))) in
+  List.iter (fun (what,left,right) ->
+    let inputs = [|"x",matrix [|rows;terms|] left;"y",matrix [|terms;columns|] right|] in
+    let p = Kernel.compile F32 (signature inputs) [%scone fun x y -> matmul x y] in
+    let expected = bits (execute p inputs) in
+    close_program p;
+    List.iter (fun device ->
+      Array.iteri (fun i found -> if not (same found expected.(i)) then
+        failwith (Printf.sprintf "element %d of a product of %s is %08lx, not %08lx" i what found expected.(i)))
+        (f32_run ~device [%verified fun x y -> matmul x y] inputs)) devices) [
+    "small numbers",(fun () -> 62 + int 4),(fun () -> 63 + int 4);
+    "all numbers",(fun () -> 1 + int 254),(fun () -> 1 + int 254);
+    "similar numbers",(fun () -> 126 + int 3),(fun () -> 126 + int 3)];
+  (* The sum 2^-126 - 1.5 * 2^-126 is too small and becomes -0, but no product has
+     this element. *)
+  let inputs = [|"x",tensor_f32 ~shape:[|1;2|] [|0x1p-126;-0x1.8p-126|];"y",tensor_f32 ~shape:[|2;1|] [|1.;1.|]|] in
+  List.iter (fun device ->
+    require (f32_run ~device [%verified fun x y -> matmul x y] inputs = [|0l|]) "a product has the element -0") devices
 
 (* Every index is a sum of quotients, remainders and products. Here they are for
    all orders of four axes, for repeated axes, and for more elements than fit in
@@ -366,5 +389,6 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
+    @ ["f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies;
+      "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")

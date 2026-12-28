@@ -622,6 +622,7 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
       case TensorOp::Add:
       case TensorOp::Subtract:
       case TensorOp::Multiply:
+      case TensorOp::Matmul:
         for (auto id : node.operands)
           graph += ":" + std::to_string(id);
         break;

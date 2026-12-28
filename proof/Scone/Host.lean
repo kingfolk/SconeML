@@ -301,7 +301,8 @@ def evalFun : Fun where
 
 -- The instructions of a host stage, and its execution. OCaml calls the function
 -- of Array.init for all indices below the length, which must not be negative.
--- The function `sum` of the program calls its argument for 0, 1 and so on.
+-- The function `sum` of the program calls its argument for 0, 1 and so on, and
+-- adds zero to the last total.
 def code (e : Element) (guard : Int) (terms : Option Int) (t : Tree) : Option String := do
   let .string s ← textFun.eval (α := Word) [("float", .bool (e == .f32))] t | none
   return "host " ++ e.name ++ " " ++ Scone.decimal guard ++ " " ++ (match terms with
@@ -314,7 +315,8 @@ def element (sources : List (List α)) (t : Tree) (i term : Nat) : Option α := 
   return v
 
 def sum (n : Int) (f : Nat → Option α) : Option α :=
-  (List.range n.toNat).foldlM (fun total term => do return Arith.add.apply total (← f term)) zero
+  ((List.range n.toNat).foldlM (fun total term => do return Arith.add.apply total (← f term))
+    zero).map (Arith.add.apply · zero)
 
 -- The buffers have the type of the record of operations, e.
 def stage (e : Element) (sources : List (List α)) (guard : Int) (terms : Option Int) (t : Tree) :
@@ -356,10 +358,12 @@ def program : String :=
   "  ^ (match terms with None -> \"\" | Some n -> \"sum \" ^ string_of_int n ^ \" \")\n" ++
   "  ^ text numbers.float formula\n\n" ++
   "let sum numbers n f =\n" ++
+  "  let zero = numbers.word 0l in\n" ++
   "  let rec from term total =\n" ++
-  "    if term < n then from (term + 1) (numbers.add total (f term)) else total\n" ++
+  "    if term < n then from (term + 1) (numbers.add total (f term))\n" ++
+  "    else numbers.add total zero\n" ++
   "  in\n" ++
-  "  from 0 (numbers.word 0l)\n\n" ++
+  "  from 0 zero\n\n" ++
   "let stage numbers sources guard terms formula =\n" ++
   "  Array.init guard (fun i ->\n" ++
   "      match terms with\n" ++
@@ -690,7 +694,8 @@ theorem mapM_some {β γ : Type} {f : β → Option γ} (g : β → γ) (xs : Li
     rfl
 
 theorem sum_some (n : Nat) (f : Nat → Option α) (g : Nat → α)
-    (h : ∀ k < n, f k = some (g k)) : sum n f = some (fold n g) := by
+    (h : ∀ k < n, f k = some (g k)) :
+    sum n f = some (Arith.add.apply (fold n g) zero) := by
   have : ∀ (ks : List Nat) (total : α), (∀ k ∈ ks, k < n) →
       ks.foldlM (fun total term => do return Arith.add.apply total (← f term)) total =
         some (ks.foldl (fun total k => Arith.add.apply total (g k)) total) := by
@@ -701,7 +706,8 @@ theorem sum_some (n : Nat) (f : Nat → Option α) (g : Nat → α)
       intro total inside
       rw [List.foldlM_cons, h k (inside k (by simp))]
       exact ih _ fun k hk => inside k (by simp [hk])
-  exact this _ _ fun k hk => List.mem_range.mp hk
+  exact congrArg (Option.map (Arith.add.apply · zero))
+    (this _ _ fun k hk => List.mem_range.mp hk)
 
 -- No other type, length, number of terms and tree have the accepted text.
 theorem code_unique (e : Element) (s : Stage) (host : s.step.gpu = false) (e' : Element)
