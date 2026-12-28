@@ -3,6 +3,17 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 0.11.0 (in development)
+
+The aim of this version is that a small network of f32 runs in a checked plan, fast enough to be
+useful, and that Lean also covers what the threads of a GPU do at the same time.
+
+1. [ ] M76: A [proof](verified-plans.md#parallel-execution) that the threads of a stage have no data
+   race, for every order of their loads and stores.
+2. [ ] M77: Checked matmuls whose threads share rows and columns, with the same bits.
+3. [ ] M78: `min` and `max` in checked plans, so that a network can have the layer `max x 0.`.
+4. [ ] M79: One trained network whose results come from a checked plan.
+
 ## Version 0.10.0
 
 The aim of this version is that checked plans are practical for programs of f32.
@@ -16,9 +27,6 @@ The aim of this version is that checked plans are practical for programs of f32.
 
 ## The way to version 1.0
 
-- 0.11.0: a proof that no two threads of a stage use the same memory in a wrong way, then checked
-  matmuls with blocks, shared memory and barriers, and one real network that runs in checked plans.
-  The bits of single f32 operations follow if there is time.
 - 1.0: the OCaml interface, the syntax of the PPX and the JSON of the command line stay as they are,
   and so does the C ABI. There is a list of the programs that 1.0 must accept, a rule for the versions of
   checkers and their evidence, and one page about what ordinary programs, verified kernels

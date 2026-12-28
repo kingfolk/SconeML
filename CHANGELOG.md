@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0 (in development)
+
+Nothing yet.
+
 ## 0.10.0 (2026-12-28)
 
 [Checked plans](docs/verified-plans.md) of f32 are now practical for small programs: they have `sum`,
