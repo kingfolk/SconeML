@@ -338,7 +338,8 @@ int main(int argc, char **argv) {
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 3, 2, &p, &e));
   bad(sconeml_program_import(SCONEML_I32, &arg, 1, nodes, 16385, 2, &p, &e));
   /* select(less(a, 5), 1, a), imported and built */
-  size_t compared[] = {0, 1}, chosen[] = {2, 1, 0};
+  /* The last element was missing in version 0.3.0, but an import below reads it. */
+  size_t compared[] = {0, 1}, chosen[] = {2, 1, 0, 0};
   sconeml_node selection[] = {
       {SCONEML_INPUT, SCONEML_I32, shape, 1, NULL, 0, 0, 0, 0, 0},
       {SCONEML_CONSTANT, SCONEML_I32, NULL, 0, NULL, 0, 0, 0, 5, 0},
