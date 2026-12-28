@@ -12,7 +12,8 @@ useful, and that Lean also covers what the threads of a GPU do at the same time.
    race, for every order of their loads and stores.
 2. [x] M77: Checked matmuls whose threads share rows and columns, with the same bits.
 3. [x] M78: `min` and `max` in checked plans, so that a network can have the layer `max x 0.`.
-4. [ ] M79: One trained network whose results come from a checked plan.
+4. [x] M79: [One trained network](verified-plans.md#a-trained-network) whose results come from a checked
+   plan.
 
 ## Version 0.10.0
 

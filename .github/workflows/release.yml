@@ -113,10 +113,11 @@ jobs:
           tar -xf dist/sconeml-*-macos-arm64.tar.xz -C "$RUNNER_TEMP/package" --strip-components 1
           export SCONEML_INCLUDE_DIR="$RUNNER_TEMP/package/include" SCONEML_LIBRARY_DIR="$RUNNER_TEMP/package/lib"
           opam exec --set-switch --switch sconeml -- dune build --root bindings/ocaml \
-            ./test/verified_contracts.exe ./test/trust_contracts.exe
+            ./test/verified_contracts.exe ./test/trust_contracts.exe ./test/digits_contracts.exe
           checker="$PWD/proof/.lake/build/bin/sconeml-proof"
           tests=bindings/ocaml/_build/default/test
           "$tests/verified_contracts.exe" "$checker" --require-metal
+          "$tests/digits_contracts.exe" "$checker" --require-metal
           python3 bindings/ocaml/test/check_trust.py --tests "$tests/trust_contracts.exe" "$checker" --require-metal
 
       - name: Keep the package
