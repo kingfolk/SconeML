@@ -87,7 +87,8 @@ let dtype_name code = if code < 0 then "no tensor type" else [|"i32";"f32";"f16"
 type 'a builder = { raw : builder_owner; code : int; mutex : Mutex.t; inputs : (string * int) array;
   label : string ref (* of new nodes *) }
 type 'a expr = { owner : 'a builder; id : int }
-type 'a program = { program : program_owner; mutex : Mutex.t; signature : (string * int) array }
+type 'a program = { program : program_owner; mutex : Mutex.t; signature : (string * int) array;
+  result : int (* the code of the first result *) }
 type 'a tensor = { dimensions : int array; type_ : int; data : bytes }
 let with_lock mutex f =
   Mutex.lock mutex;
@@ -234,7 +235,7 @@ let finish_owned results : 'a program =
   Array.iter (same results.(0)) results;
   with_lock owner.mutex (fun () ->
     { program = finish_raw owner.raw (Array.map (fun a -> a.id) results);
-      mutex = Mutex.create (); signature = owner.inputs })
+      mutex = Mutex.create (); signature = owner.inputs; result = owner.code })
 let finish_any (results : any expr array) : any program = finish_owned results
 let finish_all (results : 'a expr array) : 'a program =
   let check code =
@@ -1030,15 +1031,31 @@ module Verified = struct
     limits : int list; formula : H.formula
   }
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
-  type t = {
-    names : string array; graph : graph; slot : int; checker : string; arguments : string list;
+  (* How the buffers store the numbers, and what the host computes with them. *)
+  type format = Format : ('p,'host) C.element * 'host H.numbers -> format
+  type 'p t = {
+    names : string array; format : format; graph : graph; slot : int; checker : string; arguments : string list;
     code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
   type trace
   external trace_create : B.owner array -> trace = "scone_trace_create"
   external trace_finish : trace -> unit = "scone_trace_finish"
   external trace_events : trace -> string = "scone_trace_events"
-  external snapshot : program_owner -> string = "scone_graph_i32"
+  external snapshot : program_owner -> bool -> string = "scone_graph"
+
+  (* What the proofs call F, a single operation on f32 numbers: exact numbers
+     below 2^-126 become zeros, before and after it, and the result is rounded
+     once. An OCaml float has enough digits for that. See docs/f32-execution.md. *)
+  let f32 =
+    let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
+    let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y)))) in
+    { H.float = true; word = Int32.float_of_bits;
+      add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. ) }
+
+  let format = function
+    | 0 -> Format (C.I32,H.i32)
+    | 1 -> Format (C.F32,f32)
+    | code -> invalid_arg ("verified programs are i32 or f32, not " ^ dtype_name code)
 
   let elements = Array.fold_left ( * ) 1
   let shape_text = function
@@ -1061,10 +1078,10 @@ module Verified = struct
   let without axis items =
     Array.init (Array.length items-1) (fun i -> items.(if i < axis then i else i+1))
 
-  let parse text =
+  let parse ~float text =
     let fields c text = if text = "" then [||] else Array.of_list (String.split_on_char c text) in
     match String.split_on_char ';' text with
-    | [inputs;root;nodes] ->
+    | [_;inputs;root;nodes] ->
       let shape = function "s" -> [||] | text -> Array.map int_of_string (fields 'x' text) in
       let inputs = Array.map shape (fields ',' inputs) in
       let nodes = Array.map (fun node ->
@@ -1077,6 +1094,7 @@ module Verified = struct
           | [2;a;b] -> Binary (H.Plus,a,b),broadcast shapes.(a) shapes.(b)
           | [3;a;b] -> Binary (H.Minus,a,b),broadcast shapes.(a) shapes.(b)
           | [4;a;b] -> Binary (H.Times,a,b),broadcast shapes.(a) shapes.(b)
+          | 6 :: _ when float -> invalid_arg "a verified f32 program cannot have a sum yet"
           | [6;a] -> Sum a,[||]
           | [6;a;axis] -> Fold (axis,a),without axis shapes.(a)
           | 13 :: a :: axes ->
@@ -1271,19 +1289,20 @@ module Verified = struct
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
   let terms s = if s.kind = Along then Some s.count else None
-  let code s = match s.device with
-    | Host -> H.code s.guard (terms s) s.formula
+  let code (Format (element,numbers)) s = match s.device with
+    | Host -> H.code numbers s.guard (terms s) s.formula
     | GPU ->
+      let name = C.element_name element and value = H.text numbers.H.float s.formula in
       let store = match terms s with
-        | None -> Printf.sprintf "(store y (global_id 0) %s)\n" (H.text s.formula)
+        | None -> Printf.sprintf "(store y (global_id 0) %s)\n" value
         | Some n -> Printf.sprintf
           "(var total (i32 0))\n(for term (u32 0) (sub (u32 %d) (u32 1))\n\
-           (set total (add total %s))\n)\n(store y (global_id 0) total)\n" n (H.text s.formula) in
+           (set total (add total %s))\n)\n(store y (global_id 0) total)\n" n value in
       let each f = String.concat "" (List.mapi f s.limits) in
       String.concat "" [
         "(kernel stage (group 32 1 1)\n";
-        each (fun k _ -> Printf.sprintf "(input x%d i32)\n" k);
-        "(output y i32)\n";
+        each (fun k _ -> Printf.sprintf "(input x%d %s)\n" k name);
+        Printf.sprintf "(output y %s)\n" name;
         "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n";
         each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
         Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
@@ -1307,7 +1326,54 @@ module Verified = struct
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
-  type source = { text : string; definition : i32 Kernel.t }
+  (* Executes the same immutable tree that was serialized. It reads the
+     sources in order. *)
+  let host element numbers s sources output =
+    let xs = List.fold_left2 (fun xs count b -> B.read element ~count b :: xs) [] s.limits sources in
+    B.write element output (H.stage numbers (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
+
+  let launch grid s sources output =
+    let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
+    B.with_all memories (fun () ->
+      C.launch_raw Checked grid (Array.of_list (List.map (fun m -> m.B.handle) memories))
+        [||] s.groups 1 1)
+
+  (* The proofs are about one function F, so the device must compute what the
+     host does, and move a number without a change. This compares them for the
+     numbers at the edges of the rules, in the same form as other stages. *)
+  let edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;
+    0x20000000l;0x20000001l;0x34000000l;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x40000000l;
+    0x7f7fffffl;0x7f800000l;0x7fc00000l|]
+  let probe () =
+    let signs = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in
+    let n = Array.length signs in
+    let count = n*n in
+    let pair k = Array.init count (fun i -> Int32.float_of_bits signs.(if k = 0 then i/n else i mod n)) in
+    let x = H.Load (0,H.Thread) and y = H.Load (1,H.Thread) in
+    let same a b = Int32.bits_of_float a = Int32.bits_of_float b || (Float.is_nan a && Float.is_nan b) in
+    List.for_all (fun formula ->
+      let s = { kind=Map;node=0;device=GPU;dst=0;count;guard=count;groups=(count+31)/32;
+                sources=[];limits=[count;count];formula } in
+      let buffers = List.init 3 (fun _ -> B.create C.F32 count) in
+      let kernel = C.verified_raw (code (Format (C.F32,f32)) s) 1 None (C.milliseconds 5.) in
+      Fun.protect ~finally:(fun () -> C.close_raw kernel; List.iter B.close buffers) (fun () ->
+        let output = List.nth buffers 2 and sources = List.filteri (fun k _ -> k < 2) buffers in
+        List.iteri (fun k b -> B.write C.F32 b (pair k)) sources;
+        launch kernel s sources output;
+        let expected = H.stage f32 [|pair 0;pair 1|] count None formula in
+        Array.for_all2 same expected (B.read C.F32 output)))
+      [x; H.Apply (H.Plus,x,y); H.Apply (H.Minus,x,y); H.Apply (H.Times,x,y);
+       (* A product and a sum in one step would round once. *)
+       H.Apply (H.Minus,H.Apply (H.Times,x,y),y)]
+  let device = ref None and device_lock = Mutex.create ()
+  let require_device () =
+    let agrees = with_lock device_lock (fun () -> match !device with
+      | Some agrees -> agrees
+      | None -> let agrees = probe () in device := Some agrees; agrees) in
+    if not agrees then invalid_arg
+      "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host"
+
+  type 'p source = { text : string; definition : 'p Kernel.t }
   let source text definition = { text;definition }
 
   let require_proofs () = Atomic.set proofs_required true
@@ -1315,17 +1381,20 @@ module Verified = struct
   (* The proof of a graph without a text does not say what was meant. *)
   let permit text = permitted (if text = "" then Unchecked else Checked)
 
-  let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : i32 program) =
+  let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : 'p program) : 'p t =
     permit text;
-    let snapshot = with_lock p.mutex (fun () -> snapshot p.program) in
-    let graph = parse snapshot in
+    let Format (element,numbers) as format = format p.result in
+    let float = numbers.H.float in
+    let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
+    let graph = parse ~float snapshot in
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
-    let texts = List.map code steps in
+    if float && List.exists (fun s -> s.device = GPU) steps then require_device ();
+    let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone7";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone8";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
     let checker = Unix.realpath checker in
-    check checker "scone7" arguments;
+    check checker "scone8" arguments;
     let code = ref [] in
     try
       List.iter2 (fun s (text,source) ->
@@ -1339,39 +1408,37 @@ module Verified = struct
         | Metal_grid kernel when C.source_raw kernel <> source ->
           invalid_arg "the compiled Metal source was not checked"
         | _ -> ()) steps (List.combine texts sources);
-      { names=Array.map fst p.signature;graph;slot;checker;arguments;code=List.rev !code;
+      { names=Array.map fst p.signature;format;graph;slot;checker;arguments;code=List.rev !code;
         lock=Mutex.create ();closed=false }
     with exn -> release !code; raise exn
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
     compile_text "" ~checker ~map ~reduce ~fuse ~reuse p
-  let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) signature source =
-    let p = Kernel.compile I32 signature source.definition in
+  let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) dtype signature source =
+    let p = Kernel.compile dtype signature source.definition in
     Fun.protect ~finally:(fun () -> close_program p) (fun () ->
       (* Inputs are found by name, so the checked text must have the same names. *)
       let names = String.concat " " (Array.to_list (Array.map fst p.signature)) in
       if not (String.starts_with ~prefix:("(program (" ^ names ^ ") ") source.text) then
         invalid_arg "the inputs of the plan are not those of the program text";
+      let integer = "(int " in
+      let has i = String.sub source.text i (String.length integer) = integer in
+      if p.result = 1 && List.exists has (List.init (String.length source.text-4) Fun.id) then
+        invalid_arg "a verified f32 program has f32 literals, such as 2.0";
       compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p)
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  (* Executes the same immutable tree that was serialized. It reads the
-     sources in order. *)
-  let host s sources output =
-    let xs = List.fold_left2 (fun xs count b -> B.read C.I32 ~count b :: xs) [] s.limits sources in
-    B.write C.I32 output (H.stage (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
-
-  let execute_with_evidence p inputs = with_lock p.lock (fun () ->
+  let execute_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
     permit (List.nth p.arguments 1);
     if Array.length inputs <> Array.length p.names then
       invalid_arg "a verified plan requires exactly the declared inputs";
     let inputs = Array.mapi (fun i name ->
       match List.filter (fun (n,_) -> n = name) (Array.to_list inputs) with
-      | [_,(x : i32 tensor)] ->
+      | [_,(x : 'p tensor)] ->
         if x.dimensions <> p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
         x
       | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.names in
@@ -1381,22 +1448,21 @@ module Verified = struct
     let sizes = Array.make (last_slot+1) 1 in
     Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) p.graph.inputs;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
-    let slots = Array.map (B.create C.I32) sizes in
+    let Format (element,numbers) = p.format in
+    let slots = Array.map (B.create element) sizes in
     let run () =
-      Array.iteri (fun i x -> B.write C.I32 slots.(i) (bits x)) inputs;
+      Array.iteri (fun i x -> B.copy_in slots.(i) 0 x.data) inputs;
       List.iter (fun (s,k) ->
         (* A host read drains this plan. Consecutive GPU stages can stay
            in flight together on the ordered device queue. *)
         let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
         match k with
-        | Host_loop -> host s sources output
+        | Host_loop -> host element numbers s sources output
         | Empty_grid -> assert (s.groups=0)
-        | Metal_grid grid ->
-          let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
-          B.with_all memories (fun () ->
-            C.launch_raw Checked grid (Array.of_list (List.map (fun m -> m.B.handle) memories)) [||] s.groups 1 1)) p.code;
-      let shape = p.graph.shapes.(p.graph.root) in
-      tensor_i32 ~shape (B.read C.I32 ~count:(elements shape) slots.(p.slot)) in
+        | Metal_grid grid -> launch grid s sources output) p.code;
+      let dimensions = Array.copy p.graph.shapes.(p.graph.root) and slot = slots.(p.slot) in
+      let data = Array1.create char c_layout (C.element_size element * elements dimensions) in
+      ({ dimensions; type_ = slot.B.code; data = B.copy_out slot 0 data } : 'p tensor) in
     let result,trace =
       Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
         let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in

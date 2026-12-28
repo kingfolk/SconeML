@@ -570,9 +570,9 @@ sconeml_status sconeml_program_affine_i32(const sconeml_program *p,
 }
 // Serialize nodes in storage order. The independent checker derives the result
 // from these edges alone.
-sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
-                                         size_t capacity,
-                                         sconeml_error *e) noexcept {
+static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
+                                char *out, size_t capacity,
+                                sconeml_error *e) noexcept {
   if (out && capacity)
     *out = 0;
   return call(e, [&] {
@@ -581,8 +581,8 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
     verifyTensorProgram(g);
     require(g.results().size() == 1 && g.arguments().size() <= 64 &&
                 g.values().size() <= 256,
-            "expected an i32 graph with one result, at most 64 inputs and at "
-            "most 256 nodes");
+            "expected a graph with one result, at most 64 inputs and at most "
+            "256 nodes");
     std::string graph;
     const auto extents = [&](const std::vector<int64_t> &shape) {
       for (auto extent : shape)
@@ -600,7 +600,9 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
     }
     graph += ";" + std::to_string(g.result()) + ";";
     for (const auto &node : g.values()) {
-      require(node.dtype == TensorDType::I32, "expected only i32 nodes");
+      require(node.dtype == dtype, dtype == TensorDType::I32
+                                       ? "expected only i32 nodes"
+                                       : "expected only f32 nodes");
       if (&node != &g.values().front())
         graph += ",";
       graph += std::to_string(uint32_t(node.op));
@@ -640,6 +642,16 @@ sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
     require(capacity > graph.size(), "graph buffer too small");
     std::memcpy(out, graph.c_str(), graph.size() + 1);
   });
+}
+sconeml_status sconeml_program_i32_graph(const sconeml_program *p, char *out,
+                                         size_t capacity,
+                                         sconeml_error *e) noexcept {
+  return graphText(TensorDType::I32, p, out, capacity, e);
+}
+sconeml_status sconeml_program_f32_graph(const sconeml_program *p, char *out,
+                                         size_t capacity,
+                                         sconeml_error *e) noexcept {
+  return graphText(TensorDType::F32, p, out, capacity, e);
 }
 sconeml_status sconeml_program_verify(const sconeml_program *p,
                                       sconeml_error *e) noexcept {

@@ -112,4 +112,34 @@ theorem int_unique (m n : Int) (r s : List Char) (hr : Ends r) (hs : Ends s)
     obtain ⟨eq, rest⟩ := nat_unique _ _ r s hr hs h
     exact ⟨by rw [Nat.succ.inj eq], rest⟩
 
+/-! ## Hexadecimal digits -/
+
+def hexDigit (bits : BitVec 32) (i : Nat) : Char := Nat.digitChar (bits.toNat / 16^i % 16)
+
+-- Always eight digits.
+def hex (bits : BitVec 32) : String := ⟨[7, 6, 5, 4, 3, 2, 1, 0].map (hexDigit bits)⟩
+
+private theorem hex_digit (a b : BitVec 32) (i : Nat) (h : hexDigit a i = hexDigit b i) :
+    a.toNat / 16^i % 16 = b.toNat / 16^i % 16 := by
+  have : ∀ x y : Fin 16, Nat.digitChar x.val = Nat.digitChar y.val → x = y := by decide
+  exact congrArg Fin.val (this ⟨_, Nat.mod_lt _ (by decide)⟩ ⟨_, Nat.mod_lt _ (by decide)⟩ h)
+
+theorem hex_unique (a b : BitVec 32) (r s : List Char)
+    (h : (hex a).data ++ r = (hex b).data ++ s) : a = b ∧ r = s := by
+  obtain ⟨same, rest⟩ := List.append_inj h rfl
+  refine ⟨BitVec.eq_of_toNat_eq ?_, rest⟩
+  simp only [hex, List.map_cons, List.map_nil, List.cons.injEq, and_true] at same
+  obtain ⟨h7, h6, h5, h4, h3, h2, h1, h0⟩ := same
+  have h7 := hex_digit a b 7 h7
+  have h6 := hex_digit a b 6 h6
+  have h5 := hex_digit a b 5 h5
+  have h4 := hex_digit a b 4 h4
+  have h3 := hex_digit a b 3 h3
+  have h2 := hex_digit a b 2 h2
+  have h1 := hex_digit a b 1 h1
+  have h0 := hex_digit a b 0 h0
+  have := a.isLt
+  have := b.isLt
+  omega
+
 end Scone

@@ -5,7 +5,7 @@ open Scone
 -- lanes of its second group. An omitted active lane leaves a stale word.
 private def stage : Stage :=
   ⟨⟨.reduce, 1, true, 2, 65, 33, 2, [(1, 1)]⟩, .pair 65, [65]⟩
-private def xs : Vec := List.replicate 65 1
+private def xs : List Word := List.replicate 65 1
 private def runOrder (order : List Lane) :=
   stage.interleaved order (fun _ _ => 99) (fun _ => 77) [xs]
 
@@ -15,11 +15,11 @@ private def runOrder (order : List Lane) :=
 
 private def emptyPair : Stage :=
   ⟨⟨.reduce, 1, true, 2, 0, 1, 1, [(1, 1)]⟩, .pair 0, [0]⟩
-#guard emptyPair.interleaved emptyPair.step.grid.lanes (fun _ _ => 99) (fun _ => 77) [[]] == [0]
+#guard emptyPair.interleaved emptyPair.step.grid.lanes (fun _ _ => 99) (fun _ => 77) [[]] == [(0 : Word)]
 
 -- The order assumption is inhabited independently of any concrete size.
-example (ss : List Stage) : ∃ d : Schedule, d.Complete ss 1 := by
-  suffices ∀ v, ∃ d : Schedule, d.Complete ss v from this 1
+example (ss : List Stage) : ∃ d : Schedule Word, d.Complete ss 1 := by
+  suffices ∀ v, ∃ d : Schedule Word, d.Complete ss v from this 1
   induction ss with
   | nil => exact fun _ => ⟨⟨fun _ => [], fun _ _ _ => 0, fun _ _ => 0⟩, trivial⟩
   | cons s ss ih =>

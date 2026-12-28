@@ -27,6 +27,20 @@ let integer ~loc text =
   | Some n -> Int32.to_string n
   | None -> fail ~loc "integer literal outside signed i32 range"
 
+(* The bits of the f32 number that is nearest to a decimal one. OCaml rounds to
+   a float first. Where a second rounding could give another result, and for
+   numbers that f32 programs do not have, there is no text. *)
+let float ~loc text =
+  let x = float_of_string text in
+  let bits = Int32.bits_of_float x in
+  let nearest = Int32.float_of_bits bits in
+  let halfway step = x -. nearest = Int32.float_of_bits (Int32.add bits step) -. x in
+  if halfway 1l || halfway (-1l) then
+    fail ~loc "this literal is halfway between two f32 numbers; write one of them";
+  if not (Float.is_finite nearest) || (x <> 0. && Float.abs nearest < 0x1p-126) then
+    fail ~loc "a verified program has f32 literals that are zero, or finite and not subnormal";
+  Printf.sprintf "%08lx" bits
+
 (* Axes and extents. They are part of the operation, so they are literals. *)
 let integers e = match e.pexp_desc with
   | Pexp_array items -> list (List.map (fun item -> match item.pexp_desc with
@@ -48,6 +62,7 @@ let rec term scope e =
   | Pexp_ident {txt=Lident x;_} when List.mem x scope -> list ["var";x]
   | Pexp_constant (Pconst_integer (digits,(None | Some 'l'))) ->
     list ["int";integer ~loc digits]
+  | Pexp_constant (Pconst_float (text,None)) -> list ["f32";float ~loc text]
   | Pexp_let (Nonrecursive,[{pvb_pat;pvb_constraint=None;pvb_expr={pexp_desc=Pexp_function (params,None,Pfunction_body body);_};_}],rest) ->
     let f = name pvb_pat and params = List.map parameter params in
     list ["fun";f;list params;term (params @ scope) body;term (f :: scope) rest]
@@ -82,7 +97,7 @@ let rec term scope e =
      | "sum",[a] -> list ["sum";term scope a]
      | "transpose",[a] -> list ["transpose";term scope a]
      | _ -> fail ~loc ("a verified program has +, -, *, sum, transpose, reshape, broadcast and its own functions, not " ^ f))
-  | _ -> fail ~loc "a verified program consists of names, i32 literals, +, -, *, operations on tensors, let and local functions"
+  | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let and local functions"
 
 let program e = match e.pexp_desc with
   | Pexp_function (params,None,Pfunction_body body) when params <> [] ->

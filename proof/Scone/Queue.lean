@@ -218,12 +218,12 @@ theorem audit_sound (h : audit g p ss events = true) :
 
 def validateRun (g : Graph) (p : Plan) (code : List String) (events : List Event) : Bool :=
   match compile g p with
-  | some stages => decide (code = stages.map emit) && audit g p stages events
+  | some stages => decide (code = stages.map (emit g.element)) && audit g p stages events
   | none => false
 
 theorem validated_run (g : Graph) (p : Plan) (code : List String) (events : List Event)
     (h : validateRun g p code events = true) :
-    ∃ stages, compile g p = some stages ∧ code = stages.map emit ∧
+    ∃ stages, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
       audit g p stages events = true := by
   unfold validateRun at h
   split at h

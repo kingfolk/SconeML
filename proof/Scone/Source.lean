@@ -16,7 +16,7 @@ inductive Form where
 
 inductive Term where
   | var (x : String)
-  | int (n : Word)
+  | number (t : Element) (bits : Word)  -- a literal
   | binary (op : Arith) (a b : Term)
   | unary (form : Form) (a : Term)
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
@@ -75,7 +75,7 @@ def values (names : List String) (vs : List α) : Scope α :=
 -- What the operations of the language compute. Programs have one meaning over
 -- data. The checker follows the same rules over the nodes of a graph.
 structure Domain (α : Type) where
-  constant : Word → Option α
+  constant : Element → Word → Option α
   binary : Arith → α → α → Option α
   unary : Form → α → Option α
 
@@ -89,7 +89,7 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
       match find x env with
       | some (.value a, _) => some a
       | _ => none
-    | .int k => D.constant k
+    | .number t k => D.constant t k
     | .binary op a b => do D.binary op (← eval D n env a) (← eval D n env b)
     | .unary f a => do D.unary f (← eval D n env a)
     | .bind bs body =>
@@ -107,17 +107,18 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
         else none
       | _ => none
 
-def data : Domain Datum where
-  constant k := some (scalar k)
+-- A literal has the type of the tensors.
+def data [Arithmetic α] : Domain (Datum α) where
+  constant t k := if t = Element.of α then some (scalar (Arithmetic.word k)) else none
   binary op x y := x.binary op y
   unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
 
-def Program.eval (p : Program) (depth : Nat) (args : List Datum) : Option Datum :=
+def Program.eval [Arithmetic α] (p : Program) (depth : Nat) (args : List (Datum α)) : Option (Datum α) :=
   if p.params.length = args.length ∧ distinct p.params then
     p.body.eval data depth (values p.params args)
   else none
 
-def Program.Means (p : Program) (args : List Datum) (d : Datum) : Prop :=
+def Program.Means [Arithmetic α] (p : Program) (args : List (Datum α)) (d : Datum α) : Prop :=
   ∃ depth, p.eval depth args = some d
 
 private theorem mapM_mono {f g : α → Option β} (h : ∀ x y, f x = some y → g x = some y)
@@ -137,7 +138,7 @@ theorem eval_mono (D : Domain α) (n : Nat) (env : Scope α) (t : Term) (a : α)
   | succ n ih =>
     cases t with
     | var x => exact h
-    | int k => exact h
+    | number t k => exact h
     | binary op x y =>
       simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨u, hu, v, hv, h⟩ := h
@@ -169,7 +170,7 @@ theorem eval_mono (D : Domain α) (n : Nat) (env : Scope α) (t : Term) (a : α)
         · contradiction
       · contradiction
 
-theorem Program.eval_mono (p : Program) (m n : Nat) (le : m ≤ n) (args : List Datum) (d : Datum)
+theorem Program.eval_mono [Arithmetic α] (p : Program) (m n : Nat) (le : m ≤ n) (args : List (Datum α)) (d : Datum α)
     (h : p.eval m args = some d) : p.eval n args = some d := by
   induction le with
   | refl => exact h
@@ -181,7 +182,7 @@ theorem Program.eval_mono (p : Program) (m n : Nat) (le : m ≤ n) (args : List 
       exact Scone.eval_mono data _ _ _ _ ih
     · contradiction
 
-theorem Program.means_unique (p : Program) (args : List Datum) (d e : Datum)
+theorem Program.means_unique [Arithmetic α] (p : Program) (args : List (Datum α)) (d e : Datum α)
     (hd : p.Means args d) (he : p.Means args e) : d = e := by
   obtain ⟨m, hm⟩ := hd
   obtain ⟨n, hn⟩ := he
@@ -193,7 +194,7 @@ theorem Program.means_unique (p : Program) (args : List Datum) (d e : Datum)
 
 -- If the operations of two domains keep a relation, so does every program.
 structure Domain.Refines (D : Domain α) (E : Domain β) (R : α → β → Prop) : Prop where
-  constant : ∀ k a, D.constant k = some a → ∃ b, E.constant k = some b ∧ R a b
+  constant : ∀ t k a, D.constant t k = some a → ∃ b, E.constant t k = some b ∧ R a b
   binary : ∀ op a a' b b', R a b → R a' b' → ∀ c, D.binary op a a' = some c →
     ∃ d, E.binary op b b' = some d ∧ R c d
   unary : ∀ f a b, R a b → ∀ c, D.unary f a = some c → ∃ d, E.unary f b = some d ∧ R c d
@@ -301,7 +302,7 @@ theorem eval_refines {D : Domain α} {E : Domain β} {R : α → β → Prop} (r
         obtain rfl := Option.some.inj h
         exact ⟨b, by rw [found'], r⟩
       · contradiction
-    | int k => exact ref.constant k a (by simpa only [Term.eval] using h)
+    | number t k => exact ref.constant t k a (by simpa only [Term.eval] using h)
     | binary op x y =>
       simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨u, hu, v, hv, h⟩ := h
@@ -364,8 +365,8 @@ def first (names : List Node) (i : Nat) : Nat :=
 def Graph.names (g : Graph) : List Node :=
   scan (fun env n => n.rename (first env)) [] g.nodes
 
-def nodes (names : List Node) (shapes : List (Option Shape)) : Domain Nat where
-  constant k := names.findIdx? (· == .constant k)
+def nodes (e : Element) (names : List Node) (shapes : List (Option Shape)) : Domain Nat where
+  constant t k := if t = e then names.findIdx? (· == .constant k) else none
   binary op a b := names.findIdx? (· == .binary op a b)
   unary f a := do
     let ops ← f.resolve (← shapes[a]?.join)
@@ -381,11 +382,11 @@ def checkSource (g : Graph) (p : Program) : Bool :=
     decide (names = g.nodes.map (Node.rename (first names))) &&
     decide (p.params.length = g.inputs.length) && distinct p.params &&
     match inputs with
-    | some ids => p.body.eval (nodes names g.shapes) depth (values p.params ids) ==
+    | some ids => p.body.eval (nodes g.element names g.shapes) depth (values p.params ids) ==
         some (first names g.root)
     | none => false
 
-private theorem rename_value (args : List Datum) (env : List (Option Datum)) (f : Nat → Nat)
+private theorem rename_value [Arithmetic α] (args : List (Datum α)) (env : List (Option (Datum α))) (f : Nat → Nat)
     (n : Node) (same : ∀ a ∈ n.operands, env[f a]?.join = env[a]?.join) :
     (n.rename f).value args env = n.value args env := by
   cases n with
@@ -422,7 +423,7 @@ private theorem findIdx_eq (names : List Node) (n : Node) (r : Nat)
   exact before k lt (by simp [at_])
 
 -- Nodes with the same name have the same value.
-private theorem first_value (g : Graph) (args : List Datum) (names : List Node)
+private theorem first_value [Arithmetic α] (g : Graph) (args : List (Datum α)) (names : List Node)
     (ordered : g.ordered = true) (named : names = g.nodes.map (Node.rename (first names)))
     (i : Nat) : (g.values args)[first names i]?.join = (g.values args)[i]?.join := by
   induction i using Nat.strongRecOn with
@@ -448,7 +449,7 @@ private theorem first_value (g : Graph) (args : List Datum) (names : List Node)
         exact (step r le atr).trans (step i (Nat.le_refl i) at_).symm
     · rfl
 
-private theorem named_value (g : Graph) (args : List Datum) (names : List Node)
+private theorem named_value [Arithmetic α] (g : Graph) (args : List (Datum α)) (names : List Node)
     (ordered : g.ordered = true) (named : names = g.nodes.map (Node.rename (first names)))
     (n : Node) (r : Nat) (h : names.findIdx? (· == n) = some r) :
     (g.values args)[r]?.join = n.value args (g.values args) ∧ r < g.nodes.length := by
@@ -479,8 +480,8 @@ private theorem range_get (xs : List α) :
     simp [List.getElem?_eq_getElem (show n < xs.length by omega)]
 
 -- Every accepted program has a value, and the graph has the same one.
-theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
-    (args : List Datum) (accepts : g.Accepts args) :
+theorem source_sound [Arithmetic α] (g : Graph) (p : Program) (h : checkSource g p = true)
+    (args : List (Datum α)) (accepts : g.Accepts args) :
     ∃ d, p.Means args d ∧ g.eval args = some d := by
   simp only [checkSource, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   obtain ⟨⟨⟨⟨⟨ordered, shaped⟩, named⟩, count⟩, differ⟩, h⟩ := h
@@ -499,10 +500,14 @@ theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
     obtain ⟨value, inside⟩ := named_value g args names ordered named n r found
     obtain ⟨d, hd⟩ := defined r inside
     exact ⟨d, value ▸ hd, hd⟩
-  have ref : (nodes names g.shapes).Refines data (fun r d => (g.values args)[r]?.join = some d) := by
-    refine ⟨fun k r found => ?_, fun op a b x y hx hy r found => ?_, fun f a x hx r found => ?_⟩
-    · obtain ⟨d, value, hd⟩ := at_ _ r found
-      exact ⟨d, value, hd⟩
+  have ref : (nodes g.element names g.shapes).Refines data (fun r d => (g.values args)[r]?.join = some d) := by
+    refine ⟨fun t k r found => ?_, fun op a b x y hx hy r found => ?_, fun f a x hx r found => ?_⟩
+    · simp only [nodes] at found
+      split at found
+      · rename_i same
+        obtain ⟨d, value, hd⟩ := at_ _ r found
+        exact ⟨d, by simpa only [data, same, accepts.2, if_true] using value, hd⟩
+      · contradiction
     · obtain ⟨d, value, hd⟩ := at_ _ r found
       simp only [Node.value, hx, hy] at value
       exact ⟨d, value, hd⟩
@@ -533,7 +538,7 @@ theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
         All (fun r d => (g.values args)[r]?.join = some d) ids xs :=
       mapM_all (fun i r found => at_ _ r found) _ _ inputs
     obtain ⟨xs, all, related⟩ := inputs'
-    have length : args.length = g.inputs.length := by rw [← accepts]; simp
+    have length : args.length = g.inputs.length := by rw [← accepts.1]; simp
     rw [← length, range_get, Option.some.injEq] at all
     subst all
     obtain ⟨d, value, root⟩ := eval_refines ref depth _ _

@@ -12,11 +12,15 @@ if a checked program ever gives a wrong result.
 plan with its instructions and Metal sources, and the events of one run, as the binding holds
 them. If the checker accepts their text, then
 
-- the program has a value for all inputs of the declared shapes, by the
+- the program has a value for all inputs of the declared type and shapes, by the
   [definition of the language](verified-plans.md#what-a-program-means), and
 - a run of this plan in the [memory](verified-plans.md#memory-of-a-run) of these events
   returns this value or nothing. This holds for every order of the threads and whatever the
   memory held before.
+
+For f32 this value depends on what a single addition, subtraction or multiplication gives. The
+theorem holds for every function in this place, so it says that the plan has the operations
+of the program in its order. A13 says which function it is.
 
 The planner, the PPX translation, the graph builder, the kernel parser, the Metal exporter,
 the choice of the devices and the readers of the arguments do not appear in the list below.
@@ -30,7 +34,7 @@ checker requires.
 
 | | Assumption | Test |
 | --- | --- | --- |
-| A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file | `text` in `bindings/ocaml/test/trust_contracts.ml` |
+| A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file, with f32 literals rounded to the nearest number | `text` in `bindings/ocaml/test/trust_contracts.ml` |
 | A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
 | A3 | The path given as `checker` leads to the checker built from these files, and its answer arrives unchanged | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
 | A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slot of the result | `evidence` in `bindings/ocaml/test/verified_contracts.ml` |
@@ -42,6 +46,7 @@ checker requires.
 | A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 | A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
+| A13 | The host and the device compute the same number for each single `+`, `-` and `*` of f32, by [the rules](f32-execution.md#numerical-contract-f32-ftz) of ordinary programs | `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
 does not exist or leaves out one of `trust_contracts.ml`.
@@ -74,6 +79,7 @@ calls the C ABI directly.
 
 ## Not covered
 
-The statement is about i32 programs of the [accepted form](verified-plans.md#programs), one
-run at a time. It says nothing about f32 and f16, sessions, compute kernels, gradients, the
+The statement is about programs of the [accepted form](verified-plans.md#programs) with i32 or
+f32 numbers, one run at a time. It does not say how far an f32 result is from the exact one, and
+it says nothing about f16, sessions, compute kernels, gradients, the
 CPU backend for ordinary programs, or how long a run takes and whether it ends.

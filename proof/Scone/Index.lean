@@ -347,7 +347,9 @@ def Unary.index (operand s : Shape) (e : Index) : Unary → Option Index
   | .reshape _ => some e
   | .broadcast _ => some (repeated operand s e)
 
-theorem repeated_sound (x : Datum) (s : Shape) (e : Index) (p : Point)
+variable {α : Type} [Arithmetic α]
+
+theorem repeated_sound (x : Datum α) (s : Shape) (e : Index) (p : Point)
     (inside : e.eval p < size s) :
     readZero x.elements ((repeated x.shape s e).eval p) =
       x.at (align x.shape (coordinates s (e.eval p))) := by
@@ -379,7 +381,7 @@ private theorem dot_insert (cs ts : List Nat) (axis k : Nat) (h : axis < ts.leng
         rw [ih cs ts (by simpa using h) (by simpa using rank)]
         omega
 
-theorem along_sound (x : Datum) (axis : Nat) (inside : axis < x.shape.length) (e : Index)
+theorem along_sound (x : Datum α) (axis : Nat) (inside : axis < x.shape.length) (e : Index)
     (p : Point) (low : e.eval p < size (x.shape.eraseIdx axis)) :
     readZero x.elements ((along x.shape axis e).eval p) =
       x.at ((coordinates (x.shape.eraseIdx axis) (e.eval p)).insertIdx axis p.term) := by
@@ -397,7 +399,7 @@ theorem along_sound (x : Datum) (axis : Nat) (inside : axis < x.shape.length) (e
   · rename_i zero; rw [zero]; simp [Index.eval]
   · rfl
 
-theorem unary_index (op : Unary) (x d : Datum) (h : x.unary op = some d) (e e' : Index)
+theorem unary_index (op : Unary) (x d : Datum α) (h : x.unary op = some d) (e e' : Index)
     (index : op.index x.shape d.shape e = some e') (p : Point) (inside : e.eval p < size d.shape) :
     readZero x.elements (e'.eval p) = readZero d.elements (e.eval p) := by
   simp only [Datum.unary, Option.map_eq_some_iff] at h
@@ -414,13 +416,13 @@ theorem unary_index (op : Unary) (x d : Datum) (h : x.unary op = some d) (e e' :
     · rename_i perm
       simp only [Option.some.injEq] at shape
       subst shape
-      simp only [tabulate, Unary.element, Datum.at]
+      simp only [tabulate, Unary.at, Datum.at]
       rw [strided_sound _ _ _ _ low, permuted_dot _ _ perm _ (by simp [coordinates_length])]
     · contradiction
   | reshape t =>
     simp only [Unary.index, Option.some.injEq] at index
     subst index
-    simp only [Unary.element, position_coordinates _ _ low]
+    simp only [Unary.at, position_coordinates _ _ low]
   | broadcast t =>
     simp only [Unary.index, Option.some.injEq] at index
     subst index

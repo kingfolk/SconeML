@@ -9,6 +9,15 @@ def u32 (n : Nat) := s!"(u32 {n})"
 def gid := "(global_id 0)"
 def counter := "term"
 
+def Element.name : Element → String
+  | .i32 => "i32"
+  | .f32 => "f32"
+
+-- A number of the program in its own syntax. F32 numbers are written as bits.
+def Element.literal : Element → Word → String
+  | .i32, k => "(i32 " ++ decimal k.toInt ++ ")"
+  | .f32, k => "(f32 0x" ++ hex k ++ ")"
+
 def Arith.name : Arith → String
   | .add => "add"
   | .sub => "sub"
@@ -24,11 +33,12 @@ def Index.text : Index → String
   | .remainder a n => "(rem " ++ a.text ++ " " ++ u32 n ++ ")"
 
 -- The host executes a typed expression tree. The GPU receives exactly
--- the bytes below as input to the kernel parser. No whitespace is ignored.
-def Formula.text : Formula → String
+-- the bytes below as input to the kernel parser. No whitespace is ignored. Only
+-- the passes of a sum have padded loads, and only i32 has these passes.
+def Formula.text (t : Element) : Formula → String
   | .load k e => s!"(load x{k} " ++ e.text ++ ")"
-  | .constant k => "(i32 " ++ decimal k.toInt ++ ")"
-  | .binary op x y => s!"({op.name} " ++ text x ++ " " ++ text y ++ ")"
+  | .constant k => t.literal k
+  | .binary op x y => s!"({op.name} " ++ text t x ++ " " ++ text t y ++ ")"
   | .padded e n =>
     "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") (i32 0))"
 
@@ -39,48 +49,51 @@ def terms : Option Nat → String
 
 -- The statements of an active thread. The last term has the number n-1. For no
 -- terms this is -1, since the bounds of a loop are signed, and nothing runs.
-def store (s : Stage) : String := match s.step.terms with
-  | none => "(store y " ++ gid ++ " " ++ s.formula.text ++ ")\n"
+def store (t : Element) (s : Stage) : String := match s.step.terms with
+  | none => "(store y " ++ gid ++ " " ++ s.formula.text t ++ ")\n"
   | some n =>
-    "(var total (i32 0))\n" ++
+    "(var total " ++ t.literal 0 ++ ")\n" ++
     "(for " ++ counter ++ " (u32 0) (sub " ++ u32 n ++ " (u32 1))\n" ++
-    "(set total (add total " ++ s.formula.text ++ "))\n)\n" ++
+    "(set total (add total " ++ s.formula.text t ++ "))\n)\n" ++
     "(store y " ++ gid ++ " total)\n"
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 
-def emit (s : Stage) : String :=
+def emit (t : Element) (s : Stage) : String :=
   let guard := u32 s.step.guard
   let sources := s.limits.zipIdx
-  if !s.step.gpu then s!"host {s.step.guard} " ++ terms s.step.terms ++ s.formula.text else
+  if !s.step.gpu then
+    s!"host {t.name} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t else
     "(kernel stage (group 32 1 1)\n" ++
-    lines (sources.map fun (_, k) => s!"(input x{k} i32)") ++
-    "(output y i32)\n" ++
+    lines (sources.map fun (_, k) => s!"(input x{k} {t.name})") ++
+    s!"(output y {t.name})\n" ++
     "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n" ++
     lines (sources.map fun (n, k) => "(requires (le " ++ u32 n ++ s!" (length x{k})))") ++
     "(requires (le " ++ guard ++ " (length y)))\n" ++
     "(if (lt " ++ gid ++ " " ++ guard ++ ") (then\n" ++
-    store s ++ "))\n)"
+    store t s ++ "))\n)"
 
 def validate (g : Graph) (p : Plan) (code : List String) : Bool :=
   match compile g p with
-  | some stages => decide (code = stages.map emit)
+  | some stages => decide (code = stages.map (emit g.element))
   | none => false
 
 theorem validated (g : Graph) (p : Plan) (code : List String) (h : validate g p code = true) :
-    ∃ stages, compile g p = some stages ∧ code = stages.map emit := by
+    ∃ stages, compile g p = some stages ∧ code = stages.map (emit g.element) := by
   unfold validate at h
   split at h
   · rename_i stages e
     exact ⟨stages, e, by simpa using h⟩
   · contradiction
 
+variable {α : Type} [Arithmetic α]
+
 -- The accepted instructions are the reference text of stages that compute
 -- the graph, for any previous contents of the slots.
 theorem translation_sound (g : Graph) (p : Plan) (code : List String)
-    (h : validate g p code = true) (args : List Datum) (accepts : g.Accepts args)
-    (mem : Memory) (loaded : Loaded g args mem) (success : Nat → Bool) :
-    ∃ stages d, code = stages.map emit ∧ g.eval args = some d ∧ d.shape = p.shape ∧
+    (h : validate g p code = true) (args : List (Datum α)) (accepts : g.Accepts args)
+    (mem : Memory α) (loaded : Loaded g args mem) (success : Nat → Bool) :
+    ∃ stages d, code = stages.map (emit g.element) ∧ g.eval args = some d ∧ d.shape = p.shape ∧
       (∀ v, execute success stages 1 mem p.slot = some v → v = d.elements) ∧
       (succeeds success stages 1 = true →
         execute success stages 1 mem p.slot = some d.elements) := by

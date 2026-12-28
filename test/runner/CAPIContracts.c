@@ -293,6 +293,21 @@ static void checked_graph(void) {
   ok(sconeml_builder_finish(b, total, &p, &e));
   ok(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
   assert(strcmp(graph, "2x3;2;0:0,14:0:6,6:1") == 0);
+  bad(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
+  /* Constants of f32 are their bits. */
+  ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_constant(b, 0x3f000000u, &total, &e));
+  ok(sconeml_builder_binary(b, SCONEML_MULTIPLY, m, total, &sum, &e));
+  ok(sconeml_builder_finish(b, sum, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;2;0:0,1:1056964608,4:0:1") == 0);
+  bad(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  bad(sconeml_program_f32_graph(NULL, graph, sizeof graph, &e));
   sconeml_program_release(p);
   sconeml_builder_release(b);
 }

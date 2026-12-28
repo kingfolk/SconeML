@@ -8,32 +8,41 @@ namespace Scone
 
 open Metal (Buffers)
 
+variable {F : Floats} {t : Element}
+
 -- The host reads the live prefix of each source, and writes the whole result.
-def hostReads (s : Stage) (b : Buffers) : Option (List (List Word)) :=
+def hostReads (s : Stage) (b : Buffers α) : Option (List (List α)) :=
   (List.range s.limits.length).mapM fun k =>
     if s.limit k ≤ b.capacity k then some (List.ofFn fun j : Fin (s.limit k) => b.data k j)
     else none
 
--- What the binding holds for a host stage: the output length, the number of
--- terms of a sum, and the tree.
-abbrev Held := Int × Option Int × Host.Tree
+-- What the binding holds for a host stage.
+structure Held where
+  element : Element         -- the record of operations
+  guard : Int               -- the output length
+  terms : Option Int        -- the number of terms of a sum
+  tree : Host.Tree
 
-def Stage.device (s : Stage) (held : Held) (order : List Lane) (b : Buffers) (capacity : Nat)
-    (old : Storage) : Option Storage :=
+def Held.text (h : Held) : Option String := Host.code h.element h.guard h.terms h.tree
+
+def Stage.device (s : Stage) (held : Held) (order : List Lane) (b : Buffers (t.Number F))
+    (capacity : Nat) (old : Storage (t.Number F)) : Option (Storage (t.Number F)) :=
   if s.step.gpu then
     (Metal.shader s).run b capacity (order.map s.step.grid.globalId) old
   else do
-    let out ← Host.stage (← hostReads s b) held.1 held.2.1 held.2.2
+    let out ← Host.stage held.element (← hostReads s b) held.guard held.terms held.tree
     if out.length ≤ capacity then some fun i => out[i]?.getD (old i) else none
 
-private theorem reads_sound (s : Stage) (b : Buffers) (sources : ∀ k, s.limit k ≤ b.capacity k) :
+private theorem reads_sound (s : Stage) (b : Buffers α) (sources : ∀ k, s.limit k ≤ b.capacity k) :
     hostReads s b = some ((List.range s.limits.length).map
       fun k => List.ofFn fun j : Fin (s.limit k) => b.data k j) :=
   Host.mapM_some _ _ fun k _ => if_pos (sources k)
 
-theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers) (capacity : Nat)
-    (old : Storage) (bounded : s.Bounded)
-    (text : s.step.gpu = false → Host.code held.1 held.2.1 held.2.2 = some (emit s))
+theorem element_of (F : Floats) (t : Element) : Element.of (t.Number F) = t := by cases t <;> rfl
+
+theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers (t.Number F))
+    (capacity : Nat) (old : Storage (t.Number F)) (bounded : s.Bounded)
+    (text : s.step.gpu = false → held.text = some (emit t s))
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (perm : order.Perm s.step.grid.lanes) :
     s.device held order b capacity old = some (stores s b.data order old) := by
@@ -55,7 +64,8 @@ theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers)
       · have : s.limit k = 0 := by simp [Stage.limit, inside]
         simp [inside, this]
     simp only [Option.bind_eq_bind, Option.bind_some]
-    rw [Host.stage_sound s gpu bounded xss (fun k => by simp [source k]) held.1 held.2.1 held.2.2 (text gpu)]
+    rw [Host.stage_sound s gpu bounded xss (fun k => by simp [source k]) held.element held.guard
+      held.terms held.tree (by rw [element_of]; exact text gpu)]
     simp only [Option.bind_some, Stage.output, List.length_ofFn, if_pos output]
     congr 1
     funext i
@@ -72,9 +82,11 @@ theorem device_sound (s : Stage) (held : Held) (order : List Lane) (b : Buffers)
 
 All private buffers of a run are blocks of one memory. Nothing is known about
 its contents when the run starts: a block can come from the pool with the data
-of another run. Addresses count words. -/
+of another run. Addresses count numbers, which have 4 bytes in both types. -/
 
-abbrev Flat := Nat → Word
+abbrev Flat (α : Type) := Nat → α
+
+variable {α : Type} [Arithmetic α]
 
 -- Where each slot is, and how long. A slot without a block has no elements.
 structure Layout where
@@ -84,26 +96,26 @@ structure Layout where
 def Layout.Apart (l : Layout) : Prop :=
   ∀ a b, a ≠ b → ∀ i j, i < l.capacity a → j < l.capacity b → l.start a + i ≠ l.start b + j
 
-def Flat.view (m : Flat) (l : Layout) (slot : Nat) : Storage := fun i => m (l.start slot + i)
+def Flat.view (m : Flat α) (l : Layout) (slot : Nat) : Storage α := fun i => m (l.start slot + i)
 
 -- A stage has no meaning if it stores past the end of its output, so only the
 -- words of this block can change.
-def Flat.store (m : Flat) (l : Layout) (slot : Nat) (out : Storage) : Flat := fun a =>
+def Flat.store (m : Flat α) (l : Layout) (slot : Nat) (out : Storage α) : Flat α := fun a =>
   if l.start slot ≤ a ∧ a < l.start slot + l.capacity slot then out (a - l.start slot) else m a
 
-def Flat.write (m : Flat) (l : Layout) (slot : Nat) (xs : Vec) : Option Flat :=
+def Flat.write (m : Flat α) (l : Layout) (slot : Nat) (xs : List α) : Option (Flat α) :=
   if xs.length ≤ l.capacity slot then
     some (m.store l slot fun i => xs[i]?.getD (m.view l slot i))
   else none
 
-def Flat.read (m : Flat) (l : Layout) (slot n : Nat) : Option Vec :=
+def Flat.read (m : Flat α) (l : Layout) (slot n : Nat) : Option (List α) :=
   if n ≤ l.capacity slot then some (List.ofFn fun i : Fin n => m.view l slot i) else none
 
 def Stage.slot (s : Stage) (k : Nat) : Nat := (s.step.srcs[k]?.map Prod.fst).getD 0
 
 -- The stages in order. If one of them fails, the run has no result.
 def launch (held : Nat → Held) (order : Nat → List Lane) (l : Layout) (success : Nat → Bool) :
-    List Stage → Nat → Flat → Option Flat
+    List Stage → Nat → Flat (t.Number F) → Option (Flat (t.Number F))
   | [], _, m => some m
   | s :: ss, version, m =>
     if success version then do
@@ -113,33 +125,32 @@ def launch (held : Nat → Held) (order : Nat → List Lane) (l : Layout) (succe
       launch held order l success ss (version+1) (m.store l s.step.dst out)
     else none
 
-def load (l : Layout) : List Datum → Nat → Flat → Option Flat
+def load (l : Layout) : List (Datum α) → Nat → Flat α → Option (Flat α)
   | [], _, m => some m
   | d :: ds, i, m => do load l ds (i+1) (← m.write l i d.elements)
 
 -- What a run does with memory: copy the inputs, run the stages, read the result.
 def process (p : Plan) (stages : List Stage) (held : Nat → Held) (order : Nat → List Lane)
-    (l : Layout) (success : Nat → Bool) (args : List Datum) (m : Flat) : Option Vec := do
+    (l : Layout) (success : Nat → Bool) (args : List (Datum (t.Number F))) (m : Flat (t.Number F)) : Option (List (t.Number F)) := do
   let m ← load l args 0 m
   let m ← launch held order l success stages 1 m
   m.read l p.slot (size p.shape)
 
 -- The binding sends the text of what it holds to the checker.
-def Printed (held : Nat → Held) : List Stage → Nat → Prop
+def Printed (t : Element) (held : Nat → Held) : List Stage → Nat → Prop
   | [], _ => True
   | s :: ss, version =>
-    (s.step.gpu = false → Host.code (held version).1 (held version).2.1 (held version).2.2 = some (emit s)) ∧
-      Printed held ss (version+1)
+    (s.step.gpu = false → (held version).text = some (emit t s)) ∧ Printed t held ss (version+1)
 
 def Complete (order : Nat → List Lane) : List Stage → Nat → Prop
   | [], _ => True
   | s :: ss, version => (order version).Perm s.step.grid.lanes ∧ Complete order ss (version+1)
 
 -- The data of a slot starts with these words.
-def Flat.Has (m : Flat) (l : Layout) (slot : Nat) (v : Vec) : Prop :=
+def Flat.Has (m : Flat α) (l : Layout) (slot : Nat) (v : List α) : Prop :=
   v.length ≤ l.capacity slot ∧ ∀ i, i < v.length → m.view l slot i = readZero v i
 
-theorem Flat.has_store (m : Flat) (l : Layout) (slot : Nat) (out : Storage) (v : Vec)
+theorem Flat.has_store (m : Flat α) (l : Layout) (slot : Nat) (out : Storage α) (v : List α)
     (room : v.length ≤ l.capacity slot) (same : ∀ i, i < v.length → out i = readZero v i) :
     (m.store l slot out).Has l slot v := by
   refine ⟨room, fun i hi => ?_⟩
@@ -147,8 +158,8 @@ theorem Flat.has_store (m : Flat) (l : Layout) (slot : Nat) (out : Storage) (v :
   rw [if_pos (by omega), Nat.add_sub_cancel_left, same i hi]
 
 -- A store leaves every other slot as it is.
-theorem Flat.keeps (m : Flat) (l : Layout) (apart : l.Apart) (slot other : Nat) (out : Storage)
-    (ne : other ≠ slot) (v : Vec) (h : m.Has l other v) : (m.store l slot out).Has l other v := by
+theorem Flat.keeps (m : Flat α) (l : Layout) (apart : l.Apart) (slot other : Nat) (out : Storage α)
+    (ne : other ≠ slot) (v : List α) (h : m.Has l other v) : (m.store l slot out).Has l other v := by
   refine ⟨h.1, fun i hi => ?_⟩
   have := h.1
   rw [← h.2 i hi]
@@ -157,7 +168,7 @@ theorem Flat.keeps (m : Flat) (l : Layout) (apart : l.Apart) (slot other : Nat) 
   intro inside
   exact apart other slot ne i (l.start other + i - l.start slot) (by omega) (by omega) (by omega)
 
-theorem Flat.read_has (m : Flat) (l : Layout) (slot : Nat) (v : Vec) (h : m.Has l slot v) :
+theorem Flat.read_has (m : Flat α) (l : Layout) (slot : Nat) (v : List α) (h : m.Has l slot v) :
     m.read l slot v.length = some v := by
   rw [Flat.read, if_pos h.1]
   congr 1
@@ -166,7 +177,7 @@ theorem Flat.read_has (m : Flat) (l : Layout) (slot : Nat) (v : Vec) (h : m.Has 
   simp only [List.length_ofFn] at hi
   simp [h.2 i hi, readZero, hi]
 
-theorem load_sound (l : Layout) (apart : l.Apart) (args : List Datum) (first : Nat) (m : Flat)
+theorem load_sound (l : Layout) (apart : l.Apart) (args : List (Datum α)) (first : Nat) (m : Flat α)
     (room : ∀ i d, args[i]? = some d → d.elements.length ≤ l.capacity (first + i)) :
     ∃ m', load l args first m = some m' ∧
       (∀ i d, args[i]? = some d → m'.Has l (first + i) d.elements) ∧
@@ -200,21 +211,21 @@ theorem load_sound (l : Layout) (apart : l.Apart) (args : List Datum) (first : N
       exact kept slot v (by omega) (Flat.keeps m l apart first slot _ (by omega) v h)
 
 section Launch
-variable (g : Graph) (vals : List (Option Datum))
+variable (g : Graph) (vals : List (Option (Datum (g.element.Number F))))
 
 -- Every slot that the checker knows has its data at the start of its block.
-def Stored (env : Slots) (l : Layout) (m : Flat) : Prop :=
+def Stored (env : Slots) (l : Layout) (m : Flat (g.element.Number F)) : Prop :=
   ∀ slot e, env slot = some e → ∃ v, Represents g vals e.content v ∧ m.Has l slot v
 
 -- One stage on the shared memory.
-private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
+private theorem stage_stored (args : List (Datum (g.element.Number F))) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (env : Slots) (t : Step) (s : Stage) (c : Content) (version : Nat)
-    (h : checkStep g shapes env t = some (s, c)) (l : Layout) (apart : l.Apart) (m : Flat)
+    (h : checkStep g shapes env t = some (s, c)) (l : Layout) (apart : l.Apart) (m : Flat (g.element.Number F))
     (stored : Stored g vals env l m) (held : Held) (order : List Lane)
     (room : s.step.guard ≤ l.capacity s.step.dst)
-    (text : s.step.gpu = false → Host.code held.1 held.2.1 held.2.2 = some (emit s))
+    (text : s.step.gpu = false → held.text = some (emit g.element s))
     (perm : order.Perm s.step.grid.lanes) :
     ∃ out, s.device held order ⟨fun k => l.capacity (s.slot k), fun k => m.view l (s.slot k)⟩
         (l.capacity s.step.dst) (m.view l s.step.dst) = some out ∧
@@ -223,7 +234,7 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
   have bounded := step_bounded g shapes env t s c h
   -- The data of each source, read back from the memory.
   let length (slot : Nat) := (live shapes ((env slot).map Entry.content)).getD 0
-  let data (slot : Nat) : Vec := List.ofFn fun i : Fin (length slot) => m.view l slot i
+  let data (slot : Nat) : List (g.element.Number F) := List.ofFn fun i : Fin (length slot) => m.view l slot i
   have source : ∀ x ∈ t.srcs, ∃ e, env x.1 = some e ∧
       Represents g vals e.content (data x.1) ∧ m.Has l x.1 (data x.1) := by
     intro x hx
@@ -277,7 +288,7 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     simp only [Option.some.injEq] at he
     subst he
     refine ⟨s.output (t.srcs.map fun x => data x.1), ?_, ?_⟩
-    · apply stage_sound g vals args shapes step typed env t s c h _ _ (by simp)
+    · apply stage_sound g vals (element_of F g.element) args shapes step typed env t s c h _ _ (by simp)
       intro k c' hk
       simp only [heldBy, List.getElem?_map, Option.map_eq_some_iff] at hk
       obtain ⟨x, hx, e', he', rfl⟩ := hk
@@ -296,15 +307,15 @@ private theorem stage_stored (args : List Datum) (shapes : List (Option Shape))
     obtain ⟨v, rep, has⟩ := stored slot e he
     exact ⟨v, rep, Flat.keeps m l apart _ slot _ (by rw [same]; exact ne) v has⟩
 
-theorem launch_sound (args : List Datum) (shapes : List (Option Shape))
+theorem launch_sound (args : List (Datum (g.element.Number F))) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (held : Nat → Held) (order : Nat → List Lane) (l : Layout) (apart : l.Apart)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
-    (version : Nat) (m : Flat)
+    (version : Nat) (m : Flat (g.element.Number F))
     (h : checkSteps g shapes env version ts = some (env', stages))
     (room : ∀ s ∈ stages, s.step.guard ≤ l.capacity s.step.dst)
-    (printed : Printed held stages version) (complete : Complete order stages version)
+    (printed : Printed g.element held stages version) (complete : Complete order stages version)
     (stored : Stored g vals env l m) :
     (∀ m', launch held order l success stages version m = some m' → Stored g vals env' l m') ∧
     (succeeds success stages version = true →
@@ -442,12 +453,12 @@ theorem layout_apart (bs : List Block) (aligned : ∀ b ∈ bs, 4 ∣ b.start)
 -- The graph of a plan can come without the program that it was written as.
 def check (q : Option Program) (g : Graph) (p : Plan) (code sources : List String) : Bool :=
   q.all (checkSource g) && validate g p code &&
-    (compile g p).any (Metal.validateSources · sources)
+    (compile g p).any (Metal.validateSources g.element · sources)
 
 def checkRun (q : Option Program) (g : Graph) (p : Plan) (code sources : List String)
     (events : List Event) : Bool :=
   q.all (checkSource g) && validateRun g p code (accesses events) &&
-    (compile g p).any (fun stages => Metal.validateSources stages sources &&
+    (compile g p).any (fun stages => Metal.validateSources g.element stages sources &&
       decide (Placed g stages (blocks events))) && decide (Taken [] events)
 
 -- An accepted run computes the graph with the accepted Metal source and the
@@ -455,14 +466,14 @@ def checkRun (q : Option Program) (g : Graph) (p : Plan) (code sources : List St
 -- all data that was in this memory before, and all failures.
 theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code sources : List String)
     (events : List Event) (h : checkRun q g p code sources events = true)
-    (args : List Datum) (accepts : g.Accepts args) :
-    ∃ stages d, compile g p = some stages ∧ code = stages.map emit ∧
-      sources = stages.map Metal.source ∧
+    (args : List (Datum (g.element.Number F))) (accepts : g.Accepts args) :
+    ∃ stages d, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
+      sources = stages.map (Metal.source g.element) ∧
       Safe (slotCount g stages) 0 (fun _ => 0) [] (accesses events) ∧ Taken [] events ∧
       (accesses events).filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
       g.eval args = some d ∧ d.shape = p.shape ∧
-      ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (m : Flat),
-        Printed held stages 1 → Complete order stages 1 →
+      ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (m : Flat (g.element.Number F)),
+        Printed g.element held stages 1 → Complete order stages 1 →
         let result := process p stages held order (layout (blocks events)) success args m
         (∀ v, result = some v → v = d.elements) ∧
         (succeeds success stages 1 = true → result = some d.elements) := by
@@ -491,10 +502,10 @@ theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code source
         obtain ⟨d, value, shape⟩ := Option.map_eq_some_iff.mp shape
         refine ⟨stages', d, compiled, text, texts, safe, taken, grids, value, shape,
           fun held order success m printed complete => ?_⟩
-        have count : args.length = g.inputs.length := by rw [← accepts]; simp
+        have count : args.length = g.inputs.length := by rw [← accepts.1]; simp
         obtain ⟨m1, loaded, has, _⟩ := load_sound l apart args 0 m (by
           intro i e he
-          have at_ : g.inputs[i]? = some e.shape := by rw [← accepts]; simp [he]
+          have at_ : g.inputs[i]? = some e.shape := by rw [← accepts.1]; simp [he]
           have := inputs (e.shape, i) (by
             rw [List.mem_iff_getElem?]
             exact ⟨i, by simp [at_]⟩)
@@ -542,10 +553,10 @@ theorem execution_sound (q : Option Program) (g : Graph) (p : Plan) (code source
 -- The same for a program: a result is the one that its text means.
 theorem program_sound (q : Program) (g : Graph) (p : Plan) (code sources : List String)
     (events : List Event) (h : checkRun (some q) g p code sources events = true)
-    (args : List Datum) (accepts : g.Accepts args) :
+    (args : List (Datum (g.element.Number F))) (accepts : g.Accepts args) :
     ∃ stages d, compile g p = some stages ∧ q.Means args d ∧ d.shape = p.shape ∧
-      ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (m : Flat),
-        Printed held stages 1 → Complete order stages 1 →
+      ∀ (held : Nat → Held) (order : Nat → List Lane) (success : Nat → Bool) (m : Flat (g.element.Number F)),
+        Printed g.element held stages 1 → Complete order stages 1 →
         let result := process p stages held order (layout (blocks events)) success args m
         (∀ v, result = some v → v = d.elements) ∧
         (succeeds success stages 1 = true → result = some d.elements) := by

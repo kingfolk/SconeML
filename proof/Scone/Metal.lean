@@ -7,13 +7,14 @@ namespace Scone.Metal
 
 /-! ## The part of the language that stages use -/
 
+-- The type of the data is int or float. It is the same in the whole shader.
 inductive Ty where
   | uint
-  | int
+  | data
   | bool
 
 -- Each constructor is one closed form of the text, with its own parentheses.
--- No rule of precedence is needed to read it.
+-- No rule of precedence is needed to read it. The data are int in these examples.
 inductive Expr : Ty → Type where
   | thread : Expr .uint                                 -- global_id.x
   | term : Expr .uint                                   -- v1, the counter of the loop
@@ -21,22 +22,52 @@ inductive Expr : Ty → Type where
   | binary (op : Arith) (a b : Expr .uint) : Expr .uint -- (a + b)
   | quotient (a b : Expr .uint) : Expr .uint            -- k_div(a, b)
   | remainder (a b : Expr .uint) : Expr .uint           -- k_rem(a, b)
-  | signed (n : Word) : Expr .int                       -- as_type<int>(5u)
-  | wrap (op : Arith) (a b : Expr .int) : Expr .int     -- k_int(k_uint(a) + k_uint(b))
-  | load (k : Nat) (i : Expr .uint) : Expr .int         -- a0[i]
+  | bits (n : Word) : Expr .data                        -- as_type<int>(5u)
+  | arith (op : Arith) (a b : Expr .data) : Expr .data  -- k_int(k_uint(a) + k_uint(b))
+  | load (k : Nat) (i : Expr .uint) : Expr .data        -- a0[i]
   | less (a b : Expr .uint) : Expr .bool                -- (a < b)
-  | choose (c : Expr .bool) (a b : Expr .int) : Expr .int -- (c ? a : b)
+  | choose (c : Expr .bool) (a b : Expr .data) : Expr .data -- (c ? a : b)
 
 -- An int is a signed number, not its bits. as_type converts between them.
-abbrev Ty.Value : Ty → Type
-  | .uint => Word
-  | .int => Int
-  | .bool => Bool
-
 def asInt (bits : Word) : Int := bits.toInt
 def asUint (n : Int) : Word := BitVec.ofInt 32 n
 
-theorem asUint_asInt (bits : Word) : asUint (asInt bits) = bits := BitVec.ofInt_toInt
+variable {F : Floats} {t : Element}
+
+abbrev Data (F : Floats) : Element → Type
+  | .i32 => Int
+  | .f32 => F.Number
+
+-- A number of the program in a variable of the shader, and back.
+def hold : {t : Element} → t.Number F → Data F t
+  | .i32, bits => asInt bits
+  | .f32, x => x
+def number : {t : Element} → Data F t → t.Number F
+  | .i32, n => asUint n
+  | .f32, x => x
+
+-- Signed overflow is undefined, so i32 numbers are added as unsigned ones. An
+-- operation on float is what `Floats` says, since nothing may contract it with
+-- another one: see the pragma, and the options of the compiler.
+def compute (op : Arith) : {t : Element} → Data F t → Data F t → Data F t
+  | .i32, a, b => asInt (op.apply (asUint a) (asUint b))
+  | .f32, a, b => F.apply op a b
+
+theorem number_hold (x : t.Number F) : number (hold x) = x := by
+  cases t with
+  | i32 => exact BitVec.ofInt_toInt
+  | f32 => rfl
+
+theorem compute_hold (op : Arith) (x y : t.Number F) :
+    compute op (hold x) (hold y) = hold (op.apply x y) := by
+  cases t with
+  | i32 => exact congr (congrArg (asInt <| op.apply · ·) BitVec.ofInt_toInt) BitVec.ofInt_toInt
+  | f32 => rfl
+
+abbrev Ty.Value (F : Floats) (t : Element) : Ty → Type
+  | .uint => Word
+  | .data => Data F t
+  | .bool => Bool
 
 -- The operators / and % have no defined result for a zero divisor, so the
 -- helpers never use them with one. These are the bodies of the helpers, with
@@ -57,10 +88,10 @@ theorem kRem_eq (a b : Word) (h : b ≠ 0) : kRem a b = some (a % b) := by
   have same : b ||| (0 : Word) = b := BitVec.or_zero
   simp only [kRem, isZero, if_neg h, same, modulo]
 
--- Bound buffers: how many elements each has, and the bits of all of them.
-structure Buffers where
+-- Bound buffers: how many elements each has, and all of them.
+structure Buffers (α : Type) where
   capacity : Nat → Nat
-  data : Nat → Storage
+  data : Nat → Storage α
 
 -- What a thread knows when it evaluates an expression. Only the body of a loop
 -- has a counter.
@@ -70,18 +101,19 @@ structure Registers where
 
 -- None is undefined behavior, here a load outside of a buffer. The operator
 -- ?: evaluates only the operand that it selects. Unsigned arithmetic wraps.
-def Expr.eval (b : Buffers) (r : Registers) : {t : Ty} → Expr t → Option t.Value
+def Expr.eval (b : Buffers (t.Number F)) (r : Registers) :
+    {y : Ty} → Expr y → Option (y.Value F t)
   | _, .thread => some r.thread
   | _, .term => r.term
   | _, .number n => some n
   | _, .binary op x y => do return op.apply (← x.eval b r) (← y.eval b r)
   | _, .quotient x y => do kDiv (← x.eval b r) (← y.eval b r)
   | _, .remainder x y => do kRem (← x.eval b r) (← y.eval b r)
-  | _, .signed n => some (asInt n)
-  | _, .wrap op x y => do return asInt (op.apply (asUint (← x.eval b r)) (asUint (← y.eval b r)))
+  | _, .bits n => some (hold (Arithmetic.word n))
+  | _, .arith op x y => do return compute op (← x.eval b r) (← y.eval b r)
   | _, .load k i => do
     let j ← i.eval b r
-    if j.toNat < b.capacity k then some (asInt (b.data k j.toNat)) else none
+    if j.toNat < b.capacity k then some (hold (b.data k j.toNat)) else none
   | _, .less x y => do return decide ((← x.eval b r).toNat < (← y.eval b r).toNat)
   | _, .choose c x y => do if (← c.eval b r) then x.eval b r else y.eval b r
 
@@ -89,15 +121,15 @@ structure Shader where
   sources : Nat
   guard : Word
   terms : Option Word                                   -- the end of the loop
-  value : Expr .int
+  value : Expr .data
 
 -- The loop, from any value of its counter:
 --   for (; v1 < end; ++v1) v0 = k_int(k_uint(v0) + k_uint(value));
-def loop (b : Buffers) (thread : Word) (value : Expr .int) (last : Word) (v0 : Int) (v1 : Word) :
-    Option Int :=
+def loop (b : Buffers (t.Number F)) (thread : Word) (value : Expr .data) (last : Word)
+    (v0 : Data F t) (v1 : Word) : Option (Data F t) :=
   if v1.toNat < last.toNat then do
     let v ← value.eval b ⟨thread, some v1⟩
-    loop b thread value last (asInt (asUint v0 + asUint v)) (v1 + 1)
+    loop b thread value last (compute .add v0 v) (v1 + 1)
   else some v0
 termination_by last.toNat - v1.toNat
 decreasing_by
@@ -106,18 +138,19 @@ decreasing_by
     rw [BitVec.toNat_add]; exact Nat.mod_eq_of_lt (by simp; omega)
   omega
 
-def Shader.result (s : Shader) (b : Buffers) (thread : Word) : Option Int := match s.terms with
+def Shader.result (s : Shader) (b : Buffers (t.Number F)) (thread : Word) : Option (Data F t) :=
+  match s.terms with
   | none => s.value.eval b ⟨thread, none⟩
-  | some last => loop b thread s.value last (asInt 0) 0
+  | some last => loop b thread s.value last (hold (Arithmetic.word 0)) 0
 
 -- One thread of the grid: if (global_id.x < guard) output[global_id.x] = result;
-def Shader.thread (s : Shader) (b : Buffers) (capacity : Nat) (out : Storage) (id : Nat) :
-    Option Storage := do
+def Shader.thread (s : Shader) (b : Buffers (t.Number F)) (capacity : Nat)
+    (out : Storage (t.Number F)) (id : Nat) : Option (Storage (t.Number F)) := do
   let thread : Word := BitVec.ofNat 32 id
   if thread.toNat < s.guard.toNat then
     let v ← s.result b thread
     if thread.toNat < capacity then
-      some fun i => if i = thread.toNat then asUint v else out i
+      some fun i => if i = thread.toNat then number v else out i
     else none
   else some out
 
@@ -128,18 +161,26 @@ def symbol : Arith → String
   | .sub => " - "
   | .mul => " * "
 
-def Expr.text : {t : Ty} → Expr t → String
+def Element.metal : Element → String
+  | .i32 => "int"
+  | .f32 => "float"
+
+def Element.combine (op : Arith) (a b : String) : Element → String
+  | .i32 => "k_int(k_uint(" ++ a ++ ")" ++ symbol op ++ "k_uint(" ++ b ++ "))"
+  | .f32 => "(" ++ a ++ symbol op ++ b ++ ")"
+
+def Expr.text (t : Element) : {y : Ty} → Expr y → String
   | _, .thread => "global_id.x"
   | _, .term => "v1"
   | _, .number n => s!"{n.toNat}u"
-  | _, .binary op a b => "(" ++ a.text ++ symbol op ++ b.text ++ ")"
-  | _, .quotient a b => "k_div(" ++ a.text ++ ", " ++ b.text ++ ")"
-  | _, .remainder a b => "k_rem(" ++ a.text ++ ", " ++ b.text ++ ")"
-  | _, .signed n => s!"as_type<int>({n.toNat}u)"
-  | _, .wrap op a b => "k_int(k_uint(" ++ a.text ++ ")" ++ symbol op ++ "k_uint(" ++ b.text ++ "))"
-  | _, .load k i => s!"a{k}[" ++ i.text ++ "]"
-  | _, .less a b => "(" ++ a.text ++ " < " ++ b.text ++ ")"
-  | _, .choose c a b => "(" ++ c.text ++ " ? " ++ a.text ++ " : " ++ b.text ++ ")"
+  | _, .binary op a b => "(" ++ a.text t ++ symbol op ++ b.text t ++ ")"
+  | _, .quotient a b => "k_div(" ++ a.text t ++ ", " ++ b.text t ++ ")"
+  | _, .remainder a b => "k_rem(" ++ a.text t ++ ", " ++ b.text t ++ ")"
+  | _, .bits n => s!"as_type<{Element.metal t}>({n.toNat}u)"
+  | _, .arith op a b => Element.combine op (a.text t) (b.text t) t
+  | _, .load k i => s!"a{k}[" ++ i.text t ++ "]"
+  | _, .less a b => "(" ++ a.text t ++ " < " ++ b.text t ++ ")"
+  | _, .choose c a b => "(" ++ c.text t ++ " ? " ++ a.text t ++ " : " ++ b.text t ++ ")"
 
 -- The backend writes those helpers that the expression calls, also through
 -- others. It has each of the two divisions for uint and for int.
@@ -149,14 +190,14 @@ inductive Helper where
   | remainder
   deriving DecidableEq
 
-def Expr.calls : {t : Ty} → Expr t → List Helper
-  | _, .thread | _, .term | _, .number _ | _, .signed _ => []
-  | _, .binary _ a b | _, .less a b => a.calls ++ b.calls
-  | _, .quotient a b => .quotient :: (a.calls ++ b.calls)
-  | _, .remainder a b => .remainder :: (a.calls ++ b.calls)
-  | _, .wrap _ a b => .convert :: (a.calls ++ b.calls)
-  | _, .load _ i => i.calls
-  | _, .choose c a b => c.calls ++ (a.calls ++ b.calls)
+def Expr.calls (t : Element) : {y : Ty} → Expr y → List Helper
+  | _, .thread | _, .term | _, .number _ | _, .bits _ => []
+  | _, .binary _ a b | _, .less a b => a.calls t ++ b.calls t
+  | _, .quotient a b => .quotient :: (a.calls t ++ b.calls t)
+  | _, .remainder a b => .remainder :: (a.calls t ++ b.calls t)
+  | _, .arith _ a b => (if t = .i32 then [.convert] else []) ++ (a.calls t ++ b.calls t)
+  | _, .load _ i => i.calls t
+  | _, .choose c a b => c.calls t ++ (a.calls t ++ b.calls t)
 
 def helpers (calls : List Helper) : String :=
   let quotient := calls.contains .quotient
@@ -185,27 +226,27 @@ def helpers (calls : List Helper) : String :=
   (if remainder then
     "inline int k_rem(int a, int b) { return a % k_divisor(b); }\n" else "")
 
-def Shader.calls (s : Shader) : List Helper := match s.terms with
-  | none => s.value.calls
-  | some _ => .convert :: s.value.calls
+def Shader.calls (t : Element) (s : Shader) : List Helper := match s.terms with
+  | none => s.value.calls t
+  | some _ => (if t = .i32 then [.convert] else []) ++ s.value.calls t
 
 -- The statements of an active thread.
-def Shader.body (s : Shader) : String := match s.terms with
-  | none => s!"    a{s.sources}[global_id.x] = " ++ s.value.text ++ ";\n"
+def Shader.body (t : Element) (s : Shader) : String := match s.terms with
+  | none => s!"    a{s.sources}[global_id.x] = " ++ s.value.text t ++ ";\n"
   | some last =>
-    "    int v0 = as_type<int>(0u);\n" ++
+    s!"    {Element.metal t} v0 = as_type<{Element.metal t}>(0u);\n" ++
     s!"    const uint v1_end = {last.toNat}u;\n" ++
     "    for (uint v1 = 0u; v1 < v1_end; ++v1) {\n" ++
-    "      v0 = k_int(k_uint(v0) + k_uint(" ++ s.value.text ++ "));\n    }\n" ++
+    "      v0 = " ++ Element.combine .add "v0" (s.value.text t) t ++ ";\n    }\n" ++
     s!"    a{s.sources}[global_id.x] = v0;\n"
 
-def Shader.text (s : Shader) : String :=
+def Shader.text (t : Element) (s : Shader) : String :=
   "#include <metal_stdlib>\nusing namespace metal;\n#pragma STDC FP_CONTRACT OFF\n" ++
-  helpers s.calls ++
+  helpers (s.calls t) ++
   "kernel void compute_kernel(\n" ++
   String.join ((List.range s.sources).map fun k =>
-    s!"    device const int *a{k} [[buffer({k})]],\n") ++
-  s!"    device int *a{s.sources} [[buffer({s.sources})]],\n" ++
+    s!"    device const {Element.metal t} *a{k} [[buffer({k})]],\n") ++
+  s!"    device {Element.metal t} *a{s.sources} [[buffer({s.sources})]],\n" ++
   s!"    constant uint *arguments [[buffer({s.sources+1})]],\n" ++
   "    uint3 global_id [[thread_position_in_grid]],\n" ++
   "    uint3 local_id [[thread_position_in_threadgroup]],\n" ++
@@ -213,7 +254,7 @@ def Shader.text (s : Shader) : String :=
   "    uint3 group_count [[threadgroups_per_grid]],\n" ++
   "    uint local_index [[thread_index_in_threadgroup]]) {\n" ++
   s!"  if ((global_id.x < {s.guard.toNat}u)) " ++ "{\n" ++
-  s.body ++ "  }\n}\n"
+  s.body t ++ "  }\n}\n"
 
 /-! ## The shader of a stage -/
 
@@ -226,22 +267,22 @@ def index : Index → Expr .uint
   | .quotient a n => .quotient (index a) (.number (BitVec.ofNat 32 n))
   | .remainder a n => .remainder (index a) (.number (BitVec.ofNat 32 n))
 
-def translate : Formula → Expr .int
+def translate : Formula → Expr .data
   | .load k e => .load k (index e)
-  | .constant v => .signed v
-  | .binary op a b => .wrap op (translate a) (translate b)
+  | .constant v => .bits v
+  | .binary op a b => .arith op (translate a) (translate b)
   | .padded e n =>
-    .choose (.less (index e) (.number (BitVec.ofNat 32 n))) (.load 0 (index e)) (.signed 0)
+    .choose (.less (index e) (.number (BitVec.ofNat 32 n))) (.load 0 (index e)) (.bits 0)
 
 def shader (s : Stage) : Shader :=
   ⟨s.limits.length, BitVec.ofNat 32 s.step.guard, s.step.terms.map (BitVec.ofNat 32),
     translate s.formula⟩
 
 -- Host stages have no Metal source.
-def source (s : Stage) : String := if s.step.gpu then (shader s).text else ""
+def source (t : Element) (s : Stage) : String := if s.step.gpu then (shader s).text t else ""
 
-def validateSources (stages : List Stage) (sources : List String) : Bool :=
-  decide (sources = stages.map source)
+def validateSources (t : Element) (stages : List Stage) (sources : List String) : Bool :=
+  decide (sources = stages.map (source t))
 
 /-! ## The shader computes the stage -/
 
@@ -265,7 +306,7 @@ private theorem at_right {r : Registers} {p : Point} {x y : Bool} (h : r.At p (x
     r.At p y := ⟨h.1, fun e => h.2 (by simp [e])⟩
 
 -- Nothing wraps, since all parts of an index that fits are 32-bit words.
-theorem index_sound (b : Buffers) (r : Registers) (limit p : Point) (active : p.Below limit)
+theorem index_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point) (active : p.Below limit)
     (e : Index) (fits : e.fits limit = true) (known : r.At p e.counts) :
     (index e).eval b r = some (BitVec.ofNat 32 (e.eval p)) := by
   induction e with
@@ -276,10 +317,12 @@ theorem index_sound (b : Buffers) (r : Registers) (limit p : Point) (active : p.
     simp only [Index.fits, Bool.and_eq_true] at fits
     simp only [index, Expr.eval, hx fits.2.1 (at_left known), hy fits.2.2 (at_right known), Arith.apply, Index.eval,
       Option.bind_eq_bind, Option.bind_some, Option.pure_def, BitVec.ofNat_add]
+    rfl
   | times x n hx =>
     simp only [Index.fits, Bool.and_eq_true] at fits
     simp only [index, Expr.eval, hx fits.2.1 known, Arith.apply, Index.eval,
       Option.bind_eq_bind, Option.bind_some, Option.pure_def, BitVec.ofNat_mul]
+    rfl
   | quotient x n hx =>
     simp only [Index.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
     have small := x.eval_small limit p active fits.2.1
@@ -299,10 +342,10 @@ theorem index_sound (b : Buffers) (r : Registers) (limit p : Point) (active : p.
 
 -- Wrapping on the unsigned bits is the arithmetic of the source language, and
 -- every load that a selected branch performs is inside of its buffer.
-theorem translate_sound (b : Buffers) (r : Registers) (limit p : Point) (f : Formula)
+theorem translate_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point) (f : Formula)
     (active : p.Below limit) (fits : f.fits limit = true) (known : r.At p f.counts)
     (inside : ∀ k j, f.reads p k j → j < b.capacity k) :
-    (translate f).eval b r = some (asInt (f.evalAt b.data p)) := by
+    (translate f).eval b r = some (hold (f.evalAt b.data p)) := by
   induction f with
   | load k e =>
     have bound := inside k _ ⟨rfl, rfl⟩
@@ -314,7 +357,7 @@ theorem translate_sound (b : Buffers) (r : Registers) (limit p : Point) (f : For
     simp only [Formula.fits, Bool.and_eq_true] at fits
     simp only [translate, Expr.eval, hx fits.1 (at_left known) (fun k j h => inside k j (.inl h)),
       hy fits.2 (at_right known) (fun k j h => inside k j (.inr h)), Formula.evalAt, Option.bind_eq_bind,
-      Option.bind_some, Option.pure_def, asUint_asInt]
+      Option.bind_some, Option.pure_def, compute_hold]
   | padded e n =>
     simp only [Formula.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
     have small := e.eval_small limit p active fits.1
@@ -323,16 +366,17 @@ theorem translate_sound (b : Buffers) (r : Registers) (limit p : Point) (f : For
       toNat_small fits.2, Formula.evalAt, Option.bind_eq_bind, Option.bind_some, Option.pure_def]
     by_cases live : e.eval p < n
     · simp [live, bound live]
-    · simp [live]
+    · simp only [live, decide_false, Bool.false_eq_true, if_false]
+      rfl
 
 -- The loop adds the terms from its counter up to the end.
-theorem loop_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (n i : Nat)
+theorem loop_sound (s : Stage) (b : Buffers (t.Number F)) (bounded : s.Bounded) (n i : Nat)
     (terms : s.step.terms = some n) (active : i < s.step.guard)
-    (sources : ∀ k, s.limit k ≤ b.capacity k) (k : Nat) (below : k ≤ n) (total : Word) :
-    loop b (BitVec.ofNat 32 i) (translate s.formula) (BitVec.ofNat 32 n) (asInt total)
+    (sources : ∀ k, s.limit k ≤ b.capacity k) (k : Nat) (below : k ≤ n) (total : t.Number F) :
+    loop b (BitVec.ofNat 32 i) (translate s.formula) (BitVec.ofNat 32 n) (hold total)
         (BitVec.ofNat 32 k) =
-      some (asInt ((List.range' k (n - k)).foldl
-        (fun total k => total + s.formula.evalAt b.data ⟨i, k⟩) total)) := by
+      some (hold ((List.range' k (n - k)).foldl
+        (fun total k => Arith.add.apply total (s.formula.evalAt b.data ⟨i, k⟩)) total)) := by
   have small : n < 2^31 := by simpa [terms] using bounded.sized.2.1
   generalize left : n - k = m
   induction m generalizing k total with
@@ -346,12 +390,12 @@ theorem loop_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (n i : Nat)
         ⟨rfl, fun _ => rfl⟩ fun k' j h => Nat.lt_of_lt_of_le (bounded.inside _ k' j point h)
           (sources k')]
     have next : BitVec.ofNat 32 k + 1 = BitVec.ofNat 32 (k+1) := (BitVec.ofNat_add k 1).symm
-    simp only [Option.bind_eq_bind, Option.bind_some, asUint_asInt, next]
+    simp only [Option.bind_eq_bind, Option.bind_some, compute_hold, next]
     rw [ih (k+1) (by omega) _ (by omega), List.range'_succ, List.foldl_cons]
 
-theorem result_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (i : Nat)
+theorem result_sound (s : Stage) (b : Buffers (t.Number F)) (bounded : s.Bounded) (i : Nat)
     (active : i < s.step.guard) (sources : ∀ k, s.limit k ≤ b.capacity k) :
-    (shader s).result b (BitVec.ofNat 32 i) = some (asInt (s.value b.data i)) := by
+    (shader s).result b (BitVec.ofNat 32 i) = some (hold (s.value b.data i)) := by
   unfold Shader.result Stage.value
   simp only [shader]
   cases terms : s.step.terms with
@@ -363,9 +407,9 @@ theorem result_sound (s : Stage) (b : Buffers) (bounded : s.Bounded) (i : Nat)
       fun k j h => Nat.lt_of_lt_of_le (bounded.inside _ k j point h) (sources k)
   | some n =>
     simp only [Option.map_some, fold, List.range_eq_range']
-    exact loop_sound s b bounded n i terms active sources 0 (by omega) 0
+    exact loop_sound s b bounded n i terms active sources 0 (by omega) zero
 
-theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) (id : Nat)
+theorem thread_sound (s : Stage) (b : Buffers (t.Number F)) (capacity : Nat) (out : Storage (t.Number F)) (id : Nat)
     (bounded : s.Bounded)
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (launched : id < s.step.groups * width s.step.gpu) :
@@ -377,7 +421,7 @@ theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) 
   by_cases active : id < s.step.guard
   · rw [if_pos active, result_sound s b bounded id active sources]
     simp only [Option.bind_eq_bind, Option.bind_some, if_pos (Nat.lt_of_lt_of_le active output),
-      asUint_asInt]
+      number_hold]
     congr 1
     funext j
     simp [storeLane, active]
@@ -387,12 +431,12 @@ theorem thread_sound (s : Stage) (b : Buffers) (capacity : Nat) (out : Storage) 
     simp [storeLane, active]
 
 -- All threads of a grid, one after another in the given order.
-def Shader.run (s : Shader) (b : Buffers) (capacity : Nat) (ids : List Nat) (old : Storage) :
-    Option Storage :=
+def Shader.run (s : Shader) (b : Buffers (t.Number F)) (capacity : Nat) (ids : List Nat)
+    (old : Storage (t.Number F)) : Option (Storage (t.Number F)) :=
   ids.foldlM (s.thread b capacity) old
 
-theorem run_sound (s : Stage) (order : List Lane) (b : Buffers) (capacity : Nat)
-    (old : Storage) (bounded : s.Bounded)
+theorem run_sound (s : Stage) (order : List Lane) (b : Buffers (t.Number F)) (capacity : Nat)
+    (old : Storage (t.Number F)) (bounded : s.Bounded)
     (sources : ∀ k, s.limit k ≤ b.capacity k) (output : s.step.guard ≤ capacity)
     (perm : order.Perm s.step.grid.lanes) :
     (shader s).run b capacity (order.map s.step.grid.globalId) old =

@@ -5,10 +5,10 @@ private def x : Term := .var "x"
 private def y : Term := .var "y"
 private def add := Term.binary .add
 private def mul := Term.binary .mul
-private def one : List Datum := [Scone.scalar 5, Scone.scalar 7]
-private def vector (xs : List Word) : Datum := tabulate [xs.length] fun cs => xs.getD (cs.getD 0 0) 0
-private def tensor (s : Shape) : Datum := tabulate s fun cs => BitVec.ofNat 32 (position s cs)
-private def run (body : Term) (args : List Datum := one) : Option (Shape × List Word) :=
+private def one : List (Datum Word) := [Scone.scalar 5, Scone.scalar 7]
+private def vector (xs : List Word) : Datum Word := tabulate [xs.length] fun cs => xs.getD (cs.getD 0 0) 0
+private def tensor (s : Shape) : Datum Word := tabulate s fun cs => BitVec.ofNat 32 (position s cs)
+private def run (body : Term) (args : List (Datum Word) := one) : Option (Shape × List Word) :=
   ((Program.mk ["x", "y"] body).eval 16 args).map fun d => (d.shape, d.elements)
 
 #guard run (add x y) == some ([], [12])
@@ -58,7 +58,7 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 #guard run (.bind [("_", .unary (.sum none false) x)] x) == none
 
 -- A function sees the names at its definition. It cannot call itself.
-#guard run (.define "f" ["a"] (mul (.var "a") y) (.bind [("y", .int 1)] (.call "f" [x])))
+#guard run (.define "f" ["a"] (mul (.var "a") y) (.bind [("y", .number .i32 1)] (.call "f" [x])))
   == some ([], [35])
 #guard run (.define "f" ["a"] (.call "f" [.var "a"]) (.call "f" [x])) == none
 #guard run (.define "f" ["a"] (.var "a") (.define "f" ["b"] (.call "f" [mul (.var "b") y])
@@ -70,9 +70,9 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 #guard ((Program.mk ["x", "x"] x).eval 16 one).isNone
 
 -- (x + y) * (x + y), with the sum shared or built twice.
-private def shared : Graph := ⟨[[], []], 3,
+private def shared : Graph := ⟨.i32, [[], []], 3,
   [.input 0, .input 1, .binary .add 0 1, .binary .mul 2 2]⟩
-private def twice : Graph := ⟨[[], []], 4,
+private def twice : Graph := ⟨.i32, [[], []], 4,
   [.input 0, .input 1, .binary .add 0 1, .binary .add 0 1, .binary .mul 2 3]⟩
 private def square : Program := ⟨["x", "y"], .bind [("s", add x y)] (mul (.var "s") (.var "s"))⟩
 private def expanded : Program := ⟨["x", "y"], mul (add x y) (add x y)⟩
@@ -88,7 +88,7 @@ private def expanded : Program := ⟨["x", "y"], mul (add x y) (add x y)⟩
 #guard !checkSource { shared with inputs := [[2], [3]] } square
 
 -- A sum, a transpose and its reverse are different nodes.
-private def view (op : Unary) : Graph := ⟨[[2, 2]], 1, [.input 0, .unary op 0]⟩
+private def view (op : Unary) : Graph := ⟨.i32, [[2, 2]], 1, [.input 0, .unary op 0]⟩
 private def written (f : Form) : Program := ⟨["x"], .unary f x⟩
 #guard checkSource (view (.transpose [1, 0])) (written (.transpose none))
 #guard checkSource (view (.transpose [1, 0])) (written (.transpose (some [-1, 0])))
@@ -101,7 +101,7 @@ private def written (f : Form) : Program := ⟨["x"], .unary f x⟩
 #guard !checkSource (view (.sumAxis 1)) (written (.sum (some 1) true))
 #guard !checkSource (view .sum) (written (.sum (some 0) false))
 private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
-  ⟨[s], 2, [.input 0, .unary op 0, .unary (.reshape t) 1]⟩
+  ⟨.i32, [s], 2, [.input 0, .unary op 0, .unary (.reshape t) 1]⟩
 #guard checkSource (kept [2, 2] (.sumAxis 1) [2, 1]) (written (.sum (some 1) true))
 #guard !checkSource (kept [2, 2] (.sumAxis 1) [1, 2]) (written (.sum (some 1) true))
 #guard checkSource (kept [2, 2] .sum [1, 1]) (written (.sum none true))
@@ -110,6 +110,20 @@ private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
 #guard !checkSource (kept [4] (.sumAxis 0) [1]) (written (.sum (some 0) true))
 #guard checkSource (view (.reshape [4])) (written (.reshape [-1]))
 #guard !checkSource (view (.reshape [5])) (written (.reshape [5]))
+
+-- A literal has the type of the tensors.
+private def plus (t : Element) (k : Word) : Graph :=
+  ⟨t, [[2]], 2, [.input 0, .constant k, .binary .add 0 1]⟩
+private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.number t k)⟩
+#guard run (add x (.number .i32 2)) == some ([], [7])
+#guard run (add x (.number .f32 2)) == none
+#guard checkSource (plus .i32 2) (literal .i32 2) && checkSource (plus .f32 2) (literal .f32 2)
+#guard !checkSource (plus .i32 2) (literal .f32 2) && !checkSource (plus .f32 2) (literal .i32 2)
+-- The zeros of f32 are different numbers.
+#guard !checkSource (plus .f32 0) (literal .f32 0x80000000)
+-- A sum of f32 is not in the language yet.
+#guard !checkSource { view .sum with element := .f32 } (written (.sum none false))
+#guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))
 
 /-- info: 'Scone.source_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms source_sound

@@ -4,7 +4,7 @@ open Scone
 -- Views become the shortest index: no division by one, no remainder for the
 -- outermost axis, and axes that stay together are one axis.
 private def turned (s : Shape) (axes : List Nat) : Option String :=
-  (Unary.transpose axes).shape s |>.bind fun t => (Unary.transpose axes).index s t .thread
+  (Unary.transpose axes).shape .i32 s |>.bind fun t => (Unary.transpose axes).index s t .thread
     |>.map Index.text
 #guard turned [2, 3] [0, 1] == some "(global_id 0)"
 #guard turned [2, 3] [1, 0] ==
