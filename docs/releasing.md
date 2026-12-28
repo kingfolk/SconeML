@@ -50,7 +50,7 @@ The workflow `Release` has four jobs. Nothing is public before the last one:
 | --- | --- |
 | Version and notes | The tag belongs to the version, all files agree, the commit is part of `main`, and the version is not released yet |
 | Linux | All [Linux tests](tensor-program-cli.md#linux), also with [sanitizers](testing.md#sanitizers) |
-| Package for Apple silicon | `tools/package.sh`, then `tools/validate-package.sh` with Metal required, then the [checked plans](verified-plans.md) with the library of the package |
+| Package for Apple silicon | `tools/package.sh`, then `tools/validate-package.sh` with Metal and Lean, which also builds the checker of the package and replays the evidence of a run, then the [checked plans](verified-plans.md) with the library of the package |
 | Publish | The release with the package, its SHA-256 and the notes; then a download from its public address |
 
 GitHub is sometimes short of Macs. A job that gets none within 15 minutes is cancelled, and

@@ -14,6 +14,7 @@ to be installed: `lib/libsconeml.1.dylib` holds the parts that it uses.
   Pass the absolute path of `share/doc/sconeml/proof/.lake/build/bin/sconeml-proof`
   to `Scone.Verified.compile` as `~checker`. Keep the checker available for
   each run to check dispatch geometry, queue completion and buffer retirement.
+  `examples/ocaml/checked.ml` there runs a checked plan and keeps its evidence.
 
 The folder can be moved. From this folder, try:
 

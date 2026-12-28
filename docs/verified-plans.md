@@ -403,6 +403,7 @@ stream as one argument, then the complete `Verified.evidence plan` list.
 With these arguments the checker must exit successfully and print `queue accepted`. All run
 functions ask the checker before they return a result. [One process](#the-checker-process) answers
 many runs. Keep the checker at the trusted path for the lifetime of the plan.
+[An example](install.md#optional-verified-plans) keeps the arguments in a file and checks them again.
 
 | Event | Observation |
 | --- | --- |

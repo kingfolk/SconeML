@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - CMakeLists.txt
+      - examples/ocaml-consumer/**
       - packages/**
       - tools/package.sh
       - tools/validate-package.sh
@@ -94,6 +95,16 @@ jobs:
       - name: Build the package
         run: tools/package.sh build-package dist
 
+      - name: Get Lean
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" \
+            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-darwin_aarch64.tar.zst
+          echo "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf  $RUNNER_TEMP/lean.tar.zst" | shasum -a 256 -c -
+          zstd -dc "$RUNNER_TEMP/lean.tar.zst" | tar -xf - -C "$RUNNER_TEMP"
+          # Not on PATH: Lean has its own clang, which cannot link OCaml programs.
+          echo "SCONEML_LEAN=$RUNNER_TEMP/lean-4.24.0-darwin_aarch64" >> "$GITHUB_ENV"
+
+      # This also builds the plan checker from the package, and checks the evidence of a run again.
       - name: Check the package without Homebrew and this checkout
         run: |
           opam exec --set-switch --switch sconeml -- \
@@ -102,12 +113,7 @@ jobs:
       # What docs/trusted-base.md assumes about the device. No other job has Lean and Metal.
       - name: Check plans of the packaged library with Lean and Metal
         run: |
-          curl -fLsS --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" \
-            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-darwin_aarch64.tar.zst
-          echo "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf  $RUNNER_TEMP/lean.tar.zst" | shasum -a 256 -c -
-          zstd -dc "$RUNNER_TEMP/lean.tar.zst" | tar -xf - -C "$RUNNER_TEMP"
-          # Lean has its own clang, which cannot link OCaml programs. So only lake gets this path.
-          (cd proof && PATH="$RUNNER_TEMP/lean-4.24.0-darwin_aarch64/bin:$PATH" lake build)
+          (cd proof && PATH="$SCONEML_LEAN/bin:$PATH" lake build)
           python3 proof/check.py
           mkdir "$RUNNER_TEMP/package"
           tar -xf dist/sconeml-*-macos-arm64.tar.xz -C "$RUNNER_TEMP/package" --strip-components 1

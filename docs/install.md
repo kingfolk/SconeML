@@ -42,7 +42,18 @@ cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/proof" "$checker_dir/"
 echo "$checker_dir/proof/.lake/build/bin/sconeml-proof"
 ```
 
-Supply that executable path as `~checker`.
+Supply that executable path as `~checker`. The package has [a program](../examples/ocaml-consumer/checked.ml)
+to try it with. It runs a layer of a network in a checked plan and writes the evidence of the run to
+a file, which the checker can read again without OCaml:
+
+```sh
+cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/examples/ocaml" "$checker_dir/"
+checker="$checker_dir/proof/.lake/build/bin/sconeml-proof"
+(cd "$checker_dir/ocaml" && opam exec -- dune exec ./checked.exe -- "$checker" "$checker_dir/evidence")
+xargs -0 "$checker" < "$checker_dir/evidence"
+```
+
+They print `Checked plan passed` and `queue accepted`.
 
 ## C and the command line
 
@@ -86,6 +97,7 @@ Apple silicon:
 
 ```sh
 tools/package.sh build-package
+export SCONEML_LEAN=/path/to/lean-4.24.0-darwin_aarch64
 opam exec --set-switch --switch sconeml -- \
   tools/validate-package.sh build-package/sconeml-*-macos-arm64.tar.xz --require-metal
 ```
@@ -101,4 +113,6 @@ The second command checks the archive without access to Homebrew and this checko
 libraries it needs, what it exports, the signatures, the command line tool, the C example
 and all contracts of the C ABI, from a folder that was moved. It also installs the OCaml
 library in a copy of the opam folder, builds an independent project with it and removes
-it again. OCaml itself comes from the switch.
+it again. OCaml itself comes from the switch. If `SCONEML_LEAN` names the folder of Lean 4.24.0, it
+builds the checker as above, runs a checked plan, replays its evidence, and expects that the checker
+rejects a changed one. Without this variable it says that it skipped this part.

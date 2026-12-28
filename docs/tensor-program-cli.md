@@ -1,6 +1,6 @@
 # Tensor program API and CLI
 
-`sconeml --version` prints the version. The C library keeps ABI 1 stable; the C++ and OCaml interfaces may still change between versions.
+`sconeml --version` prints the version. [Compatibility](compatibility.md) says what later versions keep.
 The supported tensor language/numerical contract is documented in
 [typed programs](tensor-programs.md), [resident execution](resident-tensor-programs.md)
 and [explicit optimizations](tensor-program-optimizations.md).

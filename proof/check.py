@@ -1,4 +1,6 @@
-"""Replay and change graphs, plans, instructions, Metal sources and queue traces."""
+"""Replay and change graphs, plans, instructions, Metal sources and queue traces.
+
+The package has this file. It runs with Python 3.9, which macOS has."""
 from pathlib import Path
 import re
 import subprocess
@@ -175,38 +177,37 @@ def metal(code):
         return items, position+1
 
     def value(e):  # type and text
-        match e:
-            case 'term':
-                return 'uint', f'v{sums}'
-            case str(name):
-                return number, f'v{name.removeprefix("total")}'
-            case ['global_id', '0']:
-                return 'uint', 'global_id.x'
-            case ['u32', n]:
-                return 'uint', f'{n}u'
-            case ['i32', n]:
-                return 'int', f'as_type<int>({int(n) % 2**32}u)'
-            case ['group_count', '1']:
-                return 'uint', 'group_count.y'
-            case ['bits', 'f32', bits]:
-                return 'float', f'as_type<float>({value(bits)[1]})'
-            case ['load', name, at]:
-                return number, f'a{name[1:]}[{value(at)[1]}]'
-            case ['lt', a, b]:
-                return 'bool', f'({value(a)[1]} < {value(b)[1]})'
-            case ['and', a, b]:
-                return 'bool', f'({value(a)[1]} && {value(b)[1]})'
-            case ['select', c, a, b]:
-                return number, f'({value(c)[1]} ? {value(a)[1]} : {value(b)[1]})'
-            case ['div' | 'rem' as op, a, b]:
-                return 'uint', f'k_{op}({value(a)[1]}, {value(b)[1]})'
-            case ['minimum' | 'maximum' as op, a, b]:
-                (kind, a), (_, b) = value(a), value(b)
-                return kind, f'k_{op[:3] if kind == "int" else op}({a}, {b})'
-            case [op, a, b]:
-                (kind, a), (_, b) = value(a), value(b)
-                return (kind, f'k_int(k_uint({a}) {symbols[op]} k_uint({b}))' if kind == 'int'
-                        else f'({a} {symbols[op]} {b})')
+        if e == 'term':
+            return 'uint', f'v{sums}'
+        if isinstance(e, str):
+            return number, f'v{e.removeprefix("total")}'
+        if e == ['global_id', '0']:
+            return 'uint', 'global_id.x'
+        if e == ['group_count', '1']:
+            return 'uint', 'group_count.y'
+        op, *of = e
+        if op == 'u32':
+            return 'uint', f'{of[0]}u'
+        if op == 'i32':
+            return 'int', f'as_type<int>({int(of[0]) % 2**32}u)'
+        if op == 'bits' and of[0] == 'f32':
+            return 'float', f'as_type<float>({value(of[1])[1]})'
+        if op == 'load':
+            return number, f'a{of[0][1:]}[{value(of[1])[1]}]'
+        (kind, x), (_, y), *more = map(value, of)
+        if op == 'lt':
+            return 'bool', f'({x} < {y})'
+        if op == 'and':
+            return 'bool', f'({x} && {y})'
+        if op == 'select':
+            return number, f'({x} ? {y} : {more[0][1]})'
+        assert not more, e
+        if op in ('div', 'rem'):
+            return 'uint', f'k_{op}({x}, {y})'
+        if op in ('minimum', 'maximum'):
+            return kind, f'k_{op[:3] if kind == "int" else op}({x}, {y})'
+        return (kind, f'k_int(k_uint({x}) {symbols[op]} k_uint({y}))' if kind == 'int'
+                else f'({x} {symbols[op]} {y})')
 
     items = tree(0)[0]
     sources = sum(item[0] == 'input' for item in items)
@@ -214,20 +215,25 @@ def metal(code):
     sums = sum(statement[0] == 'var' for statement in statements)
 
     def lines(statement, indent):
-        match statement:
-            case ['var', name, first]:
-                text = [f'{number} {value(name)[1]} = {value(first)[1]};']
-            case ['for', 'term', first, ['sub', end, ['u32', '1']], *body]:
-                name = f'v{sums}'
-                text = [f'const uint {name}_end = {value(end)[1]};',
-                        f'for (uint {name} = {value(first)[1]}; {name} < {name}_end; ++{name}) {{',
-                        *(line for inner in body for line in lines(inner, '  ')), '}']
-            case ['set', name, e]:
-                text = [f'{value(name)[1]} = {value(e)[1]};']
-            case ['if', test, ['then', *body]]:
-                text = [f'if ({value(test)[1]}) {{', *(line for inner in body for line in lines(inner, '  ')), '}']
-            case ['store', 'y', at, e]:
-                text = [f'a{sources}[{value(at)[1]}] = {value(e)[1]};']
+        kind, *of = statement
+        if kind == 'var':
+            text = [f'{number} {value(of[0])[1]} = {value(of[1])[1]};']
+        elif kind == 'for':
+            term, first, (sub, end, one), *body = of
+            assert (term, sub, one) == ('term', 'sub', ['u32', '1']), statement
+            name = f'v{sums}'
+            text = [f'const uint {name}_end = {value(end)[1]};',
+                    f'for (uint {name} = {value(first)[1]}; {name} < {name}_end; ++{name}) {{',
+                    *(line for inner in body for line in lines(inner, '  ')), '}']
+        elif kind == 'set':
+            text = [f'{value(of[0])[1]} = {value(of[1])[1]};']
+        elif kind == 'if':
+            test, (then, *body) = of
+            assert then == 'then', statement
+            text = [f'if ({value(test)[1]}) {{', *(line for inner in body for line in lines(inner, '  ')), '}']
+        else:
+            assert (kind, of[0]) == ('store', 'y'), statement
+            text = [f'a{sources}[{value(of[1])[1]}] = {value(of[2])[1]};']
         return [indent + line for line in text]
 
     stored = '\n'.join(line for statement in statements for line in lines(statement, '    '))

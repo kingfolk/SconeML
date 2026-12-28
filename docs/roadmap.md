@@ -28,10 +28,17 @@ The aim of this version is that checked plans are practical for programs of f32.
 
 ## The way to version 1.0
 
-- 1.0: the OCaml interface, the syntax of the PPX and the JSON of the command line stay as they are,
-  and so does the C ABI. There is a list of the programs that 1.0 must accept, a rule for the versions of
-  checkers and their evidence, and one page about what ordinary programs, verified kernels
-  and checked plans guarantee.
+1.0 adds no operations. It promises that [what works stays](compatibility.md), and a release candidate
+comes first. What it needs is in place:
+
+1. [x] M80: C programs of version 0.3.0 [run with the present library](c-api.md#compatibility).
+2. [x] M81: [One page](guarantees.md) about what ordinary programs, verified kernels and checked plans
+   guarantee, and a [rule](verified-plans.md#versions-of-the-evidence) for the versions of checkers and
+   their evidence.
+3. [x] M82: The OCaml programs and the commands that 1.0 accepts, with their results, and a test that
+   notices changes of the OCaml interface.
+4. [x] M83: The package is [installed and used](install.md#making-a-package) in a sandbox, with its own
+   checker and the replay of evidence.
 
 ## Version 0.9.0
 
