@@ -166,11 +166,21 @@ void proofs(size_t part, size_t parts) {
             << " outlines of matmul kernels proven in " << since(begin)
             << " s\n";
 }
-// Every kernel has only outlines that the proofs cover.
-void family() {
+// Every kernel has only outlines that the proofs cover. A step above one checks
+// a sample of the blocked kernels, nearly all of the list: one of each `step`
+// that follow each other, and not always the one at the same place, since the
+// shapes in the list repeat.
+void family(size_t step) {
+  require(step > 0, "the step of a sample is zero");
   const auto begin = std::chrono::steady_clock::now();
   const auto proven = provenOutlines();
-  const auto all = allKernels();
+  auto all = allKernels();
+  const size_t total = all.size();
+  size_t kept = 0;
+  for (size_t i = 0; i < total; ++i)
+    if (all[i].kernel != MatmulKernel::Blocked || i % step == i / step % step)
+      all[kept++] = all[i];
+  all.resize(kept);
   std::atomic<size_t> next = 0;
   std::mutex mutex;
   std::string problem;
@@ -192,8 +202,9 @@ void family() {
   for (auto &thread : threads)
     thread.join();
   require(problem.empty(), problem);
-  std::cout << all.size() << " matmul kernels have " << proven.size()
-            << " outlines, found in " << since(begin) << " s\n";
+  std::cout << all.size() << " of " << total << " matmul kernels have only the "
+            << proven.size() << " proven outlines, found in " << since(begin)
+            << " s\n";
 }
 // The proofs notice wrong indices, blocks that overlap, and missing
 // requirements and barriers.
@@ -458,7 +469,7 @@ int main(int argc, char **argv) {
     else if (mode == "refutations")
       refutations();
     else if (mode == "family")
-      family();
+      family(number(2, 1));
     else if (mode == "proofs")
       proofs(number(2, 0), number(3, 1));
     else

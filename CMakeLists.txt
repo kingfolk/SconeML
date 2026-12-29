@@ -799,9 +799,20 @@ endforeach()
 add_executable(matmul_kernel_contracts test/runner/MatmulKernelContracts.cpp)
 target_compile_options(matmul_kernel_contracts PRIVATE -fexceptions)
 target_link_libraries(matmul_kernel_contracts PRIVATE SconeMLMatmulGPU)
-foreach(mode launches family refutations)
+foreach(mode launches refutations)
   add_test(NAME matmul_kernel_${mode}_contracts COMMAND matmul_kernel_contracts ${mode})
 endforeach()
+# All kernels take minutes, and with sanitizers most of the time of all tests. What
+# a sample leaves out there is checked by every build without this option.
+if(LLVM_USE_SANITIZER)
+  set(SCONEML_KERNEL_FAMILY_STEP_DEFAULT 16)
+else()
+  set(SCONEML_KERNEL_FAMILY_STEP_DEFAULT 1)
+endif()
+set(SCONEML_KERNEL_FAMILY_STEP ${SCONEML_KERNEL_FAMILY_STEP_DEFAULT} CACHE STRING
+  "matmul_kernel_family_contracts checks one of this many blocked kernels")
+add_test(NAME matmul_kernel_family_contracts
+  COMMAND matmul_kernel_contracts family ${SCONEML_KERNEL_FAMILY_STEP})
 foreach(part 0 1 2 3)
   add_test(NAME matmul_kernel_proof_contracts_${part} COMMAND matmul_kernel_contracts proofs ${part} 4)
 endforeach()

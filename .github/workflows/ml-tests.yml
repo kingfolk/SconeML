@@ -38,7 +38,8 @@ jobs:
             -DCMAKE_OBJCXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
             -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
             -DMLIR_DIR="$LLVM_PREFIX/lib/cmake/mlir" \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)"
+            -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)" \
+            -DSCONEML_KERNEL_FAMILY_STEP=16 # Linux checks all of them.
 
       - name: Build unified test runner and interface tests
         run: cmake --build build --parallel 3
