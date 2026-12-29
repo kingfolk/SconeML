@@ -3,6 +3,24 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.0.0 (in development)
+
+This version adds no operations. It promises that [what works stays](compatibility.md). A
+[candidate](releasing.md#release-candidates) comes first, and only errors are corrected after it. What it
+needs is in place since 0.11.0:
+
+1. [x] M80: C programs of version 0.3.0 [run with the present library](c-api.md#compatibility).
+2. [x] M81: [One page](guarantees.md) about what ordinary programs, verified kernels and checked plans
+   guarantee, and a [rule](verified-plans.md#versions-of-the-evidence) for the versions of checkers and
+   their evidence.
+3. [x] M82: The OCaml programs and the commands that 1.0 accepts, with their results, and a test that
+   notices changes of the OCaml interface.
+4. [x] M83: The package is [installed and used](install.md#making-a-package) in a sandbox, with its own
+   checker and the replay of evidence.
+5. [x] M84: The tools can publish candidates such as `1.0.0-rc.1`.
+6. [x] M85: A release that lost a function [fails the tests](compatibility.md#how-the-tests-compare-versions),
+   and the interfaces of 1.0 are kept as a baseline that no later version changes.
+
 ## Version 0.11.0
 
 The aim of this version is that a small network of f32 runs in a checked plan, fast enough to be
@@ -25,23 +43,6 @@ The aim of this version is that checked plans are practical for programs of f32.
    with the order of additions proven and the bits of ordinary programs.
 3. [x] M75: Random programs of i32 and f32, also as OCaml text, that compare checked plans with ordinary
    ones and with a third implementation, and tests with other modes of the processor.
-
-## The way to version 1.0
-
-1.0 adds no operations. It promises that [what works stays](compatibility.md), and a release candidate
-comes first. What it needs is in place:
-
-1. [x] M80: C programs of version 0.3.0 [run with the present library](c-api.md#compatibility).
-2. [x] M81: [One page](guarantees.md) about what ordinary programs, verified kernels and checked plans
-   guarantee, and a [rule](verified-plans.md#versions-of-the-evidence) for the versions of checkers and
-   their evidence.
-3. [x] M82: The OCaml programs and the commands that 1.0 accepts, with their results, and a test that
-   notices changes of the OCaml interface.
-4. [x] M83: The package is [installed and used](install.md#making-a-package) in a sandbox, with its own
-   checker and the replay of evidence.
-5. [x] M84: The tools can publish [candidates](releasing.md#release-candidates) such as `1.0.0-rc.1`.
-6. [x] M85: A release that lost a function [fails the tests](compatibility.md#how-the-tests-compare-versions),
-   and the interfaces of 1.0 are kept as a baseline that no later version changes.
 
 ## Version 0.9.0
 

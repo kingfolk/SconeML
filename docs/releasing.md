@@ -22,7 +22,7 @@ file comes from the machine of a developer.
    ```
 
    It writes the date into the [changelog](../CHANGELOG.md) and the number into all files that
-   name it. The changelog becomes the text of the release; `tools/version.py notes 0.10.0`
+   name it. The changelog becomes the text of the release; `tools/version.py notes 0.11.0`
    shows it. The C header and the OCaml interfaces are copied to `test/abi/released*`, and the copies of
    the release before to `test/abi/previous*`. The tests compare all of them, so they fail if the
    release has [lost a function](compatibility.md#how-the-tests-compare-versions).
@@ -31,14 +31,14 @@ file comes from the machine of a developer.
 
    ```sh
    git fetch origin
-   git tag v0.10.0 origin/main
-   git push origin v0.10.0
+   git tag v0.11.0 origin/main
+   git push origin v0.11.0
    ```
 
 4. Begin the next version, as another pull request:
 
    ```sh
-   tools/version.py develop 0.11.0
+   tools/version.py develop 1.0.0
    ```
 
 Between steps 2 and 3 the [install guide](install.md) of `main` already names the new package.
@@ -82,5 +82,5 @@ So does the workflow when it is started by hand. Neither publishes anything.
 
 The number stands in the C++ header, the Dune project, a test, the readme, the install guide
 and the changelog. `tools/version.py check` compares them, and CTest runs it as
-`version_contracts`. Between releases the version is one such as `0.11.0-dev`, in opam
-`0.11.0~dev`, and the install guide names the latest release.
+`version_contracts`. Between releases the version is one such as `1.0.0-dev`, in opam
+`1.0.0~dev`, and the install guide names the latest release.

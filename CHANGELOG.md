@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0 (in development)
+
+Nothing yet.
+
 ## 0.11.0 (2026-12-29)
 
 A small trained network of f32 now runs in a [checked plan](docs/verified-plans.md), and the largest matrix
