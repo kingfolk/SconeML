@@ -2,7 +2,9 @@
 
 ## 1.0.0 (in development)
 
-Nothing yet.
+- Fixed: the [install guide](docs/install.md#ocaml) and the texts of the releases named a command that installs the
+  package, but stops when it replaces an older version. The guide has two commands that do both, and the
+  check of a package now replaces a version.
 
 ## 0.11.0 (2026-12-29)
 

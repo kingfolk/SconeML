@@ -90,6 +90,11 @@ if [[ -n "${OPAMSWITCH:-}" ]]; then
   # opam unpacks archives from web addresses, as in a release, but not from local files.
   mkdir "$task_folder/served"
   cp "$task_archive" "$task_folder/served/archive.tar.xz"
+  # The same package as an older version, which the archive replaces.
+  mkdir "$task_folder/older"
+  cp -Rc "$task_package" "$task_folder/older/"
+  sed -i '' 's/^version: .*/version: "0.0.1"/' "$task_folder/older/"*/*.opam
+  tar -czf "$task_folder/served/older.tar.gz" -C "$task_folder/older" "$(basename "$task_package")"
   python3 -c 'import functools, http.server, sys
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -100,9 +105,18 @@ server.serve_forever()' "$task_folder/served" > "$task_folder/port" 2> "$task_fo
     kill -0 "$task_server" || fail "the local server does not start"
     sleep 0.1
   done
-  opam pin add -y "http://127.0.0.1:$(cat "$task_folder/port")/archive.tar.xz" \
-    > "$task_folder/opam.log" 2>&1 ||
-    { cat "$task_folder/opam.log"; fail "opam cannot install the archive"; }
+  # The commands of the install guide.
+  for task_file in older.tar.gz archive.tar.xz; do
+    { opam pin add -y --no-action "http://127.0.0.1:$(cat "$task_folder/port")/$task_file" &&
+      opam install -y sconeml; } > "$task_folder/opam.log" 2>&1 ||
+      { cat "$task_folder/opam.log"; fail "opam cannot install $task_file"; }
+    task_version="$(sed -n 's/^version: "\(.*\)"$/\1/p' "$task_package/sconeml.opam")"
+    [[ "$task_file" == archive.tar.xz ]] || task_version=0.0.1
+    for task_name in sconeml libsconeml; do
+      [[ "$(opam show --field=installed-version "$task_name")" == "$task_version" ]] ||
+        fail "opam did not install version $task_version of $task_name"
+    done
+  done
   clean "$(opam var bin)/sconeml" --version
   cp -R "$(opam var lib)/libsconeml/share/doc/sconeml/examples/ocaml" "$task_folder/consumer"
   opam exec -- dune build --root "$task_folder/consumer" ./main.exe
