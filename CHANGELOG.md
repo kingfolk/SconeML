@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0 (in development)
+
+Nothing yet.
+
 ## 1.0.0-rc.1 (2026-12-29)
 
 The first candidate of version 1.0. It computes the same as 0.11.0 and adds no functions. What is new is a
