@@ -75,9 +75,58 @@ mlir_tablegen(LetAlgDialectOps.cpp.inc -gen-op-defs)
 
 add_public_tablegen_target(LetAlgDialectIncGen)
 
+# Sources that several targets contain are compiled once, as an object library, and
+# ${name} stands for its objects. The targets contain them as if they compiled the
+# sources themselves. So a test of a stub still decides which file it links, while an
+# archive would offer the linker both. Nothing in src may depend on a definition that
+# only some targets have.
+function(add_shared_objects name)
+  add_library(${name} OBJECT ${ARGN})
+  target_compile_options(${name} PRIVATE -fexceptions)
+  add_dependencies(${name} LetAlgDialectIncGen)
+  set(${name} $<TARGET_OBJECTS:${name}> PARENT_SCOPE)
+endfunction()
+add_shared_objects(SconeMLDialectObjects src/dialect/LetAlgDialect.cpp)
+add_shared_objects(SconeMLCPURunnerObjects src/tensor/CPURunner.cpp)
+add_shared_objects(SconeMLGPURunnerObjects src/tensor/GPURunner.cpp)
+add_shared_objects(SconeMLMetalLaunchObjects src/tensor/MetalLaunch.cpp)
+add_shared_objects(SconeMLSumObjects src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp)
+add_shared_objects(SconeMLMatmulObjects src/tensor/MatmulGPU.cpp
+  src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp
+  src/tensor/MatmulKernel.cpp)
+add_shared_objects(SconeMLProgramGPUObjects src/tensor/TensorProgramGPU.cpp)
+add_shared_objects(SconeMLResidentObjects src/tensor/TensorProgramResidentExecution.cpp)
+add_shared_objects(SconeMLSessionObjects src/tensor/MatmulTuning.cpp
+  src/tensor/TensorProgramSession.cpp)
+add_shared_objects(SconeMLDeviceBufferObjects src/runtime/DeviceBuffer.cpp)
+add_shared_objects(SconeMLTunerObjects src/runtime/Tuner.cpp)
+add_shared_objects(SconeMLKernelObjects src/kernel/KernelParser.cpp
+  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp
+  src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp)
+add_shared_objects(SconeMLToolObjects src/tools/KernelSpecification.cpp
+  src/tools/ToolInput.cpp)
+# What replaces Metal on other systems is built and tested on macOS as well.
+add_shared_objects(SconeMLMetalRuntimeStub src/tensor/MetalRuntimeStub.cpp)
+add_shared_objects(SconeMLSumMetalStub src/tensor/SumMetalStub.cpp)
+add_shared_objects(SconeMLMatmulMetalStub src/tensor/MatmulMetalStub.cpp)
+add_shared_objects(SconeMLResidentMetalStub src/tensor/TensorProgramResidentStub.cpp)
+add_shared_objects(SconeMLMetalContextStub src/runtime/MetalContextStub.cpp)
+add_shared_objects(SconeMLKernelMetalStub src/kernel/KernelMetalStub.cpp)
+if(APPLE)
+  set_source_files_properties(src/tensor/MetalRuntime.mm src/tensor/SumMetal.mm
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  add_shared_objects(SconeMLMetalRuntimeObjects src/tensor/MetalRuntime.mm)
+  add_shared_objects(SconeMLSumMetalObjects src/tensor/SumMetal.mm)
+  set(SCONEML_GPU_RUNTIME ${SconeMLMetalRuntimeObjects})
+  set(SCONEML_SUM_METAL ${SconeMLSumMetalObjects})
+else()
+  set(SCONEML_GPU_RUNTIME ${SconeMLMetalRuntimeStub})
+  set(SCONEML_SUM_METAL ${SconeMLSumMetalStub})
+endif()
+
 add_llvm_executable(mlir_example
   src/main.cpp
-  src/dialect/LetAlgDialect.cpp
+  ${SconeMLDialectObjects}
 )
 
 target_compile_options(mlir_example PRIVATE -fexceptions)
@@ -116,7 +165,7 @@ target_include_directories(mlir_example
 # The language frontend and its dialect. Archives that use them name this library, so
 # that linkers which read archives once, in order, find every symbol.
 add_library(SconeMLFrontend STATIC src/tensor/TensorFrontend.cpp
-  src/dialect/LetAlgDialect.cpp)
+  ${SconeMLDialectObjects})
 add_dependencies(SconeMLFrontend LetAlgDialectIncGen)
 target_compile_options(SconeMLFrontend PRIVATE -fexceptions)
 target_link_libraries(SconeMLFrontend PUBLIC SconeMLLLVM)
@@ -146,13 +195,6 @@ target_include_directories(tester
   ${LLVM_INCLUDE_DIRS}
 )
 
-if(APPLE)
-  set(SCONEML_GPU_RUNTIME src/tensor/MetalRuntime.mm)
-  set_source_files_properties(src/tensor/MetalRuntime.mm
-    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-else()
-  set(SCONEML_GPU_RUNTIME src/tensor/MetalRuntimeStub.cpp)
-endif()
 # Pipeline libraries are also consumed by the unified test runner.
 add_library(SconeMLTensorGPU STATIC src/conversion/LowerTensorToGPU.cpp
   src/conversion/LowerShapedTensorToGPU.cpp)
@@ -181,9 +223,9 @@ target_sources(tester PRIVATE
   test/runner/Pipelines.cpp
   test/runner/MapExecution.cpp
   test/runner/Assertions.cpp
-  src/tensor/CPURunner.cpp
-  src/tensor/GPURunner.cpp
-  src/tensor/MetalLaunch.cpp
+  ${SconeMLCPURunnerObjects}
+  ${SconeMLGPURunnerObjects}
+  ${SconeMLMetalLaunchObjects}
   ${SCONEML_GPU_RUNTIME}
   ${SCONEML_TEST_METAL})
 target_compile_definitions(tester PRIVATE SCONEML_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/test")
@@ -207,7 +249,7 @@ target_link_libraries(tensor_interfaces PRIVATE
 
 add_executable(metal_runtime_checks
   test/runner/MetalRuntimeChecks.cpp
-  src/tensor/MetalLaunch.cpp
+  ${SconeMLMetalLaunchObjects}
   ${SCONEML_GPU_RUNTIME})
 target_compile_options(metal_runtime_checks PRIVATE -fexceptions)
 if(APPLE)
@@ -216,22 +258,22 @@ endif()
 
 add_executable(metal_stub_checks
   test/runner/MetalRuntimeChecks.cpp
-  src/tensor/MetalLaunch.cpp
-  src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLMetalLaunchObjects}
+  ${SconeMLMetalRuntimeStub})
 target_compile_options(metal_stub_checks PRIVATE -fexceptions)
 target_compile_definitions(metal_stub_checks PRIVATE SCONEML_EXPECT_METAL_STUB)
 
 add_llvm_executable(cpu_input_contracts
   test/runner/CPUInputContracts.cpp
-  src/tensor/CPURunner.cpp)
+  ${SconeMLCPURunnerObjects})
 target_compile_options(cpu_input_contracts PRIVATE -fexceptions)
 target_link_libraries(cpu_input_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 
 function(add_gpu_input_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/GPUInputContracts.cpp
-    src/tensor/GPURunner.cpp
-    src/tensor/MetalLaunch.cpp
+    ${SconeMLGPURunnerObjects}
+    ${SconeMLMetalLaunchObjects}
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   target_link_libraries(${target} PRIVATE
@@ -243,7 +285,7 @@ if(APPLE)
 else()
   target_compile_definitions(gpu_input_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
-add_gpu_input_contract_target(gpu_input_stub_contracts src/tensor/MetalRuntimeStub.cpp)
+add_gpu_input_contract_target(gpu_input_stub_contracts ${SconeMLMetalRuntimeStub})
 target_compile_definitions(gpu_input_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 
 add_executable(grouped_spec_checks test/runner/GroupedSpecChecks.cpp)
@@ -252,7 +294,7 @@ target_link_libraries(grouped_spec_checks PRIVATE SconeMLTestSpec)
 
 add_llvm_executable(shaped_cpu_contracts
   test/runner/ShapedCPUContracts.cpp
-  src/tensor/CPURunner.cpp)
+  ${SconeMLCPURunnerObjects})
 target_compile_options(shaped_cpu_contracts PRIVATE -fexceptions)
 target_link_libraries(shaped_cpu_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 
@@ -260,8 +302,8 @@ function(add_shaped_gpu_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/ShapedGPUContracts.cpp
     test/runner/BroadcastGPUContracts.cpp
-    src/tensor/GPURunner.cpp
-    src/tensor/MetalLaunch.cpp
+    ${SconeMLGPURunnerObjects}
+    ${SconeMLMetalLaunchObjects}
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
@@ -272,7 +314,7 @@ if(APPLE)
 else()
   target_compile_definitions(shaped_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
-add_shaped_gpu_contract_target(shaped_gpu_stub_contracts src/tensor/MetalRuntimeStub.cpp)
+add_shaped_gpu_contract_target(shaped_gpu_stub_contracts ${SconeMLMetalRuntimeStub})
 target_compile_definitions(shaped_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 
 enable_testing()
@@ -329,7 +371,7 @@ add_test(NAME runner_contracts COMMAND ${CMAKE_COMMAND}
 
 add_llvm_executable(f32_cpu_contracts
   test/runner/F32CPUContracts.cpp
-  src/tensor/CPURunner.cpp)
+  ${SconeMLCPURunnerObjects})
 target_compile_options(f32_cpu_contracts PRIVATE -fexceptions)
 target_link_libraries(f32_cpu_contracts PRIVATE SconeMLTestSpec SconeMLFrontend)
 add_test(NAME f32_cpu_contracts COMMAND f32_cpu_contracts
@@ -338,8 +380,8 @@ add_test(NAME f32_cpu_contracts COMMAND f32_cpu_contracts
 function(add_f32_gpu_contract_target target runtime)
   add_llvm_executable(${target}
     test/runner/F32GPUContracts.cpp
-    src/tensor/GPURunner.cpp
-    src/tensor/MetalLaunch.cpp
+    ${SconeMLGPURunnerObjects}
+    ${SconeMLMetalLaunchObjects}
     ${runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   target_link_libraries(${target} PRIVATE SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLLLVM)
@@ -350,7 +392,7 @@ if(APPLE)
 else()
   target_compile_definitions(f32_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
-add_f32_gpu_contract_target(f32_gpu_stub_contracts src/tensor/MetalRuntimeStub.cpp)
+add_f32_gpu_contract_target(f32_gpu_stub_contracts ${SconeMLMetalRuntimeStub})
 target_compile_definitions(f32_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 add_test(NAME f32_gpu_contracts COMMAND f32_gpu_contracts
   ${CMAKE_CURRENT_SOURCE_DIR}/test/f32_gpu/semantics.ml)
@@ -360,7 +402,7 @@ add_test(NAME f32_gpu_stub_contracts COMMAND f32_gpu_stub_contracts
 add_test(NAME f32_acceptance_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_m4.py --check)
 
-add_library(SconeMLSumCPU STATIC src/tensor/SumFrontend.cpp src/tensor/SumCPU.cpp src/tensor/CPURunner.cpp)
+add_library(SconeMLSumCPU STATIC src/tensor/SumFrontend.cpp src/tensor/SumCPU.cpp ${SconeMLCPURunnerObjects})
 target_compile_options(SconeMLSumCPU PRIVATE -fexceptions)
 target_link_libraries(SconeMLSumCPU PUBLIC SconeMLFrontend)
 target_sources(tester PRIVATE test/runner/SumExecution.cpp)
@@ -371,39 +413,29 @@ target_link_libraries(sum_cpu_contracts PRIVATE SconeMLSumCPU SconeMLTestSpec Sc
 add_test(NAME sum_cpu_contracts COMMAND sum_cpu_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_cpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 add_test(NAME sum_reference_fixtures COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test/reference/generate_sum.py --check)
-if(APPLE)
-  set(SCONEML_SUM_METAL src/tensor/SumMetal.mm)
-  set_source_files_properties(src/tensor/SumMetal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-else()
-  set(SCONEML_SUM_METAL src/tensor/SumMetalStub.cpp)
-endif()
-add_library(SconeMLSumGPU STATIC src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp ${SCONEML_SUM_METAL}
-  src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${SCONEML_GPU_RUNTIME})
+add_library(SconeMLSumGPU STATIC ${SconeMLSumObjects} ${SCONEML_SUM_METAL}
+  ${SconeMLGPURunnerObjects} ${SconeMLMetalLaunchObjects} ${SCONEML_GPU_RUNTIME})
 target_compile_options(SconeMLSumGPU PRIVATE -fexceptions)
 target_link_libraries(SconeMLSumGPU PUBLIC SconeMLSumCPU SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel)
 if(APPLE)
   target_link_libraries(SconeMLSumGPU PUBLIC "-framework Foundation" "-framework Metal")
 endif()
 target_link_libraries(tester PRIVATE SconeMLSumGPU)
-function(add_sum_gpu_contract target runtime)
-  if(runtime STREQUAL "src/tensor/SumMetalStub.cpp")
-    set(map_runtime src/tensor/MetalRuntimeStub.cpp)
-  else()
-    set(map_runtime ${SCONEML_GPU_RUNTIME})
-  endif()
+function(add_sum_gpu_contract target runtime map_runtime)
   add_llvm_executable(${target} test/runner/SumGPUContracts.cpp
-    src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp ${runtime}
-    src/tensor/GPURunner.cpp src/tensor/MetalLaunch.cpp ${map_runtime})
+    ${SconeMLSumObjects} ${runtime}
+    ${SconeMLGPURunnerObjects} ${SconeMLMetalLaunchObjects} ${map_runtime})
   target_compile_options(${target} PRIVATE -fexceptions)
   target_link_libraries(${target} PRIVATE SconeMLSumCPU SconeMLTestSpec SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel SconeMLLLVM)
 endfunction()
-add_sum_gpu_contract(sum_gpu_contracts ${SCONEML_SUM_METAL})
+add_sum_gpu_contract(sum_gpu_contracts ${SCONEML_SUM_METAL} ${SCONEML_GPU_RUNTIME})
 if(APPLE)
   target_link_libraries(sum_gpu_contracts PRIVATE "-framework Foundation" "-framework Metal")
 else()
   target_compile_definitions(sum_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
-add_sum_gpu_contract(sum_gpu_stub_contracts src/tensor/SumMetalStub.cpp)
+add_sum_gpu_contract(sum_gpu_stub_contracts ${SconeMLSumMetalStub}
+  ${SconeMLMetalRuntimeStub})
 target_compile_definitions(sum_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 add_test(NAME sum_gpu_contracts COMMAND sum_gpu_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_gpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
 add_test(NAME sum_gpu_stub_contracts COMMAND sum_gpu_stub_contracts ${CMAKE_CURRENT_SOURCE_DIR}/test/sum_gpu/semantics.ml ${CMAKE_CURRENT_SOURCE_DIR}/test/map_sum/semantics.ml)
@@ -437,10 +469,10 @@ if(APPLE)
   set(SCONEML_MATMUL_METAL src/tensor/MatmulMetal.mm)
   set_source_files_properties(src/tensor/MatmulMetal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
-  set(SCONEML_MATMUL_METAL src/tensor/MatmulMetalStub.cpp)
+  set(SCONEML_MATMUL_METAL ${SconeMLMatmulMetalStub})
 endif()
-add_library(SconeMLMatmulGPU STATIC src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp ${SCONEML_MATMUL_METAL}
-  src/tensor/MetalLaunch.cpp ${SCONEML_GPU_RUNTIME})
+add_library(SconeMLMatmulGPU STATIC ${SconeMLMatmulObjects} ${SCONEML_MATMUL_METAL}
+  ${SconeMLMetalLaunchObjects} ${SCONEML_GPU_RUNTIME})
 target_compile_options(SconeMLMatmulGPU PRIVATE -fexceptions)
 target_link_libraries(SconeMLMatmulGPU PUBLIC SconeMLMatmulCPU SconeMLKernel)
 if(APPLE)
@@ -454,7 +486,8 @@ if(NOT APPLE)
   target_compile_definitions(matmul_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_gpu_stub_contracts test/runner/MatmulGPUContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp src/tensor/MatmulMetalStub.cpp src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLMatmulObjects} ${SconeMLMatmulMetalStub}
+  ${SconeMLMetalLaunchObjects} ${SconeMLMetalRuntimeStub})
 target_compile_options(matmul_gpu_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(matmul_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(matmul_gpu_stub_contracts PRIVATE SconeMLMatmulCPU SconeMLKernel)
@@ -479,8 +512,8 @@ if(NOT APPLE)
   target_compile_definitions(compiled_matmul_gpu_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(compiled_matmul_gpu_stub_contracts test/runner/CompiledMatmulGPUContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp src/tensor/MatmulMetalStub.cpp
-  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLMatmulObjects} ${SconeMLMatmulMetalStub}
+  ${SconeMLMetalLaunchObjects} ${SconeMLMetalRuntimeStub})
 target_compile_options(compiled_matmul_gpu_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(compiled_matmul_gpu_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(compiled_matmul_gpu_stub_contracts PRIVATE SconeMLMatmulCPU SconeMLKernel)
@@ -513,8 +546,8 @@ if(NOT APPLE)
   target_compile_definitions(matmul_buffer_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_buffer_stub_contracts test/runner/MatmulBufferContracts.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp src/tensor/MatmulMetalStub.cpp
-  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLMatmulObjects} ${SconeMLMatmulMetalStub}
+  ${SconeMLMetalLaunchObjects} ${SconeMLMetalRuntimeStub})
 target_compile_options(matmul_buffer_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(matmul_buffer_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(matmul_buffer_stub_contracts PRIVATE SconeMLMatmulCPU SconeMLKernel)
@@ -550,8 +583,8 @@ if(NOT APPLE)
   target_compile_definitions(matmul_tile_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
 endif()
 add_executable(matmul_tile_stub_execution test/runner/MatmulTileExecution.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp src/tensor/MatmulMetalStub.cpp
-  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLMatmulObjects} ${SconeMLMatmulMetalStub}
+  ${SconeMLMetalLaunchObjects} ${SconeMLMetalRuntimeStub})
 target_compile_options(matmul_tile_stub_execution PRIVATE -fexceptions)
 target_compile_definitions(matmul_tile_stub_execution PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(matmul_tile_stub_execution PRIVATE SconeMLMatmulCPU SconeMLKernel)
@@ -596,7 +629,7 @@ target_compile_options(tensor_program_cpu_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_cpu_contracts PRIVATE SconeMLTensorProgram)
 add_test(NAME tensor_program_cpu_contracts COMMAND tensor_program_cpu_contracts)
 
-add_library(SconeMLTensorProgramGPU STATIC src/tensor/TensorProgramGPU.cpp)
+add_library(SconeMLTensorProgramGPU STATIC ${SconeMLProgramGPUObjects})
 target_compile_options(SconeMLTensorProgramGPU PRIVATE -fexceptions)
 target_link_libraries(SconeMLTensorProgramGPU PUBLIC SconeMLTensorProgram SconeMLMatmulGPU SconeMLSumGPU)
 add_executable(tensor_program_gpu_contracts test/runner/TensorProgramGPUContracts.cpp)
@@ -604,10 +637,10 @@ target_compile_options(tensor_program_gpu_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_gpu_contracts PRIVATE SconeMLTensorProgramGPU)
 add_test(NAME tensor_program_gpu_contracts COMMAND tensor_program_gpu_contracts)
 add_executable(tensor_program_stub_contracts test/runner/TensorProgramGPUContracts.cpp
-  src/tensor/TensorProgramGPU.cpp
-  src/tensor/MatmulGPU.cpp src/tensor/MatmulTiled.cpp src/tensor/MatmulBlocked.cpp src/tensor/MatmulFast.cpp src/tensor/MatmulKernel.cpp src/tensor/MatmulMetalStub.cpp
-  src/tensor/SumGPU.cpp src/tensor/SumKernel.cpp src/tensor/SumMetalStub.cpp src/tensor/GPURunner.cpp
-  src/tensor/MetalLaunch.cpp src/tensor/MetalRuntimeStub.cpp)
+  ${SconeMLProgramGPUObjects}
+  ${SconeMLMatmulObjects} ${SconeMLMatmulMetalStub}
+  ${SconeMLSumObjects} ${SconeMLSumMetalStub} ${SconeMLGPURunnerObjects}
+  ${SconeMLMetalLaunchObjects} ${SconeMLMetalRuntimeStub})
 target_compile_options(tensor_program_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
 target_link_libraries(tensor_program_stub_contracts PRIVATE SconeMLTensorProgram SconeMLTensorGPU SconeMLMetalExporter SconeMLKernel)
@@ -628,16 +661,17 @@ if(APPLE)
   set(SCONEML_RESIDENT_METAL src/tensor/TensorProgramResidentMetal.mm)
   set_source_files_properties(src/tensor/TensorProgramResidentMetal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
-  set(SCONEML_RESIDENT_METAL src/tensor/TensorProgramResidentStub.cpp)
+  set(SCONEML_RESIDENT_METAL ${SconeMLResidentMetalStub})
 endif()
 # Device memory, asynchronous submission and the shared queue.
 if(APPLE)
   set(SCONEML_RUNTIME_PLATFORM src/runtime/MetalContext.mm)
   set_source_files_properties(src/runtime/MetalContext.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
-  set(SCONEML_RUNTIME_PLATFORM src/runtime/MetalContextStub.cpp)
+  set(SCONEML_RUNTIME_PLATFORM ${SconeMLMetalContextStub})
 endif()
-add_library(SconeMLRuntime STATIC src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp ${SCONEML_RUNTIME_PLATFORM})
+add_library(SconeMLRuntime STATIC ${SconeMLDeviceBufferObjects} ${SconeMLTunerObjects}
+  ${SCONEML_RUNTIME_PLATFORM})
 target_compile_options(SconeMLRuntime PRIVATE -fexceptions)
 if(APPLE)
   target_link_libraries(SconeMLRuntime PUBLIC "-framework Foundation" "-framework Metal")
@@ -646,9 +680,8 @@ add_executable(runtime_contracts test/runner/RuntimeContracts.cpp)
 target_compile_options(runtime_contracts PRIVATE -fexceptions)
 target_link_libraries(runtime_contracts PRIVATE SconeMLKernel SconeMLTensorProgramResident)
 add_test(NAME runtime_contracts COMMAND runtime_contracts)
-add_library(SconeMLTensorProgramResident STATIC src/tensor/TensorProgramResidentExecution.cpp
-  src/tensor/MatmulTuning.cpp
-  src/tensor/TensorProgramSession.cpp ${SCONEML_RESIDENT_METAL})
+add_library(SconeMLTensorProgramResident STATIC ${SconeMLResidentObjects}
+  ${SconeMLSessionObjects} ${SCONEML_RESIDENT_METAL})
 target_compile_options(SconeMLTensorProgramResident PRIVATE -fexceptions)
 target_link_libraries(SconeMLTensorProgramResident PUBLIC SconeMLTensorProgramGPU SconeMLRuntime)
 add_executable(tensor_program_resident_contracts test/runner/TensorProgramResidentContracts.cpp)
@@ -656,8 +689,8 @@ target_compile_options(tensor_program_resident_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_resident_contracts PRIVATE SconeMLTensorProgramResident)
 add_test(NAME tensor_program_resident_contracts COMMAND tensor_program_resident_contracts)
 add_executable(tensor_program_resident_stub_contracts test/runner/TensorProgramResidentContracts.cpp
-  src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
-  src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
+  ${SconeMLResidentObjects} ${SconeMLResidentMetalStub}
+  ${SconeMLDeviceBufferObjects} ${SconeMLMetalContextStub})
 target_compile_options(tensor_program_resident_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_resident_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_resident_stub_contracts PRIVATE SconeMLTensorProgramGPU)
@@ -689,8 +722,8 @@ target_compile_options(tensor_program_optimized_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_optimized_contracts PRIVATE SconeMLTensorProgramResident)
 add_test(NAME tensor_program_optimized_contracts COMMAND tensor_program_optimized_contracts)
 add_executable(tensor_program_optimized_stub_contracts test/runner/TensorProgramOptimizedContracts.cpp
-  src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
-  src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
+  ${SconeMLResidentObjects} ${SconeMLResidentMetalStub}
+  ${SconeMLDeviceBufferObjects} ${SconeMLMetalContextStub})
 target_compile_options(tensor_program_optimized_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_optimized_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_optimized_stub_contracts PRIVATE SconeMLTensorProgramGPU)
@@ -767,10 +800,9 @@ if(APPLE)
   set(SCONEML_KERNEL_METAL src/kernel/KernelMetalRuntime.mm)
   set_source_files_properties(${SCONEML_KERNEL_METAL} PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
-  set(SCONEML_KERNEL_METAL src/kernel/KernelMetalStub.cpp)
+  set(SCONEML_KERNEL_METAL ${SconeMLKernelMetalStub})
 endif()
-add_library(SconeMLKernel STATIC src/kernel/KernelParser.cpp src/kernel/KernelMetal.cpp
-  src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp src/kernel/KernelValues.cpp
+add_library(SconeMLKernel STATIC ${SconeMLKernelObjects}
   src/kernel/KernelTerms.cpp src/kernel/KernelConditions.cpp src/kernel/KernelVerifier.cpp
   src/kernel/KernelFormulas.cpp src/kernel/KernelLaunches.cpp src/kernel/KernelMutation.cpp
   src/kernel/Solver.cpp ${SCONEML_KERNEL_METAL})
@@ -845,17 +877,16 @@ foreach(mode known rows programs builtin mutations)
   add_test(NAME equality_${mode}_contracts COMMAND equality_contracts ${mode})
 endforeach()
 add_executable(general_equality_contracts test/runner/GeneralEqualityContracts.cpp
-  src/tools/KernelSpecification.cpp src/tools/ToolInput.cpp)
+  ${SconeMLToolObjects})
 target_compile_options(general_equality_contracts PRIVATE -fexceptions)
 target_link_libraries(general_equality_contracts PRIVATE SconeMLEquality)
 foreach(mode known mutations)
   add_test(NAME general_equality_${mode}_contracts COMMAND general_equality_contracts ${mode})
 endforeach()
 # Without Metal: host buffers and the interpreter only.
-add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp src/kernel/KernelParser.cpp
-  src/kernel/KernelMetal.cpp src/kernel/KernelInterpreter.cpp src/kernel/KernelArithmetic.cpp
-  src/kernel/KernelValues.cpp src/kernel/KernelMetalStub.cpp
-  src/runtime/DeviceBuffer.cpp src/runtime/MetalContextStub.cpp)
+add_executable(kernel_stub_contracts test/runner/KernelContracts.cpp
+  ${SconeMLKernelObjects} ${SconeMLKernelMetalStub}
+  ${SconeMLDeviceBufferObjects} ${SconeMLMetalContextStub})
 target_compile_options(kernel_stub_contracts PRIVATE -fexceptions)
 add_test(NAME kernel_stub_contracts COMMAND kernel_stub_contracts)
 
@@ -869,8 +900,7 @@ add_test(NAME self_test_contracts COMMAND self_test_contracts)
 
 # C-only public boundary; consumers need neither C++ nor MLIR headers.
 add_library(SconeMLCAPI SHARED src/capi/sconeml.cpp src/tools/sconeml.cpp
-  src/tools/KernelCheck.cpp src/tools/KernelSpecification.cpp src/tools/KernelMutants.cpp
-  src/tools/ToolInput.cpp)
+  src/tools/KernelCheck.cpp src/tools/KernelMutants.cpp ${SconeMLToolObjects})
 target_compile_options(SconeMLCAPI PRIVATE -fexceptions)
 target_include_directories(SconeMLCAPI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(SconeMLCAPI PRIVATE SconeMLSelfTest SconeMLEquality
@@ -928,9 +958,8 @@ add_test(NAME profile_contracts COMMAND profile_contracts)
 # Other work on the device would change the times.
 set_tests_properties(profile_contracts PROPERTIES RUN_SERIAL TRUE)
 add_executable(tensor_program_session_stub_contracts test/runner/TensorProgramSessionContracts.cpp
-  src/tensor/TensorProgramSession.cpp src/tensor/TensorProgramResidentExecution.cpp src/tensor/TensorProgramResidentStub.cpp
-  src/runtime/DeviceBuffer.cpp src/runtime/Tuner.cpp src/runtime/MetalContextStub.cpp
-  src/tensor/MatmulTuning.cpp)
+  ${SconeMLSessionObjects} ${SconeMLResidentObjects} ${SconeMLResidentMetalStub}
+  ${SconeMLDeviceBufferObjects} ${SconeMLTunerObjects} ${SconeMLMetalContextStub})
 target_compile_options(tensor_program_session_stub_contracts PRIVATE -fexceptions)
 target_compile_definitions(tensor_program_session_stub_contracts PRIVATE SCONEML_EXPECT_RESIDENT_STUB)
 target_link_libraries(tensor_program_session_stub_contracts PRIVATE SconeMLTensorProgramGPU)
