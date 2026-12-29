@@ -190,8 +190,11 @@ class Repository:
 On a Mac with Apple silicon and macOS 15 or later, for OCaml:
 
 ```sh
-opam pin add {archive}
+opam pin add --no-action {archive}
+opam install sconeml
 ```
+
+This also replaces an older version.
 
 For C and the command line, unpack the same archive. See the [install guide]({files}docs/install.md).
 The files are not signed by Apple; the guide says what to do if macOS refuses to load them.'''
