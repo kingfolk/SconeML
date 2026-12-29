@@ -298,6 +298,11 @@ module Compute : sig
   val min : 'a exp -> 'a exp -> 'a exp
   val max : 'a exp -> 'a exp -> 'a exp
 
+  (** [min] and [max] of tensor programs: [-0.] orders below [+0.], any NaN gives NaN, and
+      subnormal f32 numbers count as zeros. *)
+  val minimum : 'a exp -> 'a exp -> 'a exp
+  val maximum : 'a exp -> 'a exp -> 'a exp
+
   (** Bitwise, or logical on bool. *)
   val logand : 'a exp -> 'a exp -> 'a exp
   val logor : 'a exp -> 'a exp -> 'a exp
@@ -646,8 +651,8 @@ end
 
 (** Plans checked by the independent Lean executable. The program has tensors
     of i32 or of f32 as inputs, one result, and consists of constants, [+], [-],
-    [*], [sum], [matmul] of two matrices (f32), [transpose], [reshape]
-    and [broadcast]. Tensors have at most 8 axes. *)
+    [*], [min] and [max] of two tensors, [sum], [matmul] of two matrices (f32),
+    [transpose], [reshape] and [broadcast]. Tensors have at most 8 axes. *)
 module Verified : sig
   type device = Host | GPU
 
@@ -666,9 +671,9 @@ module Verified : sig
     ?fuse:bool -> ?reuse:bool -> 'p program -> 'p t
 
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
-      It has [+], [-], [*], [matmul], [sum ?axis ?keep], [transpose ?axes],
-      [reshape ~shape], [broadcast ~shape], literals, [let] and local
-      functions. Axes and shapes are literals. *)
+      It has [+], [-], [*], [min], [max], [matmul], [sum ?axis ?keep],
+      [transpose ?axes], [reshape ~shape], [broadcast ~shape], literals, [let]
+      and local functions. Axes and shapes are literals. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also

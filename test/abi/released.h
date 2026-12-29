@@ -312,10 +312,10 @@ sconeml_status sconeml_program_affine_i32(
  * the type that the function names. It has at most 64 inputs and 256 nodes.
  * ASCII: shape,...;result id;op:operand:...,... with the extents of each input
  * as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT its
- * bits, ADD/SUB/MUL/MATMUL two operand ids, and SUM its operand and the axis,
- * unless it adds all elements. TRANSPOSE stores its operand and the axes of the
- * result, RESHAPE and BROADCAST their operand and shape. The buffer includes a
- * final NUL. */
+ * bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
+ * operand and the axis, unless it adds all elements. TRANSPOSE stores its
+ * operand and the axes of the result, RESHAPE and BROADCAST their operand and
+ * shape. The buffer includes a final NUL. */
 #define SCONEML_I32_GRAPH_CAPACITY 32768u
 #define SCONEML_F32_GRAPH_CAPACITY SCONEML_I32_GRAPH_CAPACITY
 sconeml_status sconeml_program_i32_graph(const sconeml_program *, char *out,
