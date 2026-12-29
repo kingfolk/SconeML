@@ -2,9 +2,26 @@ name: ML tests
 
 on:
   pull_request:
+  # Builds only: a pull request can use the cache of main, but not that of another one.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ml-tests.yml
+      - CMakeLists.txt
+      - include/**
+      - src/**
+      - test/**
 
 permissions:
   contents: read
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPILERCHECK: "%compiler% --version"
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
 
 jobs:
   all-ml-fixtures:
@@ -20,9 +37,17 @@ jobs:
       - name: Install LLVM and build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install llvm@22 cmake zstd z3 ocaml opam
+        run: brew install llvm@22 cmake zstd z3 ocaml opam ccache
+
+      - name: Get compiled objects
+        uses: actions/cache@v6
+        with:
+          path: .cache/ccache
+          key: ccache-macos-${{ github.sha }}
+          restore-keys: ccache-macos-
 
       - name: Set up OCaml binding dependencies
+        if: github.event_name == 'pull_request'
         run: |
           opam init --bare --no-setup -y
           opam switch create sconeml ocaml-system -y
@@ -42,17 +67,22 @@ jobs:
             -DSCONEML_KERNEL_FAMILY_STEP=16 # Linux checks all of them.
 
       - name: Build unified test runner and interface tests
-        run: cmake --build build --parallel 3
+        run: |
+          cmake --build build --parallel 3
+          ccache --show-stats
 
       - name: Show what the device computes and its times
+        if: github.event_name == 'pull_request'
         run: |
           ./build/sconeml --self-test
           ./build/profile_contracts --require-metal
 
       - name: Run compiler data suite and runner contracts
+        if: github.event_name == 'pull_request'
         run: ctest --test-dir build --output-on-failure --parallel 3
 
       - name: Build and run independent C++ consumer
+        if: github.event_name == 'pull_request'
         run: |
           LLVM_PREFIX="$(brew --prefix llvm@22)"
           cmake -S examples/consumer -B build-consumer \
@@ -67,6 +97,7 @@ jobs:
           ./build-consumer/consumer
 
       - name: Build and run independent C ABI consumer
+        if: github.event_name == 'pull_request'
         run: |
           cmake -S examples/c-consumer -B build-c-consumer \
             -DSCONEML_INCLUDE_DIR="$PWD/include" \
@@ -75,6 +106,7 @@ jobs:
           ./build-c-consumer/c_consumer
 
       - name: Run OCaml graph binding and PPX contracts
+        if: github.event_name == 'pull_request'
         run: opam exec --switch sconeml -- tools/validate-ocaml.sh build
 
       # A test that aborts may say nothing in the log. The system writes where it stopped.

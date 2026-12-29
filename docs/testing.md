@@ -28,6 +28,10 @@ default.
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with
 the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers).
 
+These jobs keep compiled objects with [ccache](https://ccache.dev), so a pull request compiles only
+what differs from the last run on main. Each run on main fills the cache; on macOS it only builds.
+The package of a release is always compiled from nothing.
+
 If a test on macOS fails there, the last step of the job prints the crash reports of the system.
 One abort is not explained yet: `matmul_kernel_family_contracts` stopped once without a message
 on 2026-12-27, in a repeated run for [#121](https://github.com/kingfolk/SconeML/pull/121). The same
