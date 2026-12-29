@@ -2,10 +2,11 @@ name: ML tests
 
 on:
   pull_request:
-  # Builds only: a pull request can use the cache of main, but not that of another one.
+  # Builds only: a pull request can use the caches of main, but not those of another one.
   push:
     branches: [main]
     paths:
+      - .github/actions/**
       - .github/workflows/ml-tests.yml
       - CMakeLists.txt
       - include/**
@@ -14,6 +15,11 @@ on:
 
 permissions:
   contents: read
+
+# Macs are scarce, so a new push replaces the run of the one before.
+concurrency:
+  group: ml-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
@@ -47,11 +53,7 @@ jobs:
           restore-keys: ccache-macos-
 
       - name: Set up OCaml binding dependencies
-        if: github.event_name == 'pull_request'
-        run: |
-          opam init --bare --no-setup -y
-          opam switch create sconeml ocaml-system -y
-          opam install --switch sconeml dune ppxlib -y
+        uses: ./.github/actions/macos-ocaml
 
       - name: Configure
         run: |

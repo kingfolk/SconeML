@@ -59,8 +59,23 @@ jobs:
           ocaml-compiler: "5.4"
           opam-pin: false
 
+      # Another compiler or week makes a new switch, so its libraries are at most a week old.
+      - name: Find the OCaml switch
+        id: switch
+        run: |
+          echo "path=$(opam var prefix)" >> "$GITHUB_OUTPUT"
+          echo "key=opam-${{ matrix.name }}-$(opam exec -- ocamlc -version)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Get OCaml libraries
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.switch.outputs.path }}
+          key: ${{ steps.switch.outputs.key }}
+
       - name: Install OCaml libraries
-        run: opam install -y dune ppxlib
+        run: |
+          opam install -y dune ppxlib
+          opam list --installed --columns name,version dune ppxlib ocaml
 
       - name: Configure
         run: |
