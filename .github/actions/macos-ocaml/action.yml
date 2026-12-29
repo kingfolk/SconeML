@@ -1,0 +1,30 @@
+name: Set up OCaml on macOS
+description: The opam switch sconeml with the OCaml of Homebrew, dune and ppxlib
+
+runs:
+  using: composite
+  steps:
+    # Another compiler or week makes a new switch, so its libraries are at most a week old.
+    - name: Name the cache of the switch
+      id: switch
+      shell: bash
+      run: echo "key=opam-macos-$(ocamlc -version)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+    - name: Get the switch
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.opam
+        key: ${{ steps.switch.outputs.key }}
+
+    - name: Make the switch
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        opam init --bare --no-setup -y
+        opam switch create sconeml ocaml-system -y
+        opam install --switch sconeml dune ppxlib -y
+
+    - name: Show the switch
+      shell: bash
+      run: opam list --switch sconeml --installed --columns name,version dune ppxlib ocaml

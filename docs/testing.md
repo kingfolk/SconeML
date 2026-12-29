@@ -30,7 +30,8 @@ the oldest supported OCaml and without Metal, and once more with [sanitizers](#s
 
 These jobs keep compiled objects with [ccache](https://ccache.dev), so a pull request compiles only
 what differs from the last run on main. Each run on main fills the cache; on macOS it only builds.
-The package of a release is always compiled from nothing.
+The package of a release is always compiled from nothing. The OCaml libraries come from a cache
+too, which is made anew each week and for each version of the compiler.
 
 If a test on macOS fails there, the last step of the job prints the crash reports of the system.
 One abort is not explained yet: `matmul_kernel_family_contracts` stopped once without a message

@@ -7,6 +7,7 @@ on:
     tags: ["v*"]
   pull_request:
     paths:
+      - .github/actions/**
       - .github/workflows/release.yml
       - CMakeLists.txt
       - examples/ocaml-consumer/**
@@ -93,10 +94,7 @@ jobs:
         run: brew install llvm@22 cmake zstd z3 ocaml opam
 
       - name: Set up OCaml
-        run: |
-          opam init --bare --no-setup -y
-          opam switch create sconeml ocaml-system -y
-          opam install --switch sconeml dune ppxlib -y
+        uses: ./.github/actions/macos-ocaml
 
       - name: Build the package
         run: tools/package.sh build-package dist
