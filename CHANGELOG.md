@@ -1,10 +1,22 @@
 # Changelog
 
-## 1.0.0 (in development)
+## 1.0.0-rc.1 (2026-12-29)
 
+The first candidate of version 1.0. It computes the same as 0.11.0 and adds no functions. What is new is a
+promise: [what works with 1.0](docs/compatibility.md) works with every later version 1.x, with the same results.
+
+- The promise covers the OCaml library and its syntax, the command line with its JSON, the C library and the
+  text forms. [Evidence](docs/verified-plans.md#versions-of-the-evidence) of checked plans still belongs to
+  the checker of its release.
+- [Another page](docs/guarantees.md) says what ordinary programs, proven kernels and checked plans guarantee, and
+  what each of them takes for granted.
 - Fixed: the [install guide](docs/install.md#ocaml) and the texts of the releases named a command that installs the
-  package, but stops when it replaces an older version. The guide has two commands that do both, and the
-  check of a package now replaces a version.
+  package, but stops when it replaces an older version. The guide has two commands that do both. If an
+  installation stopped with `cp: bin: No such file or directory`, `opam install sconeml` completes it.
+- From this candidate on, only errors are corrected before 1.0.0. If something does not work, or would be a
+  mistake to keep, please open an [issue](https://github.com/kingfolk/SconeML/issues) now. So far the tests ran on
+  an Apple M1 and on the machines of GitHub, so reports from other Macs help most:
+  [`sconeml --self-test`](docs/self-test.md) compares the GPU with the CPU in half a minute.
 
 ## 0.11.0 (2026-12-29)
 
