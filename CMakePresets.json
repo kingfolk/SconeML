@@ -1,0 +1,50 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "macos",
+      "displayName": "macOS with LLVM 22 from Homebrew",
+      "binaryDir": "${sourceDir}/build",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin"},
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_C_COMPILER": "/opt/homebrew/opt/llvm@22/bin/clang",
+        "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm@22/bin/clang++",
+        "CMAKE_OBJCXX_COMPILER": "/opt/homebrew/opt/llvm@22/bin/clang++",
+        "LLVM_DIR": "/opt/homebrew/opt/llvm@22/lib/cmake/llvm",
+        "MLIR_DIR": "/opt/homebrew/opt/llvm@22/lib/cmake/mlir",
+        "CMAKE_PREFIX_PATH": "/opt/homebrew/opt/zstd"
+      }
+    },
+    {
+      "name": "macos-sanitizers",
+      "displayName": "macOS with address and undefined-behavior sanitizers",
+      "inherits": "macos",
+      "binaryDir": "${sourceDir}/build-sanitizers",
+      "cacheVariables": {"LLVM_USE_SANITIZER": "Address;Undefined"}
+    },
+    {
+      "name": "linux",
+      "displayName": "Ubuntu after tools/install-linux.sh",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"},
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_C_COMPILER": "clang-22",
+        "CMAKE_CXX_COMPILER": "clang++-22",
+        "LLVM_DIR": "/usr/lib/llvm-22/lib/cmake/llvm"
+      }
+    },
+    {
+      "name": "linux-sanitizers",
+      "displayName": "Ubuntu with address and undefined-behavior sanitizers",
+      "inherits": "linux",
+      "binaryDir": "${sourceDir}/build-sanitizers",
+      "cacheVariables": {"LLVM_USE_SANITIZER": "Address;Undefined"}
+    }
+  ]
+}

@@ -9,10 +9,8 @@ file comes from the machine of a developer.
    does only in part:
 
    ```sh
-   tools/validate.sh build --require-metal
-   (cd proof && lake build && python3 check.py)
-   export SCONEML_METAL_CHECKER="$PWD/proof/.lake/build/bin/sconeml-proof"
-   opam exec --set-switch --switch sconeml -- tools/validate-ocaml.sh build --require-metal
+   export SCONEML_LEAN=/path/to/lean-4.24.0-darwin_aarch64 SCONEML_GPT2_DIR=/path/to/gpt2
+   tools/validate-commit.sh
    ```
 
 2. Turn the version in development into a release, and merge the change as a pull request:

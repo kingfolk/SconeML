@@ -1,7 +1,7 @@
 # Testing
 
 ```sh
-cmake -S . -B build
+cmake --preset macos   # or linux
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure --parallel 3
 ```
@@ -24,6 +24,20 @@ examples in these [documents](#documents). It also tests [checked plans](verifie
 `SCONEML_METAL_CHECKER` names their checker, which Lean 4.24.0 builds; with `--require-metal` it
 fails without one. `SCONEML_JOBS` sets the number of parallel jobs, 3 by
 default.
+
+One command does all of this for a commit, and also builds the programs in `examples` that use
+SconeML from C++ and C and runs the tests of the proofs:
+
+```sh
+export SCONEML_LEAN=/path/to/lean-4.24.0-darwin_aarch64
+tools/validate-commit.sh        # HEAD, or name another commit
+```
+
+It works on a copy of the sources in `build-validation`, so you can go on editing, and runs
+together what does not depend on each other. At the end it prints the commit and its tree. The
+output of each part is in `build-validation/logs`. The copy is kept, so the next run compiles only
+what changed; after a change of the CMake files it builds everything anew. It uses `dune` from the path or
+from the opam switch `sconeml`, and all cores but two unless `SCONEML_JOBS` is set.
 
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with
 the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers).
@@ -405,13 +419,13 @@ Other blocks are fragments and are not checked.
 
 ## Sanitizers
 
-`-DLLVM_USE_SANITIZER="Address;Undefined"` builds everything with the address and
-undefined-behavior sanitizers of Clang. On Linux they also report memory that is never
+The presets `linux-sanitizers` and `macos-sanitizers` build everything in `build-sanitizers` with
+the address and undefined-behavior sanitizers of Clang. On Linux they also report memory that is never
 released. LLVM itself is not instrumented, which on macOS needs an option for its use of
 `std::vector`:
 
 ```sh
-ASAN_OPTIONS=detect_container_overflow=0 ctest --test-dir build-asan --output-on-failure
+ASAN_OPTIONS=detect_container_overflow=0 ctest --test-dir build-sanitizers --output-on-failure
 ```
 
 Machine code from the CPU backend and shaders are not instrumented either.
