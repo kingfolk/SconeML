@@ -78,12 +78,7 @@ jobs:
           opam list --installed --columns name,version dune ppxlib ocaml
 
       - name: Configure
-        run: |
-          cmake -G Ninja -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-22 \
-            -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+        run: cmake --preset linux
 
       - name: Build
         run: |
@@ -141,13 +136,7 @@ jobs:
           restore-keys: ccache-sanitizers-
 
       - name: Configure
-        run: |
-          cmake -G Ninja -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-22 \
-            -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm \
-            "-DLLVM_USE_SANITIZER=Address;Undefined"
+        run: cmake --preset linux-sanitizers -B build
 
       - name: Build
         run: |

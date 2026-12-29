@@ -15,14 +15,7 @@ use the explicit Metal stub.
 From the repository root on macOS, with the dependencies installed:
 
 ```sh
-LLVM_PREFIX="$(brew --prefix llvm@22)"
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
-  -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-  -DCMAKE_OBJCXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-  -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
-  -DMLIR_DIR="$LLVM_PREFIX/lib/cmake/mlir" \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)"
+cmake --preset macos
 cmake --build build --parallel 3
 ./build/sconeml --version
 ./build/sconeml --capabilities
@@ -42,9 +35,7 @@ installs LLVM and MLIR 22 from apt.llvm.org, build tools and z3, and asks for `s
 
 ```sh
 tools/install-linux.sh
-cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
-  -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+cmake --preset linux
 cmake --build build
 ctest --test-dir build --output-on-failure --parallel "$(nproc)"
 opam exec -- tools/validate-ocaml.sh build
@@ -185,6 +176,7 @@ not native pipelines/buffers. Standalone compiled-matmul APIs independently
 retain JIT/pipeline resources and optional buffers; do not equate those lifetimes.
 
 ```sh
+LLVM_PREFIX="$(brew --prefix llvm@22)"
 cmake -S examples/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
   -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \

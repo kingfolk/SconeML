@@ -56,17 +56,8 @@ jobs:
         uses: ./.github/actions/macos-ocaml
 
       - name: Configure
-        run: |
-          LLVM_PREFIX="$(brew --prefix llvm@22)"
-          cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
-            -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-            -DCMAKE_OBJCXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-            -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
-            -DMLIR_DIR="$LLVM_PREFIX/lib/cmake/mlir" \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)" \
-            -DSCONEML_KERNEL_FAMILY_STEP=16 # Linux checks all of them.
+        # Linux checks all kernels, not a sample.
+        run: cmake --preset macos -DSCONEML_KERNEL_FAMILY_STEP=16
 
       - name: Build unified test runner and interface tests
         run: |

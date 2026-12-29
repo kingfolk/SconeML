@@ -82,21 +82,15 @@ The OCaml library needs OCaml 5.4 or later.
 On a Mac with CMake, and with `llvm@22`, `zstd` and, for the tests, `z3` from Homebrew:
 
 ```sh
-LLVM_PREFIX="$(brew --prefix llvm@22)"
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
-  -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-  -DCMAKE_OBJCXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
-  -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
-  -DMLIR_DIR="$LLVM_PREFIX/lib/cmake/mlir" \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix zstd)"
+cmake --preset macos
 cmake --build build --parallel 3
 ./build/sconeml --program examples/programs/matmul-bias.scone \
   --inputs examples/programs/matmul-bias.json
 tools/validate.sh build
 ```
 
-The last line runs the [tests](docs/testing.md). Building and testing the OCaml library is
+The [presets](CMakePresets.json) name the folders of Homebrew on Apple silicon and what
+`tools/install-linux.sh` installs. The last line runs the [tests](docs/testing.md). Building and testing the OCaml library is
 described [with the binding](docs/ocaml-binding.md#build-and-run).
 
 ## Documentation
