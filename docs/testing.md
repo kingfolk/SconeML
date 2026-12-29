@@ -32,7 +32,8 @@ If a test on macOS fails there, the last step of the job prints the crash report
 One abort is not explained yet: `matmul_kernel_family_contracts` stopped once without a message
 on 2026-12-27, in a repeated run for [#121](https://github.com/kingfolk/SconeML/pull/121). The same
 test passed in all other runs that we looked at, also with sanitizers. If it happens again, the
-report says where.
+report says where. Since this job checks only [a sample](#proofs-of-kernels) of these kernels now, it
+is less likely to see that abort again; `tools/validate.sh` still checks all of them on a Mac.
 
 ## Kinds of tests
 
@@ -368,6 +369,12 @@ shader changes on purpose, change it there by hand too.
 - the refutations change kernels so that they are wrong, and expect that the proof fails.
 
 The proofs are split into four tests each, which can run in parallel.
+
+`matmul_kernel_family_contracts` looks at 177184 kernels, which takes minutes, and far longer with
+sanitizers. There, and on macOS on GitHub, it takes one of 16 blocked kernels, still with every pair
+of values of their shapes. All of them are checked by the Linux tests for x86-64 and arm64 and by a
+build on your machine. The CMake option `SCONEML_KERNEL_FAMILY_STEP` sets the size of the sample; 1
+is all kernels.
 
 ## Documents
 
