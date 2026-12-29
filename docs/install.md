@@ -12,7 +12,8 @@ where programs and kernels run on the CPU only.
 With opam and a switch with OCaml 5.4 or later:
 
 ```sh
-opam pin add https://github.com/kingfolk/SconeML/releases/download/v0.11.0/sconeml-0.11.0-macos-arm64.tar.xz
+opam pin add --no-action https://github.com/kingfolk/SconeML/releases/download/v0.11.0/sconeml-0.11.0-macos-arm64.tar.xz
+opam install sconeml
 ```
 
 This installs two packages from the archive: `libsconeml`, the compiled library with the
@@ -27,7 +28,10 @@ needs no variables or flags:
  (preprocess (pps sconeml.ppx)))
 ```
 
-For another version, pin its address. `opam remove sconeml libsconeml` removes both.
+The same two commands with the address of another version replace the installed one. Without
+`--no-action` opam 2.6 stops when it replaces a version: it removes the old one, and then `cp` finds no files,
+since both packages come from one archive. `opam install sconeml` completes such an installation.
+`opam pin remove sconeml libsconeml` removes both packages and forgets the address.
 
 ### Optional verified plans
 
@@ -112,7 +116,7 @@ LLVM in the same process does not meet this one.
 The second command checks the archive without access to Homebrew and this checkout: which
 libraries it needs, what it exports, the signatures, the command line tool, the C example
 and all contracts of the C ABI, from a folder that was moved. It also installs the OCaml
-library in a copy of the opam folder, builds an independent project with it and removes
-it again. OCaml itself comes from the switch. If `SCONEML_LEAN` names the folder of Lean 4.24.0, it
+library in a copy of the opam folder, where it replaces an older version, builds an independent
+project with it and removes it again. OCaml itself comes from the switch. If `SCONEML_LEAN` names the folder of Lean 4.24.0, it
 builds the checker as above, runs a checked plan, replays its evidence, and expects that the checker
 rejects a changed one. Without this variable it says that it skipped this part.

@@ -77,6 +77,9 @@ with tempfile.TemporaryDirectory(prefix='sconeml-version-') as name:
     files_of_tag = f'https://github.com/kingfolk/SconeML/blob/v{number}/'
     assert f'- [New]({files_of_tag}docs/new.md#part), [web](https://example.com), [here](#x).\n' in notes
     assert f'/releases/download/v{number}/sconeml-{number}-macos-arm64.tar.xz\n' in notes and '\n## ' not in notes
+    guide = (folder / 'docs/install.md').read_text(encoding='utf-8')
+    install = notes[notes.index('opam pin'):notes.index('```\n\nThis also')]
+    assert install in guide and install.endswith('\nopam install sconeml\n'), 'the guide and the notes install alike'
     assert 'opam pin' not in run(folder, 'notes', '0.3.0')
 
     run(folder, 'develop', number, message='must be X.Y.Z after')

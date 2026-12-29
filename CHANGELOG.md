@@ -10,6 +10,9 @@ promise: [what works with 1.0](docs/compatibility.md) works with every later ver
   the checker of its release.
 - [Another page](docs/guarantees.md) says what ordinary programs, proven kernels and checked plans guarantee, and
   what each of them takes for granted.
+- Fixed: the [install guide](docs/install.md#ocaml) and the texts of the releases named a command that installs the
+  package, but stops when it replaces an older version. The guide has two commands that do both. If an
+  installation stopped with `cp: bin: No such file or directory`, `opam install sconeml` completes it.
 - From this candidate on, only errors are corrected before 1.0.0. If something does not work, or would be a
   mistake to keep, please open an [issue](https://github.com/kingfolk/SconeML/issues) now. So far the tests ran on
   an Apple M1 and on the machines of GitHub, so reports from other Macs help most:
