@@ -9,6 +9,18 @@ ctest --test-dir build --output-on-failure --parallel 3
 This runs all C++ and C tests. A test that needs Metal passes without a device and says what it
 skipped, so the same commands work on Linux.
 
+While you work, build only the test that you need, or leave out the [proofs](#proofs-of-kernels), in
+which most of the time goes:
+
+```sh
+cmake --build build --target shape_contracts && ./build/shape_contracts
+ctest --test-dir build --output-on-failure --parallel 3 -LE proof
+```
+
+If [ccache](https://ccache.dev) 4.8 or later is installed, CMake uses it, also for objects that another copy of the
+repository has compiled. `-DCMAKE_CXX_COMPILER_LAUNCHER=` turns it off, and the same with `C` and
+`OBJCXX`. Packages are always compiled from nothing.
+
 Two scripts add the rest. They install nothing and use neither the network nor Git:
 
 ```sh
@@ -45,7 +57,7 @@ On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64
 the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers). The
 OCaml binding and the checker in Lean have jobs of their own.
 
-These jobs keep compiled objects with [ccache](https://ccache.dev), so a pull request compiles only
+These jobs keep compiled objects with ccache, so a pull request compiles only
 what differs from the last run on main. Each run on main fills the cache; on macOS it only builds.
 The package of a release is always compiled from nothing. The OCaml libraries come from a cache
 too, which is made anew each week and for each version of the compiler.

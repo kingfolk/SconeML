@@ -650,3 +650,9 @@ set_target_properties(c_api_kernel_contracts PROPERTIES C_STANDARD 11)
 target_compile_options(c_api_kernel_contracts PRIVATE -UNDEBUG)
 target_link_libraries(c_api_kernel_contracts PRIVATE SconeMLCAPI)
 add_test(NAME c_api_kernel_contracts COMMAND c_api_kernel_contracts)
+
+# Most of the time of all tests goes into proofs. `ctest -LE proof` leaves them out.
+get_property(SCONEML_TESTS DIRECTORY PROPERTY TESTS)
+list(FILTER SCONEML_TESTS INCLUDE REGEX
+  "_kernel_(proof|family|refutation)|^kernel_(verify|launches)|equality_|^sconeml_(check|specification_lock|general_proof)|^agent_benchmark")
+set_tests_properties(${SCONEML_TESTS} PROPERTIES LABELS proof)
