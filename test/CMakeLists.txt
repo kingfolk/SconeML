@@ -515,6 +515,11 @@ add_executable(kernel_contracts test/runner/KernelContracts.cpp)
 target_compile_options(kernel_contracts PRIVATE -fexceptions)
 target_link_libraries(kernel_contracts PRIVATE SconeMLKernel)
 add_test(NAME kernel_contracts COMMAND kernel_contracts)
+# Keeps answers of z3 between runs of the tests, see docs/testing.md.
+add_executable(solver_cache test/runner/SolverCache.cpp)
+target_compile_options(solver_cache PRIVATE -fexceptions)
+add_test(NAME solver_cache_contracts COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/runner/SolverCacheChecks.py --cache $<TARGET_FILE:solver_cache>)
 # Runs the solver z3.
 add_executable(kernel_verify_contracts test/runner/KernelVerifyContracts.cpp)
 target_compile_options(kernel_verify_contracts PRIVATE -fexceptions)

@@ -77,6 +77,15 @@ jobs:
           opam install -y dune ppxlib
           opam list --installed --columns name,version dune ppxlib ocaml
 
+      # Only pull requests use them. A run on main asks z3 everything and keeps the answers.
+      - name: Get answers of z3
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/z3
+          key: z3-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: z3-${{ matrix.name }}-
+
       - name: Configure
         run: cmake --preset linux
 
@@ -86,7 +95,18 @@ jobs:
           ccache --show-stats
 
       - name: Run compiler data suite and runner contracts
+        env:
+          SCONEML_Z3: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && format('{0}/build/solver_cache', github.workspace) || '' }}
+          SCONEML_Z3_CACHE: ${{ github.workspace }}/.cache/z3
+          SCONEML_Z3_CACHE_REFRESH: ${{ github.event_name != 'pull_request' && '1' || '' }}
         run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Keep answers of z3
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/z3
+          key: z3-${{ matrix.name }}-${{ github.sha }}
 
       - name: Build and run independent C ABI consumer
         run: |
@@ -135,6 +155,15 @@ jobs:
           key: ccache-sanitizers-${{ github.sha }}
           restore-keys: ccache-sanitizers-
 
+      # Only pull requests use them. A run on main asks z3 everything and keeps the answers.
+      - name: Get answers of z3
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/z3
+          key: z3-sanitizers-${{ github.sha }}
+          restore-keys: z3-sanitizers-
+
       - name: Configure
         run: cmake --preset linux-sanitizers -B build
 
@@ -147,4 +176,14 @@ jobs:
       - name: Run compiler data suite and runner contracts
         env:
           UBSAN_OPTIONS: print_stacktrace=1
+          SCONEML_Z3: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && format('{0}/build/solver_cache', github.workspace) || '' }}
+          SCONEML_Z3_CACHE: ${{ github.workspace }}/.cache/z3
+          SCONEML_Z3_CACHE_REFRESH: ${{ github.event_name != 'pull_request' && '1' || '' }}
         run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Keep answers of z3
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/z3
+          key: z3-sanitizers-${{ github.sha }}
