@@ -2,6 +2,8 @@
 
 The package has this file. It runs with Python 3.9, which macOS has."""
 from pathlib import Path
+import importlib.util
+import random
 import re
 import subprocess
 
@@ -914,6 +916,71 @@ for n, fits in [(2**32-65, True), (2**32-1, True), (2**32, False), (2**32+6, Fal
     check(plan(f'{n};1;0:0,6:0', slot, 's', stages), fits)
 
 
+# The definition of f32 numbers against another one, which computes with fractions. The
+# package does not have it.
+def value(graph, *inputs):
+    """What Lean computes for the bits of the inputs."""
+    texts = [''.join(f'{x:08x}' for x in bits) for bits in inputs]
+    run = subprocess.run([binary, 'value', graph, *texts], text=True, capture_output=True, timeout=60)
+    assert (run.returncode, run.stderr) == (0, '') and run.stdout.startswith('value '), run
+    digits = run.stdout[6:-1]
+    return [int(digits[k:k+8], 16) for k in range(0, len(digits), 8)]
+
+
+def order(least, x, y):
+    """min or max: -0 is less than 0, and a NaN gives a NaN."""
+    x, y = (0 if bits & 0x7fffffff < 0x00800000 else bits & 0x7fffffff for bits in (x, y)), (x >> 31, y >> 31)
+    (a, b), (p, q) = x, y
+    if max(a, b) > 0x7f800000:
+        return 0x7fc00000
+    first = (-1-a if p else a) < (-1-b if q else b)
+    return a | p << 31 if first == least else b | q << 31
+
+
+reference = Path(__file__).resolve().parent.parent / 'test/reference/generate_m4.py'
+compared = 0
+if reference.exists():
+    spec = importlib.util.spec_from_file_location('generate_m4', reference)
+    oracle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle)
+    operations = {2: lambda x, y: oracle.arithmetic('add', x, y), 3: lambda x, y: oracle.arithmetic('sub', x, y),
+                  4: lambda x, y: oracle.arithmetic('mul', x, y),
+                  8: lambda x, y: order(True, x, y), 9: lambda x, y: order(False, x, y)}
+    # Zeros, the least and largest numbers, powers of two with their neighbours, numbers
+    # whose sums and products are ties, too small or too large, infinities and NaNs.
+    edges = [0, 1, 2, 0x007fffff, 0x00800000, 0x00800001, 0x00800002, 0x00ffffff, 0x01000000, 0x01000001,
+             0x0c000000, 0x1fffffff, 0x20000000, 0x20000001, 0x33000000, 0x33000001, 0x337fffff, 0x33800000,
+             0x33800001, 0x34000000, 0x3effffff, 0x3f000000, 0x3f7ffffe, 0x3f7fffff, 0x3f800000, 0x3f800001,
+             0x3f800002, 0x3f800003, 0x3fffffff, 0x40000000, 0x40000001, 0x4b000001, 0x4b7fffff, 0x4b800000,
+             0x5f7fffff, 0x5f800000, 0x72ffffff, 0x73000000, 0x73000001, 0x7effffff, 0x7f000000, 0x7f000001,
+             0x7f7ffffe, 0x7f7fffff, 0x7f800000, 0x7f800001, 0x7fc00000, 0x7fffffff]
+    edges += [bits | 1 << 31 for bits in edges]
+    pairs = [(x, y) for x in edges for y in edges]
+    number = random.Random(1)
+    for _ in range(4000):
+        x, y = number.getrandbits(32), number.getrandbits(32)
+        # Sums whose rounding depends on the last digits have exponents that are close.
+        far = (x >> 23 & 255) + number.randint(-27, 27)
+        pairs += [(x, y), (x, y & 0x807fffff | max(0, min(254, far)) << 23),
+                  # Products near 2^-126 and near 2^128.
+                  (x, y & 0x807fffff | max(0, min(254, number.choice([127, 126, 381, 382]) - (x >> 23 & 255))) << 23),
+                  # Few digits, so that sums and products are often ties.
+                  (x & 0xfff80000, y & 0x807ff800 | max(0, min(254, far)) << 23)]
+    for code, operation in operations.items():
+        for start in range(0, len(pairs), 500):
+            part = pairs[start:start+500]
+            n, (x, y) = len(part), zip(*part)
+            answers = value(f'f32;{n},{n};2;0:0,0:1,{code}:0:1', x, y)
+            for a, b, answer, expected in zip(x, y, answers, [operation(a, b) for a, b in part]):
+                assert answer == expected, f'operation {code} of {a:08x} and {b:08x}: {answer:08x}, not {expected:08x}'
+            compared += n
+    # Results at every edge, so that a rule that is never used is noticed.
+    results = [[operation(x, y) for x, y in pairs] for operation in operations.values()]
+    for name, bits in zip(['+', '-', '*'], results):
+        kinds = {0, 1 << 31, 0x00800000, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000}
+        assert kinds <= set(bits), (name, kinds - set(bits))
+
+
 def request(number, args):
     args = [arg.encode() for arg in args]
     return ' '.join(map(str, [number, *map(len, args)])).encode() + b'\n' + b''.join(args)
@@ -937,3 +1004,4 @@ for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff'
     else:
         assert run.returncode and run.stdout.decode() == f'1 {words}', (bad, run)
 print(f'Lean graph, plan, code, Metal source, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')
+print(f'f32 results of Lean and of the reference: {compared} compared')

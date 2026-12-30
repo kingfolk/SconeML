@@ -216,6 +216,20 @@ element where the sum was. Names follow the rules of OCaml:
 Values of the surrounding OCaml code and `[%comptime]` are rejected, since the text would
 not say what they are. Write an input instead.
 
+## Values by the definition
+
+The checker can compute the value of a graph by this definition. It takes the graph as the
+[evidence](#translation-validation) has it, and the bits of each input with eight digits for each element.
+An f32 graph uses the [definition of f32 numbers](f32-execution.md#the-definition-in-lean). This is
+`x * 1.` for two numbers:
+
+```sh
+proof/.lake/build/bin/sconeml-proof value 'f32;2,s;2;0:0,0:1,4:0:1' 0000000140490fdb 3f800000
+```
+
+It prints `value 0000000040490fdb`: the first number is subnormal and becomes zero. This is slow, and
+meant for tests. If there is no value, such as for shapes that do not fit, it prints `no value` and fails.
+
 ## Source programs
 
 The PPX writes the syntax tree of the program down as text, next to the usual construction
