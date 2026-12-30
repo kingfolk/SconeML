@@ -3,6 +3,33 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.1.0 (in development)
+
+The aim is to finish M72 for [checked plans](verified-plans.md#f32). In 1.0 Lean proves the
+order of f32 operations, but [A13](trusted-base.md#the-assumptions) supplies the result of each
+one. In 1.1 the theorem should say which bits a program returns. For example, if `x` has bits
+`0x00000001`, a view keeps them and `x * 1.` gives `0x00000000`.
+
+1. [x] **M86** Write an executable definition of `+`, `-`, `*`, `min` and `max` in Lean using
+   exact arithmetic and the [f32 rules](f32-execution.md#numerical-contract-f32-ftz). Compare
+   `+`, `-` and `*` with the [independent reference](../test/reference/generate_m4.py) at ties,
+   underflow and overflow, and for signed zeros, infinities and NaNs.
+2. [ ] **M87** Prove for all f32 inputs that the [host](verified-plans.md#host-stages) sequence
+   for `+`, `-` and `*` gives those bits. It computes in binary64 and flushes tiny results to
+   signed zero before rounding to f32.
+3. [ ] **M88** Prove that the bit operations in the [Metal helpers](verified-plans.md#metal-source)
+   implement `min` and `max` for every pair of inputs, including `-0.` and `0.` in either order.
+4. [ ] **M89** Use these proofs in the [theorem for the whole run](trusted-base.md#the-statement),
+   including `sum` and `matmul` on either device and in mixed plans. List the remaining assumptions
+   about primitive instructions, conversions and the compilers, with a test for each.
+5. [ ] **M90** Before the first f32 plan with a GPU stage runs, compare both the host and Metal
+   with expected bits from Lean on boundary cases. Change one answer on both devices in a test
+   and require the plan to be rejected even though the devices agree.
+
+The [1.0 results](compatibility.md) stay the same. All bits count except those that distinguish
+one NaN from another. How the hardware executes a single instruction, including `+`, `-` and `*` on
+Metal, remains an assumption. Checked gradients and f16 can follow separately.
+
 ## Version 1.0.0
 
 This version adds no operations. It promises that [what works stays](compatibility.md). After the

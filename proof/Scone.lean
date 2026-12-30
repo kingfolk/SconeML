@@ -1,4 +1,6 @@
 import Scone.Semantics
+import Scone.Float
+import Scone.Rounding
 import Scone.Source
 import Scone.Plan
 import Scone.Translation

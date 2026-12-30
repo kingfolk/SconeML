@@ -57,6 +57,19 @@ owned empty vector/shape, without JIT and with an empty LLVM dump. Host values
 never become translation-time constants. Existing i32 entry points retain their
 wrapping arithmetic and grammar.
 
+## The definition in Lean
+
+[Float.lean](../proof/Scone/Float.lean) has these rules as a program of about 100 lines, with `min` and `max`
+as well. Every finite number of f32 is an integer times 2<sup>-1074</sup>, so sums and products are computed
+exactly, and `Format.round` rounds them once. The definition gives bits: `F32.apply .mul` of `0x00000001` and
+`0x3f800000` is `0x00000000`. A NaN is always `0x7fc00000` there, since the rules do not say which NaN an
+operation gives.
+
+[Rounding.lean](../proof/Scone/Rounding.lean) proves in `round32_closest` that no number of f32 is closer to
+the exact result than the rounded one, and in `F32.word_encode` that a number which no operation touches keeps
+its bits. `proof/check.py` compares the results with the [independent reference](#independent-reference) at
+ties, at the limits of underflow and overflow, for signed zeros, infinities and NaNs, and for random numbers.
+
 ## Unified fixtures
 
 `shaped-f32-cpu` executes the production API; `shaped-f32-ir` exposes verified

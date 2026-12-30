@@ -2,7 +2,9 @@
 
 ## 1.1.0 (in development)
 
-Nothing yet.
+- Lean has a [definition](docs/f32-execution.md#the-definition-in-lean) of `+`, `-`, `*`, `min` and `max` of f32
+  that gives the bits of each result, and the checker of plans [computes with it](docs/verified-plans.md#values-by-the-definition).
+  It agrees with a second definition in Python for 126,080 results at the edges of the rules and between them.
 
 ## 1.0.0 (2026-12-30)
 

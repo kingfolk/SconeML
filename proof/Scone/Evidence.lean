@@ -1,4 +1,5 @@
 import Scone.Text
+import Scone.Rounding
 
 /- The verdict of the checker. It reads the arguments and accepts them only if
 they are the text of what it read, so a mistake in a reader can reject evidence
@@ -156,6 +157,34 @@ def readTrace (arg : String) : Option (List Event) := do
   let events := arg.splitOn ","
   guard (events.length ≤ 2048)
   events.mapM readEvent
+
+/-! ## Values
+
+Graph.eval for inputs that are given as bits. It is the definition that the theorems
+are about, so other programs can compare their results with it. -/
+
+-- Eight digits for each element.
+private def readWords (text : String) : Option (List Word) :=
+  let rec split : Nat → List Char → Option (List Word)
+    | _, [] => some []
+    | 0, _ => none
+    | n+1, cs => do return (← readHex ⟨cs.take 8⟩) :: (← split n (cs.drop 8))
+  split text.length text.toList
+
+private def bits : {t : Element} → t.Number ieee → Word
+  | .i32, x => x
+  | .f32, x => x.1
+
+private def readDatum (t : Element) (s : Shape) (text : String) : Option (Datum (t.Number ieee)) := do
+  let xs ← readWords text
+  if sized : (xs.map Arithmetic.word).length = size s then some ⟨s, xs.map Arithmetic.word, sized⟩ else none
+
+def valueText (args : List String) : Option String := do
+  let graph :: inputs := args | none
+  let g ← readGraph graph
+  guard (g.text = graph ∧ g.ordered ∧ inputs.length = g.inputs.length)
+  let inputs ← (g.inputs.zip inputs).mapM fun (s, text) => readDatum g.element s text
+  return "".intercalate ((← g.eval inputs).elements.map fun x => hex (bits x))
 
 /-! ## The verdict -/
 

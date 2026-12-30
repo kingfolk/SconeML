@@ -1,9 +1,13 @@
 import Scone
 open Scone
 
--- The mode of the evidence and the verdict about it.
+-- The mode of the evidence and the verdict about it, or the value of a graph.
 def answer (args : List String) : String × UInt32 :=
-  match judge args with
+  if args.head? = some "value" then
+    match valueText args.tail with
+    | some text => (s!"value {text}", 0)
+    | none => ("no value", 3)
+  else match judge args with
   | .accepted => (s!"{args.headD ""} accepted", 0)
   | .malformed => ("malformed evidence", 2)
   | .inconsistent =>
