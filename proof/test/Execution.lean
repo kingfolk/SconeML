@@ -9,10 +9,10 @@ private def stages : List Stage :=
    ⟨⟨.map, 0, false, 2, 3, 3, 0, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
     [3, 3]⟩]
 private def held (version : Nat) : Held := ⟨.i32, 3, none, if version = 1 then double else total⟩
-private def exact : Floats := ⟨Unit, fun _ => (), fun _ _ _ => ()⟩  -- not used for i32
+private instance : Metal.Device := ⟨fun _ x _ => x⟩  -- not used for i32
 private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true) :
     Option (List Word) :=
-  process (F := exact) (t := .i32) ⟨[], 2, [3]⟩ stages held (fun _ => []) (layout bs) success
+  process (t := .i32) ⟨[], 2, [3]⟩ stages held (fun _ => []) (layout bs) success
     [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun _ => old)
 
 private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩]
@@ -41,6 +41,40 @@ private def taken (es : List Event) : Bool := decide (Taken [] es)
 #guard !taken [.block 0 0 16 0, .write 0 12, .block 0 16 16 0]
 #guard !taken [.block 1 0 16 0, .submit 4 1 ⟨1, 1, 1, 32, 1, 1⟩ [(0, 0)]]
 #guard !taken [.block 0 0 16 0, .seal, .retire 0, .block 1 16 16 0]
+
+-- sum (matmul x w) for f32, with each of its three stages on the host or on the device. All
+-- plans return the bits of the definition. The factors have a subnormal number, and the
+-- result depends on the order and on the rounding of each product and sum.
+private def product : Graph :=
+  ⟨.f32, [[2, 2], [2, 2]], 3, [.input 0, .input 1, .binary .matmul 0 1, .unary .sum 2]⟩
+private def plan (a b c : Bool) : Plan :=
+  let on (gpu : Bool) (guard : Nat) := if gpu then 1 else guard
+  ⟨[⟨.fold, 2, a, 2, 2, 4, 0, on a 4, [(0, 0), (1, 0)]⟩, ⟨.reduce, 3, b, 3, 4, 2, 0, on b 2, [(2, 1)]⟩,
+    ⟨.reduce, 3, c, 4, 2, 1, 0, on c 1, [(3, 2)]⟩], 4, []⟩
+private def matrix (xs : List Word) : Datum F32 := tabulate [2, 2] fun cs => .word (xs.getD (position [2, 2] cs) 0)
+private def factors : List (Datum product.element.Number) :=
+  [matrix [0x3f800001, 0x33800001, 0x00000001, 0xbf7fffff], matrix [0x3f800003, 0x7f000000, 0x3f800001, 0x3eaaaaab]]
+private def computed (device : Metal.Device) (p : Plan) : Option (List Word) := do
+  let stages ← compile product p
+  let result ← @process .f32 device p stages
+    (fun v => (stages[v-1]?.map fun s =>
+      ⟨.f32, s.step.guard, s.step.terms.map Int.ofNat, Host.embed s.formula⟩).getD ⟨.f32, 0, none, .constant 0⟩)
+    (fun v => (stages[v-1]?.map fun s =>
+      (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD [])
+    (layout [⟨0, 0, 16, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 16, 0⟩, ⟨3, 48, 8, 0⟩, ⟨4, 56, 4, 0⟩]) (fun _ => true)
+    factors fun _ => .word 0x7fc00000
+  return result.map fun x : F32 => x.1
+private def expected : Option (List Word) := (product.eval factors).map fun d => d.elements.map fun x : F32 => x.1
+private def rounds : Metal.Device := ⟨fun o => F32.apply o.arith⟩
+private def places := [false, true].flatMap fun a => [false, true].flatMap fun b => [false, true].map (plan a b)
+#guard places.length == 8 && places.all fun p => computed rounds p == expected
+#guard expected == some [0x7f000001]
+-- A device with other products breaks the hypothesis `Rounds`, and a plan that uses them there
+-- has another result.
+private def wrong : Metal.Device := ⟨fun
+  | .times, x, y => .word ((F32.apply .mul x y).1 - 1)
+  | o, x, y => F32.apply o.arith x y⟩
+#guard places.map (computed wrong · == expected) == [true, true, true, true, false, false, false, false]
 
 /-- info: 'Scone.execution_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms execution_sound

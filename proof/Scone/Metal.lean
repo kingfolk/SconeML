@@ -1,4 +1,5 @@
 import Scone.Accesses
+import Scone.Extrema
 import Scone.Threads
 
 /- The Metal source of a stage. The checker writes the complete shader itself
@@ -41,17 +42,17 @@ inductive Expr : Ty → Type where
 def asInt (bits : Word) : Int := bits.toInt
 def asUint (n : Int) : Word := BitVec.ofInt 32 n
 
-variable {F : Floats} {t : Element}
+variable {t : Element}
 
-abbrev Data (F : Floats) : Element → Type
+abbrev Data : Element → Type
   | .i32 => Int
-  | .f32 => F.Number
+  | .f32 => F32
 
 -- A number of the program in a variable of the shader, and back.
-def hold : {t : Element} → t.Number F → Data F t
+def hold : {t : Element} → t.Number → Data t
   | .i32, bits => asInt bits
   | .f32, x => x
-def number : {t : Element} → Data F t → t.Number F
+def number : {t : Element} → Data t → t.Number
   | .i32, n => asUint n
   | .f32, x => x
 
@@ -64,25 +65,49 @@ def Operator.apply : Operator → Word → Word → Word
 def kMin (a b : Int) : Int := if b < a then b else a
 def kMax (a b : Int) : Int := if a < b then b else a
 
+def Operator.arith : Operator → Arith
+  | .plus => .add
+  | .minus => .sub
+  | .times => .mul
+
+-- What the device gives for a single `+`, `-` or `*` of float. The proofs do not know how it
+-- computes this: `Rounds` is the assumption that it follows the rules of f32.
+class Device where
+  single : Operator → F32 → F32 → F32
+
+class Rounds [Device] (t : Element) : Prop where
+  exact : t = .f32 → ∀ (o : Operator) (x y : F32), Device.single o x y = F32.apply o.arith x y
+
+-- Nothing is assumed for i32.
+instance [Device] : Rounds .i32 := ⟨nofun⟩
+
+variable [Device]
+
 -- Signed overflow is undefined, so i32 numbers are added as unsigned ones. An
--- operation on float is what `Floats` says, since nothing may contract it with
--- another one: see the pragma, and the options of the compiler. So are the
--- helpers k_minimum and k_maximum.
-def compute (op : Arith) : {t : Element} → Data F t → Data F t → Data F t
+-- operation on float is a single one of the device, since nothing may contract it with
+-- another one: see the pragma, and the options of the compiler. The helpers k_minimum and
+-- k_maximum are in Extrema.lean, and any bits of a NaN lead to the same result.
+def compute (op : Arith) : {t : Element} → Data t → Data t → Data t
   | .i32, a, b => match op with
     | .add => asInt (Operator.plus.apply (asUint a) (asUint b))
     | .sub => asInt (Operator.minus.apply (asUint a) (asUint b))
     | .mul => asInt (Operator.times.apply (asUint a) (asUint b))
     | .minimum => kMin a b
     | .maximum => kMax a b
-  | .f32, a, b => F.apply op a b
+  | .f32, a, b => match op with
+    | .add => Device.single .plus a b
+    | .sub => Device.single .minus a b
+    | .mul => Device.single .times a b
+    | .minimum => F32.word (kOrdered a.1 b.1 true)
+    | .maximum => F32.word (kOrdered a.1 b.1 false)
 
-theorem number_hold (x : t.Number F) : number (hold x) = x := by
+omit [Device] in
+theorem number_hold (x : t.Number) : number (hold x) = x := by
   cases t with
   | i32 => exact BitVec.ofInt_toInt
   | f32 => rfl
 
-theorem compute_hold (op : Arith) (x y : t.Number F) :
+theorem compute_hold [Rounds t] (op : Arith) (x y : t.Number) :
     compute op (hold x) (hold y) = hold (op.apply x y) := by
   cases t with
   | i32 =>
@@ -96,11 +121,18 @@ theorem compute_hold (op : Arith) (x y : t.Number F) :
     | mul => exact wraps .times
     | minimum => exact (apply_ite asInt (y.toInt < x.toInt) y x).symm
     | maximum => exact (apply_ite asInt (x.toInt < y.toInt) y x).symm
-  | f32 => rfl
+  | f32 =>
+    have bits : ∀ z : F32, F32.word z.1 = z := fun z => Subtype.ext z.2
+    cases op with
+    | add => exact Rounds.exact rfl .plus x y
+    | sub => exact Rounds.exact rfl .minus x y
+    | mul => exact Rounds.exact rfl .times x y
+    | minimum => exact (kOrdered_sound x.1 y.1 true).trans (by rw [bits, bits]; rfl)
+    | maximum => exact (kOrdered_sound x.1 y.1 false).trans (by rw [bits, bits]; rfl)
 
-abbrev Ty.Value (F : Floats) (t : Element) : Ty → Type
+abbrev Ty.Value (t : Element) : Ty → Type
   | .uint => Word
-  | .data => Data F t
+  | .data => Data t
   | .bool => Bool
 
 -- The operators / and % have no defined result for a zero divisor, so the
@@ -112,12 +144,14 @@ def isZero (b : Word) : Word := if b = 0 then 1 else 0
 def kDiv (a b : Word) : Option Word := do return (← divide a (b ||| isZero b)) &&& (isZero b - 1)
 def kRem (a b : Word) : Option Word := modulo a (b ||| isZero b)
 
+omit [Device] in
 theorem kDiv_eq (a b : Word) (h : b ≠ 0) : kDiv a b = some (a / b) := by
   have ones : (0 : Word) - 1 = BitVec.allOnes 32 := rfl
   have same : b ||| (0 : Word) = b := BitVec.or_zero
   simp only [kDiv, isZero, if_neg h, same, divide, ones, Option.bind_eq_bind,
     Option.bind_some, Option.pure_def, BitVec.and_allOnes]
 
+omit [Device] in
 theorem kRem_eq (a b : Word) (h : b ≠ 0) : kRem a b = some (a % b) := by
   have same : b ||| (0 : Word) = b := BitVec.or_zero
   simp only [kRem, isZero, if_neg h, same, modulo]
@@ -157,7 +191,7 @@ def Reads.of : Option β → Reads α β
 
 -- The operator ?: evaluates only the operand that it selects, and && its second
 -- one only if the first is true. Unsigned arithmetic wraps.
-def Expr.reads (r : Registers) : {y : Ty} → Expr y → Reads (t.Number F) (y.Value F t)
+def Expr.reads (r : Registers) : {y : Ty} → Expr y → Reads (t.Number) (y.Value t)
   | _, .thread => .value r.thread
   | _, .rows => .value r.rows
   | _, .term => .of r.term
@@ -205,8 +239,8 @@ def constant : Element → Word → Expr .data
 -- The body of the loop:
 --   v0 = k_int(k_uint(v0) + k_uint(term));
 --   v1 = k_int(k_uint(v1) + k_uint(term));
-def advance (r : Registers) : List (Expr .data) → List (Data F t) →
-    Reads (t.Number F) (List (Data F t))
+def advance (r : Registers) : List (Expr .data) → List (Data t) →
+    Reads (t.Number) (List (Data t))
   | e :: es, v :: vs => do
     let x ← e.reads r
     let rest ← advance r es vs
@@ -214,8 +248,8 @@ def advance (r : Registers) : List (Expr .data) → List (Data F t) →
   | _, _ => .value []
 
 -- The loop, from any value of its counter: for (; v2 < end; ++v2) { ... }
-def loop (r : Registers) (terms : List (Expr .data)) (last : Word) (vs : List (Data F t)) (count : Word) :
-    Reads (t.Number F) (List (Data F t)) :=
+def loop (r : Registers) (terms : List (Expr .data)) (last : Word) (vs : List (Data t)) (count : Word) :
+    Reads (t.Number) (List (Data t)) :=
   if count.toNat < last.toNat then do
     let vs ← advance { r with term := some count } terms vs
     loop r terms last vs (count + 1)
@@ -243,13 +277,13 @@ def Reads.andThen (sources : Nat → Range) (finish : β → Thread α) : Reads 
       .load ((sources k).start + i) fun x => (next x).andThen sources finish
     else .undefined
 
-def Sum.test (s : Sum) (r : Registers) : Reads (t.Number F) Bool := match s.inside with
+def Sum.test (s : Sum) (r : Registers) : Reads (t.Number) Bool := match s.inside with
   | none => .value true
   | some c => c.reads r
 
 -- The statements after the loop, with the final value of each sum.
 def finish (sources : Nat → Range) (output : Range) (r : Registers) :
-    List (Sum × Data F t) → Thread (t.Number F)
+    List (Sum × Data t) → Thread (t.Number)
   | [] => .done
   | (s, v) :: rest =>
     (s.test r).andThen sources fun inside =>
@@ -259,7 +293,7 @@ def finish (sources : Nat → Range) (output : Range) (r : Registers) :
 
 -- One thread of the grid: if (global_id.x < guard) { body }
 def Shader.thread (s : Shader) (sources : Nat → Range) (output : Range) (rows id : Nat) :
-    Thread (t.Number F) :=
+    Thread (t.Number) :=
   let r : Registers := { thread := BitVec.ofNat 32 id, rows := BitVec.ofNat 32 rows }
   if r.thread.toNat < s.guard.toNat then match s.body with
     | .value value => (value.reads r).andThen sources fun v =>
@@ -271,7 +305,7 @@ def Shader.thread (s : Shader) (sources : Nat → Range) (output : Range) (rows 
 
 -- All threads of a grid at the same time, see `Threads.step`.
 def Shader.run (s : Shader) (sources : Nat → Range) (output : Range) (grid : Grid)
-    (turns : List Nat) (m : Flat (t.Number F)) : Option (Flat (t.Number F)) :=
+    (turns : List Nat) (m : Flat (t.Number)) : Option (Flat (t.Number)) :=
   Threads.run ⟨m, grid.gx * grid.tx, s.thread sources output grid.gy⟩ turns
 
 def Expr.loads : {y : Ty} → Expr y → Nat
@@ -487,15 +521,18 @@ def validateSources (t : Element) (stages : List Stage) (sources : List String) 
 
 /-! ## The shader computes the stage -/
 
+omit [Device] in
 private theorem toNat_small {n : Nat} (h : n < 2^32) : (BitVec.ofNat 32 n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt h]
 
+omit [Device] in
 private theorem not_zero {n : Nat} (some_ : 0 < n) (h : n < 2^32) : BitVec.ofNat 32 n ≠ 0 := by
   intro e
   have := congrArg BitVec.toNat e
   rw [toNat_small h] at this
   exact absurd this (by simp; omega)
 
+omit [Device] in
 theorem eval_bind (b : Buffers α) (x : Reads α β) (f : β → Reads α γ) :
     (x >>= f).eval b = (x.eval b).bind fun v => (f v).eval b := by
   show (x.bind f).eval b = _
@@ -508,13 +545,17 @@ theorem eval_bind (b : Buffers α) (x : Reads α β) (f : β → Reads α γ) :
     · exact ih _
     · rfl
 
+omit [Device] in
 theorem eval_pure (b : Buffers α) (x : β) : (pure x : Reads α β).eval b = some x := rfl
 
+omit [Device] in
 theorem eval_value (b : Buffers α) (x : β) : (Reads.value x : Reads α β).eval b = some x := rfl
 
+omit [Device] in
 theorem eval_load (b : Buffers α) (k i : Nat) (next : α → Reads α β) (inside : i < b.capacity k) :
     (Reads.load k i next).eval b = (next (b.data k i)).eval b := if_pos inside
 
+omit [Device] in
 theorem eval_of (b : Buffers α) (x : Option β) : (Reads.of x : Reads α β).eval b = x := by
   cases x <;> rfl
 
@@ -522,14 +563,16 @@ theorem eval_of (b : Buffers α) (x : Option β) : (Reads.of x : Reads α β).ev
 def Registers.At (r : Registers) (p : Point) (counts : Bool) : Prop :=
   r.thread = BitVec.ofNat 32 p.thread ∧ r.rows = 1 ∧ (counts = true → r.term = some (BitVec.ofNat 32 p.term))
 
+omit [Device] in
 private theorem at_left {r : Registers} {p : Point} {x y : Bool} (h : r.At p (x || y)) :
     r.At p x := ⟨h.1, h.2.1, fun e => h.2.2 (by simp [e])⟩
 
+omit [Device] in
 private theorem at_right {r : Registers} {p : Point} {x y : Bool} (h : r.At p (x || y)) :
     r.At p y := ⟨h.1, h.2.1, fun e => h.2.2 (by simp [e])⟩
 
 -- Nothing wraps, since all parts of an index that fits are 32-bit words.
-theorem index_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point) (active : p.Below limit)
+theorem index_sound (b : Buffers (t.Number)) (r : Registers) (limit p : Point) (active : p.Below limit)
     (e : Index) (fits : e.fits limit = true) (known : r.At p e.counts) :
     ((index e).reads r).eval b = some (BitVec.ofNat 32 (e.eval p)) := by
   induction e with
@@ -564,7 +607,7 @@ theorem index_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point)
     rw [BitVec.toNat_umod, toNat_small small, toNat_small fits.2.2.2, toNat_small result]
 
 -- A stage has one row of groups, so nothing is added to the bits of a number.
-theorem constant_sound (b : Buffers (t.Number F)) (r : Registers) (one : r.rows = 1) (v : Word) :
+theorem constant_sound (b : Buffers (t.Number)) (r : Registers) (one : r.rows = 1) (v : Word) :
     ((constant t v).reads r).eval b = some (hold (Arithmetic.word v)) := by
   cases t with
   | i32 => rfl
@@ -574,7 +617,7 @@ theorem constant_sound (b : Buffers (t.Number F)) (r : Registers) (one : r.rows 
 
 -- Wrapping on the unsigned bits is the arithmetic of the source language, and
 -- every load that a selected branch performs is inside of its buffer.
-theorem translate_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point) (f : Formula)
+theorem translate_sound [Rounds t] (b : Buffers (t.Number)) (r : Registers) (limit p : Point) (f : Formula)
     (active : p.Below limit) (fits : f.fits limit = true) (known : r.At p f.counts)
     (inside : ∀ k j, f.reads p k j → j < b.capacity k) :
     ((translate t f).reads r).eval b = some (hold (f.evalAt b.data p)) := by
@@ -610,9 +653,9 @@ def Fetches (b : Buffers α) (limit : Point) (f : Formula) : Prop :=
   f.fits limit = true ∧ ∀ p, p.Below limit → ∀ k j, f.reads p k j → j < b.capacity k
 
 -- One turn of the loop adds one term to each sum.
-theorem advance_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Point) (active : p.Below limit)
+theorem advance_sound [Rounds t] (b : Buffers (t.Number)) (r : Registers) (limit p : Point) (active : p.Below limit)
     (known : r.At p true) (ls : List Lane) (sound : ∀ l ∈ ls, Fetches b limit l.formula)
-    (total : Lane → t.Number F) :
+    (total : Lane → t.Number) :
     (advance r (ls.map fun l => translate t l.formula) (ls.map fun l => hold (total l))).eval b =
       some (ls.map fun l => hold (Arith.add.apply (total l) (l.formula.evalAt b.data p))) := by
   induction ls with
@@ -625,9 +668,9 @@ theorem advance_sound (b : Buffers (t.Number F)) (r : Registers) (limit p : Poin
     simp only [Option.bind_some, compute_hold]
 
 -- The loop adds the terms from its counter up to the end.
-theorem loop_sound (b : Buffers (t.Number F)) (limit : Point) (ls : List Lane)
+theorem loop_sound [Rounds t] (b : Buffers (t.Number)) (limit : Point) (ls : List Lane)
     (sound : ∀ l ∈ ls, Fetches b limit l.formula) (n i : Nat) (small : n < 2^31)
-    (points : ∀ k < n, Point.Below ⟨i, k⟩ limit) (k : Nat) (below : k ≤ n) (total : Lane → t.Number F) :
+    (points : ∀ k < n, Point.Below ⟨i, k⟩ limit) (k : Nat) (below : k ≤ n) (total : Lane → t.Number) :
     (loop ⟨BitVec.ofNat 32 i, 1, none⟩ (ls.map fun l => translate t l.formula) (BitVec.ofNat 32 n)
         (ls.map fun l => hold (total l)) (BitVec.ofNat 32 k)).eval b =
       some (ls.map fun l => hold ((List.range' k (n - k)).foldl
@@ -647,6 +690,7 @@ theorem loop_sound (b : Buffers (t.Number F)) (limit : Point) (ls : List Lane)
 
 /-! ## All threads of a stage -/
 
+omit [Device] in
 theorem andThen_bind (sources : Nat → Range) (x : Reads α β) (f : β → Reads α γ)
     (finish : γ → Thread α) :
     (x >>= f).andThen sources finish = x.andThen sources fun v => (f v).andThen sources finish := by
@@ -658,6 +702,7 @@ theorem andThen_bind (sources : Nat → Range) (x : Reads α β) (f : β → Rea
 
 -- With the memory of a thread alone, the loads give the value, and all of them are
 -- in the checked parts of the sources.
+omit [Device] in
 theorem andThen_sound {R W : Nat → Prop} (sources : Nat → Range) (finish : β → Thread α)
     (m : Flat α) (limit : Nat → Nat) (x : Reads α β) (v : β)
     (value : x.eval ⟨limit, fun k i => m ((sources k).start + i)⟩ = some v)
@@ -679,6 +724,7 @@ theorem andThen_sound {R W : Nat → Prop} (sources : Nat → Range) (finish : �
       exact ⟨⟨reads k i inside, within⟩, result⟩
     · contradiction
 
+omit [Device] in
 theorem of_ends (sources : Nat → Range) (finish : β → Thread α) (n : Nat) (x : Option β)
     (h : ∀ v, (finish v).Ends n) : ((Reads.of x).andThen sources finish).Ends n := by
   cases x with
@@ -686,7 +732,7 @@ theorem of_ends (sources : Nat → Range) (finish : β → Thread α) (n : Nat) 
   | some v => exact h v
 
 theorem reads_ends (sources : Nat → Range) (r : Registers) {y : Ty} (e : Expr y) (n : Nat)
-    (finish : y.Value F t → Thread (t.Number F)) (h : ∀ v, (finish v).Ends n) :
+    (finish : y.Value t → Thread (t.Number)) (h : ∀ v, (finish v).Ends n) :
     ((e.reads r).andThen sources finish).Ends (e.loads + n) := by
   induction e generalizing n with
   | thread | rows | number => rw [Expr.loads, Nat.zero_add]; exact h _
@@ -721,6 +767,7 @@ theorem reads_ends (sources : Nat → Range) (r : Registers) {y : Ty} (e : Expr 
     | false => exact (hb _ _ h).more (by omega)
 
 -- An expression without loads.
+omit [Device] in
 theorem andThen_value (sources : Nat → Range) (finish : β → Thread α) (x : Reads α β) (v : β)
     (value : ∀ data, x.eval ⟨fun _ => 0, data⟩ = some v) (some_ : Nonempty α) :
     x.andThen sources finish = finish v := by
@@ -732,7 +779,7 @@ theorem andThen_value (sources : Nat → Range) (finish : β → Thread α) (x :
   | load k i f => simp [Reads.eval] at value
 
 theorem advance_ends (sources : Nat → Range) (r : Registers) (terms : List (Expr .data)) (n : Nat)
-    (vs : List (Data F t)) (finish : List (Data F t) → Thread (t.Number F)) (h : ∀ v, (finish v).Ends n) :
+    (vs : List (Data t)) (finish : List (Data t) → Thread (t.Number)) (h : ∀ v, (finish v).Ends n) :
     ((advance r terms vs).andThen sources finish).Ends ((terms.map Expr.loads).sum + n) := by
   induction terms generalizing vs finish with
   | nil => simpa [advance, Reads.andThen] using h []
@@ -744,8 +791,8 @@ theorem advance_ends (sources : Nat → Range) (r : Registers) (terms : List (Ex
       exact reads_ends sources r e _ _ fun x => ih vs _ fun rest => h _
 
 theorem loop_ends (sources : Nat → Range) (r : Registers) (terms : List (Expr .data)) (last : Word)
-    (n : Nat) (finish : List (Data F t) → Thread (t.Number F)) (h : ∀ v, (finish v).Ends n) (left : Nat)
-    (vs : List (Data F t)) (count : Word) (enough : last.toNat - count.toNat = left) :
+    (n : Nat) (finish : List (Data t) → Thread (t.Number)) (h : ∀ v, (finish v).Ends n) (left : Nat)
+    (vs : List (Data t)) (count : Word) (enough : last.toNat - count.toNat = left) :
     ((loop r terms last vs count).andThen sources finish).Ends (left * (terms.map Expr.loads).sum + n) := by
   induction left generalizing vs count with
   | zero =>
@@ -758,6 +805,7 @@ theorem loop_ends (sources : Nat → Range) (r : Registers) (terms : List (Expr 
     rw [loop, if_pos (by omega), andThen_bind, Nat.succ_mul, Nat.add_comm (left * _), Nat.add_assoc]
     exact advance_ends sources _ terms _ _ _ fun vs => ih _ _ (by omega)
 
+omit [Device] in
 theorem store_ends (output : Range) (i : Nat) (x : α) (next : Thread α) (n : Nat) (h : next.Ends n) :
     (output.store i x next).Ends (n + 1) := by
   unfold Range.store
@@ -766,7 +814,7 @@ theorem store_ends (output : Range) (i : Nat) (x : α) (next : Thread α) (n : N
   · trivial
 
 theorem finish_ends (sources : Nat → Range) (output : Range) (r : Registers) (sums : List Sum)
-    (vs : List (Data F t)) :
+    (vs : List (Data t)) :
     (finish sources output r (sums.zip vs)).Ends (sums.map Sum.accesses).sum := by
   induction sums generalizing vs with
   | nil => trivial
@@ -790,10 +838,11 @@ theorem finish_ends (sources : Nat → Range) (output : Range) (r : Registers) (
       | none => simpa [Reads.andThen] using rest true
       | some c => exact reads_ends sources r c _ _ rest
 
+omit [Device] in
 theorem constant_loads (t : Element) (v : Word) : (constant t v).loads = 0 := by cases t <;> rfl
 
 theorem thread_ends (s : Shader) (sources : Nat → Range) (output : Range) (rows id : Nat) :
-    (s.thread sources output rows id : Thread (t.Number F)).Ends s.accesses := by
+    (s.thread sources output rows id : Thread (t.Number)).Ends s.accesses := by
   unfold Shader.thread
   simp only
   split
@@ -803,7 +852,7 @@ theorem thread_ends (s : Shader) (sources : Nat → Range) (output : Range) (row
   | value value => exact reads_ends sources _ value 1 _ fun v => store_ends _ _ _ _ 0 trivial
   | sums last sums =>
     let r : Registers := ⟨BitVec.ofNat 32 id, BitVec.ofNat 32 rows, none⟩
-    have work (zero : Data F t) := loop_ends sources r (sums.map Sum.term) last _
+    have work (zero : Data t) := loop_ends sources r (sums.map Sum.term) last _
       (fun vs => finish sources output r (sums.zip (vs.map (compute .add · zero))))
       (fun vs => finish_ends sources output r sums _) last.toNat (sums.map fun _ => zero) 0 rfl
     have := reads_ends sources r (constant t 0) _ _ work
@@ -817,11 +866,11 @@ def Loads (s : Stage) (sources : Nat → Range) (_ a : Nat) : Prop :=
 def Stores (s : Stage) (output : Range) (id a : Nat) : Prop :=
   ∃ e, e < s.step.guard ∧ s.step.owner e = id ∧ a = output.start + e
 
-theorem tests_sound (b : Buffers (t.Number F)) (r : Registers) (limit : Point) (id : Nat)
+theorem tests_sound (b : Buffers (t.Number)) (r : Registers) (limit : Point) (id : Nat)
     (active : Point.Below ⟨id, 0⟩ limit) (known : r.At ⟨id, 0⟩ false) (l : Lane)
     (fits : ∀ x ∈ l.inside, x.1.fits limit = true ∧ x.2 < 2^32) (plain : ∀ x ∈ l.inside, x.1.counts = false) :
-    ((sum t l).test (F := F) (t := t) r).eval b = some (decide (l.holds id)) := by
-  have one : ∀ x ∈ l.inside, ((test x).reads (F := F) (t := t) r).eval b =
+    ((sum t l).test (t := t) r).eval b = some (decide (l.holds id)) := by
+  have one : ∀ x ∈ l.inside, ((test x).reads (t := t) r).eval b =
       some (decide (x.1.eval ⟨id, 0⟩ < x.2)) := by
     intro x hx
     obtain ⟨fit, small⟩ := fits x hx
@@ -829,9 +878,9 @@ theorem tests_sound (b : Buffers (t.Number F)) (r : Registers) (limit : Point) (
       index_sound b r limit ⟨id, 0⟩ active x.1 fit (by rw [plain x hx]; exact known), Option.bind_some,
       toNat_small small, toNat_small (x.1.eval_small limit _ active fit)]
   have all : ∀ (xs : List (Index × Nat)) (c : Expr .bool) (v : Bool),
-      (∀ x ∈ xs, ((test x).reads (F := F) (t := t) r).eval b = some (decide (x.1.eval ⟨id, 0⟩ < x.2))) →
-      (c.reads (F := F) (t := t) r).eval b = some v →
-      ((xs.foldl (fun c x => .both c (test x)) c).reads (F := F) (t := t) r).eval b =
+      (∀ x ∈ xs, ((test x).reads (t := t) r).eval b = some (decide (x.1.eval ⟨id, 0⟩ < x.2))) →
+      (c.reads (t := t) r).eval b = some v →
+      ((xs.foldl (fun c x => .both c (test x)) c).reads (t := t) r).eval b =
         some (v && decide (∀ x ∈ xs, x.1.eval ⟨id, 0⟩ < x.2)) := by
     intro xs
     induction xs with
@@ -846,9 +895,9 @@ theorem tests_sound (b : Buffers (t.Number F)) (r : Registers) (limit : Point) (
         | true => simpa using each x (by simp)
         | false => rfl
   have whole : ∀ xs : List (Index × Nat),
-      (∀ x ∈ xs, ((test x).reads (F := F) (t := t) r).eval b = some (decide (x.1.eval ⟨id, 0⟩ < x.2))) →
+      (∀ x ∈ xs, ((test x).reads (t := t) r).eval b = some (decide (x.1.eval ⟨id, 0⟩ < x.2))) →
       (match tests xs with
-        | none => (.value true : Reads (t.Number F) Bool)
+        | none => (.value true : Reads (t.Number) Bool)
         | some c => c.reads r).eval b = some (decide (∀ x ∈ xs, x.1.eval ⟨id, 0⟩ < x.2)) := by
     intro xs one
     cases xs with
@@ -862,11 +911,11 @@ theorem tests_sound (b : Buffers (t.Number F)) (r : Registers) (limit : Point) (
 -- The stores of a thread, for the final values of its lanes.
 theorem finish_sound {R W : Nat → Prop} (sources : Nat → Range) (output : Range) (r : Registers)
     (limit : Point) (id : Nat) (active : Point.Below ⟨id, 0⟩ limit) (known : r.At ⟨id, 0⟩ false)
-    (value : Nat → t.Number F) (final : Lane → t.Number F) (ls : List Lane)
+    (value : Nat → t.Number) (final : Lane → t.Number) (ls : List Lane)
     (fits : ∀ l ∈ ls, l.element.fits limit = true ∧ ∀ x ∈ l.inside, x.1.fits limit = true ∧ x.2 < 2^32)
     (plain : ∀ l ∈ ls, l.element.counts = false ∧ ∀ x ∈ l.inside, x.1.counts = false)
     (own : ∀ l ∈ ls, l.holds id → l.place id < output.length ∧ W (output.start + l.place id) ∧
-      final l = value (l.place id)) (m : Flat (t.Number F)) :
+      final l = value (l.place id)) (m : Flat (t.Number)) :
     let thread := finish sources output r (ls.map fun l => (sum t l, hold (final l)))
     thread.Within R W m ∧
       (∀ l ∈ ls, l.holds id → thread.alone m (output.start + l.place id) = value (l.place id)) ∧
@@ -907,7 +956,7 @@ theorem finish_sound {R W : Nat → Prop} (sources : Nat → Range) (output : Ra
       · exact absurd h holds
       · exact stored x hx h
 
-theorem thread_sound (s : Stage) (sources : Nat → Range) (output : Range) (m : Flat (t.Number F))
+theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : Range) (m : Flat (t.Number))
     (bounded : s.Bounded) (room : ∀ k, s.limit k ≤ (sources k).length)
     (space : s.step.guard ≤ output.length) (id : Nat)
     (launched : id < s.step.groups * width s.step.gpu) :
@@ -926,7 +975,7 @@ theorem thread_sound (s : Stage) (sources : Nat → Range) (output : Range) (m :
     refine ⟨trivial, fun e inside mine => absurd (lane_covered s bounded e inside).1 ?_⟩
     rwa [mine]
   rw [if_pos active]
-  let b : Buffers (t.Number F) := ⟨s.limit, fun k i => m ((sources k).start + i)⟩
+  let b : Buffers (t.Number) := ⟨s.limit, fun k i => m ((sources k).start + i)⟩
   have lanes := bounded.sized.2.2.2
   have fetches : ∀ l ∈ s.step.lanes s.formula, Fetches b s.step.points l.formula := by
     intro l member
@@ -964,12 +1013,12 @@ theorem thread_sound (s : Stage) (sources : Nat → Range) (output : Range) (m :
     have sums := loop_sound b s.step.points (s.step.lanes s.formula) fetches n id small points 0
       (Nat.zero_le _) fun _ => zero
     -- The end of a lane is the element of the stage at its place.
-    let final (l : Lane) : t.Number F :=
+    let final (l : Lane) : t.Number :=
       Arith.add.apply (fold n fun k => l.formula.evalAt b.data ⟨id, k⟩) zero
     have last : ((s.step.lanes s.formula).map (sum t)).zip
         (((s.step.lanes s.formula).map fun l => hold ((List.range' 0 (n - 0)).foldl
           (fun total k => Arith.add.apply total (l.formula.evalAt b.data ⟨id, k⟩)) zero)).map
-          (compute .add · (hold (zero : t.Number F)))) =
+          (compute .add · (hold (zero : t.Number)))) =
         (s.step.lanes s.formula).map fun l => (sum t l, hold (final l)) := by
       simp only [List.map_map, List.zip_map', Function.comp_def, compute_hold, final, fold,
         List.range_eq_range', Nat.sub_zero]
@@ -986,20 +1035,20 @@ theorem thread_sound (s : Stage) (sources : Nat → Range) (output : Range) (m :
       ⟨rfl, rfl, fun h => by contradiction⟩ (s.value b.data) final (s.step.lanes s.formula)
       flat (lane_counts s.step s.formula)
       (fun l member holds => by
-        obtain ⟨inside, own, value⟩ := lane_sound (α := t.Number F) s bounded l member id active holds
+        obtain ⟨inside, own, value⟩ := lane_sound (α := t.Number) s bounded l member id active holds
         refine ⟨Nat.lt_of_lt_of_le inside space, ⟨_, inside, own, rfl⟩, ?_⟩
         simp only [final, Stage.value, terms, value]) m
     dsimp only
-    rw [andThen_value sources _ _ (hold (zero : t.Number F))
+    rw [andThen_value sources _ _ (hold (zero : t.Number))
       (fun data => constant_sound _ ⟨BitVec.ofNat 32 id, 1, none⟩ rfl 0) ⟨zero⟩]
     have terms_ : ((s.step.lanes s.formula).map (sum t)).map Sum.term =
         (s.step.lanes s.formula).map fun l => translate t l.formula := List.map_map
-    have zeros : (((s.step.lanes s.formula).map (sum t)).map fun _ => hold (zero : t.Number F)) =
+    have zeros : (((s.step.lanes s.formula).map (sum t)).map fun _ => hold (zero : t.Number)) =
         (s.step.lanes s.formula).map fun _ => hold zero := List.map_map
     rw [terms_, zeros]
     obtain ⟨before, result⟩ := andThen_sound (R := Loads s sources id) (W := Stores s output id)
       sources (fun vs => finish sources output ⟨BitVec.ofNat 32 id, 1, none⟩
-        (((s.step.lanes s.formula).map (sum t)).zip (vs.map (compute .add · (hold (zero : t.Number F))))))
+        (((s.step.lanes s.formula).map (sum t)).zip (vs.map (compute .add · (hold (zero : t.Number))))))
       m s.limit _ _ sums room (fun k i inside => ⟨k, i, inside, rfl⟩) (by dsimp only; rw [last]; exact within)
     refine ⟨before, fun e inside own => ?_⟩
     refine (congrFun result _).trans ?_
@@ -1012,8 +1061,8 @@ theorem thread_sound (s : Stage) (sources : Nat → Range) (output : Range) (m :
 
 -- For every order of all loads and stores, no two threads race, and the output has
 -- the values of the stage. All other memory stays as it is.
-theorem run_sound (s : Stage) (sources : Nat → Range) (output : Range) (turns : List Nat)
-    (m : Flat (t.Number F)) (bounded : s.Bounded) (room : ∀ k, s.limit k ≤ (sources k).length)
+theorem run_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : Range) (turns : List Nat)
+    (m : Flat (t.Number)) (bounded : s.Bounded) (room : ∀ k, s.limit k ≤ (sources k).length)
     (space : s.step.guard ≤ output.length)
     (apart : ∀ k i j, i < s.limit k → j < output.length → (sources k).start + i ≠ output.start + j)
     (enough : ∀ id < s.step.groups * width s.step.gpu, (shader t s).accesses ≤ turns.count id) :

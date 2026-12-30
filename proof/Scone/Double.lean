@@ -280,7 +280,7 @@ theorem fits_exact (a : Bool) (n : Nat) (fits : Fits n) : binary32.round 0 a n =
 namespace Host
 
 -- An OCaml float is a number of binary64. These are the forms in the bodies of `flush`
--- and `apply`, where x and y are the arguments, and op is the operation that `apply` gets.
+-- and `apply`, where x and y are the operands, and op is the operation that `apply` gets.
 inductive Calc where
   | x
   | y
@@ -288,10 +288,9 @@ inductive Calc where
   | zeroOf (a : Calc)           -- Float.copy_sign 0. a
   | flush (a : Calc)
   | operation (a b : Calc)      -- op a b
-  | single (a : Calc)           -- Int32.float_of_bits (Int32.bits_of_float a)
 
 def flushBody : Calc := .whenTiny .x (.zeroOf .x) .x
-def applyBody : Calc := .single (.flush (.operation (.flush .x) (.flush .y)))
+def applyBody : Calc := .flush (.operation (.flush .x) (.flush .y))
 
 def tinyDouble : Real → Bool
   | .finite _ n => n < tiny
@@ -317,14 +316,15 @@ def Calc.eval (flush : Real → Option Real) (op : Real → Real → Real) (x y 
   | .zeroOf a => do zeroLike (← a.eval flush op x y)
   | .flush a => do flush (← a.eval flush op x y)
   | .operation a b => do return op (← a.eval flush op x y) (← b.eval flush op x y)
-  | .single a => do return decode (bitsOfFloat (← a.eval flush op x y))
 
 -- The arguments of `apply`: +. -. *. Float.min and Float.max. The result of the first three
 -- is the closest number of binary64.
 def double (op : Arith) : Real → Real → Real := Real.apply binary64.round op
 
 def flush (x : Real) : Option Real := flushBody.eval (fun _ => none) (fun _ _ => .nan) x .nan
-def apply (op : Arith) (x y : Real) : Option Real := applyBody.eval flush (double op) x y
+-- From bits to bits. Every number of binary32 is one of binary64.
+def apply (op : Arith) (a b : Word) : Option Word :=
+  (applyBody.eval flush (double op) (decode a) (decode b)).map bitsOfFloat
 
 def Calc.text : Calc → String
   | .x => "x"
@@ -333,7 +333,6 @@ def Calc.text : Calc → String
   | .zeroOf a => "Float.copy_sign 0. " ++ a.text
   | .flush a => "flush " ++ (match a with | .x | .y => a.text | _ => "(" ++ a.text ++ ")")
   | .operation a b => "op (" ++ a.text ++ ") (" ++ b.text ++ ")"
-  | .single a => "Int32.float_of_bits (Int32.bits_of_float (" ++ a.text ++ "))"
 
 def doubleName : Arith → String
   | .add => "( +. )"
@@ -343,15 +342,17 @@ def doubleName : Arith → String
   | .maximum => "Float.max"
 
 def calculation : String :=
-  "(* f32 numbers as OCaml floats, which have enough digits: rounding to them first changes\n" ++
-  "   no result. Exact numbers below 2^-126 become zeros, before and after an operation. *)\n" ++
+  "(* An operation on f32 numbers is one on OCaml floats, which have enough digits: rounding to\n" ++
+  "   them first changes no result. Exact numbers below 2^-126 become zeros, before and after it.\n" ++
+  "   A conversion on a processor that does this for all f32 numbers changes nothing more. *)\n" ++
   "let flush x = " ++ flushBody.text ++ "\n" ++
-  "let apply op x y =\n  " ++ applyBody.text ++ "\n" ++
+  "let apply op a b =\n" ++
+  "  let x = Int32.float_of_bits a and y = Int32.float_of_bits b in\n" ++
+  "  Int32.bits_of_float (" ++ applyBody.text ++ ")\n" ++
   "let f32 =\n" ++
-  "  { float = true; word = Int32.float_of_bits; add = apply " ++ doubleName .add ++
-  "; sub = apply " ++ doubleName .sub ++ ";\n" ++
-  "    mul = apply " ++ doubleName .mul ++ "; minimum = apply " ++ doubleName .minimum ++
-  "; maximum = apply " ++ doubleName .maximum ++ " }\n"
+  "  { float = true; add = apply " ++ doubleName .add ++ "; sub = apply " ++ doubleName .sub ++
+  "; mul = apply " ++ doubleName .mul ++ ";\n" ++
+  "    minimum = apply " ++ doubleName .minimum ++ "; maximum = apply " ++ doubleName .maximum ++ " }\n"
 
 /-! ## Their result -/
 
@@ -362,8 +363,8 @@ theorem flush_eval (x : Real) : flush x = some x.flush := by
       simp [flush, flushBody, Calc.eval, tinyDouble, zeroLike, Real.flush, h]
   | _ => rfl
 
-theorem apply_eval (op : Arith) (x y : Real) :
-    apply op x y = some (decode (bitsOfFloat (double op x.flush y.flush).flush)) := by
+theorem apply_eval (op : Arith) (a b : Word) :
+    apply op a b = some (bitsOfFloat (double op (decode a).flush (decode b).flush).flush) := by
   simp [apply, applyBody, Calc.eval, flush_eval]
 
 -- What `flush` leaves of a number of binary32.
@@ -567,12 +568,13 @@ theorem agree_mul (x y : Real) (hx : Normal x) (hy : Normal y) :
       · exact Nat.mul_lt_mul_right (Nat.two_pow_pos 1074)
 
 /-- For all bits of the two operands, the host computes what the definition says. -/
-theorem apply_sound (op : Arith) (x y : F32) : apply op x.real y.real = some (F32.apply op x y).real := by
-  have hx := flush_normal x.real (decode_single x.1)
-  have hy := flush_normal y.real (decode_single y.1)
-  have agree : Agree (double op x.real.flush y.real.flush) (Real.apply finish32 op x.real.flush y.real.flush) := by
-    generalize x.real.flush = x at *
-    generalize y.real.flush = y at *
+theorem apply_sound (op : Arith) (a b : Word) : apply op a b = some (F32.apply op (.word a) (.word b)).1 := by
+  have real : ∀ a, (F32.word a).real = decode a := decode_canonical
+  have hx := flush_normal (decode a) (decode_single a)
+  have hy := flush_normal (decode b) (decode_single b)
+  have agree : Agree (double op (decode a).flush (decode b).flush) (Real.apply finish32 op (decode a).flush (decode b).flush) := by
+    generalize (decode a).flush = x at *
+    generalize (decode b).flush = y at *
     cases op with
     | add => exact agree_add x y hx hy
     | sub => exact agree_add x y.negate hx hy.negate
@@ -590,10 +592,8 @@ theorem apply_sound (op : Arith) (x y : F32) : apply op x.real y.real = some (F3
       · exact agree_normal .nan
       · split <;> exact agree_normal (by assumption)
   rw [apply_eval, agree.1]
-  have single := agree.2
-  show some (decode (encode (Real.apply finish32 op x.real.flush y.real.flush))) =
-    some (decode (canonical (encode (Real.apply finish32 op x.real.flush y.real.flush))))
-  rw [decode_canonical]
+  show _ = some (canonical (encode (Real.apply finish32 op (F32.word a).real.flush (F32.word b).real.flush)))
+  rw [real, real, canonical_encode _ agree.2]
 
 end Host
 end Scone

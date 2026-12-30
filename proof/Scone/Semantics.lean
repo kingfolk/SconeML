@@ -1,8 +1,8 @@
 import Std
 
 /- The source language: graphs over tensors of i32 or f32 numbers. This file is
-the definition that all other statements refer to. It has no notion of a device,
-a buffer or a plan. -/
+the definition that all other statements refer to, together with that of f32 numbers
+in Float.lean. It has no notion of a device, a buffer or a plan. -/
 namespace Scone
 abbrev Word := BitVec 32
 
@@ -49,22 +49,6 @@ instance : Arithmetic Word where
     | .maximum, x, y => if x.toInt < y.toInt then y else x
   assoc _ := BitVec.add_assoc
   zeros _ x := ⟨BitVec.add_zero x, BitVec.zero_add x⟩
-
--- What a machine does with f32 numbers. A statement about all of these says
--- that a result has the operations and the order of the program, whatever the
--- rounding of a single one is. NaNs that differ in their bits are one number.
-structure Floats where
-  Number : Type
-  word : Word → Number
-  apply : Arith → Number → Number → Number
-
-def Element.Number (F : Floats) : Element → Type
-  | .i32 => Word
-  | .f32 => F.Number
-
-instance (F : Floats) : (e : Element) → Arithmetic (e.Number F)
-  | .i32 => inferInstanceAs (Arithmetic Word)
-  | .f32 => ⟨.f32, F.word, F.apply, nofun, nofun⟩
 
 /-! ## Tensors -/
 

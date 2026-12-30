@@ -40,8 +40,8 @@ with a launch that shows the error.
 A separate program, built from Lean, accepts or rejects each plan before it runs, and the record of
 each run before its result is returned. If it accepts both, the result is the value of
 the program text. The [statement](trusted-base.md#the-statement) and the
-[assumptions](trusted-base.md#the-assumptions) are written down in one place. For f32 the proof covers which
-operations are done in which order, and an assumption covers what a single one gives.
+[assumptions](trusted-base.md#the-assumptions) are written down in one place. For f32 the proof says which
+bits the result has. An assumption covers what a single `+`, `-` or `*` of the GPU gives, and a float of 64 bits on the host.
 
 If something goes wrong, there is an exception and no result. A plan can be slower than a session, and it
 is rejected if the program needs something that the small language does not have.

@@ -14,10 +14,10 @@ private def run (e : Exp) (env : Env Word := []) := e.eval none none none env
 #guard run (.remainder (.int 7) (.int 2)) == some (.int 1)
 #guard run (.quotient (.var "n") (.int 2)) [("n", .int (-7))] == none
 #guard run (.remainder (.int 7) (.int 0)) == none
-#guard run (.get (.var "a") (.int 1)) [("a", .array [7, 8])] == some (.number 8)
-#guard run (.get (.var "a") (.int 2)) [("a", .array [7, 8])] == none
-#guard run (.get (.var "a") (.var "i")) [("a", .array [7, 8]), ("i", .int (-1))] == none
-#guard run (.cond (.less (.int 2) (.int 1)) (.get (.var "a") (.int 2)) (.constant .zero))
+#guard run (.element (.var "a") (.int 1)) [("a", .array [7, 8])] == some (.number 8)
+#guard run (.element (.var "a") (.int 2)) [("a", .array [7, 8])] == none
+#guard run (.element (.var "a") (.var "i")) [("a", .array [7, 8]), ("i", .int (-1))] == none
+#guard run (.cond (.less (.int 2) (.int 1)) (.element (.var "a") (.int 2)) (.constant .zero))
   [("a", .array [7, 8])] == some (.number 0)
 #guard run (.arith .add (.var "x") (.var "x")) [("x", .number 0x80000000)] == some (.number 0)
 #guard run (.arith .add .zero .zero) == none
@@ -69,9 +69,11 @@ private def columns : Tree := .load 0 (.sum .thread (.product .term 3))
 
 -- The same tree for f32.
 -- Numbers that are the text of their computation show the order of operations.
-private def symbols : Floats := ⟨String, hex, fun op a b => s!"({a} {op.name} {b})"⟩
-private instance : BEq (Element.f32.Number symbols) := inferInstanceAs (BEq String)
-private def names : List (List (Element.f32.Number symbols)) := [["a", "b"], ["c"]]
+private def Symbol := String
+private instance : ToString Symbol := inferInstanceAs (ToString String)
+private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", nofun, nofun⟩
+private instance : BEq Symbol := inferInstanceAs (BEq String)
+private def names : List (List Symbol) := [["a", "b"], ["c"]]
 #guard code .f32 2 none tree ==
   some "host f32 2 (mul (add (load x0 (global_id 0)) (f32 0xfffffffb)) (load x1 (u32 0)))"
 #guard stage .f32 names 2 none tree ==
@@ -81,5 +83,17 @@ private def names : List (List (Element.f32.Number symbols)) := [["a", "b"], ["c
   some ["(((00000000 add (a mul c)) add (b mul c)) add 00000000)"]
 #guard stage .i32 names 2 none tree == none  -- the operations of another type
 
+-- The bits of f32 numbers. A stage without an operation keeps all of them, also those of a
+-- NaN and of numbers below 2^-126. An operation takes these as zeros.
+private def odd : List Bits := [⟨1⟩, ⟨0x80000001⟩, ⟨0x7fa00001⟩, ⟨0xffc12345⟩]
+#guard stage .f32 [odd] 4 none (.load 0 .thread) == some odd
+#guard stage .f32 [odd] 4 none (.binary .add (.load 0 .thread) (.constant 0x80000000)) ==
+  some [⟨0⟩, ⟨0x80000000⟩, ⟨quiet⟩, ⟨quiet⟩]
+-- 2^24 + 1 + 1 in this order is 2^24.
+#guard stage .f32 (α := Bits) [[⟨0x4b800000⟩, ⟨0x3f800000⟩, ⟨0x3f800000⟩]] 1 (some 3) (.load 0 .term) == some [⟨0x4b800000⟩]
+#guard stage .f32 (α := Bits) [[⟨0x3f800000⟩, ⟨0x3f800000⟩, ⟨0x4b800000⟩]] 1 (some 3) (.load 0 .term) == some [⟨0x4b800001⟩]
+
 /-- info: 'Scone.Host.stage_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.stage_sound
+/-- info: 'Scone.Host.bits_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Host.bits_sound

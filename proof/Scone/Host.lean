@@ -49,8 +49,9 @@ inductive Exp where
   | quotient (a b : Exp)
   | remainder (a b : Exp)
   | less (a b : Exp)
-  | get (a i : Exp)
-  | constant (a : Exp)            -- numbers.word
+  | get (a i : Exp)               -- a.(i), one of the sources
+  | element (a i : Exp)           -- get a i, an element of a source
+  | constant (a : Exp)            -- the number with these bits, which is the same int32
   | arith (op : Arith) (a b : Exp) -- numbers.add
   | concat (a b : Exp)
   | decimal (a : Exp)             -- string_of_int
@@ -94,8 +95,8 @@ abbrev Env (α : Type) := List (String × Value α)
 
 variable {α : Type} [Arithmetic α]
 
--- The record `numbers` has the operations of the type of the elements. The one
--- for i32 consists of functions of Int32. For f32 see `Floats`, and Double.lean.
+-- The record `numbers` has the operations of the type of the elements, on the bits of
+-- numbers. The one for i32 consists of functions of Int32. For f32 see `Bits` below.
 def Exp.eval (left right inner : Option (Value α)) (env : Env α) : Exp → Option (Value α)
   | .var x => env.lookup x
   | .int n => native n
@@ -125,12 +126,13 @@ def Exp.eval (left right inner : Option (Value α)) (env : Env α) : Exp → Opt
     let .int y ← b.eval left right inner env | none
     return .bool (decide (x < y))
   | .get a i => do
-    let xs ← a.eval left right inner env
+    let .arrays xss ← a.eval left right inner env | none
     let .int i ← i.eval left right inner env | none
-    match xs with
-    | .array xs => (at_ xs i).map .number
-    | .arrays xss => (at_ xss i).map .array
-    | _ => none
+    (at_ xss i).map .array
+  | .element a i => do
+    let .array xs ← a.eval left right inner env | none
+    let .int i ← i.eval left right inner env | none
+    (at_ xs i).map .number
   | .constant a => do
     let .word x ← a.eval left right inner env | none
     return .number (Arithmetic.word x)
@@ -184,6 +186,7 @@ def Fun.eval (f : Fun) (args : Env α) : Tree → Option (Value α)
 
 def Exp.atomic : Exp → Bool
   | .var _ | .int _ | .zero | .quote _ | .get _ _ => true
+  | .constant a => a.atomic
   | _ => false
 
 def Exp.isConcat : Exp → Bool
@@ -212,7 +215,8 @@ def Exp.text (call inner : String) : Exp → String
     paren a.atomic (a.text call inner) ++ " mod " ++ paren b.atomic (b.text call inner)
   | .less a b => paren a.atomic (a.text call inner) ++ " < " ++ paren b.atomic (b.text call inner)
   | .get a i => paren a.atomic (a.text call inner) ++ ".(" ++ i.text call inner ++ ")"
-  | .constant a => "numbers.word " ++ paren a.atomic (a.text call inner)
+  | .element a i => "get " ++ paren a.atomic (a.text call inner) ++ " " ++ paren i.atomic (i.text call inner)
+  | .constant a => a.text call inner
   | .arith op a b => "numbers." ++ op.name ++ " " ++ paren a.atomic (a.text call inner) ++ " " ++
     paren b.atomic (b.text call inner)
   | .concat a b => paren a.atomic (a.text call inner) ++ " ^ " ++
@@ -308,15 +312,15 @@ def evalFun : Fun where
   name := "eval"
   params := ["numbers", "sources", "i", "term"]
   index := indexFun
-  load := .get (.get (.var "sources") (.var "k")) .inner
+  load := .element (.get (.var "sources") (.var "k")) .inner
   constant := .constant (.var "bits")
   binary op := .arith op .first .second
   padded := .bind "j" .inner
-    (.cond (.less (.var "j") (.var "n")) (.get (.get (.var "sources") (.int 0)) (.var "j"))
+    (.cond (.less (.var "j") (.var "n")) (.element (.get (.var "sources") (.int 0)) (.var "j"))
       (.constant .zero))
 
 -- The instructions of a host stage, and its execution. OCaml calls the function
--- of Array.init for all indices below the length, which must not be negative.
+-- of Array1.init for all indices below the length, which must not be negative.
 -- The function `sum` of the program calls its argument for 0, 1 and so on, and
 -- adds zero to the last total.
 def code (e : Element) (guard : Int) (terms : Option Int) (t : Tree) : Option String := do
@@ -358,18 +362,20 @@ def program : String :=
   "  | Word of int32 (* the number with these bits *)\n" ++
   "  | Apply of operation * formula * formula\n" ++
   "  | Padded of index * int (* one of the first source, or zero past the length *)\n\n" ++
-  "(* The elements of the tensors. *)\n" ++
-  "type 'a numbers = {\n" ++
+  "(* The elements of a tensor, as the bits of the numbers. Nothing converts them. *)\n" ++
+  "type words = (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t\n" ++
+  "let get (words : words) i = words.{i}\n\n" ++
+  "(* The operations on them. *)\n" ++
+  "type numbers = {\n" ++
   "  float : bool;\n" ++
-  "  word : int32 -> 'a;\n" ++
-  "  add : 'a -> 'a -> 'a;\n" ++
-  "  sub : 'a -> 'a -> 'a;\n" ++
-  "  mul : 'a -> 'a -> 'a;\n" ++
-  "  minimum : 'a -> 'a -> 'a;\n" ++
-  "  maximum : 'a -> 'a -> 'a;\n" ++
+  "  add : int32 -> int32 -> int32;\n" ++
+  "  sub : int32 -> int32 -> int32;\n" ++
+  "  mul : int32 -> int32 -> int32;\n" ++
+  "  minimum : int32 -> int32 -> int32;\n" ++
+  "  maximum : int32 -> int32 -> int32;\n" ++
   "}\n\n" ++
   "let i32 =\n" ++
-  "  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;\n" ++
+  "  { float = false; add = Int32.add; sub = Int32.sub; mul = Int32.mul;\n" ++
   "    minimum = Int32.min; maximum = Int32.max }\n\n" ++
   calculation ++ "\n" ++
   placeFun.text ++ "\n" ++ indexFun.text ++ "\n" ++ textFun.text ++ "\n" ++ evalFun.text ++ "\n" ++
@@ -378,14 +384,13 @@ def program : String :=
   "  ^ (match terms with None -> \"\" | Some n -> \"sum \" ^ string_of_int n ^ \" \")\n" ++
   "  ^ text numbers.float false formula\n\n" ++
   "let sum numbers n f =\n" ++
-  "  let zero = numbers.word 0l in\n" ++
   "  let rec from term total =\n" ++
   "    if term < n then from (term + 1) (numbers.add total (f term))\n" ++
-  "    else numbers.add total zero\n" ++
+  "    else numbers.add total 0l\n" ++
   "  in\n" ++
-  "  from 0 zero\n\n" ++
+  "  from 0 0l\n\n" ++
   "let stage numbers sources guard terms formula =\n" ++
-  "  Array.init guard (fun i ->\n" ++
+  "  Bigarray.(Array1.init Int32 C_layout) guard (fun i ->\n" ++
   "      match terms with\n" ++
   "      | None -> eval numbers sources i 0 formula\n" ++
   "      | Some n -> sum numbers n (fun term -> eval numbers sources i term formula))\n"
@@ -809,5 +814,112 @@ theorem stage_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded
     cases terms : s.step.terms with
     | none => exact value ⟨i, 0⟩ (below.1 terms)
     | some n => exact sum_some n _ _ fun k hk => value ⟨i, k⟩ (below.2 n terms k hk)
+
+/-! ## Numbers and their bits -/
+
+-- What an f32 stage computes with: the record `f32` on the bits. The functions of
+-- Double.lean have a result for all of them (`apply_sound`), so the zero is never used.
+structure Bits where
+  bits : Word
+  deriving BEq
+
+instance : Arithmetic Bits :=
+  ⟨.f32, Bits.mk, fun op x y => ⟨(apply op x.bits y.bits).getD 0⟩, nofun, nofun⟩
+
+-- What OCaml holds for a number of a program.
+def Number : Element → Type
+  | .i32 => Word
+  | .f32 => Bits
+
+instance : (t : Element) → Arithmetic (Number t)
+  | .i32 => inferInstanceAs (Arithmetic Word)
+  | .f32 => inferInstanceAs (Arithmetic Bits)
+
+variable {t : Element}
+
+theorem number_element (t : Element) : Element.of (Number t) = t := by cases t <;> rfl
+
+def number : {t : Element} → Number t → t.Number
+  | .i32, x => x
+  | .f32, x => F32.word x.bits
+
+def bits : {t : Element} → t.Number → Number t
+  | .i32, x => x
+  | .f32, x => ⟨x.1⟩
+
+theorem number_bits (x : t.Number) : number (bits x) = x := by
+  cases t with
+  | i32 => rfl
+  | f32 => exact Subtype.ext x.2
+
+-- This is where the proofs about binary64 enter.
+theorem number_apply (op : Arith) (x y : Number t) :
+    number (op.apply x y) = op.apply (number x) (number y) := by
+  cases t with
+  | i32 => rfl
+  | f32 =>
+    show F32.word ((apply op x.bits y.bits).getD 0) = F32.apply op (.word x.bits) (.word y.bits)
+    rw [apply_sound]
+    exact Subtype.ext (F32.apply op _ _).2
+
+theorem number_word (v : Word) : number (Arithmetic.word v : Number t) = Arithmetic.word v := by
+  cases t <;> rfl
+
+theorem number_formula (data : Nat → Nat → Number t) (p : Point) (f : Formula) :
+    number (f.evalAt data p) = f.evalAt (fun k i => number (data k i)) p := by
+  induction f with
+  | load k e => rfl
+  | constant v => exact number_word v
+  | binary op a b ha hb => simp only [Formula.evalAt, number_apply, ha, hb]
+  | padded e n =>
+    simp only [Formula.evalAt]
+    split
+    · rfl
+    · exact number_word 0
+
+theorem number_fold (n : Nat) (f : Nat → Number t) : number (fold n f) = fold n fun k => number (f k) := by
+  have : ∀ (ks : List Nat) (total : Number t),
+      number (ks.foldl (fun total k => Arith.add.apply total (f k)) total) =
+        ks.foldl (fun total k => Arith.add.apply total (number (f k))) (number total) := by
+    intro ks
+    induction ks with
+    | nil => intros; rfl
+    | cons k ks ih => intro total; simp only [List.foldl_cons, ih, number_apply]
+  exact (this _ _).trans (by rw [zero, number_word]; rfl)
+
+theorem number_value (s : Stage) (data : Nat → Nat → Number t) (i : Nat) :
+    number (s.value data i) = s.value (fun k i => number (data k i)) i := by
+  unfold Stage.value
+  cases s.step.terms with
+  | none => exact number_formula data _ _
+  | some n =>
+    simp only [number_apply, number_fold, number_formula]
+    rw [zero, number_word]; rfl
+
+theorem number_output (s : Stage) (sources : List (List (Number t))) :
+    (s.output sources).map number = s.output (sources.map (·.map number)) := by
+  apply List.ext_getElem (by simp [Stage.output])
+  intro i _ _
+  simp only [Stage.output, List.getElem_map, List.getElem_ofFn, number_value]
+  congr 1
+  funext k j
+  simp only [fetchFrom, readZero, List.getElem?_map]
+  cases sources[k]? with
+  | none => exact number_word 0
+  | some xs =>
+    simp only [Option.map_some, Option.getD_some, List.getElem?_map]
+    cases xs[j]? with
+    | none => exact number_word 0
+    | some x => rfl
+
+-- For all bits of the sources, also for every form of a NaN, the output has the bits of the
+-- numbers that the stage means.
+theorem bits_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded)
+    (sources : List (List (Number t))) (enough : ∀ k, s.limit k ≤ (sources[k]?.getD []).length)
+    (e : Element) (guard : Int) (terms : Option Int) (tree : Tree)
+    (text : code e guard terms tree = some (emit t s)) :
+    (stage e sources guard terms tree).map (·.map number) = some (s.output (sources.map (·.map number))) := by
+  rw [stage_sound s host bounded sources enough e guard terms tree (by rw [number_element]; exact text),
+    Option.map_some, number_output]
 
 end Scone.Host

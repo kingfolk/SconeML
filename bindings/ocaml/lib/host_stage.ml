@@ -14,29 +14,34 @@ type formula =
   | Apply of operation * formula * formula
   | Padded of index * int (* one of the first source, or zero past the length *)
 
-(* The elements of the tensors. *)
-type 'a numbers = {
+(* The elements of a tensor, as the bits of the numbers. Nothing converts them. *)
+type words = (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t
+let get (words : words) i = words.{i}
+
+(* The operations on them. *)
+type numbers = {
   float : bool;
-  word : int32 -> 'a;
-  add : 'a -> 'a -> 'a;
-  sub : 'a -> 'a -> 'a;
-  mul : 'a -> 'a -> 'a;
-  minimum : 'a -> 'a -> 'a;
-  maximum : 'a -> 'a -> 'a;
+  add : int32 -> int32 -> int32;
+  sub : int32 -> int32 -> int32;
+  mul : int32 -> int32 -> int32;
+  minimum : int32 -> int32 -> int32;
+  maximum : int32 -> int32 -> int32;
 }
 
 let i32 =
-  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;
+  { float = false; add = Int32.add; sub = Int32.sub; mul = Int32.mul;
     minimum = Int32.min; maximum = Int32.max }
 
-(* f32 numbers as OCaml floats, which have enough digits: rounding to them first changes
-   no result. Exact numbers below 2^-126 become zeros, before and after an operation. *)
+(* An operation on f32 numbers is one on OCaml floats, which have enough digits: rounding to
+   them first changes no result. Exact numbers below 2^-126 become zeros, before and after it.
+   A conversion on a processor that does this for all f32 numbers changes nothing more. *)
 let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x
-let apply op x y =
-  Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y))))
+let apply op a b =
+  let x = Int32.float_of_bits a and y = Int32.float_of_bits b in
+  Int32.bits_of_float (flush (op (flush x) (flush y)))
 let f32 =
-  { float = true; word = Int32.float_of_bits; add = apply ( +. ); sub = apply ( -. );
-    mul = apply ( *. ); minimum = apply Float.min; maximum = apply Float.max }
+  { float = true; add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. );
+    minimum = apply Float.min; maximum = apply Float.max }
 
 let rec place = function
   | Thread -> "(global_id 0)"
@@ -69,8 +74,8 @@ let rec text float gpu = function
     "(select (lt " ^ j ^ " (u32 " ^ (string_of_int n) ^ ")) (load x0 " ^ j ^ (if float then (if gpu then ") (bits f32 (add (u32 0) (sub (group_count 1) (u32 1)))))" else ") (f32 0x00000000))") else ") (i32 0))")
 
 let rec eval numbers sources i term = function
-  | Load (k,at) -> sources.(k).(index i term at)
-  | Word bits -> numbers.word bits
+  | Load (k,at) -> get sources.(k) (index i term at)
+  | Word bits -> bits
   | Apply (Plus,a,b) -> numbers.add (eval numbers sources i term a) (eval numbers sources i term b)
   | Apply (Minus,a,b) -> numbers.sub (eval numbers sources i term a) (eval numbers sources i term b)
   | Apply (Times,a,b) -> numbers.mul (eval numbers sources i term a) (eval numbers sources i term b)
@@ -78,7 +83,7 @@ let rec eval numbers sources i term = function
   | Apply (Maximum,a,b) -> numbers.maximum (eval numbers sources i term a) (eval numbers sources i term b)
   | Padded (at,n) ->
     let j = index i term at in
-    if j < n then sources.(0).(j) else (numbers.word 0l)
+    if j < n then (get sources.(0) j) else 0l
 
 let code numbers guard terms formula =
   "host " ^ (if numbers.float then "f32" else "i32") ^ " " ^ string_of_int guard ^ " "
@@ -86,15 +91,14 @@ let code numbers guard terms formula =
   ^ text numbers.float false formula
 
 let sum numbers n f =
-  let zero = numbers.word 0l in
   let rec from term total =
     if term < n then from (term + 1) (numbers.add total (f term))
-    else numbers.add total zero
+    else numbers.add total 0l
   in
-  from 0 zero
+  from 0 0l
 
 let stage numbers sources guard terms formula =
-  Array.init guard (fun i ->
+  Bigarray.(Array1.init Int32 C_layout) guard (fun i ->
       match terms with
       | None -> eval numbers sources i 0 formula
       | Some n -> sum numbers n (fun term -> eval numbers sources i term formula))

@@ -171,11 +171,11 @@ private def readWords (text : String) : Option (List Word) :=
     | n+1, cs => do return (← readHex ⟨cs.take 8⟩) :: (← split n (cs.drop 8))
   split text.length text.toList
 
-private def bits : {t : Element} → t.Number ieee → Word
+private def bits : {t : Element} → t.Number → Word
   | .i32, x => x
   | .f32, x => x.1
 
-private def readDatum (t : Element) (s : Shape) (text : String) : Option (Datum (t.Number ieee)) := do
+private def readDatum (t : Element) (s : Shape) (text : String) : Option (Datum (t.Number)) := do
   let xs ← readWords text
   if sized : (xs.map Arithmetic.word).length = size s then some ⟨s, xs.map Arithmetic.word, sized⟩ else none
 
@@ -239,22 +239,27 @@ shapes, and a result that such a run returns is this value: for every order of t
 loads and stores of all threads, whatever the memory held before, and also if some
 stages may fail.
 
-`F` is what the machine computes for a single `+`, `-` or `*` of f32 numbers. The
-theorem holds for each `F`, so a result has exactly the operations of the program
-in its order. Programs of i32 do not depend on it.
+The value is that of the definition in Semantics.lean and Float.lean, for i32 and f32
+numbers. So for f32 the result has these bits, on the host and on the device and in a
+plan that uses both. Only the bits of a NaN are open: all of them are one number here.
+
+The hypothesis `Rounds` is about the device: a single `+`, `-` or `*` of float gives what
+the definition says. For i32 it says nothing. The host needs no such hypothesis, since
+its sequence of binary64 operations is proven to give these bits.
 
 The hypotheses `Printed` and `Complete` say that the binding holds the trees that
 it printed and that the device runs each thread of a grid to its end. What else is
 assumed is not visible here: see docs/trusted-base.md. -/
-theorem verified (F : Floats) (program : Program) (e : Evidence) (events : List Event)
+theorem verified (program : Program) (e : Evidence) (events : List Event)
+    [Metal.Device] [Metal.Rounds e.graph.element]
     (source : e.program = some program) (plain : e.plain = true)
     (accepted : judge ("queue" :: traceText events :: e.arguments) = .accepted) :
     ∃ stages, compile e.graph e.plan = some stages ∧
-      ∀ inputs : List (Datum (e.graph.element.Number F)),
+      ∀ inputs : List (Datum (e.graph.element.Number)),
         inputs.map Datum.shape = e.graph.inputs →
         ∃ value, program.Means inputs value ∧ value.shape = e.plan.shape ∧
           ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool)
-            (memory : Flat (e.graph.element.Number F)),
+            (memory : Flat (e.graph.element.Number)),
             Printed e.graph.element held stages 1 → Complete e.graph.element turns stages 1 →
             let result := process e.plan stages held turns (layout (blocks events)) success
               inputs memory
@@ -272,7 +277,7 @@ theorem verified (F : Floats) (program : Program) (e : Evidence) (events : List 
   refine ⟨stages, compiled, fun inputs shapes => ?_⟩
   obtain ⟨stages', d, compiled', means, shape, sound⟩ :=
     program_sound program f.graph f.plan f.code f.sources events' valid inputs
-      ⟨shapes, element_of F f.graph.element⟩
+      ⟨shapes, element_of f.graph.element⟩
   obtain rfl := Option.some.inj (compiled.symm.trans compiled')
   exact ⟨d, means, shape, sound⟩
 

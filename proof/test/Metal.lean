@@ -3,9 +3,15 @@ open Scone Scone.Metal
 
 -- Two buffers of three elements.
 private def b : Buffers Word := ⟨fun _ => 3, fun k i => BitVec.ofNat 32 (10*k + i)⟩
-private def exact : Floats := ⟨Unit, fun _ => (), fun _ _ _ => ()⟩  -- not used for i32
-private def words (xs : Option (List (Element.i32.Number exact))) : Option (List Word) := xs
-private def at_ (i : Nat) (e : Expr y) : Option (y.Value exact .i32) :=
+private def words (xs : Option (List Element.i32.Number)) : Option (List Word) := xs
+
+-- A device with other operations on f32, which show their order. No proof is about it. A
+-- device that follows the definition satisfies the hypothesis of the theorems.
+private instance strange : Device :=
+  ⟨fun o x y => .word (3 * x.1 + 5 * y.1 + match o with | .plus => 1 | .minus => 2 | .times => 3)⟩
+example : @Rounds ⟨fun o => F32.apply o.arith⟩ .f32 :=
+  @Rounds.mk ⟨fun o => F32.apply o.arith⟩ .f32 fun _ _ _ _ => rfl
+private def at_ (i : Nat) (e : Expr y) : Option (y.Value .i32) :=
   (e.reads (t := .i32) { thread := BitVec.ofNat 32 i, rows := 1 }).eval b
 
 -- An int is signed, a uint is not, and as_type keeps the bits.
@@ -40,7 +46,7 @@ private def memory : Flat Word := fun a => if a < 6 then BitVec.ofNat 32 (10*(a/
 private def parts (k : Nat) : Range := ⟨3*k, 3⟩
 private def add : Shader := ⟨2, 2, .value (.arith .add (.load 0 .thread) (.load 1 .thread))⟩
 private def out (id capacity : Nat) := words <|
-  (Threads.run ⟨memory, 1, fun _ => add.thread (F := exact) (t := .i32) parts ⟨6, capacity⟩ 1 id⟩
+  (Threads.run ⟨memory, 1, fun _ => add.thread (t := .i32) parts ⟨6, capacity⟩ 1 id⟩
     [0, 0, 0]).map (List.map · [6, 7, 8])
 #guard out 1 2 == some [99, 12, 99]
 #guard out 2 2 == some [99, 99, 99]
@@ -50,33 +56,42 @@ private def out (id capacity : Nat) := words <|
 -- A loop adds one load for each value of its counter. Without a loop there is none.
 private def row (guard terms : Word) : Shader := ⟨1, guard, .sums terms [⟨.load 0 .term, .thread, none⟩]⟩
 private def sums (s : Shader) := words <|
-  (s.run (F := exact) (t := .i32) parts ⟨6, 3⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate s.accesses 0) memory).map
+  (s.run (t := .i32) parts ⟨6, 3⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate s.accesses 0) memory).map
     (List.map · [6, 7])
 #guard sums (row 1 3) == some [3, 99]
 #guard sums (row 1 0) == some [0, 99]
 #guard sums (row 1 4) == none
 #guard sums (row 0 4) == some [99, 99]
 #guard sums { row 1 3 with body := .value (.load 0 .term) } == none
-#guard (loop (F := exact) (t := .i32) { thread := 0, rows := 1 } [.bits (.number 0x7fffffff), .load 0 .term] 2 [1, 5] 0).eval b ==
+#guard (loop (t := .i32) { thread := 0, rows := 1 } [.bits (.number 0x7fffffff), .load 0 .term] 2 [1, 5] 0).eval b ==
   some [-1, 6]
 
--- The same shader for f32. Each operation is one of the machine, in the order of the text.
--- Numbers that are the text of their computation show the order of operations.
-private def symbols : Floats := ⟨String, hex, fun op a b => s!"({a} {op.name} {b})"⟩
-private def names : Flat (Element.f32.Number symbols) := fun a =>
-  if a < 6 then s!"{["a", "b"].getD (a/3) ""}{a%3}" else "old"
-private instance : BEq (Element.f32.Number symbols) := inferInstanceAs (BEq String)
+-- The same shader for f32. Each `+`, `-` and `*` is one of the device, in the order of the text.
+private def a_ (i : Nat) : F32 := .word (1000 + BitVec.ofNat 32 i)
+private def b_ (i : Nat) : F32 := .word (2000 + BitVec.ofNat 32 i)
+private def old : F32 := .word 9
+private def names : Flat F32 := fun a => if a < 3 then a_ a else if a < 6 then b_ (a-3) else old
+private def add_ := strange.single .plus
+private def mul_ := strange.single .times
 private def scaled : Shader :=
   ⟨2, 2, .value (.arith .add (.arith .mul (.load 0 .thread) (constant .f32 0x3f000000)) (.load 1 .thread))⟩
 #guard scaled.statements .f32 ==
   "    a2[global_id.x] = ((a0[global_id.x] * as_type<float>((1056964608u + (group_count.y - 1u)))) + a1[global_id.x]);\n"
 private def one (s : Shader) (rows id : Nat) :=
-  (Threads.run ⟨names, 1, fun _ => s.thread parts ⟨6, 3⟩ rows id⟩ [0, 0, 0]).map (List.map · [6, 7, 8])
-#guard one scaled 1 1 == some ["old", "((a1 mul 3f000000) add b1)", "old"]
-#guard one (row 1 2) 1 0 == some ["(((00000000 add a0) add a1) add 00000000)", "old", "old"]
+  (Threads.run ⟨names, 1, fun _ => s.thread (t := .f32) parts ⟨6, 3⟩ rows id⟩ [0, 0, 0]).map (List.map · [6, 7, 8])
+#guard one scaled 1 1 == some [old, add_ (mul_ (a_ 1) (.word 0x3f000000)) (b_ 1), old]
+#guard one (row 1 2) 1 0 == some [add_ (add_ (add_ zero (a_ 0)) (a_ 1)) zero, old, old]
 
 -- The number is the one of the program only in a grid with one row of groups, as stages have.
-#guard one scaled 2 1 == some ["old", "((a1 mul 3f000001) add b1)", "old"]
+#guard one scaled 2 1 == some [old, add_ (mul_ (a_ 1) (.word 0x3f000001)) (b_ 1), old]
+-- The helpers k_minimum and k_maximum need nothing of the device, and take a NaN of any bits.
+private def extreme (op : Arith) (x y : Word) :=
+  (one ⟨1, 1, .value (.arith op (constant .f32 x) (constant .f32 y))⟩ 1 0).map (·.map (·.1))
+#guard extreme .minimum 0x80000000 0 == some [0x80000000, 9, 9]
+#guard extreme .minimum 0 0x80000000 == some [0x80000000, 9, 9]
+#guard extreme .maximum 0x80000000 0 == some [0, 9, 9]
+#guard extreme .maximum 0xffc12345 0x3f800000 == some [quiet, 9, 9]
+#guard extreme .maximum 0x80000001 0x80000000 == some [0x80000000, 9, 9]
 #guard (constant .i32 5).text .i32 0 == "as_type<int>(5u)"
 
 /-! ## A product in tiles -/
@@ -102,7 +117,7 @@ private def quick (s : Threads α) (turns : List Nat) : Option (Flat α) := do
 
 private def factors : Flat Word := fun a => if a < 16 then BitVec.ofNat 32 (a*a + 1) else 77
 private def multiplied (s : Shader) (order : List Nat) := words <|
-  (quick ⟨factors, 32, s.thread (F := exact) (t := .i32) (fun k => ⟨10*k, 10 - 4*k⟩) ⟨16, 15⟩ 1⟩ order).map
+  (quick ⟨factors, 32, s.thread (t := .i32) (fun k => ⟨10*k, 10 - 4*k⟩) ⟨16, 15⟩ 1⟩ order).map
     ((List.range 16).map fun i => · (16 + i))
 private def tiled := shader .i32 (product 3 1)
 private def expected : List Word :=

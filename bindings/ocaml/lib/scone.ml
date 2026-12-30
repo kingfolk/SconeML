@@ -1038,8 +1038,8 @@ module Verified = struct
     limits : int list; formula : H.formula
   }
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
-  (* How the buffers store the numbers, and what the host computes with them. *)
-  type format = Format : ('p,'host) C.element * 'host H.numbers -> format
+  (* How the buffers store the numbers, and what the host computes with their bits. *)
+  type format = Format : ('p,'host) C.element * H.numbers -> format
   type 'p t = {
     signature : (string * int) array; format : format; graph : graph; slot : int; checker : string; arguments : string list;
     code : (step * executable) list; lock : Mutex.t; mutable closed : bool
@@ -1484,10 +1484,11 @@ module Verified = struct
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
   (* Executes the same immutable tree that was serialized. It reads the
-     sources in order. *)
-  let host element numbers s sources output =
-    let xs = List.fold_left2 (fun xs count b -> B.read element ~count b :: xs) [] s.limits sources in
-    B.write element output (H.stage numbers (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
+     sources in order. All numbers are 32 bits here, and nothing converts them. *)
+  let words_of b count : H.words = B.copy_out b 0 (Array1.create Int32 c_layout count)
+  let host numbers s sources output =
+    let xs = List.fold_left2 (fun xs count b -> words_of b count :: xs) [] s.limits sources in
+    B.copy_in output 0 (H.stage numbers (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
 
   let launch grid s sources output =
     let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
@@ -1505,10 +1506,11 @@ module Verified = struct
     let signs = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in
     let n = Array.length signs in
     let count = n*n in
-    let pair k = Array.init count (fun i -> Int32.float_of_bits signs.(if k = 0 then i/n else i mod n)) in
+    let pair k = Array1.init Int32 c_layout count (fun i -> signs.(if k = 0 then i/n else i mod n)) in
     let x = H.Load (0,H.Thread) and y = H.Load (1,H.Thread) in
     let term k = H.Load (k,H.Sum (H.Product (H.Thread,2),H.Term)) in
-    let same a b = Int32.bits_of_float a = Int32.bits_of_float b || (Float.is_nan a && Float.is_nan b) in
+    let nan a = Int32.logand a 0x7fffffffl > 0x7f800000l in
+    let same a b = a = b || (nan a && nan b) in
     List.for_all (fun (kind,length,formula) ->
       let guard = count/length in
       let s = { kind;node=0;device=GPU;dst=0;count=length;guard;columns=0;groups=(guard+31)/32;
@@ -1517,10 +1519,11 @@ module Verified = struct
       let kernel = C.create_raw (code (Format (C.F32,H.f32)) s) 1 false in
       Fun.protect ~finally:(fun () -> C.close_raw kernel; List.iter B.close buffers) (fun () ->
         let output = List.nth buffers 2 and sources = List.filteri (fun k _ -> k < 2) buffers in
-        List.iteri (fun k b -> B.write C.F32 b (pair k)) sources;
+        List.iteri (fun k b -> B.copy_in b 0 (pair k)) sources;
         launch kernel s sources output;
         let expected = H.stage H.f32 [|pair 0;pair 1|] guard (terms s) formula in
-        Array.for_all2 same expected (B.read C.F32 ~count:guard output)))
+        let found = words_of output guard in
+        List.for_all (fun i -> same expected.{i} found.{i}) (List.init guard Fun.id)))
       [Map,1,x; Map,1,H.Apply (H.Plus,x,y); Map,1,H.Apply (H.Minus,x,y); Map,1,H.Apply (H.Times,x,y);
        (* A product and a sum in one step would round once. *)
        Map,1,H.Apply (H.Minus,H.Apply (H.Times,x,y),y);
@@ -1632,7 +1635,7 @@ module Verified = struct
            can stay in flight together on the ordered device queue. *)
         let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
         match k with
-        | Host_loop -> host element numbers s sources output
+        | Host_loop -> host numbers s sources output
         | Empty_grid -> assert (s.groups=0)
         | Metal_grid grid -> launch grid s sources output) p.code;
       let dimensions = Array.copy p.graph.shapes.(p.graph.root) and slot = slots.(p.slot) in
