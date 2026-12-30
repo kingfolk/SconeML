@@ -161,7 +161,8 @@ interpreter replay can refute the property.
   that is still running, do not count for `reads`.
 - Invariants over loops other than the one above are not found. Copy the fact into
   a condition, or index by loop counters.
-- A query stops after `~timeout` seconds, 5 by default. The linear pass
+- A query stops after `~timeout` seconds of real time, 5 by default, so a busy
+  computer may prove less. The linear pass
   reserves half of this budget to retry inconclusive queries with Z3’s
   default arithmetic engine. Only an `unsat` answer proves that the
   violation is impossible. The exact pass leaves unresolved

@@ -38,7 +38,8 @@ sconeml check examples/kernels/scale.kernel
 | 1 | no answer, for example because z3 is missing | a message on stderr |
 
 A kernel is read from a file, or from the standard input with `-`. `--timeout MS` limits each
-question to the solver, 5000 by default. A slower machine may prove less, but nothing wrong.
+question to the solver, 5000 by default. This is real time, so a slower or busy machine may prove
+less, but nothing wrong.
 
 ## Diagnostics
 

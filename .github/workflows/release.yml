@@ -1,7 +1,7 @@
 name: Release
 
-# A tag v* publishes a release. A pull request that touches the package, or a run by hand,
-# builds and checks the package only. See docs/releasing.md.
+# A tag v* publishes a release. A pull request that touches the package or changes the version,
+# or a run by hand, builds and checks the package only. See docs/releasing.md.
 on:
   push:
     tags: ["v*"]
@@ -14,6 +14,7 @@ on:
       - packages/**
       - test/abi/1.0/**
       - test/abi/answers-1.0.json
+      - bindings/ocaml/dune-project # has the version
       - bindings/ocaml/test/programs_1_0.ml
       - tools/package.sh
       - tools/validate-package.sh
