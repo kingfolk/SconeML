@@ -42,7 +42,8 @@ from the opam switch `sconeml`, and all cores but two unless `SCONEML_JOBS` is s
 `~/.cache/sconeml/z3`; `SCONEML_Z3_CACHE` names another folder, and `none` asks z3 everything.
 
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with
-the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers).
+the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers). The
+OCaml binding and the checker in Lean have jobs of their own.
 
 These jobs keep compiled objects with [ccache](https://ccache.dev), so a pull request compiles only
 what differs from the last run on main. Each run on main fills the cache; on macOS it only builds.
@@ -393,10 +394,10 @@ shader changes on purpose, change it there by hand too.
 The proofs are split into four tests each, which can run in parallel.
 
 `matmul_kernel_family_contracts` looks at 177184 kernels, which takes minutes, and far longer with
-sanitizers. There, and on macOS on GitHub, it takes one of 16 blocked kernels, still with every pair
-of values of their shapes. All of them are checked by the Linux tests for x86-64 and arm64 and by a
-build on your machine. The CMake option `SCONEML_KERNEL_FAMILY_STEP` sets the size of the sample; 1
-is all kernels.
+sanitizers. It compares texts that do not depend on the machine, so on GitHub only the Linux tests for
+arm64 check all of them, as does a build on your machine. The other jobs take one of 16 blocked kernels,
+still with every pair of values of their shapes. The CMake option `SCONEML_KERNEL_FAMILY_STEP` sets the
+size of the sample; 1 is all kernels.
 
 ### Answers of z3
 
