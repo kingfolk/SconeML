@@ -5,6 +5,8 @@
 - Lean has a [definition](docs/f32-execution.md#the-definition-in-lean) of `+`, `-`, `*`, `min` and `max` of f32
   that gives the bits of each result, and the checker of plans [computes with it](docs/verified-plans.md#values-by-the-definition).
   It agrees with a second definition in Python for 126,080 results at the edges of the rules and between them.
+- Lean writes the f32 operations of [host stages](docs/verified-plans.md#host-stages) too, and proves for all
+  numbers that they give these bits, although OCaml computes with floats of 64 bits and rounds twice.
 
 ## 1.0.0 (2026-12-30)
 

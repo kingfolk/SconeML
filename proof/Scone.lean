@@ -9,6 +9,7 @@ import Scone.Parallel
 import Scone.Accesses
 import Scone.Threads
 import Scone.Metal
+import Scone.Double
 import Scone.Host
 import Scone.Execution
 import Scone.Text

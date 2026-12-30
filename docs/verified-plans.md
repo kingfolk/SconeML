@@ -358,8 +358,23 @@ Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has seven
 short functions: `place`, `text` and `code` print the instructions of a stage for the checker, and
 `index`, `eval`, `sum` and `stage` execute them. They get the operations of the type of the
-elements as a record: the functions of `Int32`, or those for f32 in `scone.ml`. CPU programs
+elements as a record: the functions of `Int32`, or `apply` for f32. CPU programs
 outside of `Verified` use LLVM and are not part of these proofs.
+
+An OCaml float has 64 bits, so an f32 operation on the host is a sequence:
+
+```ocaml
+let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x
+let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y))))
+```
+
+This rounds twice, first to 53 binary digits and then to 24, which can give another number than rounding
+once: `1 + 2^-24 + 2^-60` becomes `1` instead of the next number. `apply_sound` in
+[Double.lean](../proof/Scone/Double.lean) proves that this never happens to a sum, difference or product
+of two f32 numbers, and that `flush` finds exactly those results that are below 2<sup>-126</sup> before any
+rounding. So for all bits of both operands, the sequence gives the bits of the
+[definition](f32-execution.md#the-definition-in-lean), also for `Float.min` and `Float.max`. The proof takes
+for granted that `+.`, `-.` and `*.` round the exact result to the nearest float.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of

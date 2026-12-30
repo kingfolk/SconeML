@@ -1,4 +1,5 @@
 import Scone.Decimal
+import Scone.Double
 import Scone.Accesses
 
 /- The host executor. This file writes the OCaml source of the executor, says
@@ -94,7 +95,7 @@ abbrev Env (α : Type) := List (String × Value α)
 variable {α : Type} [Arithmetic α]
 
 -- The record `numbers` has the operations of the type of the elements. The one
--- for i32 consists of functions of Int32. For f32 see `Floats`.
+-- for i32 consists of functions of Int32. For f32 see `Floats`, and Double.lean.
 def Exp.eval (left right inner : Option (Value α)) (env : Env α) : Exp → Option (Value α)
   | .var x => env.lookup x
   | .int n => native n
@@ -370,6 +371,7 @@ def program : String :=
   "let i32 =\n" ++
   "  { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;\n" ++
   "    minimum = Int32.min; maximum = Int32.max }\n\n" ++
+  calculation ++ "\n" ++
   placeFun.text ++ "\n" ++ indexFun.text ++ "\n" ++ textFun.text ++ "\n" ++ evalFun.text ++ "\n" ++
   "let code numbers guard terms formula =\n" ++
   "  \"host \" ^ (if numbers.float then \"f32\" else \"i32\") ^ \" \" ^ string_of_int guard ^ \" \"\n" ++

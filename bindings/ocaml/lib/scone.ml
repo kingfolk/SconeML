@@ -1050,18 +1050,7 @@ module Verified = struct
   external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> bool -> string = "scone_graph"
 
-  (* What the proofs call F, a single operation on f32 numbers: exact numbers
-     below 2^-126 become zeros, before and after it, and the result is rounded
-     once. An OCaml float has enough digits for that. See docs/f32-execution.md. *)
-  let f32 =
-    let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x in
-    let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y)))) in
-    { H.float = true; word = Int32.float_of_bits;
-      add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. );
-      (* -0. is less than 0., and a NaN gives a NaN. *)
-      minimum = apply Float.min; maximum = apply Float.max }
-
-  (* These rules need the usual rounding, which C code can change for a thread.
+  (* The f32 operations of the host need the usual rounding, which C code can change for a thread.
      In every other mode one of these numbers is not 1. *)
   let require_nearest () =
     let one = Sys.opaque_identity 1. and tiny = Sys.opaque_identity 0x1p-60 in
@@ -1070,7 +1059,7 @@ module Verified = struct
 
   let format = function
     | 0 -> Format (C.I32,H.i32)
-    | 1 -> Format (C.F32,f32)
+    | 1 -> Format (C.F32,H.f32)
     | code -> invalid_arg ("verified programs are i32 or f32, not " ^ dtype_name code)
 
   let elements = Array.fold_left ( * ) 1
@@ -1525,12 +1514,12 @@ module Verified = struct
       let s = { kind;node=0;device=GPU;dst=0;count=length;guard;columns=0;groups=(guard+31)/32;
                 sources=[];limits=[count;count];formula } in
       let buffers = List.init 3 (fun _ -> B.create C.F32 count) in
-      let kernel = C.create_raw (code (Format (C.F32,f32)) s) 1 false in
+      let kernel = C.create_raw (code (Format (C.F32,H.f32)) s) 1 false in
       Fun.protect ~finally:(fun () -> C.close_raw kernel; List.iter B.close buffers) (fun () ->
         let output = List.nth buffers 2 and sources = List.filteri (fun k _ -> k < 2) buffers in
         List.iteri (fun k b -> B.write C.F32 b (pair k)) sources;
         launch kernel s sources output;
-        let expected = H.stage f32 [|pair 0;pair 1|] guard (terms s) formula in
+        let expected = H.stage H.f32 [|pair 0;pair 1|] guard (terms s) formula in
         Array.for_all2 same expected (B.read C.F32 ~count:guard output)))
       [Map,1,x; Map,1,H.Apply (H.Plus,x,y); Map,1,H.Apply (H.Minus,x,y); Map,1,H.Apply (H.Times,x,y);
        (* A product and a sum in one step would round once. *)
