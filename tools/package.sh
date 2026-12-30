@@ -17,6 +17,8 @@ task_version="$(sed -n 's/.*TensorProgramVersion\[\] *= *"\(.*\)".*/\1/p' \
   "$task_root/src/tensor/TensorProgramAPI.h")"
 [[ -n "$task_version" ]] || { printf 'cannot read the version\n' >&2; exit 1; }
 
+# A package is compiled from nothing.
+export CCACHE_DISABLE=1
 cmake -S "$task_root" -B "$task_build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$task_llvm/bin/clang" \

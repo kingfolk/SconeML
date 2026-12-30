@@ -6,6 +6,22 @@ if(APPLE)
   enable_language(OBJCXX)
 endif()
 
+# Objects that another copy of the repository has compiled are found again: paths below this
+# folder count as relative ones. A launcher that is already set stays, also an empty one.
+find_program(SCONEML_CCACHE ccache)
+if(SCONEML_CCACHE)
+  execute_process(COMMAND ${SCONEML_CCACHE} --version OUTPUT_VARIABLE SCONEML_CCACHE_VERSION)
+  string(REGEX MATCH "[0-9]+\\.[0-9]+" SCONEML_CCACHE_VERSION "${SCONEML_CCACHE_VERSION}")
+endif()
+if(SCONEML_CCACHE_VERSION VERSION_GREATER_EQUAL 4.8) # the first one with options here
+  foreach(language C CXX OBJCXX)
+    if(NOT DEFINED CMAKE_${language}_COMPILER_LAUNCHER)
+      set(CMAKE_${language}_COMPILER_LAUNCHER
+        ${SCONEML_CCACHE} base_dir=${CMAKE_CURRENT_SOURCE_DIR} hash_dir=false)
+    endif()
+  endforeach()
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
