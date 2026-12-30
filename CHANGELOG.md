@@ -1,8 +1,26 @@
 # Changelog
 
-## 1.0.0 (in development)
+## 1.0.0 (2026-12-30)
 
-Nothing yet.
+From this version on, what works stays: a program that works with 1.0 also works with every later version 1.x,
+and gives the same results. [This page](docs/compatibility.md) says what the promise covers. Version 1.0.0 adds no
+functions, and computes the same as 0.11.0.
+
+- The promise covers the OCaml library and its syntax, the command line with its JSON, the C library, the text
+  forms, and the bits of all results but those of [`Fast`](docs/fast-matmul.md). The C++ interface can still
+  change. [Evidence](docs/verified-plans.md#versions-of-the-evidence) of checked plans belongs to the checker
+  of its release.
+- [Another page](docs/guarantees.md) says what ordinary programs, proven kernels and checked plans guarantee, and
+  what each of them takes for granted.
+- The tests ran on an Apple M1 and on the machines of GitHub. If you have a Mac with another chip,
+  [`sconeml --self-test`](docs/self-test.md) compares its GPU with the CPU in half a minute. Please report
+  an [issue](https://github.com/kingfolk/SconeML/issues) if it finds a difference.
+- Since 1.0.0-rc.1 only texts, tests and the build files have changed. The C header said that `SCONEML_DIVIDE`
+  is for f32 only, but it takes f16 too. The guides now say that the [time limits](docs/kernel-check.md) of
+  proofs are real time: a busy computer may prove less, but nothing wrong.
+- Fixed since 0.11.0: the [install guide](docs/install.md#ocaml) named a command that stops when it replaces an
+  older version. If an installation stopped with `cp: bin: No such file or directory`,
+  `opam install sconeml` completes it.
 
 ## 1.0.0-rc.1 (2026-12-29)
 

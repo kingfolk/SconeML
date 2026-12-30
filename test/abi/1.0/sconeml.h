@@ -29,9 +29,10 @@ extern "C" {
 #define SCONEML_MULTIPLY 4u
 #define SCONEML_MATMUL 5u
 #define SCONEML_SUM 6u
-/* Additive to ABI 1. Broadcasting elementwise operations: DIVIDE is f32 only;
- * LESS/EQUAL give 1 or 0 in the operand dtype; SELECT has three operands and
- * takes the second where the first is nonzero or NaN, else the third. */
+/* Additive to ABI 1. Broadcasting elementwise operations: DIVIDE is for F32
+ * and F16; LESS/EQUAL give 1 or 0 in the operand dtype; SELECT has three
+ * operands and takes the second where the first is nonzero or NaN, else the
+ * third. */
 #define SCONEML_DIVIDE 7u
 #define SCONEML_MINIMUM 8u
 #define SCONEML_MAXIMUM 9u

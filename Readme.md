@@ -33,9 +33,7 @@ let () =
 
 The [tutorial](docs/tutorial.md) goes from here to a trained network and a kernel of your own.
 
-Development version: `1.0.0-dev`. The latest release is
-[0.11.0](https://github.com/kingfolk/SconeML/releases/tag/v0.11.0); see the
-[changelog](CHANGELOG.md).
+Version: `1.0.0`; see the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -102,7 +100,7 @@ next, and the [history](docs/history/README.md) how the project got here.
 
 - Shapes are fixed when a program is compiled, and tensors are dense, up to rank 8.
 - The only GPU backend is Metal. Measurements in the documents come from one Apple M1.
-- The C interface is stable within ABI 1. The C++ and OCaml interfaces may still change
-  between versions.
+- What works with version 1.0 [stays the same](docs/compatibility.md) in all versions 1.x, in OCaml, in
+  C and on the command line. The C++ interface may still change between versions.
 
 SconeML is available under the [MIT license](LICENSE).

@@ -1,9 +1,8 @@
 # What later versions keep
 
-Until version 1.0, a new version can change anything but the C ABI. After a
-[candidate](releasing.md#release-candidates) of 1.0, only errors are a reason for a change.
-From 1.0 on, a program that works with version 1.x also works with every later version 1.y, and
-gives the same results. This page says what that covers, and which test notices a change.
+A program that works with version 1.x also works with every later version 1.y, and gives the same
+results. This page says what that covers, and which test notices a change. Versions before 1.0
+could change anything but the C ABI.
 
 | Interface | What stays | Test |
 | --- | --- | --- |
@@ -42,9 +41,9 @@ Each release copies the C header and the OCaml interfaces to `test/abi`. The tes
 - this version with 0.3.0, for C, and with 1.0, from its first candidate on.
 
 New functions, and new cases and fields of the types above, are accepted. What is changed or missing is
-an error. After the release of 1.0 the files in `test/abi/1.0`, and the programs and commands below, do not change any
-more. `tools/version.py frozen` compares them with the tag `v1.0.0`, and no version is published
-without it.
+an error. Since the release of 1.0 the files in `test/abi/1.0`, and the programs and commands below, do
+not change any more. `tools/version.py frozen` compares them with the tag `v1.0.0`, and no version is
+published without it.
 
 ## Programs that 1.0 accepts
 
