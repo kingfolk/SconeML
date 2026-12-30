@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0 (in development)
+
+Nothing yet.
+
 ## 1.0.0 (2026-12-30)
 
 From this version on, what works stays: a program that works with 1.0 also works with every later version 1.x,
