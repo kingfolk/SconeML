@@ -14,7 +14,7 @@ one. In 1.1 the theorem should say which bits a program returns. For example, if
    exact arithmetic and the [f32 rules](f32-execution.md#numerical-contract-f32-ftz). Compare
    `+`, `-` and `*` with the [independent reference](../test/reference/generate_m4.py) at ties,
    underflow and overflow, and for signed zeros, infinities and NaNs.
-2. [ ] **M87** Prove for all f32 inputs that the [host](verified-plans.md#host-stages) sequence
+2. [x] **M87** Prove for all f32 inputs that the [host](verified-plans.md#host-stages) sequence
    for `+`, `-` and `*` gives those bits. It computes in binary64 and flushes tiny results to
    signed zero before rounding to f32.
 3. [ ] **M88** Prove that the bit operations in the [Metal helpers](verified-plans.md#metal-source)

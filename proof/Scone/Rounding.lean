@@ -157,6 +157,12 @@ theorem encode_decode (bits : Word) (number : decode bits ≠ .nan) : encode (de
       rw [encode_finite _ _ _ (by omega) (by omega) (by omega)]
       by_cases sign : bits.toNat / 2^31 = 1 <;> simp [sign] <;> omega
 
+theorem decode_canonical (bits : Word) : decode (canonical bits) = decode bits := by
+  unfold canonical
+  split
+  · rename_i nan; rw [nan]; rfl
+  · rfl
+
 theorem F32.encode_real (x : F32) : encode x.real = x.1 := by
   unfold F32.real
   by_cases h : decode x.1 = .nan

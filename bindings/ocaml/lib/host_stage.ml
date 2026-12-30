@@ -29,6 +29,15 @@ let i32 =
   { float = false; word = Fun.id; add = Int32.add; sub = Int32.sub; mul = Int32.mul;
     minimum = Int32.min; maximum = Int32.max }
 
+(* f32 numbers as OCaml floats, which have enough digits: rounding to them first changes
+   no result. Exact numbers below 2^-126 become zeros, before and after an operation. *)
+let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x
+let apply op x y =
+  Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y))))
+let f32 =
+  { float = true; word = Int32.float_of_bits; add = apply ( +. ); sub = apply ( -. );
+    mul = apply ( *. ); minimum = apply Float.min; maximum = apply Float.max }
+
 let rec place = function
   | Thread -> "(global_id 0)"
   | Term -> "term"
