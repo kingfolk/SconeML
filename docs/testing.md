@@ -37,7 +37,9 @@ It works on a copy of the sources in `build-validation`, so you can go on editin
 together what does not depend on each other. At the end it prints the commit and its tree. The
 output of each part is in `build-validation/logs`. The copy is kept, so the next run compiles only
 what changed; after a change of the CMake files it builds everything anew. It uses `dune` from the path or
-from the opam switch `sconeml`, and all cores but two unless `SCONEML_JOBS` is set.
+from the opam switch `sconeml`, and all cores but two unless `SCONEML_JOBS` is set. It
+[keeps the answers of z3](#answers-of-z3) in `~/Library/Caches/sconeml/z3`, or on Linux in
+`~/.cache/sconeml/z3`; `SCONEML_Z3_CACHE` names another folder, and `none` asks z3 everything.
 
 On GitHub, macOS runs all tests with the latest OCaml. Linux runs them on x86-64 and arm64 with
 the oldest supported OCaml and without Metal, and once more with [sanitizers](#sanitizers).
@@ -319,6 +321,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `runtime_contracts` | device memory and work without waiting |
 | `kernel_contracts` | the [kernel language](kernels.md), with random expressions in the interpreter and on Metal |
 | `kernel_verify_*` | the verifier: known verdicts, conditions of launches, and random kernels whose proofs the interpreter must not contradict |
+| `solver_cache_contracts` | which [answers of z3](#answers-of-z3) are kept for the next run |
 | `kernel_values_contracts`, `kernel_symbolic_contracts` | the interpreter on symbols: its rules on random expressions, and random kernels, against runs on numbers |
 | `sconeml_specification_lock_contracts`, `kernel_launches_contracts` | [what keeps kernels from cheating](kernel-check.md#kernels-by-someone-else): fewer sizes, special sizes, other specifications and false certificates; random conditions of launches against trying all sizes |
 | `general_equality_*`, `sconeml_general_proof_contracts` | [proofs for all sizes](kernel-equality.md#all-sizes): kernels that are wrong for a few sizes, false invariants, and random changes, of which no wrong one may be proven |
@@ -394,6 +397,24 @@ sanitizers. There, and on macOS on GitHub, it takes one of 16 blocked kernels, s
 of values of their shapes. All of them are checked by the Linux tests for x86-64 and arm64 and by a
 build on your machine. The CMake option `SCONEML_KERNEL_FAMILY_STEP` sets the size of the sample; 1
 is all kernels.
+
+### Answers of z3
+
+Most tests that prove something ask z3 the same questions in each run. The program `solver_cache`
+stands between them and z3 and remembers the answers:
+
+```sh
+export SCONEML_Z3="$PWD/build/solver_cache" SCONEML_Z3_CACHE=/path/to/a/folder
+ctest --test-dir build --output-on-failure --parallel 3
+```
+
+An answer counts only for exactly the same script, arguments and version of z3, so a change of a
+kernel or of the verifier asks again. Only `sat` and `unsat` are kept. After a time limit or an
+error z3 is asked again. `SCONEML_Z3_PROGRAM` names the solver if it is not the `z3` on the path,
+and `SCONEML_Z3_CACHE_REFRESH=1` asks everything again and keeps the new answers.
+
+On GitHub, pull requests use the answers of the last run on main. Runs on main and of a release
+ask z3 everything. Without these variables, as in the first example of this page, there is no cache.
 
 ## Documents
 
