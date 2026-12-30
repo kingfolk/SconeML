@@ -61,8 +61,8 @@ static void types(void) {
   sconeml_tensor inputs[] = {{specs[0], words}, {specs[1], tokens}};
   sconeml_builder *b;
   sconeml_program *p, *q;
-  sconeml_result *r[2];
-  size_t rows, wide, one, next, range, id;
+  sconeml_result *r[3];
+  size_t rows, wide, one, next, half, range, id;
   bad(sconeml_builder_create_typed(SCONEML_F32, specs, unknown, 2, &b, &e));
   ok(sconeml_builder_create_typed(SCONEML_F32, specs, dtypes, 2, &b, &e));
   ok(sconeml_builder_gather(b, 0, 1, 0, &rows, &e));
@@ -77,21 +77,27 @@ static void types(void) {
   bad(sconeml_builder_constant_typed(b, SCONEML_F16, 0x3f800000, &id, &e));
   ok(sconeml_builder_binary(b, SCONEML_ADD, 0, one, &next, &e));
   bad(sconeml_builder_binary(b, SCONEML_ADD, wide, one, &id, &e));
+  ok(sconeml_builder_constant_typed(b, SCONEML_F16, 0x4000, &half, &e));
+  ok(sconeml_builder_binary(b, SCONEML_DIVIDE, next, half, &half, &e));
   ok(sconeml_builder_range_typed(b, SCONEML_I32, 3, &range, &e));
   ok(sconeml_builder_dtype(b, range, &dtype, &e));
   assert(dtype == SCONEML_I32);
-  const size_t results[] = {wide, next};
-  ok(sconeml_builder_finish_many(b, results, 2, &p, &e));
+  const size_t results[] = {wide, next, half};
+  ok(sconeml_builder_finish_many(b, results, 3, &p, &e));
   sconeml_builder_release(b);
-  ok(sconeml_program_execute_many(p, inputs, 2, NULL, r, 2, &e));
+  ok(sconeml_program_execute_many(p, inputs, 2, NULL, r, 3, &e));
   check(r[0], two, 1, expected, 2);
   sconeml_result_view v;
   ok(sconeml_result_get_view(r[1], &v, &e));
   const uint16_t more[] = {0x4000, 0x4200, 0x4400}; /* 2 3 4 */
   assert(v.dtype == SCONEML_F16 && v.count == 3 &&
          !memcmp(v.bits, more, sizeof(more)));
-  sconeml_result_release(r[0]);
-  sconeml_result_release(r[1]);
+  ok(sconeml_result_get_view(r[2], &v, &e));
+  const uint16_t less[] = {0x3c00, 0x3e00, 0x4000}; /* 1 1.5 2 */
+  assert(v.dtype == SCONEML_F16 && v.count == 3 &&
+         !memcmp(v.bits, less, sizeof(less)));
+  for (int i = 0; i < 3; ++i)
+    sconeml_result_release(r[i]);
   sconeml_program_release(p);
   /* The same cast as imported nodes */
   sconeml_node nodes[] = {

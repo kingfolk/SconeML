@@ -29,7 +29,7 @@ belongs to the checker of its release. The C++ interface is not stable: use the 
   `--dump-plan` say about a plan can change as a whole.
 - The proofs of a kernel can fail at another launch, or at other samples than before.
 - A proof can be found where there was none. Another version of z3 can also miss one: the tests
-  use 4.16.
+  use 4.16. So can a slow or busy computer, since the [time limits](kernel-check.md) of z3 are real time.
 - An error is corrected, even if a program relied on it. The [changelog](../CHANGELOG.md) says so.
 
 ## How the tests compare versions

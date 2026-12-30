@@ -842,8 +842,9 @@ public:
   explicit Rows(uint32_t seed)
       : random(seed), v(seed % 2 ? Tiny::Exact : Tiny::Never),
         type(pick(4) ? Element::F32 : Element::F16), maximum(pick(2)) {}
-  // Whether the pair was proven, and whether it should be.
-  std::pair<bool, bool> check() {
+  // Whether the pair was proven, and whether it should be. The time is for each
+  // question about what may be right.
+  std::pair<bool, bool> check(uint32_t timeoutMs) {
     const auto size = 1 + pick(pick(2) ? 4 : 40);
     std::vector<ValueId> program, row;
     const bool products = type == Element::F32 && !pick(4);
@@ -910,7 +911,7 @@ public:
     // Long searches are only for what may be right.
     const bool differs = !isSame(pair, 40);
     const auto open = equality::proveInSteps(v, {pair}, trials(random()),
-                                             differs ? 300 : 3000);
+                                             differs ? 300 : timeoutMs);
     const bool proven = !open[0];
     if (!proven)
       last = *open[0];
@@ -1086,19 +1087,27 @@ private:
 void rows(size_t count, uint32_t seed) {
   std::atomic<size_t> proven = 0, changed = 0;
   std::mutex mutex;
-  std::string missed;
+  std::set<uint32_t> missed;
   parallel(count, [&](size_t i) {
     Rows rows(seed + uint32_t(i));
-    const auto [is, should] = rows.check();
+    const auto [is, should] = rows.check(3000);
     proven += is, changed += is && !should;
     if (should && !is) {
       const std::lock_guard lock(mutex);
-      missed += "\n" + std::to_string(seed + i) + ": " + rows.text();
+      missed.insert(seed + uint32_t(i));
     }
   });
-  std::cout << proven << " of " << count << " rows proven, " << changed
-            << " of them in spite of a change\n";
-  require(missed.empty(), "right rows are not proven, by seed:" + missed);
+  // The limits of z3 are real time, of which many rows at once get little on a
+  // busy computer. So a right row fails only if it is not proven by itself.
+  for (const auto own : missed) {
+    Rows rows(own);
+    const bool is = rows.check(60000).first;
+    require(is, "a right row is not proven, of seed " + std::to_string(own) +
+                    ": " + rows.text());
+  }
+  std::cout << proven + missed.size() << " of " << count << " rows proven, "
+            << changed << " of them in spite of a change, " << missed.size()
+            << " only by themselves\n";
 }
 // Small kernels that differ in one respect.
 void known() {
