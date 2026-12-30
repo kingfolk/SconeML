@@ -353,7 +353,7 @@ def Expr.calls (t : Element) : {y : Ty} → Expr y → List Helper
   | _, .choose c a b => c.calls t ++ (a.calls t ++ b.calls t)
 
 -- The helpers for float read the bits. They make subnormal numbers zeros, and
--- compare integers.
+-- compare integers. Extrema.lean has the meaning of k_flush and k_ordered.
 def helpers (t : Element) (calls : List Helper) : String :=
   let quotient := calls.contains .quotient
   let remainder := calls.contains .remainder

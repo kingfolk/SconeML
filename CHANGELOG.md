@@ -7,6 +7,8 @@
   It agrees with a second definition in Python for 126,080 results at the edges of the rules and between them.
 - Lean writes the f32 operations of [host stages](docs/verified-plans.md#host-stages) too, and proves for all
   numbers that they give these bits, although OCaml computes with floats of 64 bits and rounds twice.
+- `min` and `max` of f32 in [Metal stages](docs/verified-plans.md#metal-source) are proven too, for every pair
+  of bits, with `-0.` before `0.` in either order.
 
 ## 1.0.0 (2026-12-30)
 

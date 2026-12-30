@@ -163,6 +163,14 @@ theorem decode_canonical (bits : Word) : decode (canonical bits) = decode bits :
   · rename_i nan; rw [nan]; rfl
   · rfl
 
+-- Bits that stand for the same number are the same element of a tensor.
+theorem F32.word_decode (bits : Word) : F32.word (encode (decode bits)) = F32.word bits := by
+  by_cases h : decode bits = .nan
+  · apply Subtype.ext
+    show canonical (encode (decode bits)) = canonical bits
+    rw [h, canonical, canonical, if_pos h, if_pos (by decide)]
+  · rw [encode_decode bits h]
+
 theorem F32.encode_real (x : F32) : encode x.real = x.1 := by
   unfold F32.real
   by_cases h : decode x.1 = .nan

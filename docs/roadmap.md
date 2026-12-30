@@ -17,7 +17,7 @@ one. In 1.1 the theorem should say which bits a program returns. For example, if
 2. [x] **M87** Prove for all f32 inputs that the [host](verified-plans.md#host-stages) sequence
    for `+`, `-` and `*` gives those bits. It computes in binary64 and flushes tiny results to
    signed zero before rounding to f32.
-3. [ ] **M88** Prove that the bit operations in the [Metal helpers](verified-plans.md#metal-source)
+3. [x] **M88** Prove that the bit operations in the [Metal helpers](verified-plans.md#metal-source)
    implement `min` and `max` for every pair of inputs, including `-0.` and `0.` in either order.
 4. [ ] **M89** Use these proofs in the [theorem for the whole run](trusted-base.md#the-statement),
    including `sum` and `matmul` on either device and in mixed plans. List the remaining assumptions

@@ -8,6 +8,7 @@ import Scone.Queue
 import Scone.Parallel
 import Scone.Accesses
 import Scone.Threads
+import Scone.Extrema
 import Scone.Metal
 import Scone.Double
 import Scone.Host
