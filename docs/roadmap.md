@@ -3,12 +3,12 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.0.0 (in development)
+## Version 1.0.0
 
-This version adds no operations. It promises that [what works stays](compatibility.md). The
+This version adds no operations. It promises that [what works stays](compatibility.md). After the
 first [candidate](releasing.md#release-candidates), [1.0.0-rc.1](https://github.com/kingfolk/SconeML/releases/tag/v1.0.0-rc.1),
-is out, and only errors are corrected after it. Before 1.0.0 it should run on a Mac with
-another chip than the M1. All else is in place:
+only texts, tests and the build files changed. A run on a Mac with another chip than the M1 was planned
+before 1.0.0, but is still missing: the [self-test](self-test.md) can show it on any Mac.
 
 1. [x] M80: C programs of version 0.3.0 [run with the present library](c-api.md#compatibility).
 2. [x] M81: [One page](guarantees.md) about what ordinary programs, verified kernels and checked plans
