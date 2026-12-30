@@ -332,8 +332,10 @@ proof that a shader has a result also shows that there is none.
   occur, since the text computes on unsigned words. The text for f32 uses `+`, `-` and `*` of
   `float` with parentheses around each. It switches contraction off, and the backend compiles it
   without fast math. The lesser and the greater of two `int` numbers are defined as in the bodies of
-  their helpers. The helpers for `float` compare the bits as integers. Like `+`, they are one of
-  the unknown functions in the proof.
+  their helpers. The helpers for `float` compare the bits as integers. `kOrdered_sound` in
+  [Extrema.lean](../proof/Scone/Extrema.lean) proves that they give the bits of the
+  [definition](f32-execution.md#the-definition-in-lean) for every pair of operands: `-0.` is less than `0.`
+  on either side, subnormal operands are zeros, and a NaN with any bits gives a NaN.
 - `constant_sound` shows that each number has the bits of the one in the program. The text writes
   the f32 number `1.` as `as_type<float>((1065353216u + (group_count.y - 1u)))`. A stage has one row of
   groups, so this adds zero, but the compiler does not know that. If it sees the number, it
