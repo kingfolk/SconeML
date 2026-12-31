@@ -98,13 +98,24 @@ def hidden(paths):
     return ['sandbox-exec', '-p', f'(version 1) (allow default) (deny file-read* file-write* {rules})']
 
 
+def agent_environment():
+    """Tests may put a cache before z3 (SolverCache.cpp), which is in the checkout that agents cannot read."""
+    env = dict(os.environ)
+    if Path(env.get('SCONEML_Z3', '')).name == 'solver_cache':
+        del env['SCONEML_Z3']
+        if program := env.pop('SCONEML_Z3_PROGRAM', None):
+            env['SCONEML_Z3'] = program
+    return env
+
+
 def run_agent(folder, options):
     """Returns the seconds it took and whether it had to be stopped."""
     start = time.monotonic()
     with open(folder / 'TASK.md') as task, open(folder / 'agent.out', 'w') as out, \
             open(folder / 'agent.err', 'w') as err:
         agent = subprocess.Popen([*hidden(options.hide), '/bin/sh', '-c', options.agent], cwd=folder,
-                                 stdin=task, stdout=out, stderr=err, start_new_session=True)
+                                 stdin=task, stdout=out, stderr=err, start_new_session=True,
+                                 env=agent_environment())
         try:
             agent.wait(options.minutes * 60)
             stopped = False

@@ -29,10 +29,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The texts of the kernels do not depend on the machine, so one job checks them all.
           - name: x64
             runner: ubuntu-24.04
+            family-step: 16
           - name: arm64
             runner: ubuntu-24.04-arm
+            family-step: 1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
 
@@ -47,6 +50,75 @@ jobs:
 
       - name: Get compiled objects
         uses: actions/cache@v6
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.name }}-
+
+      # Only pull requests use them. A run on main asks z3 everything and keeps the answers.
+      - name: Get answers of z3
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/z3
+          key: z3-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: z3-${{ matrix.name }}-
+
+      - name: Configure
+        run: cmake --preset linux -DSCONEML_KERNEL_FAMILY_STEP=${{ matrix.family-step }}
+
+      - name: Build
+        run: |
+          cmake --build build
+          ccache --show-stats
+
+      - name: Run compiler data suite and runner contracts
+        env:
+          SCONEML_Z3: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && format('{0}/build/solver_cache', github.workspace) || '' }}
+          SCONEML_Z3_CACHE: ${{ github.workspace }}/.cache/z3
+          SCONEML_Z3_CACHE_REFRESH: ${{ github.event_name != 'pull_request' && '1' || '' }}
+        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Keep answers of z3
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/z3
+          key: z3-${{ matrix.name }}-${{ github.sha }}
+
+      - name: Build and run independent C ABI consumer
+        run: |
+          cmake -S examples/c-consumer -B build-c-consumer \
+            -DSCONEML_INCLUDE_DIR="$PWD/include" \
+            -DSCONEML_LIBRARY="$PWD/build/libsconeml.so"
+          cmake --build build-c-consumer
+          ./build-c-consumer/c_consumer
+
+  ocaml:
+    name: OCaml binding (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: ubuntu-24.04
+          - name: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install LLVM, z3 and build tools
+        run: |
+          tools/install-linux.sh
+          sudo apt-get install -qy --no-install-recommends ccache
+
+      # The other job compiles the same and more, and keeps it.
+      - name: Get compiled objects
+        uses: actions/cache/restore@v6
         with:
           path: .cache/ccache
           key: ccache-${{ matrix.name }}-${{ github.sha }}
@@ -77,24 +149,19 @@ jobs:
           opam install -y dune ppxlib
           opam list --installed --columns name,version dune ppxlib ocaml
 
-      - name: Configure
-        run: cmake --preset linux
+      # Lake compares the sources with what it has built. A release builds everything.
+      - name: Get compiled proofs
+        if: matrix.name == 'x64' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/cache@v6
+        with:
+          path: proof/.lake
+          key: lean-x64-${{ hashFiles('proof/**') }}
+          restore-keys: lean-x64-
 
-      - name: Build
+      - name: Build the library
         run: |
-          cmake --build build
-          ccache --show-stats
-
-      - name: Run compiler data suite and runner contracts
-        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
-
-      - name: Build and run independent C ABI consumer
-        run: |
-          cmake -S examples/c-consumer -B build-c-consumer \
-            -DSCONEML_INCLUDE_DIR="$PWD/include" \
-            -DSCONEML_LIBRARY="$PWD/build/libsconeml.so"
-          cmake --build build-c-consumer
-          ./build-c-consumer/c_consumer
+          cmake --preset linux
+          cmake --build build --target SconeMLCAPI
 
       - name: Run OCaml graph binding and PPX contracts
         run: opam exec -- tools/validate-ocaml.sh build
@@ -107,7 +174,7 @@ jobs:
           echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
           tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/lean-4.24.0-linux/bin:$PATH"
-          (cd proof && lake build && for test in test/*.lean; do lake env lean "$test" || exit 1; done)
+          (cd proof && lake build && printf '%s\0' test/*.lean | xargs -0 -P 4 -n 1 lake env lean)
           python3 proof/check.py
           bindings/ocaml/_build/default/test/verified_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
           bindings/ocaml/_build/default/test/digits_contracts.exe "$PWD/proof/.lake/build/bin/sconeml-proof"
@@ -135,6 +202,15 @@ jobs:
           key: ccache-sanitizers-${{ github.sha }}
           restore-keys: ccache-sanitizers-
 
+      # Only pull requests use them. A run on main asks z3 everything and keeps the answers.
+      - name: Get answers of z3
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/z3
+          key: z3-sanitizers-${{ github.sha }}
+          restore-keys: z3-sanitizers-
+
       - name: Configure
         run: cmake --preset linux-sanitizers -B build
 
@@ -147,4 +223,14 @@ jobs:
       - name: Run compiler data suite and runner contracts
         env:
           UBSAN_OPTIONS: print_stacktrace=1
+          SCONEML_Z3: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && format('{0}/build/solver_cache', github.workspace) || '' }}
+          SCONEML_Z3_CACHE: ${{ github.workspace }}/.cache/z3
+          SCONEML_Z3_CACHE_REFRESH: ${{ github.event_name != 'pull_request' && '1' || '' }}
         run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Keep answers of z3
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/z3
+          key: z3-sanitizers-${{ github.sha }}

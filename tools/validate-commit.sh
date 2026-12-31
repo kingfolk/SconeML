@@ -23,6 +23,17 @@ if [[ -z "${SCONEML_JOBS:-}" ]]; then
   [[ "$SCONEML_JOBS" -ge 1 ]] || SCONEML_JOBS=1
 fi
 export SCONEML_JOBS
+# Answers of z3 are kept for all copies of the repository; see docs/testing.md.
+if [[ "$(uname -s)" == Darwin ]]; then
+  task_answers="$HOME/Library/Caches/sconeml/z3"
+else
+  task_answers="${XDG_CACHE_HOME:-$HOME/.cache}/sconeml/z3"
+fi
+task_answers="${SCONEML_Z3_CACHE:-$task_answers}"
+if [[ "$task_answers" != none ]]; then
+  mkdir -p "$task_answers"
+  task_answers="$(cd "$task_answers" && pwd)"
+fi
 
 # The mark says that everything in the folder was made by this script.
 if [[ -e "$task_work" && ! -e "$task_work/made-by-validate-commit" ]]; then
@@ -114,6 +125,17 @@ part c-consumer c_consumer &
 part proof test_proof &
 part proof-check python3 proof/check.py &
 finish_parts
+if [[ "$task_answers" != none ]]; then
+  # The cache may already stand before z3; it must not call itself.
+  if [[ -n "${SCONEML_Z3:-}" && "${SCONEML_Z3##*/}" != solver_cache ]]; then
+    export SCONEML_Z3_PROGRAM="$SCONEML_Z3"
+  fi
+  export SCONEML_Z3="$task_work/build/solver_cache" SCONEML_Z3_CACHE="$task_answers"
+  # What no test has asked for in a month. The names are those that the cache gives.
+  task_digest="$(printf '[0-9a-f]%.0s' {1..64})"
+  find "$task_answers" -maxdepth 1 -type f -mtime +30 \
+    \( -name "$task_digest" -o -name "version-$task_digest" \) -delete
+fi
 part validate tools/validate.sh "$task_work/build" ${task_mode:+"$task_mode"}
 finish_parts
 part validate-ocaml ocaml
