@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 (in development)
+
+Nothing yet.
+
 ## 1.1.0 (2026-12-31)
 
 Lean now proves which bits a [checked plan](docs/verified-plans.md) of f32 returns. Version 1.0 proved the order of
