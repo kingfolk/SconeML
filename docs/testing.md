@@ -427,7 +427,9 @@ error z3 is asked again. `SCONEML_Z3_PROGRAM` names the solver if it is not the 
 and `SCONEML_Z3_CACHE_REFRESH=1` asks everything again and keeps the new answers.
 
 On GitHub, pull requests use the answers of the last run on main. Runs on main and of a release
-ask z3 everything. Without these variables, as in the first example of this page, there is no cache.
+ask z3 everything. The tests on macOS have the same version of z3 as Linux, which
+`tools/install-linux.sh` names, and use its answers; the check of the package has the z3 of Homebrew.
+Without these variables, as in the first example of this page, there is no cache.
 
 ## Documents
 

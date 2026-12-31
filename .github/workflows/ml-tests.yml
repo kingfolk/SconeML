@@ -43,7 +43,19 @@ jobs:
       - name: Install LLVM and build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install llvm@22 cmake zstd z3 ocaml opam ccache
+        run: brew install llvm@22 cmake zstd ocaml opam ccache
+
+      # The version of Linux, so that its answers count here. LLVM may bring another one, and
+      # the release workflow tests the one of Homebrew.
+      - name: Install z3
+        run: |
+          version="$(sed -n 's/^task_z3=//p' tools/install-linux.sh)"
+          python3 -m venv "$RUNNER_TEMP/z3"
+          "$RUNNER_TEMP/z3/bin/pip" install -q --only-binary :all: "z3-solver==$version"
+          mkdir "$RUNNER_TEMP/z3-bin"
+          ln -s "$RUNNER_TEMP/z3/bin/z3" "$RUNNER_TEMP/z3-bin/z3"
+          echo "$RUNNER_TEMP/z3-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/z3-bin/z3" --version
 
       - name: Get compiled objects
         uses: actions/cache@v6
@@ -55,8 +67,7 @@ jobs:
       - name: Set up OCaml binding dependencies
         uses: ./.github/actions/macos-ocaml
 
-      # Main has no run of the tests on macOS. The answers of Linux count if the version of z3
-      # is the same.
+      # Main has no run of the tests on macOS, so these are the answers of Linux.
       - name: Get answers of z3
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v6
