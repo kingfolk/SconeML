@@ -22,7 +22,7 @@ one. In 1.1 the theorem should say which bits a program returns. For example, if
 4. [x] **M89** Use these proofs in the [theorem for the whole run](trusted-base.md#the-statement),
    including `sum` and `matmul` on either device and in mixed plans. List the remaining assumptions
    about primitive instructions, conversions and the compilers, with a test for each.
-5. [ ] **M90** Before the first f32 plan with a GPU stage runs, compare both the host and Metal
+5. [x] **M90** Before the first f32 plan with a GPU stage runs, compare both the host and Metal
    with expected bits from Lean on boundary cases. Change one answer on both devices in a test
    and require the plan to be rejected even though the devices agree.
 

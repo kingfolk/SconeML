@@ -13,6 +13,11 @@
   also with `sum` and `matmul`, on the CPU, on the GPU and with stages on both. Until now it held for any function in
   the place of a single operation. What is left to assume about single instructions, conversions and compilers is
   [in the list](docs/trusted-base.md#the-assumptions), with a test for each.
+- Before the first checked plan of f32 with a GPU stage, the host and the GPU must give the bits that the checker
+  computes by the definition, for [numbers at the edges of the rules](docs/verified-plans.md#f32). Until now they
+  only had to agree with each other. The comparison takes a few tenths of a second in each process.
+- The evidence of checked plans has a new protocol, `scone12`, since an acceptance says more. Evidence of
+  1.0 can only be [replayed](docs/verified-plans.md#versions-of-the-evidence) with the checker of its release.
 - Fixed: C code can set the processor to take numbers below 2<sup>-126</sup> as zeros. In this mode a host stage of a
   checked plan without an operation, such as `reshape`, made them zeros too. It now keeps every bit.
 - Host stages of checked plans are faster, since their arrays are unboxed. For a million elements they take 0.2 to 0.35

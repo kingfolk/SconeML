@@ -1467,19 +1467,22 @@ module Verified = struct
     if not (String.starts_with ~prefix answer) then failwith "it answered another request";
     String.sub answer (String.length prefix) (String.length answer-String.length prefix-1)
 
-  (* Only the exact words are an acceptance. A checker that fails in any way
-     gets no other request. *)
-  let check checker mode args =
-    let rejected reason =
-      invalid_arg (Printf.sprintf "independent checker rejected %s evidence: %s" mode reason) in
+  let rejected mode reason =
+    invalid_arg (Printf.sprintf "independent checker rejected %s evidence: %s" mode reason)
+  (* A checker that fails in any way gets no other request. *)
+  let answer checker mode args =
     let server = take_server checker in
     match ask server args with
     | answer ->
       with_lock idle_lock (fun () -> Hashtbl.replace idle checker (server :: waiting checker));
-      if answer <> mode ^ " accepted" then rejected answer
-    | exception Failure reason -> stop server; rejected reason
-    | exception Unix.Unix_error (error,_,_) -> stop server; rejected (Unix.error_message error)
+      answer
+    | exception Failure reason -> stop server; rejected mode reason
+    | exception Unix.Unix_error (error,_,_) -> stop server; rejected mode (Unix.error_message error)
     | exception exn -> stop server; raise exn
+  (* Only the exact words are an acceptance. *)
+  let check checker mode args =
+    let answer = answer checker mode args in
+    if answer <> mode ^ " accepted" then rejected mode answer
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
@@ -1496,55 +1499,111 @@ module Verified = struct
       C.launch_raw Checked grid (Array.of_list (List.map (fun m -> m.B.handle) memories))
         [||] s.groups 1 1)
 
-  (* The proofs are about one function F, so the device must compute what the
-     host does, and move a number without a change. This compares them for the
-     numbers at the edges of the rules, in the same form as other stages. *)
-  let edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;
-    0x20000000l;0x20000001l;0x34000000l;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x40000000l;
-    0x7f7fffffl;0x7f800000l;0x7fc00000l|]
-  let probe () =
-    let signs = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in
-    let n = Array.length signs in
-    let count = n*n in
-    let pair k = Array1.init Int32 c_layout count (fun i -> signs.(if k = 0 then i/n else i mod n)) in
-    let x = H.Load (0,H.Thread) and y = H.Load (1,H.Thread) in
-    let term k = H.Load (k,H.Sum (H.Product (H.Thread,2),H.Term)) in
-    let nan a = Int32.logand a 0x7fffffffl > 0x7f800000l in
-    let same a b = a = b || (nan a && nan b) in
-    List.for_all (fun (kind,length,formula) ->
-      let guard = count/length in
-      let s = { kind;node=0;device=GPU;dst=0;count=length;guard;columns=0;groups=(guard+31)/32;
-                sources=[];limits=[count;count];formula } in
-      let buffers = List.init 3 (fun _ -> B.create C.F32 count) in
-      let kernel = C.create_raw (code (Format (C.F32,H.f32)) s) 1 false in
-      Fun.protect ~finally:(fun () -> C.close_raw kernel; List.iter B.close buffers) (fun () ->
-        let output = List.nth buffers 2 and sources = List.filteri (fun k _ -> k < 2) buffers in
-        List.iteri (fun k b -> B.copy_in b 0 (pair k)) sources;
-        launch kernel s sources output;
-        let expected = H.stage H.f32 [|pair 0;pair 1|] guard (terms s) formula in
-        let found = words_of output guard in
-        List.for_all (fun i -> same expected.{i} found.{i}) (List.init guard Fun.id)))
-      [Map,1,x; Map,1,H.Apply (H.Plus,x,y); Map,1,H.Apply (H.Minus,x,y); Map,1,H.Apply (H.Times,x,y);
-       (* A product and a sum in one step would round once. *)
-       Map,1,H.Apply (H.Minus,H.Apply (H.Times,x,y),y);
-       Map,1,H.Apply (H.Minimum,x,y); Map,1,H.Apply (H.Maximum,x,y);
-       (* No operation is left out because an operand is a literal. *)
-       Map,1,H.Apply (H.Times,x,H.Word 0x3f800000l); Map,1,H.Apply (H.Times,H.Word 0xbf800000l,x);
-       Map,1,H.Apply (H.Plus,x,H.Word 0x80000000l); Map,1,H.Apply (H.Minus,x,H.Word 0l);
-       Map,1,H.Apply (H.Minus,H.Word 0x80000000l,x);
-       Map,1,H.Apply (H.Maximum,x,H.Word 0l); Map,1,H.Apply (H.Maximum,H.Word 0l,x);
-       Map,1,H.Apply (H.Minimum,x,H.Word 0x7f800000l);
-       (* The end of a sum, and sums of two products. *)
-       Map,1,H.Apply (H.Plus,x,H.Word 0l); Along,2,H.Apply (H.Times,term 0,term 1)]
-  let device = ref None and device_lock = Mutex.create ()
-  let require_device () =
-    let agrees = with_lock device_lock (fun () -> match !device with
-      | Some agrees -> agrees
+  (* The code of all stages. The text that Metal compiled must be the one that was checked. *)
+  let prepare steps texts sources =
+    let code = ref [] in
+    try
+      List.iter2 (fun s (text,source) ->
+        let run = match s.device with
+          | Host -> Host_loop
+          | GPU when s.groups = 0 -> Empty_grid
+          | GPU -> Metal_grid (C.create_raw text 1 false) in
+        code := (s,run) :: !code;
+        match run with
+        | Metal_grid kernel when C.source_raw kernel <> source ->
+          invalid_arg "the compiled Metal source was not checked"
+        | _ -> ()) steps (List.combine texts sources);
+      List.rev !code
+    with exn -> release !code; raise exn
+
+  (* Sizes are the maxima of all live prefixes assigned to each slot.
+     Slots are private to one run, including exceptional exits. *)
+  let buffers element graph code =
+    let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length graph.inputs-1) code in
+    let sizes = Array.make (last_slot+1) 1 in
+    Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) graph.inputs;
+    List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) code;
+    Array.map (B.create element) sizes
+
+  (* One run: copy the inputs, run the stages, read the result. *)
+  let run_stages numbers code slots inputs slot result =
+    Array.iteri (fun i data -> B.copy_in slots.(i) 0 data) inputs;
+    List.iter (fun (s,k) ->
+      (* Reads and writes of the host drain this plan. Consecutive GPU stages
+         can stay in flight together on the ordered device queue. *)
+      let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
+      match k with
+      | Host_loop -> host numbers s sources output
+      | Empty_grid -> assert (s.groups=0)
+      | Metal_grid grid -> launch grid s sources output) code;
+    B.copy_out slots.(slot) 0 result
+
+  (* The proofs say which bits a program returns, if a single operation of the device follows
+     the definition of f32. So before the first plan that needs this, the checker computes
+     small programs by the definition, and the host and the device must give the same bits.
+     The numbers are at the edges of the rules: zero, the subnormal and the largest numbers,
+     ties, infinity and NaN. 1.5 times 0x3f800001 is a tie that goes up, and 1.5 times
+     0x3f800003 one that goes down. The programs are graphs as in the evidence, and planned
+     like all others. *)
+  let edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;0x20000000l;
+    0x20000001l;0x33800000l;0x34000000l;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x3f800003l;0x3fc00000l;
+    0x40000000l;0x7f7fffffl;0x7f800000l;0x7fc00000l|]
+  let probes =
+    let n = 2 * Array.length edges in
+    let pair nodes root = Printf.sprintf "f32;%dx1,1x%d;%d;0:0,0:1,%s" n n root nodes
+    and one nodes root = Printf.sprintf "f32;%dx1;%d;0:0,%s" n root nodes in
+    let literal bits operation = one (Printf.sprintf "1:%lu,%s" bits operation) 2 in
+    [one (Printf.sprintf "14:0:%d" n) 1; pair "2:0:1" 2; pair "3:0:1" 2; pair "4:0:1" 2; pair "8:0:1" 2; pair "9:0:1" 2;
+     (* A product and a sum in one step would round once. *)
+     pair "4:0:1,3:2:1" 3;
+     (* No operation is left out because an operand is a literal. *)
+     literal 0x3f800000l "4:0:1"; literal 0xbf800000l "4:1:0"; literal 0x80000000l "2:0:1"; literal 0l "3:0:1";
+     literal 0x80000000l "3:1:0"; literal 0l "9:0:1"; literal 0l "9:1:0"; literal 0x7f800000l "8:0:1"; literal 0l "2:0:1";
+     (* Sums of two products, and of three numbers. *)
+     Printf.sprintf "f32;%dx2,2x%d;2;0:0,0:1,5:0:1" n n; Printf.sprintf "f32;%dx3;1;0:0,6:0:1" n]
+  (* Every row, or column, begins with another number, so that all pairs meet. *)
+  let probe_input shape =
+    let numbers = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in
+    let n = Array.length numbers in
+    Array1.init Int32 c_layout (elements shape) (fun i ->
+      let first,k = if shape.(0) = n then i / shape.(1),i mod shape.(1) else i mod n,i/n in
+      numbers.((first + 5*k) mod n))
+  let hex (words : H.words) =
+    String.concat "" (List.init (Array1.dim words) (fun i -> Printf.sprintf "%08lx" words.{i}))
+  let follows checker text =
+    let graph = parse ~float:true text in
+    let inputs = Array.map probe_input graph.inputs in
+    let expected = answer checker "value" ("value" :: text :: Array.to_list (Array.map hex inputs)) in
+    let count = elements graph.shapes.(graph.root) and start = String.length "value " in
+    if not (String.starts_with ~prefix:"value " expected) || String.length expected <> start + 8*count then
+      rejected "value" expected;
+    let expected i = Int32.of_string ("0x" ^ String.sub expected (start + 8*i) 8) in
+    let same a b =
+      let nan x = Int32.logand x 0x7fffffffl > 0x7f800000l in
+      a = b || (nan a && nan b) in
+    let run device =
+      let steps,slot = plan graph ~map:device ~reduce:device ~fuse:true ~reuse:true in
+      let texts = List.map (code (Format (C.F32,H.f32))) steps in
+      let code = prepare steps texts (List.map2 metal_source steps texts) in
+      Fun.protect ~finally:(fun () -> release code) (fun () ->
+        let slots = buffers C.F32 graph code in
+        Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
+          let found : H.words = run_stages H.f32 code slots inputs slot (Array1.create Int32 c_layout count) in
+          List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id))) in
+    let host = run Host in
+    host,run GPU
+  (* The verdict for each checker. It is kept, so it must not come from another mode. *)
+  let verdicts : (string,bool * bool) Hashtbl.t = Hashtbl.create 1 and verdicts_lock = Mutex.create ()
+  let require_device checker =
+    let host,device = with_lock verdicts_lock (fun () -> match Hashtbl.find_opt verdicts checker with
+      | Some verdict -> verdict
       | None ->
-        (* The verdict is kept, so it must not come from another mode. *)
         require_nearest ();
-        let agrees = probe () in device := Some agrees; agrees) in
-    if not agrees then invalid_arg
+        let verdict = List.fold_left (fun (host,device) text ->
+          if host && device then follows checker text else host,device) (true,true) probes in
+        Hashtbl.replace verdicts checker verdict; verdict) in
+    if not host then invalid_arg "this processor does not follow the f32 rules of verified plans";
+    if not device then invalid_arg
       "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host"
 
   type 'p source = { text : string; definition : 'p Kernel.t }
@@ -1562,29 +1621,15 @@ module Verified = struct
     let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
     let graph = parse ~float snapshot in
     let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
-    if float && List.exists (fun s -> s.device = GPU) steps then require_device ();
+    let checker = Unix.realpath checker in
+    if float && List.exists (fun s -> s.device = GPU) steps then require_device checker;
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone11";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone12";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
-    let checker = Unix.realpath checker in
-    check checker "scone11" arguments;
-    let code = ref [] in
-    try
-      List.iter2 (fun s (text,source) ->
-        let run = match s.device with
-          | Host -> Host_loop
-          | GPU when s.groups = 0 -> Empty_grid
-          | GPU -> Metal_grid (C.create_raw text 1 false) in
-        code := (s,run) :: !code;
-        (* The text that Metal compiled must be the one that was checked. *)
-        match run with
-        | Metal_grid kernel when C.source_raw kernel <> source ->
-          invalid_arg "the compiled Metal source was not checked"
-        | _ -> ()) steps (List.combine texts sources);
-      { signature=p.signature;format;graph;slot;checker;arguments;code=List.rev !code;
-        lock=Mutex.create ();closed=false }
-    with exn -> release !code; raise exn
+    check checker "scone12" arguments;
+    { signature=p.signature;format;graph;slot;checker;arguments;code=prepare steps texts sources;
+      lock=Mutex.create ();closed=false }
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
     compile_text "" ~checker ~map ~reduce ~fuse ~reuse p
@@ -1621,26 +1666,12 @@ module Verified = struct
         if x.dimensions <> p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
         x
       | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.signature in
-    (* Sizes are the maxima of all live prefixes assigned to each slot.
-       Slots are private to this invocation, including exceptional exits. *)
-    let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length inputs-1) p.code in
-    let sizes = Array.make (last_slot+1) 1 in
-    Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) p.graph.inputs;
-    List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) p.code;
-    let slots = Array.map (B.create element) sizes in
+    let slots = buffers element p.graph p.code in
     let run () =
-      Array.iteri (fun i x -> B.copy_in slots.(i) 0 x.data) inputs;
-      List.iter (fun (s,k) ->
-        (* Reads and writes of the host drain this plan. Consecutive GPU stages
-           can stay in flight together on the ordered device queue. *)
-        let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
-        match k with
-        | Host_loop -> host numbers s sources output
-        | Empty_grid -> assert (s.groups=0)
-        | Metal_grid grid -> launch grid s sources output) p.code;
-      let dimensions = Array.copy p.graph.shapes.(p.graph.root) and slot = slots.(p.slot) in
+      let dimensions = Array.copy p.graph.shapes.(p.graph.root) in
       let data = Array1.create char c_layout (C.element_size element * elements dimensions) in
-      ({ dimensions; type_ = slot.B.code; data = B.copy_out slot 0 data } : 'p tensor) in
+      let data = run_stages numbers p.code slots (Array.map (fun x -> x.data) inputs) p.slot data in
+      ({ dimensions; type_ = slots.(p.slot).B.code; data } : 'p tensor) in
     let result,trace =
       Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
         let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in
