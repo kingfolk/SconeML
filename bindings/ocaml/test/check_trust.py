@@ -34,7 +34,7 @@ print(run.stdout, end='')
 if run.returncode:
     raise SystemExit(run.returncode)
 passed = set(re.findall(r'^(\w+) passed$', run.stdout, re.M)) - {'only_proofs'}
-missing = named - passed - (set() if a.require_metal else {'metal_forms'})
+missing = named - passed - (set() if a.require_metal else {'metal_forms', 'agreement'})
 if missing or passed - named:
     raise SystemExit(f'not run: {sorted(missing)}, not in the table: {sorted(passed - named)}')
 print(f'All {len(rows)} assumptions have a test')

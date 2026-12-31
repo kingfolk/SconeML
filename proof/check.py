@@ -272,7 +272,7 @@ def pair(n, width=1, element='i32'):
 
 
 def plan(graph, slot, shape, stages, source='', element='i32'):
-    return ['scone11', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone12', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -813,7 +813,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone11', 'scone10'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone12', 'scone10'),
                         (2, 'i32;', 'i32; '), (2, 'i32;', 'I32;')]:
     mutate(canonical, index, old, new)
 
@@ -996,7 +996,7 @@ assert (run.returncode, run.stderr) == (0, b''), run.stderr
 answers = run.stdout.decode().splitlines(keepends=True)
 assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
 # After an answer to a good request, a bad one ends the process without another answer.
-good, words = next((args, words) for args, words in seen if words == 'scone11 accepted\n')
+good, words = next((args, words) for args, words in seen if words == 'scone12 accepted\n')
 for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
     run = serve(request(1, good) + bad)
     if bad == b'2':  # the last line needs no end, and this one has no arguments

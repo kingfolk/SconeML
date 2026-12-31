@@ -88,7 +88,7 @@ let checkers () =
   V.close (compile checker);
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
-  let words = "read id sizes; echo \"$id scone11 accepted\"" in
+  let words = "read id sizes; echo \"$id scone12 accepted\"" in
   with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
   (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
   with_script words (fun path ->
@@ -96,10 +96,10 @@ let checkers () =
     for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
     V.close plan);
   List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
-    ["exit 0"; "read id sizes"; "read id sizes; echo scone11 accepted"; "read id sizes; echo \"$id queue accepted\"";
-     "read id sizes; echo \"$id scone11 accepted.\""; "read id sizes; echo \" $id scone11 accepted\"";
-     "read id sizes; echo \"$id scone11 accepted\" >&2"; "read id sizes; printf \"$id scone11 accepted\"";
-     "read id sizes; echo \"$((id+1)) scone11 accepted\"";
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone12 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone12 accepted.\""; "read id sizes; echo \" $id scone12 accepted\"";
+     "read id sizes; echo \"$id scone12 accepted\" >&2"; "read id sizes; printf \"$id scone12 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone12 accepted\"";
      "read id sizes; kill -9 $$"];
   (* One checker answers many runs, also after it rejected something. After a
      fork the new process starts its own. *)
@@ -354,6 +354,68 @@ let f32_rules () =
   let inputs = [|"x",tensor_f32 ~shape:[|1;2|] [|0x1p-126;-0x1.8p-126|];"y",tensor_f32 ~shape:[|2;1|] [|1.;1.|]|] in
   List.iter (fun device ->
     require (f32_run ~device [%verified fun x y -> matmul x y] inputs = [|0l|]) "a product has the element -0") devices
+
+(* The bits of the results of plans are those that the checker computes by the definition,
+   for the graph in the evidence of the plan. *)
+let definition () =
+  let edges = Array.append f32_edges (Array.map (Int32.logor 0x80000000l) f32_edges) in
+  let n = Array.length edges in
+  let matrix rows columns = tensor_f32 ~shape:[|rows;columns|] (Array.init (rows*columns) (fun i ->
+    Int32.float_of_bits edges.((if rows = n then i/columns + 7*(i mod columns) else i mod columns + 11*(i/columns)) mod n))) in
+  let hex x = String.concat "" (Array.to_list (Array.map (Printf.sprintf "%08lx") (bits x))) in
+  let column = matrix n 1 and row = matrix 1 n in
+  List.iter (fun (what,source,x,y) ->
+    let inputs = [|"x",x;"y",y|] in
+    List.iter (fun (map,reduce) ->
+      let plan = V.compile_source ~checker ~map ~reduce F32 (signature inputs) source in
+      let result = hex (V.execute plan inputs) and graph = List.nth (V.evidence plan) 2 in
+      V.close plan;
+      let input = Unix.open_process_args_in checker [|checker;"value";graph;hex x;hex y|] in
+      let expected = In_channel.input_all input in
+      require (Unix.close_process_in input = Unix.WEXITED 0) ("no value of " ^ what);
+      let expected = String.sub expected 6 (String.length result) in
+      for i = 0 to String.length result / 8 - 1 do
+        let word s = Int32.of_string ("0x" ^ String.sub s (8*i) 8) in
+        if not (same (word result) (word expected)) then
+          failwith (Printf.sprintf "element %d of %s is %08lx, not %08lx" i what (word result) (word expected))
+      done) (if metal then V.[Host,Host;GPU,GPU;Host,GPU;GPU,Host] else V.[Host,Host])) [
+    "the sums",[%verified fun x y -> x + y],column,row;
+    "the differences",[%verified fun x y -> x - y],column,row;
+    "the products",[%verified fun x y -> x * y],column,row;
+    "the minima",[%verified fun x y -> min x y],column,row;
+    "the maxima",[%verified fun x y -> max x y],column,row;
+    "a view",[%verified fun x y -> let _ = y in reshape ~shape:[|1;-1|] x],column,row;
+    "a sum of matrix products",[%verified fun x y -> sum ~axis:1 (matmul x y * 2. - 1.)],matrix n 5,matrix 5 n;
+    "a sum of all elements",[%verified fun x y -> sum (max x (-1.)) + min 1. (sum (y * y))],matrix n 3,matrix 3 n]
+
+(* The checker decides what is right, not the agreement of the host and the device. One word
+   is changed in the answers of the host, of the device, or of both to the same number. A copy
+   of the checker has no verdict yet. *)
+external change_answers : int -> int -> unit = "trust_change_answers"
+external answers : unit -> int = "trust_answers"
+let agreement () =
+  let inputs = [|"x",[|2|]|] and source = [%verified fun x -> x * 2.] in
+  let contents = In_channel.with_open_bin checker In_channel.input_all in
+  let first devices expected =
+    let path = Filename.temp_file "scone-checker" "" in
+    Fun.protect ~finally:(fun () -> change_answers 0 0; Sys.remove path) (fun () ->
+      Out_channel.with_open_bin path (fun out -> output_string out contents);
+      Unix.chmod path 0o700;
+      let compile () = V.close (V.compile_source ~checker:path ~map:V.GPU F32 inputs source) in
+      let message () = match compile () with
+        | () -> "accepted"
+        | exception Invalid_argument message -> message in
+      (* The answers for all pairs of 44 numbers. *)
+      change_answers (44*44) devices;
+      let found = message () and count = answers () in
+      require (count >= 2 && count mod 2 = 0) "the host and the device differ without a change";
+      require (found = expected) (Printf.sprintf "changed answers %d: %s" devices found);
+      change_answers 0 0;
+      require (message () = expected) "the verdict was not kept") in
+  first 0 "accepted";
+  first 1 "this processor does not follow the f32 rules of verified plans";
+  first 2 "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host";
+  first 3 "this processor does not follow the f32 rules of verified plans"
 
 (* Every index is a sum of quotients, remainders and products. Here they are for
    all orders of four axes, for repeated axes, and for more elements than fit in
@@ -610,6 +672,8 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "views",views;
+    @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "definition",definition]
+    @ (if metal then ["agreement",agreement] else [])
+    @ ["views",views;
       "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")

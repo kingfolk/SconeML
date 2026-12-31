@@ -111,10 +111,14 @@ adds zero at the end, so that no element is `-0.`.
 
 This is proven for the [sequence of operations](#host-stages) on the host and for the
 [bit operations](#metal-source) of `min` and `max` on the GPU. That a single `+`, `-` or `*` of the GPU follows
-the rules is an [assumption](trusted-base.md#the-assumptions). The first plan with a GPU stage for f32
-compares the device with the host at the edges of these rules, also for literals such as `1.` that
-a compiler could leave out, and is rejected if they differ. The
-host rounds to nearest only if the thread is in this mode, which is the usual one and which C code
+the rules is an [assumption](trusted-base.md#the-assumptions), which each process tests before it relies on it.
+For the first plan with a GPU stage for f32, the checker [computes](#values-by-the-definition) small programs
+by the definition: all pairs of 44 numbers at the edges of the rules, sums and products of matrices, and
+literals such as `1.` that a compiler could leave out. The host and the GPU run the same programs, and the
+plan is rejected if one of them gives another bit, even if the two agree. This takes a few tenths of a second,
+once for each checker.
+
+The host rounds to nearest only if the thread is in this mode, which is the usual one and which C code
 can change. In another mode this comparison and plans with a host stage raise `Invalid_argument`.
 [A test](trusted-base.md#the-assumptions) compares both with ordinary programs. So a checked plan
 returns the bits of the ordinary program. All NaNs count as one number, and their bits can differ.
@@ -231,8 +235,8 @@ An f32 graph uses the [definition of f32 numbers](f32-execution.md#the-definitio
 proof/.lake/build/bin/sconeml-proof value 'f32;2,s;2;0:0,0:1,4:0:1' 0000000140490fdb 3f800000
 ```
 
-It prints `value 0000000040490fdb`: the first number is subnormal and becomes zero. This is slow, and
-meant for tests. If there is no value, such as for shapes that do not fit, it prints `no value` and fails.
+It prints `value 0000000040490fdb`: the first number is subnormal and becomes zero. This is slow. The binding
+uses it for the [comparison with the GPU](#f32), and the tests for others. If there is no value, such as for shapes that do not fit, it prints `no value` and fails.
 
 ## Source programs
 
@@ -267,7 +271,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone11` | the protocol |
+| `scone12` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
 | slot | the buffer that holds the result |
@@ -425,7 +429,7 @@ from one request to the next.
 
 ## Versions of the evidence
 
-The first argument names the protocol, such as `scone11`. It says how the rest is written and
+The first argument names the protocol, such as `scone12`. It says how the rest is written and
 what an acceptance means, and a checker knows only its own.
 
 - The binding and the checker come from the same release. The package has the sources of its

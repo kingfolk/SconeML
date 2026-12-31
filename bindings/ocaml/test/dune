@@ -127,7 +127,8 @@
  (name trust_contracts)
  (modules trust_contracts)
  (libraries scone unix)
- (foreign_stubs (language c) (names trust_stubs))
+ (foreign_stubs (language c) (names trust_stubs)
+  (flags (:standard -I%{env:SCONEML_INCLUDE_DIR=.})))
  (preprocess (pps ppx_scone)))
 
 (executable
