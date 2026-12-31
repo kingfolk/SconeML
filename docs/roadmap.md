@@ -19,7 +19,7 @@ one. In 1.1 the theorem should say which bits a program returns. For example, if
    signed zero before rounding to f32.
 3. [x] **M88** Prove that the bit operations in the [Metal helpers](verified-plans.md#metal-source)
    implement `min` and `max` for every pair of inputs, including `-0.` and `0.` in either order.
-4. [ ] **M89** Use these proofs in the [theorem for the whole run](trusted-base.md#the-statement),
+4. [x] **M89** Use these proofs in the [theorem for the whole run](trusted-base.md#the-statement),
    including `sum` and `matmul` on either device and in mixed plans. List the remaining assumptions
    about primitive instructions, conversions and the compilers, with a test for each.
 5. [ ] **M90** Before the first f32 plan with a GPU stage runs, compare both the host and Metal

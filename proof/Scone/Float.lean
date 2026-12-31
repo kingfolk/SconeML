@@ -145,7 +145,17 @@ def F32.real (x : F32) : Real := decode x.1
 def F32.apply (op : Arith) (x y : F32) : F32 :=
   .word (encode (Real.apply finish32 op x.real.flush y.real.flush))
 
--- The f32 numbers of the language. All theorems about `Floats` hold for them.
-def ieee : Floats := ⟨F32, F32.word, F32.apply⟩
+instance : Arithmetic F32 := ⟨.f32, F32.word, F32.apply, nofun, nofun⟩
+
+-- The numbers of a program.
+def Element.Number : Element → Type
+  | .i32 => Word
+  | .f32 => F32
+
+instance : (e : Element) → Arithmetic e.Number
+  | .i32 => inferInstanceAs (Arithmetic Word)
+  | .f32 => inferInstanceAs (Arithmetic F32)
+
+theorem element_of (t : Element) : Element.of t.Number = t := by cases t <;> rfl
 
 end Scone

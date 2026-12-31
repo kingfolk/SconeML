@@ -93,21 +93,25 @@ loads through the memory of a group and are still faster, but they are not prove
 
 ## f32
 
-Rounding makes the order of f32 operations part of the result. Lean proves that a plan has
-exactly the operations of the program, with the same operands in the same order: nothing is
-regrouped, contracted, moved or left out.
+Lean proves which bits a program of f32 returns. Rounding makes the order of the operations part of
+the result, so a plan has exactly the operations of the program, with the same operands in the same
+order: nothing is regrouped, contracted, moved or left out. For example, if `x` has the bits `0x00000001`,
+`reshape ~shape:[|-1|] x` keeps them and `x * 1.` gives `0x00000000`, on the host and on the GPU.
 
 A sum adds neighbours until one number is left, and then zero. An odd one out gets zero, so
 `sum x` of five elements is `(((x[0] + x[1]) + (x[2] + x[3])) + ((x[4] + 0) + 0)) + 0`. These are
 the bits of the [sum in ordinary programs](sum-execution.md#numerical-contract), and the rounding
 errors grow with the number of passes, not with the number of terms.
 
-What a single `+`, `-`, `*`, `min` or `max` gives is not proven. In the theorems it is an unknown function `F`
-of two numbers, and the result holds for every `F`. The host and the GPU must compute the same
-one: the [rules of f32](f32-execution.md#numerical-contract-f32-ftz) in ordinary programs. The
+A single `+`, `-`, `*`, `min` or `max` gives the bits of the
+[definition](f32-execution.md#the-definition-in-lean), which has the rules of ordinary programs. The
 exact result is rounded once to the nearest number, and subnormal operands and results become
 zeros of the same sign. For `min` and `max`, `-0.` is less than `0.`, and a NaN gives a NaN. A matrix product starts at zero, rounds each product and each sum, and
-adds zero at the end, so that no element is `-0.`. The first plan with a GPU stage for f32
+adds zero at the end, so that no element is `-0.`.
+
+This is proven for the [sequence of operations](#host-stages) on the host and for the
+[bit operations](#metal-source) of `min` and `max` on the GPU. That a single `+`, `-` or `*` of the GPU follows
+the rules is an [assumption](trusted-base.md#the-assumptions). The first plan with a GPU stage for f32
 compares the device with the host at the edges of these rules, also for literals such as `1.` that
 a compiler could leave out, and is rejected if they differ. The
 host rounds to nearest only if the thread is in this mode, which is the usual one and which C code
@@ -340,6 +344,8 @@ proof that a shader has a result also shows that there is none.
   the f32 number `1.` as `as_type<float>((1065353216u + (group_count.y - 1u)))`. A stage has one row of
   groups, so this adds zero, but the compiler does not know that. If it sees the number, it
   replaces `x*1.` by `x`, and then a subnormal `x` does not become zero.
+- `compute_hold` shows that each operation of the text gives the number of the definition. For `+`, `-` and `*`
+  of `float` it uses the hypothesis `Rounds`: a single one of the device follows the rules of f32.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
   counter names each term once, and that the terms are added in ascending order. A loop of a
   product in tiles does this for eight elements at the same time.
@@ -359,15 +365,18 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has seven
 short functions: `place`, `text` and `code` print the instructions of a stage for the checker, and
-`index`, `eval`, `sum` and `stage` execute them. They get the operations of the type of the
-elements as a record: the functions of `Int32`, or `apply` for f32. CPU programs
+`index`, `eval`, `sum` and `stage` execute them. The elements are copied from the memory of the plan as `int32`
+numbers with the same bits, for either type, so a view cannot change them. The operations of the type are a
+record: the functions of `Int32`, or `apply` for f32. CPU programs
 outside of `Verified` use LLVM and are not part of these proofs.
 
 An OCaml float has 64 bits, so an f32 operation on the host is a sequence:
 
 ```ocaml
 let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x
-let apply op x y = Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y))))
+let apply op a b =
+  let x = Int32.float_of_bits a and y = Int32.float_of_bits b in
+  Int32.bits_of_float (flush (op (flush x) (flush y)))
 ```
 
 This rounds twice, first to 53 binary digits and then to 24, which can give another number than rounding
@@ -376,7 +385,9 @@ once: `1 + 2^-24 + 2^-60` becomes `1` instead of the next number. `apply_sound` 
 of two f32 numbers, and that `flush` finds exactly those results that are below 2<sup>-126</sup> before any
 rounding. So for all bits of both operands, the sequence gives the bits of the
 [definition](f32-execution.md#the-definition-in-lean), also for `Float.min` and `Float.max`. The proof takes
-for granted that `+.`, `-.` and `*.` round the exact result to the nearest float.
+for granted that `+.`, `-.` and `*.` round the exact result to the nearest float, and that the two
+[conversions](trusted-base.md#the-assumptions) do what their names say. C code can also set the processor to
+take all small numbers as zeros. Then `float_of_bits` does what the `flush` after it does, and the result is the same.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of
@@ -385,7 +396,8 @@ negative numbers or by zero, and a wrong type have no meaning.
 - `code_unique` shows that no two stages have the same text. The tree that the binding
   holds is therefore the one that was accepted, and the printer is not trusted.
 - `stage_sound` shows that the executor returns the output of the accepted stage, and that
-  it raises no exception if the sources have the checked lengths.
+  it raises no exception if the sources have the checked lengths. `bits_sound` adds that the bits of
+  this output are those of the numbers in the definition, whichever bits a NaN in the sources has.
 
 [Execution.lean](../proof/Scone/Execution.lean) puts both kinds of stages together.
 `execution_sound` replaces each stage of a plan by its shader or by the executor, in the

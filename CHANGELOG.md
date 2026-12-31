@@ -9,6 +9,14 @@
   numbers that they give these bits, although OCaml computes with floats of 64 bits and rounds twice.
 - `min` and `max` of f32 in [Metal stages](docs/verified-plans.md#metal-source) are proven too, for every pair
   of bits, with `-0.` before `0.` in either order.
+- So the [theorem](docs/trusted-base.md#the-statement) about a whole run now says which bits an f32 program returns,
+  also with `sum` and `matmul`, on the CPU, on the GPU and with stages on both. Until now it held for any function in
+  the place of a single operation. What is left to assume about single instructions, conversions and compilers is
+  [in the list](docs/trusted-base.md#the-assumptions), with a test for each.
+- Fixed: C code can set the processor to take numbers below 2<sup>-126</sup> as zeros. In this mode a host stage of a
+  checked plan without an operation, such as `reshape`, made them zeros too. It now keeps every bit.
+- Host stages of checked plans are faster, since their arrays are unboxed. For a million elements they take 0.2 to 0.35
+  of the time for i32, and 0.8 to 0.9 for f32.
 
 ## 1.0.0 (2026-12-30)
 

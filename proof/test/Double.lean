@@ -59,10 +59,10 @@ private def singles : List Word := [0, 1, 0x007fffff, 0x00800000, 0x00800001, 0x
   0x33800001, 0x3f7fffff, 0x3f800000, 0x3f800001, 0x7f7fffff, 0x7f800000, 0x7fc00001].flatMap
   fun x => [x, x ||| 0x80000000]
 #guard [Arith.add, .sub, .mul, .minimum, .maximum].all fun op => singles.all fun x => singles.all fun y =>
-  (apply op (decode x) (decode y)).map bitsOfFloat == some (F32.apply op (.word x) (.word y)).1
+  apply op x y == some (F32.apply op (.word x) (.word y)).1
 
 #guard flushBody.text == "if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x"
-#guard applyBody.text == "Int32.float_of_bits (Int32.bits_of_float (flush (op (flush x) (flush y))))"
+#guard applyBody.text == "flush (op (flush x) (flush y))"
 
 /-- info: 'Scone.Host.apply_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.apply_sound

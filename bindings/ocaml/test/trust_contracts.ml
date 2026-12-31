@@ -151,25 +151,135 @@ let forms device () =
     require (run ~device [%verified fun x -> sum x] [|"x",vector xs|] = [|Array.fold_left Int32.add 0l xs|])
       (Printf.sprintf "the sum of %d elements" length)) [0;1;2;3;5;31;33;63;65;1025]
 
-(* The proofs hold for any function in the place of a single f32 operation, if the
-   host and the device both compute that one. It is the function that ordinary
-   programs have, whose CPU backend rounds and flushes with integers. Numbers near
-   the smallest normal one and products that meet it tell the rules apart. *)
+(* m / 2^s, rounded to the nearest integer, and to the even one of two. *)
+let rounded m s =
+  let q = m asr s and rest = m land (1 lsl s - 1) and half = 1 lsl s / 2 in
+  if s > 0 && (rest > half || (rest = half && q land 1 = 1)) then q+1 else q
+let fields negative exponent digits =
+  Int64.(logor (if negative then min_int else 0L) (add (shift_left (of_int exponent) 52) (of_int digits)))
+(* The bits of the float that is closest to m * 2^k, computed with integers. *)
+let closest negative m k =
+  let rec width n = if n = 0 then 0 else 1 + width (n lsr 1) in
+  if m = 0 then fields negative 0 0 else
+    let s = max 0 (width m - 53) in
+    let q = rounded m s in
+    let left = 53 - width q in
+    let q = if left >= 0 then q lsl left else q asr 1 in
+    fields negative (k + s - left + 1075) (q - 1 lsl 52)
+
+(* A single operation of OCaml on f32 numbers a * 2^i and b * 2^j. A difference of d in the
+   exponents leaves w digits for a, so that the exact sum is an integer of OCaml. *)
+let doubles () =
+  let state = Random.State.make [|89|] in
+  let int = Random.State.int state in
+  let digits w = (1 lsl (w-1) + int (1 lsl (w-1))) * (if Random.State.bool state then -1 else 1) in
+  let float m k = Int64.float_of_bits (closest (m < 0) (abs m) k) in
+  let check what x y found expected =
+    if Int64.bits_of_float found <> expected then
+      failwith (Printf.sprintf "%h %s %h is %h, not %h" x what y found (Int64.float_of_bits expected)) in
+  for i = 1 to 200_000 do
+    let d = i mod 61 in
+    let w = min 24 (61-d) in
+    let a = digits (1 + int w) and b = digits (1 + int 24) and k = int 200 - 149 in
+    let x = float a (k+d) and y = float b k in
+    let sum m = closest (m < 0) (abs m) k in
+    let a' = a * 1 lsl d in
+    check "+" x y (Sys.opaque_identity x +. Sys.opaque_identity y) (sum (a' + b));
+    check "-" x y (Sys.opaque_identity x -. Sys.opaque_identity y) (sum (a' - b));
+    check "-" y x (Sys.opaque_identity y -. Sys.opaque_identity x) (sum (b - a'));
+    let b = digits 24 and k = int 200 - 149 and l = int 200 - 149 in
+    let x = float a k and y = float b l in
+    check "*" x y (Sys.opaque_identity x *. Sys.opaque_identity y) (closest ((a < 0) <> (b < 0)) (abs (a*b)) (k+l))
+  done;
+  (* What the sequence needs of the other functions. The bits of numbers that are not negative
+     are in the order of the numbers. *)
+  let numbers = [|0.;0x1p-1000;0x1.fffffep-127;0x1p-126;0x1.000002p-126;1.;0x1.fffffep127;infinity|] in
+  let numbers = Array.append numbers (Array.map Float.neg numbers) in
+  let rank x =
+    let bits = Int64.bits_of_float x in
+    if bits < 0L then Int64.(sub (-1L) (logand bits max_int)) else bits in
+  Array.iter (fun x ->
+    let x = Sys.opaque_identity x in
+    require (Int64.bits_of_float (Float.abs x) = Int64.(logand (bits_of_float x) max_int)) "Float.abs";
+    require (Int64.bits_of_float (Float.copy_sign 0. x) = Int64.(logand (bits_of_float x) min_int)) "Float.copy_sign";
+    require (Float.is_nan (Float.min x nan) && Float.is_nan (Float.min nan x)
+      && Float.is_nan (Float.max x nan) && Float.is_nan (Float.max nan x)) "a NaN in Float.min and Float.max";
+    require (not (Float.abs (Sys.opaque_identity nan) < 0x1p-126)) "a NaN is not tiny";
+    Array.iter (fun y ->
+      let y = Sys.opaque_identity y in
+      let same a b = Int64.bits_of_float a = Int64.bits_of_float b in
+      require (same (Float.min x y) (if rank x < rank y then x else y)) "Float.min";
+      require (same (Float.max x y) (if rank x < rank y then y else x)) "Float.max";
+      require (Float.abs x < Float.abs y = (rank (Float.abs x) < rank (Float.abs y))) "the order of floats") numbers) numbers
+
+(* The proofs say which bits a program returns, if a single instruction follows the rules. This
+   compares the host and the device with ordinary programs, whose CPU backend rounds and
+   flushes with integers. Numbers near the smallest normal one and products that meet it tell
+   the rules apart. *)
 let f32_edges = [|0l;1l;0x007fffffl;0x00800000l;0x00800001l;0x00ffffffl;0x01000000l;0x1fffffffl;0x20000000l;
   0x20000001l;0x33800000l;0x34000000l;0x3effffffl;0x3f000000l;0x3f7fffffl;0x3f800000l;0x3f800001l;0x4b800001l;
   0x7f7fffffl;0x7f800000l;0x7fc00000l;0x7f800001l|]
 external set_flushing : bool -> unit = "trust_set_flushing"
+(* Calls f while the processor itself takes small numbers as zeros. *)
+let flushing f =
+  set_flushing true;
+  Fun.protect ~finally:(fun () -> set_flushing false) (fun () ->
+    require (Sys.opaque_identity 0x1p-1000 *. Sys.opaque_identity 0x1p-60 = 0.) "small numbers are not zero";
+    f ())
+
+(* Both conversions between bits and floats, against integers. In the other mode a number
+   below 2^-126 may become a zero of the same sign, which `flush` makes of it anyway. *)
+let conversions () =
+  let state = Random.State.make [|14|] in
+  let widen bits =
+    let b = Int32.to_int bits land 0xffffffff in
+    let e = b lsr 23 land 0xff and m = b land 0x7fffff and negative = b lsr 31 = 1 in
+    if e = 255 then fields negative 2047 (m lsl 29)
+    else if e = 0 then closest negative m (-149) else closest negative (m lor 0x800000) (e-150) in
+  let narrow b =
+    let e = Int64.(to_int (shift_right_logical b 52)) land 2047 and m = Int64.to_int b land (1 lsl 52 - 1) in
+    let positive =
+      if e = 2047 then if m = 0 then 0x7f800000 else 0x7fc00000
+      else if e = 0 then 0
+      else
+        (* The last digit of the result counts 2^unit. *)
+        let unit = max (-149) (e-1075+29) in
+        let s = unit - (e-1075) in
+        min 0x7f800000 ((unit+149) lsl 23 + if s > 54 then 0 else rounded (m lor 1 lsl 52) s) in
+    Int32.of_int (if b < 0L then positive lor 0x80000000 else positive) in
+  let zero x = Int32.logand x 0x80000000l in
+  let check exact =
+    let agrees small found expected zero = found = expected || (not exact && small && found = zero) in
+    let bits x =
+      let found = Int64.bits_of_float (Int32.float_of_bits (Sys.opaque_identity x)) in
+      let small = Int32.logand x 0x7f800000l = 0l in
+      if not (agrees small found (widen x) (fields (x < 0l) 0 0) || same x 0x7fc00000l && Float.is_nan (Int64.float_of_bits found))
+      then failwith (Printf.sprintf "the float with the bits %08lx is %h" x (Int64.float_of_bits found)) in
+    let float b =
+      let found = Int32.bits_of_float (Int64.float_of_bits (Sys.opaque_identity b)) and expected = narrow b in
+      let small = Int64.(logand b max_int < bits_of_float 0x1p-126) in
+      if not (agrees small found expected (zero expected) || (expected = Int32.logor 0x7fc00000l (zero expected) && same found expected))
+      then failwith (Printf.sprintf "the bits of %h are %08lx, not %08lx" (Int64.float_of_bits b) found expected) in
+    Array.iter (fun x -> bits x; bits (Int32.logor 0x80000000l x)) f32_edges;
+    for _ = 1 to 100_000 do bits (Random.State.bits32 state) done;
+    List.iter (fun x -> float (Int64.bits_of_float x); float (Int64.bits_of_float (-.x)))
+      [0.;0x1p-1074;0x1p-150;0x1.0000000000001p-150;0x1p-149;0x1.8p-149;0x1.fffffefffffffp-127;0x1.ffffffp-127;0x1p-126;
+       1.;0x1.fffffep127;0x1.fffffefffffffp127;0x1.ffffffp127;0x1p128;max_float;infinity;nan];
+    for i = 1 to 200_000 do
+      (* The digits past the 24th are any, none, half a unit, or next to it. *)
+      let past = match i mod 5 with
+        | 0 -> Random.State.int state (1 lsl 29) | 1 -> 0 | k -> 1 lsl 28 + k - 3 in
+      float (fields (Random.State.bool state) (1023 - 155 + Random.State.int state 290)
+        (Random.State.int state (1 lsl 23) lsl 29 + past))
+    done in
+  check true; flushing (fun () -> check false)
+
 let f32_rules () =
   (* The host has its rules also if the processor itself makes small numbers zero. *)
-  let flushing source inputs =
+  let in_other_mode source inputs =
     let plan = V.compile_source ~checker F32 (signature inputs) source in
-    Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
-      set_flushing true;
-      let result = Fun.protect ~finally:(fun () -> set_flushing false) (fun () ->
-        require (Sys.opaque_identity 0x1p-1000 *. Sys.opaque_identity 0x1p-60 = 0.) "small numbers are not zero";
-        V.execute plan inputs) in
-      bits result) in
-  let runs = flushing :: List.map (fun device -> f32_run ~device) devices in
+    Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (flushing (fun () -> V.execute plan inputs))) in
+  let runs = in_other_mode :: List.map (fun device -> f32_run ~device) devices in
   let edges = Array.append f32_edges (Array.map (Int32.logor 0x80000000l) f32_edges) in
   let n = Array.length edges and more = 20_000 and state = Random.State.make [|72|] in
   let int = Random.State.int state in
@@ -236,6 +346,9 @@ let f32_rules () =
     "small numbers",(fun () -> 62 + int 4),(fun () -> 63 + int 4);
     "all numbers",(fun () -> 1 + int 254),(fun () -> 1 + int 254);
     "similar numbers",(fun () -> 126 + int 3),(fun () -> 126 + int 3)];
+  (* A view keeps a small number, whatever the processor does with one. *)
+  require (Array.for_all2 same (in_other_mode [%verified fun x -> reshape ~shape:[|1;-1|] x] [|"x",floats edges|]) edges)
+    "a view changes small numbers in another mode of the processor";
   (* The sum 2^-126 - 1.5 * 2^-126 is too small and becomes -0, but no product has
      this element. *)
   let inputs = [|"x",tensor_f32 ~shape:[|1;2|] [|0x1p-126;-0x1.8p-126|];"y",tensor_f32 ~shape:[|2;1|] [|1.;1.|]|] in
@@ -497,6 +610,6 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["f32_rounding",f32_rounding; "f32_rules",f32_rules; "views",views; "sources",sources; "order",order; "copies",copies;
-      "isolation",isolation; "only_proofs",only_proofs]);
+    @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "views",views;
+      "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")
