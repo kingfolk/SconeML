@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.1.0 (in development)
+## 1.1.0 (2026-12-31)
+
+Lean now proves which bits a [checked plan](docs/verified-plans.md) of f32 returns. Version 1.0 proved the order of
+its operations, and took the result of each one for granted. This version adds no functions, and ordinary programs,
+sessions and kernels are those of 1.0.0.
+
+The proof still rests on a list of [assumptions](docs/trusted-base.md#the-assumptions). One of them is that a single
+`+`, `-` or `*` on the GPU follows the rules of f32. This is not proven, but each process now tests it at the edges of
+these rules before it relies on it. As for 1.0.0, all tests ran on an Apple M1 and on the machines of GitHub.
 
 - Lean has a [definition](docs/f32-execution.md#the-definition-in-lean) of `+`, `-`, `*`, `min` and `max` of f32
   that gives the bits of each result, and the checker of plans [computes with it](docs/verified-plans.md#values-by-the-definition).
@@ -15,9 +23,10 @@
   [in the list](docs/trusted-base.md#the-assumptions), with a test for each.
 - Before the first checked plan of f32 with a GPU stage, the host and the GPU must give the bits that the checker
   computes by the definition, for [numbers at the edges of the rules](docs/verified-plans.md#f32). Until now they
-  only had to agree with each other. The comparison takes a few tenths of a second in each process.
-- The evidence of checked plans has a new protocol, `scone12`, since an acceptance says more. Evidence of
-  1.0 can only be [replayed](docs/verified-plans.md#versions-of-the-evidence) with the checker of its release.
+  only had to agree with each other. The comparison takes a few tenths of a second, once in each process.
+- The checker belongs to one version of the binding: [build it again](docs/install.md#optional-verified-plans)
+  for 1.1.0. The evidence has a new protocol, `scone12`, since an acceptance says more, and evidence of 1.0 can
+  only be [replayed](docs/verified-plans.md#versions-of-the-evidence) with the checker of its release.
 - Fixed: C code can set the processor to take numbers below 2<sup>-126</sup> as zeros. In this mode a host stage of a
   checked plan without an operation, such as `reshape`, made them zeros too. It now keeps every bit.
 - Host stages of checked plans are faster, since their arrays are unboxed. For a million elements they take 0.2 to 0.35

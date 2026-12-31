@@ -3,11 +3,11 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.1.0 (in development)
+## Version 1.1.0
 
-The aim is to finish M72 for [checked plans](verified-plans.md#f32). In 1.0 Lean proves the
-order of f32 operations, but [A13](trusted-base.md#the-assumptions) supplies the result of each
-one. In 1.1 the theorem should say which bits a program returns. For example, if `x` has bits
+This version finishes M72 for [checked plans](verified-plans.md#f32). In 1.0 Lean proved the
+order of f32 operations, but an [assumption](trusted-base.md#the-assumptions) supplied the result of
+each one. In 1.1 the theorem says which bits a program returns. For example, if `x` has bits
 `0x00000001`, a view keeps them and `x * 1.` gives `0x00000000`.
 
 1. [x] **M86** Write an executable definition of `+`, `-`, `*`, `min` and `max` in Lean using
