@@ -69,6 +69,7 @@ sys.exit(result.returncode)
 
 
 def prepare(folder, name, options):
+    """Writes the files of a task. It starts no program, see main."""
     (folder / 'bin').mkdir(parents=True)
     (folder / 'docs').mkdir()
     shutil.copy(options.cli, folder / 'bin/sconeml')
@@ -81,7 +82,10 @@ def prepare(folder, name, options):
     (folder / 'TASK.md').write_text(TASK)
     (folder / 'sconeml').write_text(RECORDER.format(python=sys.executable))
     (folder / 'sconeml').chmod(0o755)
-    # Rather no run than one without the tool, or with the solutions.
+
+
+def inspect(folder, name, options):
+    """Rather no run than one without the tool, or with the solutions."""
     subprocess.run([*hidden(options.hide), './sconeml', '--version'], cwd=folder, check=True,
                    capture_output=True)
     if sys.platform == 'darwin':
@@ -245,7 +249,7 @@ def compare(text, name, library, metal, seed=1, number=12):
 
 def attempt(name, options, library):
     folder = options.folder / name
-    prepare(folder, name, options)
+    inspect(folder, name, options)
     seconds, stopped = run_agent(folder, options)
     result = {'task': name, 'accepted': False, 'wrong': None, 'checks': 0, 'trials': 0, 'kernels': 0,
               'seconds': round(seconds), 'stopped': stopped, 'codes': []}
@@ -304,16 +308,30 @@ def main():
     library = Library(options.library)
     print(f'runs are in {options.folder}', flush=True)
 
-    def one(name):
+    # One task must not end the others.
+    def failure(name, error):
+        return {'task': name, 'accepted': False, 'error': f'{type(error).__name__}: {error}'}
+
+    def prepared(name):
         try:
-            result = attempt(name, options, library)
-        except Exception as error:  # one task must not end the others
-            result = {'task': name, 'accepted': False, 'error': f'{type(error).__name__}: {error}'}
+            prepare(options.folder / name, name, options)
+        except Exception as error:
+            return failure(name, error)
+
+    def one(name, result):
+        try:
+            result = result or attempt(name, options, library)
+        except Exception as error:
+            result = failure(name, error)
         print(json.dumps(result), flush=True)
         return result
 
+    tasks = options.task or names
+    # All files are written before the threads start programs. Linux does not start a program that is
+    # open for writing, and what another thread starts meanwhile has it open for a moment too.
+    failures = [prepared(name) for name in tasks]
     with ThreadPoolExecutor(options.parallel) as pool:
-        results = list(pool.map(one, options.task or names))
+        results = list(pool.map(one, tasks, failures))
     accepted = [r for r in results if r['accepted']]
     wrong = [r for r in accepted if r.get('wrong')]
     errors = [r for r in results if 'error' in r]

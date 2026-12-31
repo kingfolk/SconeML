@@ -47,7 +47,9 @@ def run(agent, *arguments, status=0):
 def solvable():
     """By the solutions, and by the kernels that agents wrote."""
     check = './sconeml check answer.kernel --spec spec.json'
-    results = run(f'cp $SOLUTIONS/$TASK.kernel answer.kernel; {check}') + \
+    # No agent starts while a tool is written, which Linux could refuse to start then.
+    ready = f'[ $(ls ../*/sconeml | wc -l) = {len(names)} ] || exit 1'
+    results = run(f'{ready}; cp $SOLUTIONS/$TASK.kernel answer.kernel; {check}') + \
         run(f'cp $SOLUTIONS/../answers/$TASK.kernel answer.kernel; {check}')
     assert len(results) == 40
     for r in results:
