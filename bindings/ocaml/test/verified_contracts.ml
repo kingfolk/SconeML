@@ -1316,24 +1316,6 @@ let failed_steps () =
       step 12.;
       rejected "a rejected step";
       step 48.;
-      (* The signal comes in the first of two long stages on the host. *)
-      let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Exit)) in
-      let stopped = ref 0 in
-      List.iter (fun delay ->
-        let before = value () and memory = used () in
-        ignore (Unix.setitimer Unix.ITIMER_REAL { it_value=delay;it_interval=0. });
-        (match V.State.step_with_evidence state x with
-         | exception Exit ->
-           incr stopped;
-           require (value () = before) "a stopped step changed the state";
-           require (used () = memory) "a stopped step left memory"
-         | _,step ->
-           ignore (Unix.setitimer Unix.ITIMER_REAL { it_value=0.;it_interval=0. });
-           evidence := step :: !evidence;
-           require (value () = 4. *. before) "a step beside a signal differs"))
-        (if reduce = Host then [0.0005;0.002;0.004] else []);
-      Sys.set_signal Sys.sigalrm old;
-      if reduce = Host then require (!stopped > 0) "no step was stopped";
       let before = value () in
       step (4. *. before);
       (* The accepted steps fit together, whatever was between them. *)
@@ -1341,6 +1323,60 @@ let failed_steps () =
       V.State.close state;
       V.close plan;
       restart ()) configs)
+
+(* A signal handler that raises ends whatever runs at this moment. The next call finds no lock
+   taken, and a state is the one before the step or after it, as a whole. *)
+let interrupted () =
+  let timer delay = ignore (Unix.setitimer Unix.ITIMER_REAL { it_value=delay;it_interval=0. }) in
+  (* How many signals raise. A late one, for a call that has returned, does nothing. The second
+     one comes while the call cleans up after the first. *)
+  let waits = ref 0 in
+  let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ ->
+    if !waits > 0 then begin
+      decr waits;
+      if !waits > 0 then timer 2e-6;
+      raise Exit
+    end)) in
+  let start signals delay = waits := signals; timer delay in
+  Fun.protect ~finally:(fun () -> waits := 0; timer 0.; Sys.set_signal Sys.sigalrm old) (fun () ->
+    let p = Kernel.compile F32 [|"x",[|2|]|] [%scone fun x -> x + 1.] in
+    for i = 0 to 999 do
+      (try start 1 (float (1 + i mod 40) *. 1e-6); while true do verify p done with Exit -> ());
+      verify p
+    done;
+    close_program p;
+    let size = 64 in
+    let tensor f = tensor_f32 ~shape:[|size|] (Array.init size f) in
+    List.iter (fun (map,reduce) ->
+      let plan = V.compile_source ~checker ~map ~reduce F32 [|"x",[|size|];"n",[|size|];"m",[|size|]|]
+        [%verified fun x n m -> sum n, n + x, m - x] in
+      let state = V.State.create plan ~next:[|"n",1;"m",2|] [|"n",tensor float;"m",tensor (fun i -> -.float i)|] in
+      let x = [|"x",tensor (fun _ -> 1.)|] in
+      (* The number of steps that the state has made, from both of its parts. *)
+      let steps () =
+        let parts = Array.map (fun (_,x) -> values_f32 x) (V.State.read state) in
+        let count = parts.(0).(0) in
+        Array.iteri (fun i n -> require (n = float i +. count && parts.(1).(i) = -.n) "a part of the state moved on") parts.(0);
+        int_of_float count in
+      let used () = Gc.full_major (); (Device.memory_statistics ()).live_bytes in
+      let time = Unix.gettimeofday () in
+      for _ = 1 to 20 do ignore (V.State.step state x) done;
+      let usual = (Unix.gettimeofday () -. time) /. 20. and memory = used () in
+      let stopped = ref 0 and made = ref (steps ()) in
+      for i = 1 to 200 do
+        let ended = try start (1 + i mod 2) (usual *. float i /. 170.); ignore (V.State.step state x); waits := 0; true with
+          | Exit | Fun.Finally_raised Exit -> waits := 0; false in
+        let now = steps () in
+        require (now = !made + 1 || not ended && now = !made) "an interrupted step left another state";
+        if not ended then incr stopped;
+        made := now
+      done;
+      require (!stopped > 50) "too few steps were interrupted";
+      require (used () = memory) "interrupted steps left memory";
+      ignore (V.State.step state x);
+      require (steps () = !made + 1) "a step after an interrupted one differs";
+      V.State.close state;
+      V.close plan) (if metal then V.[Host,Host;GPU,GPU] else V.[Host,Host]))
 
 (* A fused 65-element map spans three threadgroups. The first reduction
    spans two. Reshaping the first grid preserves the total number of lanes. *)
@@ -1459,7 +1495,7 @@ let () =
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
     "generated",generated; "gradients",(fun () -> gradient_programs (); gradient_graphs ());
-    "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps ());
+    "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps (); interrupted ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in

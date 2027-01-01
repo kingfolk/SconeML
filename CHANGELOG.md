@@ -33,6 +33,9 @@ an Apple M1 and on the machines of GitHub.
   In the tests, 200 steps with a bias and momentum have the bits of the ordinary program in all five results, for all
   ways to place the work on the CPU and the GPU.
 - In C, `sconeml_queue_trace_keep` takes buffers out of a finished trace, so that a later one can use their contents.
+- A signal handler that raises, as for Ctrl-C with `Sys.catch_break`, could leave a program, session, kernel, buffer or plan
+  locked in OCaml, if the signal came at the wrong moment. Each later call for it then failed with `Sys_error`. This
+  was so in all earlier versions.
 - The evidence has a new protocol, `scone14`, since it names the slot and the shape of each result. The checker belongs to
   one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.3.0.
 

@@ -658,18 +658,22 @@ static size_t queue_slots(value buffers, sconeml_buffer *slots[65]) {
     slots[i] = owner(Field(buffers, i), &buffer_ops);
   return count;
 }
-CAMLprim value scone_trace_create(value buffers) {
-  CAMLparam1(buffers);
-  CAMLlocal1(out);
+/* The owner exists before a buffer belongs to the trace. So a signal handler
+   that raises cannot come between the two and lose it. */
+CAMLprim value scone_trace_new(value unit) {
+  (void)unit;
+  return new_owner(&trace_ops);
+}
+CAMLprim value scone_trace_start(value v, value buffers) {
+  CAMLparam2(v, buffers);
   sconeml_buffer *slots[65];
   size_t count = queue_slots(buffers, slots);
-  out = new_owner(&trace_ops);
   sconeml_queue_trace *raw = NULL;
   sconeml_error e;
   sconeml_status s = sconeml_queue_trace_create(slots, count, &raw, &e);
-  OWNER(out) = raw;
+  OWNER(v) = raw;
   check(s, &e);
-  CAMLreturn(out);
+  CAMLreturn(Val_unit);
 }
 CAMLprim value scone_trace_finish(value v) {
   CAMLparam1(v);
@@ -687,8 +691,9 @@ CAMLprim value scone_trace_keep(value v, value buffers) {
   sconeml_buffer *slots[65];
   size_t count = queue_slots(buffers, slots);
   sconeml_error e;
-  /* Waits for the device after a failed run. */
-  caml_enter_blocking_section();
+  /* Waits for the device after a failed run. No signal handler comes first,
+     since one that raises would leave the buffers in the trace. */
+  caml_enter_blocking_section_no_pending();
   sconeml_status s = sconeml_queue_trace_keep(trace, slots, count, &e);
   caml_leave_blocking_section();
   check(s, &e);
