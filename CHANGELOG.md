@@ -2,7 +2,9 @@
 
 ## 1.3.0 (in development)
 
-Nothing yet.
+- [Checked programs](docs/verified-plans.md#gradients) can have the gradient for a bias that all rows share, as
+  `grad loss b` with `matmul x w + b`. It is the [sum of each column](docs/gradients.md#an-operand-that-was-repeated).
+  It is proven that this is the derivative if nothing is rounded, and in which order the f32 numbers are added.
 
 ## 1.2.0 (2027-01-01)
 

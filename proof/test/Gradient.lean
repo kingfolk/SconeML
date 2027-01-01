@@ -55,10 +55,33 @@ private def bits (p : Program) : Option (List Word) := do
 #guard nodes ⟨["w", "x"], .grad (v "x") "w"⟩ [[], []] == some (3, [.constant one, .constant 0])
 #guard nodes ⟨["w", "x"], .grad (v "w") "w"⟩ [[], []] == some (2, [.constant one])
 
--- The other operand can have any shape that is repeated, but not one that needs a gradient.
+-- A bias that all rows share gets the sums of the columns. One row is only reshaped, and
+-- without rows the sums are zeros.
+private def bias : Program := ⟨["b", "x"], .grad (sum (mul (v "x") (add (v "x") (v "b")))) "b"⟩
+private def turned (s t : Shape) (ops : List Unary) : Bool := reduced s t == some ops
+#guard (nodes bias [[3], [4, 3]]).map (fun (root, ns) => (root, ns.drop 3)) == some (8, [.constant one,
+  .unary (.broadcast [4, 3]) 5, .binary (.each .mul) 6 1, .unary (.sumAxis 0) 7])
+#guard (nodes bias [[3], [1, 3]]).map (fun (root, ns) => (root, ns.drop 6)) == some (8, [.unary (.reshape [3]) 7])
+#guard (nodes bias [[3], [0, 3]]).map (fun (root, ns) => (root, ns.drop 6)) == some (8, [.unary (.sumAxis 0) 7])
+#guard turned [4, 3] [4, 3] [] && turned [4, 3] [3] [.sumAxis 0] && turned [4, 3] [1, 3] [.sumAxis 0, .reshape [1, 3]]
+#guard turned [4, 3] [] [.reshape [12], .sum] && turned [4] [] [.sum] && turned [4] [1] [.sum, .reshape [1]]
+#guard turned [4, 1] [1] [.reshape [4], .sum, .reshape [1]] && turned [1, 1] [] [.reshape []]
+#guard turned [5, 4, 3, 2] [3, 2] [.reshape [20, 6], .sumAxis 0, .reshape [3, 2]]
+#guard turned [0, 3] [3] [.sumAxis 0] && turned [4, 0] [0] [.sumAxis 0] && turned [1, 3] [3] [.reshape [3]]
+-- One element for each row, or for other axes than the first, has no rule.
+#guard reduced [4, 3] [4, 1] == none && reduced [5, 4, 3] [5, 1, 3] == none && reduced [4, 3] [1, 4] == none
+-- The sum of a column adds neighbours first, and then zero. With three rows of 2^24, 1 and 1 this is
+-- (2^24 + 1) + (1 + 0), which rounds twice, and not 2^24 + 2.
+#guard (do
+  let g ← (⟨["b", "x"], .grad (sum (mul (v "x") (v "b"))) "b"⟩ : Program).graph 32 .f32 [[1], [3, 1]]
+  return (← g.eval [tabulate [1] fun _ => F32.word one, tabulate [3, 1] fun cs =>
+    F32.word (if cs.getD 0 0 = 0 then 0x4b800000 else one)]).elements.map (·.1)) == some [0x4b800000]
+
+-- The other operand can have any shape that is repeated.
 private def squares (a : Term) := Term.bind [("a", a)] (.grad (sum (mul (v "a") (v "a"))) "w")
 #guard accepted (squares (add (.binary .matmul (v "x") (v "w")) (v "y"))) [[3, 1], [2, 3], [1]]
-#guard !accepted (squares (add (v "x") (v "w"))) [[3], [2, 3]]
+#guard accepted (squares (add (v "x") (v "w"))) [[3], [2, 3]]
+#guard !accepted (squares (add (v "x") (v "w"))) [[2, 1], [2, 3]]
 #guard !accepted (squares (mul (v "w") (.number .f32 one))) [[2, 3], [2, 3]] .i32
 #guard accepted (squares (mul (v "w") (.number .f32 one))) [[2, 3], [2, 3]]
 -- Operations without a rule are allowed where the input does not go through.
