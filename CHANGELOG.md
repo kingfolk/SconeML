@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (in development)
+
+Nothing yet.
+
 ## 1.2.0 (2027-01-01)
 
 A [checked program](docs/verified-plans.md#gradients) can now train: the checker follows one step of training from its
