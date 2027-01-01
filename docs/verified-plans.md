@@ -380,11 +380,14 @@ What is accepted:
   the parameter of a function.
 - Several gradients of a loss come from one pass. Name them with `let dw, db = grad loss (w, b) in`, or let the
   program end in `grad loss (w, b)`.
-- Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`. An operand with the
+- Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements, `matmul`, and
+  [`to_f16` and `to_f32`](#gradients-through-f16). An operand with the
   input in it can be [repeated](gradients.md#an-operand-that-was-repeated) for all rows, such as the bias in
   `matmul x w + b`. What does not depend on the input can have any operation of checked programs.
 - `grad` can occur several times and in any place. In the loss of another `grad` the nodes of the first one count
   too, and some of them are a `transpose` or `broadcast`, which have no rule.
+- An f16 value with the input in it is used once. Its gradient would otherwise be a
+  [sum of f16 numbers](#gradients-through-f16).
 
 For other gradients `compile_source` raises `Invalid_argument` with this list. They work in
 [ordinary programs](gradients.md).
@@ -401,6 +404,42 @@ test `step_contracts` runs 200 updates of three models in this way, with maps an
 Metal in all four combinations, and with and without `~fuse` and `~reuse`. Another process runs the ordinary
 program, and the weights after each update have the same bits. That the loss gets smaller is not
 proven.
+
+### Gradients through f16
+
+The gradient of an f16 value has the type f16, and that of an f32 value is f32. So each conversion gives its gradient
+back through the opposite one, and both gradients of a product of f16 matrices are such products too. This step keeps
+the weights in f32 and multiplies in f16:
+
+```ocaml
+open Scone
+let mixed = [%verified fun x target w ->
+  let error = to_f32 (matmul (to_f16 x) (to_f16 w)) - target in
+  let loss = sum (error * error) in
+  w - 0.5 * grad loss w]
+
+let () =
+  Option.iter (fun checker ->
+    let plan = Verified.compile_source ~checker ~map:GPU ~reduce:GPU
+      F32 [|"x", [|1;1|]; "target", [|1;1|]; "w", [|1;1|]|] mixed in
+    Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+      let number x = tensor_f32 ~shape:[|1;1|] [|x|] in
+      let w = Verified.execute plan [|"x", number 1.; "target", number (-2049.); "w", number 0.|] in
+      assert (values_f32 w = [|-2048.|])))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+The error is 2049, and the gradient of the product is twice that. f16 has no 4098, so `to_f16` makes 4096 of it. In f32 the
+new weight would be -2049.
+
+Between `loss` and the new weights, this program rounds to f16 in two places: the gradient of the product, and the gradient of
+`to_f16 w`, which is the sum of each column of products. The checker finds both in the graph, since they are in the
+[definition](gradients.md#the-definition-in-lean). A graph without one of them is rejected, and so is one with another
+rounding. Its numbers can be closer to the exact derivative, but the program does not mean them.
+
+Plans have no `+` of two f16 numbers. If a program uses an f16 value twice, as in
+`let h = to_f16 w in to_f32 (matmul a h) + to_f32 (matmul b h)`, it has no gradient for `w`. Write `to_f16 w` in both
+places. Then each conversion has a gradient of its own, and these are added in f32. In an ordinary program the two ways can give different bits.
 
 ## A trained network
 

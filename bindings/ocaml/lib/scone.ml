@@ -1668,7 +1668,8 @@ module Verified = struct
     if gradient then match answer (Unix.realpath checker) "graph" ["graph";text;"f32;" ^ inputs] with
       | "no graph" -> invalid_arg
         "a verified program has no such gradient: the loss must be one f32 number and the name an input, \
-         with only +, -, *, sum and matmul between them, and no axis of it repeated but the first ones"
+         with only +, -, *, sum, matmul, to_f16 and to_f32 between them, no axis of it repeated but the first ones \
+         and no f16 value used twice"
       | _ | exception Invalid_argument _ -> ()
 
   let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : 'p program) : 'p t =

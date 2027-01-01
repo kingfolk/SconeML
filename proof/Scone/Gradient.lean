@@ -22,7 +22,9 @@ section
 variable (e : Element) (inputs : List Shape)
 
 -- The contributions of a node with the gradient g to its operands, the left one first. A
--- sum gives its gradient to each of its terms. Other operations have no rule.
+-- sum gives its gradient to each of its terms. A gradient has the type of its node. So the
+-- gradients of a product of f16 numbers are such products too, and a conversion gives its
+-- gradient through the opposite one. Other operations have no rule.
 def contributions (shapes : List (Option Shape)) (g : Nat) : Node → Option (List (Nat × Build Nat))
   | .constant _ => some []
   | .binary (.each .add) a b => some [(a, pure g), (b, pure g)]
@@ -30,9 +32,10 @@ def contributions (shapes : List (Option Shape)) (g : Nat) : Node → Option (Li
       push e inputs (.binary (.each .mul) g (← push e inputs (.constant minusOne))))]
   | .binary (.each .mul) a b => some [(a, push e inputs (.binary (.each .mul) g b)),
       (b, push e inputs (.binary (.each .mul) g a))]
-  | .binary (.matmul .full) a b => some [
-      (a, do push e inputs (.binary (.matmul .full) g (← push e inputs (.unary (.transpose [1, 0]) b)))),
-      (b, do push e inputs (.binary (.matmul .full) (← push e inputs (.unary (.transpose [1, 0]) a)) g))]
+  | .binary (.matmul type) a b => some [
+      (a, do push e inputs (.binary (.matmul type) g (← push e inputs (.unary (.transpose [1, 0]) b)))),
+      (b, do push e inputs (.binary (.matmul type) (← push e inputs (.unary (.transpose [1, 0]) a)) g))]
+  | .unary (.cast type) a => some [(a, push e inputs (.unary (.cast type.other) g))]
   | .unary .sum a => shapes[a]?.join.map fun s => [(a, push e inputs (.unary (.broadcast s) g))]
   | _ => none
 
@@ -53,7 +56,8 @@ def reduced (s t : Shape) : Option (List Unary) :=
 -- The gradients that are known so far, as nodes.
 abbrev Gradients := Nat → Option Nat
 
--- Adds a contribution to the gradient of the operand a, in the shape of a.
+-- Adds a contribution to the gradient of the operand a, in the shape of a. There is no sum of
+-- f16 numbers, so if a is one of them, only one contribution has a graph.
 def contribute (active : List Bool) (known : Gradients) (a : Nat) (part : Build Nat) : Build Gradients :=
   if active.getD a false then do
     let whole ← part

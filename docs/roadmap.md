@@ -32,10 +32,11 @@ let step = [%verified fun x target w b vw vb ->
    on the host and Metal, including tiled products and transposed operands. With a column of
    ones, the row `[2048, 1, -2048]` must give 1. Rounding each partial sum to f16 would give 0.
    List and test any new [assumptions](trusted-base.md#the-assumptions) about device instructions.
-4. [ ] **M104** Check the [reverse pass](gradients.md#the-definition-in-lean) through both casts
+4. [x] **M104** Check the [reverse pass](gradients.md#the-definition-in-lean) through both casts
    and the product. Each cast sends its gradient back through the opposite cast. Prove the
-   chain rule with casts interpreted as identities in exact arithmetic, and check every rounding
-   point separately in f32 and f16. Reject a backward graph that skips one of those roundings.
+   [chain rule](gradients.md#what-is-proven-about-it) with casts interpreted as identities in
+   exact arithmetic, and check every rounding point separately in f32 and f16. Reject a
+   [backward graph](verified-plans.md#gradients-through-f16) that skips one of those roundings.
 5. [ ] **M105** With [proofs required](trusted-base.md#running-nothing-else), run 200 updates of
    each of the [three models of 1.3](../bindings/ocaml/test/state_contracts.ml). Compare all five
    results after every step bit for bit with the ordinary mixed precision program in a separate

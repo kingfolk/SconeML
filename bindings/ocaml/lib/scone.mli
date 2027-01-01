@@ -676,8 +676,9 @@ module Verified : sig
       It has [+], [-], [*], [min], [max], [matmul], [sum ?axis ?keep],
       [transpose ?axes], [reshape ~shape], [broadcast ~shape], [to_f16], [to_f32],
       literals, [let] and local functions. Axes and shapes are literals. An f32 program can have
-      [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
-      and [matmul] are between them. The input can be repeated for all rows.
+      [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements,
+      [matmul], [to_f16] and [to_f32] are between them, and no f16 value is used twice.
+      The input can be repeated for all rows.
       [grad loss (w, b)] gives several gradients, which [let dw, db = ... in] names.
       A program that ends in a tuple has several results. *)
   type 'p source

@@ -28,6 +28,16 @@ private def args := [datum [3, 2] [1, 2, 3, 4, 5, 6], datum [3, 1] [1, 0, -1], d
 #guard (do return ((← value loss (args.set 2 (datum [2, 1] [1/2 + 1/1000, -1/3]))).getD 0 0 -
   (← value loss args).getD 0 0) * 1000 - 41/3) == some (35/1000)
 
+-- A conversion to f16 changes no exact number. So the derivatives with conversions are the same.
+private def halved (x : Term) := Term.unary (.cast .half) x
+private def whole (x : Term) := Term.unary (.cast .full) x
+private def converted := sub (whole (.binary .matmul (halved (v "x")) (halved (v "w")))) (v "y")
+private def loss16 : Program := ⟨["x", "y", "w"], .bind [("e", converted)] (sum (mul (v "e") (v "e")))⟩
+private def slope16 : Program := ⟨["x", "y", "w"], .bind [("e", converted)] (.grad (sum (mul (v "e") (v "e"))) ["w"])⟩
+#guard value slope16 args == value slope args && value loss16 args == value loss args
+#guard (slope16.graph 32 .f32 (args.map Datum.shape)).map (·.nodes.length) != (slope.graph 32 .f32 (args.map Datum.shape)).map (·.nodes.length)
+#guard [alone [2, 1] 0, alone [2, 1] 1, datum [2, 1] [3, -6]].all fun r => (rate loss16 args 2 r).isSome && rate loss16 args 2 r == rate loss args 2 r
+
 -- A bias for all rows: each of its elements gets the sum of a column of 2 e.
 private def biased := sub (add (.binary .matmul (v "x") (v "w")) (v "b")) (v "y")
 private def lossOf (body : Term → Term) : Program := ⟨["x", "y", "w", "b"], .bind [("e", biased)] (body (sum (mul (v "e") (v "e"))))⟩
