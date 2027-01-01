@@ -1043,6 +1043,7 @@ module Verified = struct
   (* How the buffers store the numbers, and what the host computes with their bits. *)
   type format = Format : ('p,'host) C.element * H.numbers -> format
   type 'p plan = {
+    name : string; (* for the checkers *)
     signature : (string * int) array; format : format; graph : graph; slots : int array; checker : string; arguments : string list;
     stages : stage array; code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
@@ -1508,20 +1509,32 @@ module Verified = struct
 
   let rejected mode reason =
     invalid_arg (Printf.sprintf "independent checker rejected %s evidence: %s" mode reason)
-  (* A checker that fails in any way gets no other request. *)
-  let answer checker mode args =
+  (* All requests of a talk go to the same checker. One that fails in any way gets no other. *)
+  let talk checker mode requests =
     let server = take_server checker in
-    match ask server args with
+    match requests server with
     | answer ->
       with_lock idle_lock (fun () -> Hashtbl.replace idle checker (server :: waiting checker));
       answer
     | exception Failure reason -> stop server; rejected mode reason
     | exception Unix.Unix_error (error,_,_) -> stop server; rejected mode (Unix.error_message error)
     | exception exn -> stop server; raise exn
+  let answer checker mode args = talk checker mode (fun server -> ask server args)
   (* Only the exact words are an acceptance. *)
-  let check checker mode args =
-    let answer = answer checker mode args in
-    if answer <> mode ^ " accepted" then rejected mode answer
+  let accepted mode answer = if answer <> mode ^ " accepted" then rejected mode answer
+  (* A checker keeps the plans that it accepted, each under a name that no other plan
+     gets, also in a fork of this process. So a run sends only its events. A checker that does not have the plan, such
+     as a new one, gets it first. *)
+  let plans = Atomic.make 0
+  let protocol = "scone16"
+  let check_plan checker name arguments = accepted protocol (answer checker protocol ("plan" :: name :: arguments))
+  let check_run checker name arguments mode events =
+    let run server = ask server ("with" :: name :: mode :: events) in
+    accepted mode (talk checker mode (fun server -> match run server with
+      | "unknown plan" ->
+        let verdict = ask server ("plan" :: name :: arguments) in
+        if verdict = protocol ^ " accepted" then run server else "the plan is no longer accepted: " ^ verdict
+      | verdict -> verdict))
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
@@ -1713,11 +1726,12 @@ module Verified = struct
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
     let results f items = String.concat "," (Array.to_list (Array.map f items)) in
-    let arguments = ["scone15";text;snapshot;results string_of_int slots;
+    let name = Printf.sprintf "%d.%d" (Unix.getpid ()) (Atomic.fetch_and_add plans 1) in
+    let arguments = [protocol;text;snapshot;results string_of_int slots;
         results (fun root -> shape_text graph.shapes.(root)) graph.roots]
       @ List.map encode steps @ texts @ sources in
-    check checker "scone15" arguments;
-    { signature=p.signature;format;graph;slots;checker;arguments;stages;code=prepare steps texts sources;
+    check_plan checker name arguments;
+    { name;signature=p.signature;format;graph;slots;checker;arguments;stages;code=prepare steps texts sources;
       lock=Mutex.create ();closed=false }
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
@@ -1768,8 +1782,8 @@ module Verified = struct
   let all items = List.init (Array.length items) Fun.id
 
   (* One run, for the holder of the lock. The slots in [given] already have their data, and
-     the host reads only the results at the places in [reads]. The checker gets the arguments
-     that [evidence] makes of the events. The memory of the slots in [keeps] stays after an
+     the host reads only the results at the places in [reads]. [evidence] makes the part of the
+     evidence that comes before the plan. The memory of the slots in [keeps] stays after an
      accepted run, and that of [given], which no stage writes, in any case. *)
   let run_checked (p : 'p t) ~given ~inputs ~reads ~keeps ~evidence =
     if p.closed then invalid_arg "verified plan is closed";
@@ -1794,11 +1808,11 @@ module Verified = struct
       let stay = keeps @ List.filter (fun slot -> not (List.mem slot keeps)) given in
       if stay <> [] then trace_keep run (handles stay);
       release ~except:stay;
-      let mode,arguments = evidence (trace_events run) in
-      check p.checker mode (mode :: arguments);
+      let mode,events = evidence (trace_events run) in
+      check_run p.checker p.name p.arguments mode events;
       Array.of_list (List.map2 (fun result data : 'p tensor ->
         { dimensions = Array.copy (shape result); type_ = slots.(0).B.code; data }) reads results),
-      mode :: arguments,List.map memory keeps
+      mode :: events @ p.arguments,List.map memory keeps
     with exn ->
       let backtrace = Printexc.get_raw_backtrace () in
       (* This waits for the device. The state comes first, and before any other signal. If the
@@ -1811,7 +1825,7 @@ module Verified = struct
 
   let execute_all_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
     let results,arguments,_ = run_checked p ~given:[] ~inputs:(arrange p (all p.signature) inputs)
-      ~reads:(all p.slots) ~keeps:[] ~evidence:(fun events -> "queue",events :: p.arguments) in
+      ~reads:(all p.slots) ~keeps:[] ~evidence:(fun events -> "queue",[events]) in
     results,arguments)
   let execute_all p inputs = fst (execute_all_with_evidence p inputs)
   let execute_with_evidence p inputs =
@@ -1877,7 +1891,7 @@ module Verified = struct
         ~keeps:(List.map (fun r -> p.slots.(r)) next)
         ~evidence:(fun events ->
           left := numbers (List.length next) events;
-          "steps",join string_of_int part :: join string_of_int next :: join Fun.id before :: "1" :: events :: p.arguments) in
+          "steps",join string_of_int part :: join string_of_int next :: [join Fun.id before;"1";events]) in
       (* The state moves on as a whole, and only after the verdict. *)
       s.contents <- Left (List.combine memories !left);
       discard (List.filter_map (fun (_,m) -> if List.memq m memories then None else Some m) given);

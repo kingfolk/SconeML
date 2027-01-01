@@ -652,7 +652,7 @@ let several_results () =
     match V.close (compile (V.source text definition)) with
     | () -> failwith (what ^ " were accepted")
     | exception Invalid_argument reason ->
-      require (String.starts_with ~prefix:"independent checker rejected scone15 evidence: inconsistent" reason) reason) [
+      require (String.starts_with ~prefix:"independent checker rejected scone16 evidence: inconsistent" reason) reason) [
     "swapped results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in x - b, a];
     "two equal results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in let _ = x - b in a, a];
     "more results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in a, x - b, a]];
@@ -978,7 +978,7 @@ let gradient_graphs () =
     List.iter (fun (name,definition) -> match compile definition with
       | () -> failwith (Printf.sprintf "%s with %s was accepted" what name)
       | exception Invalid_argument reason ->
-        require (String.starts_with ~prefix:"independent checker rejected scone15 evidence: inconsistent" reason) reason) wrong in
+        require (String.starts_with ~prefix:"independent checker rejected scone16 evidence: inconsistent" reason) reason) wrong in
   (* A square matrix fits with and without its transpose. *)
   let model = [|"x",[|3;3|];"y",[|3;1|];"w",[|3;1|]|] in
   let linear = [%verified fun x y w -> let e = matmul x w - y in let loss = sum (e*e) in w - 0.05*grad loss w] in
@@ -1873,7 +1873,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone15 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone16 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->

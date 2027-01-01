@@ -172,11 +172,16 @@ def readTrace (arg : String) : Option (List Event) := do
   guard (events.length ≤ 2048)
   events.mapM readEvent
 
+-- Which results are inputs of the next run, and the numbers of the state before the first one.
+def readFeed (inputs results before : String) : Option (Feed × List Nat) := do
+  let numbers (text : String) := (fields "," text).mapM String.toNat?
+  return ((← numbers inputs).zip (← numbers results), ← numbers before)
+
 def readSequence (args : List String) : Option (Feed × List Nat × List (List Event) × Evidence) := do
   let _ :: inputs :: results :: before :: count :: rest := args | none
   let (traces, rest) := rest.splitAt (← count.toNat?)
-  let numbers (text : String) := (fields "," text).mapM String.toNat?
-  return ((← numbers inputs).zip (← numbers results), ← numbers before, ← traces.mapM readTrace, ← readEvidence rest)
+  let (feed, before) ← readFeed inputs results before
+  return (feed, before, ← traces.mapM readTrace, ← readEvidence rest)
 
 /-! ## Graphs
 

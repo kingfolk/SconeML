@@ -676,7 +676,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone15` | the protocol |
+| `scone16` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. A conversion has its operand and the C code of the new type, as in `27:0:2` for `to_f16` and `27:1:1` for `to_f32`. The code of `matmul` is 5, and that of f16 matrices has the code of the type too, as in `5:2:3:2`. Those of `min` and `max` are 8 and 9 |
 | slots | the buffer that holds each result at the end, such as `3,2` |
@@ -841,12 +841,28 @@ was stopped between two runs is replaced.
 A request is a line with a number and the sizes of the arguments in bytes, and then the arguments
 without separators. The answer is one line, the number and then the words that the checker prints
 for the same arguments on a command line, such as `7 queue accepted`. Everything else is a
-rejection: other words, another number, or an end without an answer. The checker keeps nothing
-from one request to the next.
+rejection: other words, another number, or an end without an answer.
+
+The checker reads a plan once. Two kinds of requests are only for this process:
+
+| Arguments | Answer |
+| --- | --- |
+| `plan`, a name, then the arguments of a plan | that for the plan alone. If it is accepted, the process keeps the plan under this name |
+| `with`, a name, then the evidence of a run without its plan, such as `queue` and the events | that for the complete evidence, or `unknown plan` |
+
+The binding gives each plan a name of its own when it compiles it, and a run sends its events and this name. A process
+that is new, or has accepted 64 other plans since, does not know the plan. Then the binding sends it again. The evidence that
+callers get is always complete, and a check of it needs no such process.
+
+`kept_plan` in [Session.lean](../proof/Scone/Session.lean) proves that the answer to `with` is the one for the complete evidence,
+with a plan that this process accepted under the same name. `Known.judge_eq` says so for each list of events.
+
+For a training step with a batch of 64x784 and 10 classes, an Apple M1 needs 0.82 ms to check the complete evidence of a run
+and 0.11 ms with a plan that the process has. The whole step on the GPU takes 0.53 ms instead of 1.27 ms.
 
 ## Versions of the evidence
 
-The first argument names the protocol, such as `scone15`. It says how the rest is written and
+The first argument names the protocol, such as `scone16`. It says how the rest is written and
 what an acceptance means, and a checker knows only its own.
 
 - The binding and the checker come from the same release. The package has the sources of its

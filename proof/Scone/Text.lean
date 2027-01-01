@@ -800,7 +800,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone15", (e.program.map Program.text).getD "", e.graph.text,
+  ["scone16", (e.program.map Program.text).getD "", e.graph.text,
     joined ',' (e.plan.results.map fun x => toString x.1),
     joined ',' (e.plan.results.map fun x => Shape.text x.2)] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 

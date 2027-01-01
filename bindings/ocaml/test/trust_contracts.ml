@@ -94,7 +94,7 @@ let checkers () =
   V.close (compile checker);
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
-  let words = "read id sizes; echo \"$id scone15 accepted\"" in
+  let words = "read id sizes; echo \"$id scone16 accepted\"" in
   with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
   (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
   with_script words (fun path ->
@@ -102,11 +102,49 @@ let checkers () =
     for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
     V.close plan);
   List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
-    ["exit 0"; "read id sizes"; "read id sizes; echo scone15 accepted"; "read id sizes; echo \"$id queue accepted\"";
-     "read id sizes; echo \"$id scone15 accepted.\""; "read id sizes; echo \" $id scone15 accepted\"";
-     "read id sizes; echo \"$id scone15 accepted\" >&2"; "read id sizes; printf \"$id scone15 accepted\"";
-     "read id sizes; echo \"$((id+1)) scone15 accepted\"";
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone16 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone16 accepted.\""; "read id sizes; echo \" $id scone16 accepted\"";
+     "read id sizes; echo \"$id scone16 accepted\" >&2"; "read id sizes; printf \"$id scone16 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone16 accepted\"";
      "read id sizes; kill -9 $$"];
+  (* A checker accepts the plan, and a run then sends its events with the name of the plan. Only if
+     it does not know the plan, it gets that again. These are its answers, and how many arguments
+     each request had. *)
+  let talk answers accepted sizes =
+    let cases = String.concat " " (List.mapi (fun i words -> Printf.sprintf "%d) echo \"$id %s\";;" (i+1) words) ("scone16 accepted" :: answers)) in
+    with_script ("k=0; while read id sizes; do set -- $sizes; echo $# >>\"$0.log\"; n=0; for s in $sizes; do n=$((n+s)); done; \
+      head -c $n >/dev/null; k=$((k+1)); case $k in " ^ cases ^ " esac; done") (fun path ->
+      let what = String.concat ", " answers in
+      Fun.protect ~finally:(fun () -> Sys.remove (path ^ ".log")) (fun () ->
+        let plan = compile path in
+        let length = List.length (V.evidence plan) + 2 in
+        (match V.execute plan x with
+         | result -> require (accepted && bits result = [|2l;3l|]) ("accepted after " ^ what)
+         | exception Invalid_argument reason ->
+           require (not accepted && String.starts_with ~prefix:"independent checker rejected queue evidence: " reason) (what ^ ": " ^ reason));
+        V.close plan;
+        let found = In_channel.with_open_text (path ^ ".log") In_channel.input_all in
+        let expected = List.map (fun size -> if size = `Plan then length else 4) (`Plan :: sizes) in
+        require (List.map int_of_string (String.split_on_char '\n' (String.trim found)) = expected)
+          (Printf.sprintf "after %s the requests had %s arguments" what (String.concat " " (String.split_on_char '\n' found))))) in
+  talk ["queue accepted"] true [`Run];
+  talk ["unknown plan";"scone16 accepted";"queue accepted"] true [`Run;`Plan;`Run];
+  talk ["scone16 accepted"] false [`Run];
+  talk ["inconsistent plan or queue trace"] false [`Run];
+  talk ["unknown plan";"scone16 accepted";"unknown plan"] false [`Run;`Plan;`Run];
+  talk ["unknown plan";"queue accepted"] false [`Run;`Plan];
+  talk ["unknown plan";"unknown plan"] false [`Run;`Plan];
+  (* More plans than a checker keeps, and runs of all of them in turn. Each has another size, so the
+     events of one are wrong for all others. *)
+  let plans = List.init 70 (fun k ->
+    let source = V.source (Printf.sprintf "(program (x) (add (var x) (int %d)))" k)
+      (Kernel.make [|"x"|] (fun b -> add (input b 0) (i32 b (Int32.of_int k)))) in
+    let x = [|"x",vector (Array.init (k+1) Int32.of_int)|] in
+    k,x,V.compile_source ~checker I32 (signature x) source) in
+  for _ = 1 to 2 do
+    List.iter (fun (k,x,plan) -> require (bits (V.execute plan x) = Array.init (k+1) (fun i -> Int32.of_int (i+k))) "a plan among many") plans
+  done;
+  List.iter (fun (_,_,plan) -> V.close plan) plans;
   (* One checker answers many runs, also after it rejected something. After a
      fork the new process starts its own. *)
   let plan = compile checker in
