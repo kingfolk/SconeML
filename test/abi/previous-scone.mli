@@ -673,7 +673,9 @@ module Verified : sig
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
       It has [+], [-], [*], [min], [max], [matmul], [sum ?axis ?keep],
       [transpose ?axes], [reshape ~shape], [broadcast ~shape], literals, [let]
-      and local functions. Axes and shapes are literals. *)
+      and local functions. Axes and shapes are literals. An f32 program can have
+      [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
+      and [matmul] are between them. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also

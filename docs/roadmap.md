@@ -3,13 +3,13 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.3.0 (in development)
+## Version 1.3.0
 
-The aim is to train a linear model with a bias and momentum in one checked plan. In
-[1.2](verified-plans.md#gradients) a step returns one tensor. For `matmul x w + b` it can
+This version trains a linear model with a bias and momentum in one checked plan. In
+1.2 a step returned one tensor. For `matmul x w + b` it could
 differentiate with respect to `w`, but not the vector `b` that every row shares. In 1.3 the
-step should return the loss and the next values of both parameters and their velocities.
-On Metal the four state tensors should stay on the device between steps.
+step returns the loss and the next values of both parameters and their velocities.
+On Metal the four state tensors [stay on the device](verified-plans.md#state-on-the-device) between steps.
 
 ```ocaml
 let step = [%verified fun x target w b vw vb ->

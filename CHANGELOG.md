@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.3.0 (in development)
+## 1.3.0 (2027-01-01)
+
+A [checked program](docs/verified-plans.md#state-on-the-device) can now train a linear model with a bias and momentum. One
+step returns the loss and the next values of both parameters and both velocities, and these four can stay on the
+device between the steps. In version 1.2 a step returned one tensor, could not train a bias, and copied the weights to the
+host and back each time. Ordinary programs, sessions and kernels are those of 1.2.0.
+
+It is proven which bits each step computes, and that it starts from the state that the last accepted step left. As before, it
+is not proven how far the f32 numbers are from the exact ones, or that training makes the loss smaller. The list of
+[assumptions](docs/trusted-base.md#the-assumptions) has one more. Steps of one state run one after another. All tests ran on
+an Apple M1 and on the machines of GitHub.
 
 - [Checked programs](docs/verified-plans.md#gradients) can have the gradient for a bias that all rows share, as
   `grad loss b` with `matmul x w + b`. It is the [sum of each column](docs/gradients.md#an-operand-that-was-repeated).
