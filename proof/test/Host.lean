@@ -14,10 +14,10 @@ private def run (e : Exp) (env : Env Word := []) := e.eval none none none env
 #guard run (.remainder (.int 7) (.int 2)) == some (.int 1)
 #guard run (.quotient (.var "n") (.int 2)) [("n", .int (-7))] == none
 #guard run (.remainder (.int 7) (.int 0)) == none
-#guard run (.element (.var "a") (.int 1)) [("a", .array [7, 8])] == some (.number 8)
-#guard run (.element (.var "a") (.int 2)) [("a", .array [7, 8])] == none
-#guard run (.element (.var "a") (.var "i")) [("a", .array [7, 8]), ("i", .int (-1))] == none
-#guard run (.cond (.less (.int 2) (.int 1)) (.element (.var "a") (.int 2)) (.constant .zero))
+#guard run (.cell "a" (.int 1)) [("a", .array [7, 8])] == some (.number 8)
+#guard run (.cell "a" (.int 2)) [("a", .array [7, 8])] == none
+#guard run (.cell "a" (.var "i")) [("a", .array [7, 8]), ("i", .int (-1))] == none
+#guard run (.cond (.less (.int 2) (.int 1)) (.cell "a" (.int 2)) (.constant .zero))
   [("a", .array [7, 8])] == some (.number 0)
 #guard run (.arith .add (.var "x") (.var "x")) [("x", .number 0x80000000)] == some (.number 0)
 #guard run (.arith .add .zero .zero) == none
@@ -44,6 +44,18 @@ private def tree : Tree := .binary .mul (.binary .add (.load 0 .thread) (.consta
 #guard (code .f32 .full 1 none (.padded .thread 1)) ==
   some "host f32 1 (select (lt (global_id 0) (u32 1)) (load x0 (global_id 0)) (f32 0x00000000))"
 
+-- Stages with more than one block: 600 elements, and a sum of 600 terms. The last block has fewer.
+private def many : List Word := (List.range 600).map (BitVec.ofNat 32)
+#guard stage .i32 [many, [3]] 600 none tree == some (many.map fun x => (x - 5) * 3)
+#guard stage .i32 [many] 2 (some 600) (.binary .mul (.load 0 .term) (.load 0 .thread)) == some [0, 179700]
+#guard stage .i32 [many] 1 (some 601) (.load 0 .term) == none
+#guard stage .i32 [many] 601 none (.padded .thread 600) == some (many ++ [0])
+-- The right operand is in the next block of the memory, so this needs five of them.
+private def deep : Tree := .binary .sub (.load 0 .thread) (.binary .mul (.load 0 (.number 2)) (.binary .add (.load 0 .thread)
+  (.binary .maximum (.load 0 .thread) (.constant 300))))
+#guard deep.depth == 5
+#guard stage .i32 [many] 600 none deep == some (many.map fun x => x - 2 * (x + (if x < 300 then 300 else x)))
+
 -- The transpose of a matrix with two rows, and an index that is outside.
 private def turned : Tree :=
   .load 0 (.sum (.quotient .thread 2) (.product (.remainder .thread 2) 3))
@@ -52,6 +64,24 @@ private def turned : Tree :=
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 6 none turned == some [1, 4, 2, 5, 3, 6]
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5]] 6 none turned == none
 #guard stage .i32 (α := Word) [[1, 2]] 2 none (.load 0 (.quotient .thread 0)) == none
+
+-- How the index grows in a block of `count` threads from `i` on, or of terms. A negative number
+-- says that it does not grow by the same number everywhere.
+private def grows (i count : Nat) (e : Place) (sum := false) : Option (Value Word) :=
+  stepOf (([i, 0, if sum then 0 else 1, if sum then 1 else 0, count].map fun (n : Nat) => .int n)) e
+#guard grows 0 256 .thread == some (.int 1)
+#guard grows 0 256 .thread (sum := true) == some (.int 0)
+#guard grows 0 256 (.sum (.product .term 10) .thread) (sum := true) == some (.int 10)
+#guard grows 0 256 (.quotient .thread 256) == some (.int 0)
+#guard grows 1 256 (.quotient .thread 256) == some (.int (-1))
+#guard grows 0 256 (.remainder .thread 256) == some (.int 1)
+#guard grows 1 256 (.remainder .thread 256) == some (.int (-1))
+#guard grows 1 256 (.remainder (.product .thread 64) 32) == some (.int 0)
+#guard grows 1 256 (.quotient (.product .thread 64) 32) == some (.int 2)
+#guard grows 0 256 (.sum .thread (.quotient .thread 3)) == some (.int (-1))
+-- The transpose of 20 rows with 30 elements each: no index grows by the same number everywhere.
+#guard stage .i32 [many] 600 none (.load 0 (.sum (.quotient .thread 20) (.product (.remainder .thread 20) 30))) ==
+  some ((List.range 600).map fun i => BitVec.ofNat 32 (i / 20 + i % 20 * 30))
 
 -- The sums of two rows, and those of three columns.
 private def rows : Tree := .load 0 (.sum (.product .thread 3) .term)
@@ -84,7 +114,8 @@ private def names : List (List Symbol) := [["a", "b"], ["c"]]
 #guard stage .i32 names 2 none tree == none  -- the operations of another type
 
 -- The bits of f32 numbers. A stage without an operation keeps all of them, also those of a
--- NaN and of numbers below 2^-126. An operation takes these as zeros.
+-- NaN and of numbers below 2^-126. An operation takes these as zeros. In OCaml a float has no
+-- bits of a NaN that this could rely on, so only stages without an operation keep them there.
 private def odd : List Bits := [⟨1⟩, ⟨0x80000001⟩, ⟨0x7fa00001⟩, ⟨0xffc12345⟩]
 #guard stage .f32 [odd] 4 none (.load 0 .thread) == some odd
 #guard stage .f32 [odd] 4 none (.binary .add (.load 0 .thread) (.constant 0x80000000)) ==

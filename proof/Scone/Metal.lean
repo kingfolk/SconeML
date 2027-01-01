@@ -1147,7 +1147,7 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
     rwa [mine]
   rw [if_pos active]
   let b : Buffers (t.Number) := ⟨s.limit, s.types, data⟩
-  have lanes := bounded.sized.2.2.2
+  have lanes := bounded.sized.2.2.2.1
   simp only [shader]
   cases terms : s.step.terms with
   | none =>

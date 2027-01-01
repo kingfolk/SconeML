@@ -16,6 +16,10 @@
 - The [checker process](docs/verified-plans.md#the-checker-process) reads a plan once. A run then sends only its events, and it is
   proven that the answer is the one for the complete evidence. On an Apple M1 a training step with 64 rows of 784 numbers takes
   0.53 ms instead of 1.27 ms.
+- [Host stages](docs/verified-plans.md#host-stages) compute 256 elements or terms at once, in loops that Lean writes. It is
+  proven that the results have the same bits as before. On an Apple M1 a product of 64x784 and 784x10 takes 6 ms instead
+  of 26 ms on the host, the sum of the squares of 100,000 numbers 1.7 ms instead of 6 ms, and `0.9 * v - 0.01 * d` for a
+  million numbers 16 ms instead of 58 ms.
 - The evidence has a new protocol, `scone16`, since an accepted run can now overlap. The checker belongs to
   the same version as the library.
 - In C, `sconeml_queue_trace_overlap` lets host reads and writes of a recorded run wait only for what they conflict with.

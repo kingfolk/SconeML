@@ -321,11 +321,11 @@ result copied, against an ordinary [session](metal-sessions.md) that gives the s
 
 | `x` times `w` | Ordinary session | Checked plan, GPU | Checked plan, host |
 | --- | --- | --- | --- |
-| 1x1 times 1x1 | 0.2 ms | 0.3 ms | 0.1 ms |
-| 64x784 times 784x10 | 0.4 ms | 0.5 ms | 25 ms |
-| 256x256 times 256x256 | 0.5 ms | 2 ms | 840 ms |
-| 784x784 times 784x100 | 2 ms | 3 ms | not measured |
-| 1024x1024 times 1024x1024 | 9 ms | 15 ms | not measured |
+| 1x1 times 1x1 | 0.15 ms | 0.2 ms | 0.03 ms |
+| 64x784 times 784x10 | 0.3 ms | 0.3 ms | 7 ms |
+| 256x256 times 256x256 | 0.5 ms | 2 ms | 210 ms |
+| 784x784 times 784x100 | 2 ms | 2.5 ms | not measured |
+| 1024x1024 times 1024x1024 | 9 ms | 21 ms | not measured |
 
 The check of a run takes about 0.1 ms, and 0.4 ms if a product is in tiles, since its text is
 longer. The host stages are for tests and small inputs. Compiling the plan for the GPU takes about
@@ -780,20 +780,28 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 Host stages run in OCaml. Lean writes the source of this executor,
 [host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. Its
 functions are short: `place`, `text` and `code` print the instructions of a stage for the checker,
-`index`, `eval`, `sum` and `stage` execute them, and `narrow` and `widen` convert the bits of a number between f32 and f16.
-The elements are copied from the memory of the plan as `int32`
-numbers with the same bits, or as integers of 16 bits for f16, so a view cannot change them. The operations of the type are a
-record: the functions of `Int32`, or `apply` for f32. CPU programs
+the others execute them, and `narrow` and `widen` convert the bits of a number between f32 and f16. CPU programs
 outside of `Verified` use LLVM and are not part of these proofs.
+
+The executor computes up to 256 elements at once. For `x * 3. + b` it copies a block of `x`, fills another one with 3,
+multiplies them with one loop, copies a block of `b` and adds it with another loop. The terms of a sum or a matrix product are
+computed in the same way and then added in their order. Most blocks read every element of a source, or every tenth one, so
+`step` finds this distance from the index, and one loop reads the block. If there is no such
+distance, as in the middle of some blocks of a transposed matrix, each element gets its own index. All of this changes only the
+order of work on different elements, and no bit of a result.
+
+The sources are arrays with 32 bits for each i32 or f32 number and 16 bits for each f16 number. A stage that only moves f32
+numbers, such as a view, moves them as `int32` numbers with the same bits, so it cannot change them.
 
 An OCaml float has 64 bits, so an f32 operation on the host is a sequence:
 
 ```ocaml
 let flush x = if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x
-let apply op a b =
-  let x = Int32.float_of_bits a and y = Int32.float_of_bits b in
-  Int32.bits_of_float (flush (op (flush x) (flush y)))
+(* in the loop of an addition *)
+s.{k} <- flush (flush s.{k} +. flush s.{start + j})
 ```
+
+The array `s` has f32 numbers. Reading one gives the float with the same value, and storing a float rounds it to f32.
 
 This rounds twice, first to 53 binary digits and then to 24, which can give another number than rounding
 once: `1 + 2^-24 + 2^-60` becomes `1` instead of the next number. `apply_sound` in
@@ -802,19 +810,22 @@ of two f32 numbers, and that `flush` finds exactly those results that are below 
 rounding. So for all bits of both operands, the sequence gives the bits of the
 [definition](f32-execution.md#the-definition-in-lean), also for `Float.min` and `Float.max`. The proof takes
 for granted that `+.`, `-.` and `*.` round the exact result to the nearest float, and that the two
-[conversions](trusted-base.md#the-assumptions) do what their names say. C code can also set the processor to
-take all small numbers as zeros. Then `float_of_bits` does what the `flush` after it does, and the result is the same.
+conversions of an array [are exact and to the nearest number](trusted-base.md#the-assumptions). C code can also set the processor to
+take all small numbers as zeros. Then reading a number does what the `flush` after it does, and the result is the same.
 
 The conversions use integers. `narrow` divides the 24 digits of a number by a power of two and rounds the quotient, and
 `narrow_sound` and `widen_sound` in [Host.lean](../proof/Scone/Host.lean) prove that the bits are those of the definition for
 every f32 and every f16 number. Only for subnormal f16 numbers `widen` takes a float, which is exact.
 
-[Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
+[Host.lean](../proof/Scone/Host.lean) says what the expressions of OCaml in this file mean, and
+[Blocks.lean](../proof/Scone/Blocks.lean) what its loops do with the memory. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of
 negative numbers or by zero, and a wrong type have no meaning.
 
 - `code_unique` shows that no two stages have the same text. The tree that the binding
   holds is therefore the one that was accepted, and the printer is not trusted.
+- `step_sound` shows that the elements of a block have the distance that `step` finds, and `block_run` that a block has the
+  elements of its formula and that the blocks below it, which hold the left operands, stay as they are.
 - `stage_sound` shows that the executor computes the output of the accepted stage, and that
   it raises no exception if the sources have the checked lengths. `bits_sound` adds that the bits of
   this output are those of the numbers in the definition, whichever bits a NaN in the sources has. A sum
@@ -824,7 +835,7 @@ negative numbers or by zero, and a wrong type have no meaning.
 `execution_sound` replaces each stage of a plan by its shader or by the executor, in the
 [memory of the run](#memory-of-a-run). The results are the values of the graph.
 
-If you change the program in Host.lean, write the file again from the `proof` folder:
+If you change the program in Host.lean or Blocks.lean, write the file again from the `proof` folder:
 
 ```sh
 lake build
