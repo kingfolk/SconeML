@@ -63,7 +63,8 @@ compared from the last axis, and extents of one are repeated, as in ordinary pro
 to `Host`. A value that is used once is computed in the stage that uses it, so
 `x * 3 + y` is one stage. A stage has at most 8 sources and 32 operations. Set
 `~fuse:false` to give each operation its own stage, or `~reuse:false` to give each stage
-a new buffer. No choice changes the result.
+a new buffer. To choose [for each stage](#a-device-for-each-stage), use `Verified.compile_placed`. No
+choice changes the result.
 
 A view copies nothing. The stage that uses it reads the operand at another index, such as
 `i / 3 + i mod 3 * 5` for the transpose of a matrix with three rows and five columns. The
@@ -125,6 +126,54 @@ A run returns all results or none. If a stage fails or the checker rejects the r
 Within a program, `let a, b = ... in` names the values of a tuple, of a local function that ends in one, or of
 [several gradients](#gradients). A tuple is no operand and has no tuple in it. The PPX finds the results only if the
 program itself ends in a tuple or in `grad loss (w, b)`, and not in a call that gives a tuple: name its values first.
+
+## A device for each stage
+
+`map` and `reduce` put a matrix product and all sums on the same device. `Verified.compile_placed` takes a function instead.
+It gets the stages in the order of the plan and returns a device for each:
+
+```ocaml
+open Scone
+let branches ~checker x w y =
+  let place = Array.map (fun (stage : Verified.stage) ->
+    if stage.results = [1] then Verified.Host else Verified.GPU) in
+  let plan = Verified.compile_placed ~checker ~place F32
+    [|"x", shape x; "w", shape w; "y", shape y|] [%verified fun x w y ->
+      let product = matmul x w in
+      let energy = sum (y * y) in
+      product, energy] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute_all plan [|"x", x; "w", w; "y", y|])
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_f32 ~shape:[|2;2|] [|1.;2.;3.;4.|] and y = tensor_f32 ~shape:[|3|] [|1.;2.;2.|] in
+    let results = branches ~checker x x y in
+    assert (Array.map values_f32 results = [|[|7.;10.;15.;22.|]; [|9.|]|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+The product runs on the GPU. All stages of `energy` run on the host, since only result 1 needs them. A stage has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `work` | `Map` for an elementwise stage, `Pass` for one over the terms of a sum, `Loop` if each thread adds all terms of its element, as in a matrix product, and `Arrange` if it only puts terms in the order of a pass |
+| `elements` | how many elements the stage writes |
+| `terms` | how many numbers it adds for each of them, or 1 |
+| `results` | the results of the program that need this stage, counted from 0 |
+| `device` | where it runs. The function gets all stages with `Host` |
+
+The passes of one sum can also be on both devices. The GPU needs nearly as long for a pass over few numbers as for one over
+thousands, so the last passes can be faster on the host.
+
+`Verified.stages plan` returns the stages of a plan. They depend only on the program, its shapes, `fuse` and `reuse`, so
+`~place:(fun _ -> devices)` gives the same plan again if `devices` are those that `stages` had. An array of another length
+raises `Invalid_argument`. Stages start in the order of the plan, and one on the host waits until the GPU has finished all
+stages before it. So a plan that often changes between the devices can be slower than one on a single device.
+
+The evidence has the device of each stage. Only its code and its number of threads depend on it, and
+[what it computes](#translation-validation) does not. The checker accepts the stages in any order in which each one
+comes after those that it reads.
 
 ## State on the device
 

@@ -80,22 +80,32 @@ let same_graph text graph =
   let answer = Option.value ~default:"missing" (defined_graph text signature) in
   require (answer = graph) (Printf.sprintf "the graph of %s is %s, not %s" text answer graph)
 
-(* Runs all placements and all ways to share stages and buffers. Each expected result has a
-   shape and its elements. *)
+(* Any device for each stage. *)
+let chance = Random.State.make [|Generated_sources.seed;106|]
+let scattered = Array.map (fun (_ : V.stage) -> if Random.State.bool chance then V.GPU else V.Host)
+let uses_gpu = List.exists (fun (map,reduce) -> map = V.GPU || reduce = V.GPU)
+
+(* Runs all placements and all ways to share stages and buffers. A program with a text also runs
+   with a device for each stage by chance. Each expected result has a shape and its elements. *)
 let check_all ?(configs=configs) ?(options=options) ?source dtype name program inputs expected =
   let first = ref (source <> None) in
-  List.iter (fun (map,reduce) ->
+  let signature = Array.map (fun (n,x) -> n,shape x) inputs in
+  let fixed (map,reduce) ~fuse ~reuse = match source with
+    | None -> V.compile ~checker ~map ~reduce ~fuse ~reuse program
+    | Some source -> V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype signature source in
+  let mixed = match source with
+    | Some source when uses_gpu configs ->
+      [fun ~fuse ~reuse -> V.compile_placed ~checker ~place:scattered ~fuse ~reuse dtype signature source]
+    | _ -> [] in
+  List.iter (fun compile ->
     List.iter (fun (fuse,reuse) ->
-      let plan = match source with
-        | None -> V.compile ~checker ~map ~reduce ~fuse ~reuse program
-        | Some source ->
-          V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype (Array.map (fun (n,x) -> n,shape x) inputs) source in
+      let plan = compile ~fuse ~reuse in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
         if !first then (first := false; same_graph (List.nth (V.evidence plan) 1) (List.nth (V.evidence plan) 2));
         let results = if Array.length expected = 1 then [|V.execute plan inputs|] else V.execute_all plan inputs in
         require (Array.length results = Array.length expected && Array.for_all2 (fun result (expected_shape,expected) ->
             shape result = expected_shape && agree dtype (bits result) expected) results expected)
-          (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) configs
+          (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) (List.map fixed configs @ mixed)
 let check ?configs ?options ?source dtype name program inputs expected_shape expected =
   check_all ?configs ?options ?source dtype name program inputs [|expected_shape,expected|]
 let computed results = Array.map (fun x -> shape x,bits x) results
@@ -693,6 +703,152 @@ let several_results () =
   let one = compile [%verified fun x -> x * x] in
   require (Array.map bits (V.execute_all one [|"x",vector [|1l;2l;3l;4l|]|]) = [|[|1l;4l;9l;16l|]|]) "one result differs";
   V.close one
+
+(* The evidence of a plan in parts, so that its stages can change places. *)
+type parts = { head : string list; fields : int array array; codes : string array; metal : string array }
+let parts plan =
+  let args = Array.of_list (V.evidence plan) in
+  let n = (Array.length args - 5)/3 in
+  { head=Array.to_list (Array.sub args 0 5);
+    fields=Array.map (fun text -> Array.of_list (List.map int_of_string (String.split_on_char ':' text))) (Array.sub args 5 n);
+    codes=Array.sub args (5+n) n; metal=Array.sub args (5+2*n) n }
+let joined p =
+  let fields stage = String.concat ":" (List.map string_of_int (Array.to_list stage)) in
+  Array.concat [Array.of_list p.head;Array.map fields p.fields;p.codes;p.metal]
+let sources stage = List.init ((Array.length stage-8)/2) (fun k -> stage.(8+2*k),stage.(9+2*k))
+let with_sources f stage = Array.mapi (fun i x -> if i < 8 then x else
+  let slot,version = f (stage.(i - i mod 2),stage.(i - i mod 2 + 1)) in if i mod 2 = 0 then slot else version) stage
+
+(* A device for each stage: the example of two results that do not need each other, every place to
+   divide a sum, and plans that are wrong in their order, their slots or their devices. *)
+let placements () =
+  let gpu = if metal then V.GPU else V.Host in
+  let thirds signature = Array.mapi (fun i (name,shape) -> name,tensor_f32 ~shape (Array.init (count shape)
+    (fun j -> float ((j*j + 3*i + 1) mod 23 - 9) /. 3.))) signature in
+  let ordinary signature definition inputs =
+    let p = Kernel.compile F32 signature definition in
+    Fun.protect ~finally:(fun () -> close_program p) (fun () -> computed (execute_all p inputs)) in
+  let branches = [%verified fun x w y ->
+    let product = matmul x w in
+    let energy = sum (y * y) in
+    product, energy] in
+  let signature n = [|"x",[|5;3|];"w",[|3;4|];"y",[|n|]|] in
+  let inputs = thirds (signature 7) in
+  let expected = ordinary (signature 7) [%scone fun x w y -> matmul x w, sum (y * y)] inputs in
+  let compile ?fuse ?reuse place = V.compile_placed ~checker ~place ?fuse ?reuse F32 (signature 7) branches in
+  let right name plan =
+    let results,evidence = V.execute_all_with_evidence plan inputs in
+    require (computed results = expected) (name ^ " differs");
+    String.split_on_char ',' (List.nth evidence 1) in
+  List.iter (fun (fuse,reuse) ->
+    let plan = compile ~fuse ~reuse (Array.map (fun (s : V.stage) -> if s.results = [0] then gpu else V.Host)) in
+    let stage work elements terms result device = V.{ work;elements;terms;results=[result];device } in
+    require (V.stages plan = V.[|stage Loop 20 3 0 gpu;stage Map 7 1 1 Host;stage Pass 4 2 1 Host;
+      stage Pass 2 2 1 Host;stage Pass 1 2 1 Host|]) "the stages of the example differ";
+    let launches = List.filter (fun event -> event.[0] = 'g') (right "the example" plan) in
+    require (List.length launches = if metal then 1 else 0) "the GPU has more than the product";
+    let again = compile ~fuse ~reuse (fun _ -> Array.map (fun (s : V.stage) -> s.device) (V.stages plan)) in
+    require (V.evidence again = V.evidence plan) "the same placement gives another plan";
+    V.close again; V.close plan) options;
+  List.iter (fun devices -> match compile (fun _ -> Array.make devices V.Host) with
+    | exception Invalid_argument message ->
+      require (message = Printf.sprintf "the placement has %d devices for 5 stages" devices) message
+    | _ -> failwith "a placement of another length") [0;4;6];
+  (match compile (fun _ -> raise Exit) with exception Exit -> () | _ -> failwith "an exception was lost");
+  (* A stage that several results need, and one for each kind. *)
+  let plan = V.compile_placed ~checker ~place:(Array.map (fun _ -> V.Host)) I32 [|"x",[|3;4|]|]
+    [%verified fun x -> let a = x * x in sum ~axis:1 a, a, sum a, x] in
+  require (Array.map (fun (s : V.stage) -> s.work,s.elements,s.terms,s.results) (V.stages plan) =
+    V.[|Map,12,1,[0;1;2];Loop,3,4,[0];Pass,6,2,[2];Pass,3,2,[2];Pass,2,2,[2];Pass,1,2,[2]|]) "the stages of several results differ";
+  V.close plan;
+  (* All 32 placements. Each has the texts that its stages have when all are on one device. *)
+  if metal then begin
+    let on device = let plan = compile (Array.map (fun _ -> device)) in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () -> parts plan) in
+    let host = on V.Host and device = on V.GPU in
+    for set = 0 to 31 do
+      let has i = set land (1 lsl i) <> 0 in
+      let choose a b = Array.mapi (fun i x -> if has i then b.(i) else x) a in
+      let plan = compile (Array.mapi (fun i _ -> if has i then V.GPU else V.Host)) in
+      let name = Printf.sprintf "placement %d" set in
+      ignore (right name plan);
+      let found = parts plan in
+      require (found = { host with fields=choose host.fields device.fields; codes=choose host.codes device.codes;
+        metal=choose host.metal device.metal }) (name ^ " has other texts");
+      (* The device alone does not change. *)
+      if set = 0b00101 then Array.iteri (fun i stage ->
+        let stage = Array.copy stage in
+        stage.(2) <- 1-stage.(2);
+        replay ~what:"a device without its text" (joined { found with fields=Array.mapi (fun j s -> if i = j then stage else s) found.fields }) false)
+        found.fields;
+      V.close plan
+    done
+  end;
+  (* A sum of 1000 numbers, whose bits depend on the order, has ten passes. It can go to the other
+     device after each of them. *)
+  let wide = [|"x",[|1000|]|] in
+  let x = thirds wide in
+  let total = ordinary wide [%scone fun x -> sum (x * x)] x in
+  List.iter (fun (first,then_) -> for k = 0 to 11 do
+    let plan = V.compile_placed ~checker ~place:(Array.mapi (fun i _ -> if i < k then first else then_)) F32 wide
+      [%verified fun x -> sum (x * x)] in
+    require (Array.length (V.stages plan) = 11) "the sum has another number of passes";
+    require (computed (V.execute_all plan x) = total) (Printf.sprintf "a sum divided after stage %d differs" k);
+    V.close plan
+  done) (if metal then V.[GPU,Host;Host,GPU] else V.[Host,Host]);
+  (* Each order of the four stages, with the versions of this order. The checker accepts those in
+     which every stage comes after the ones that it reads. *)
+  let plan = V.compile_placed ~checker ~place:(Array.mapi (fun i _ -> if i = 0 then gpu else V.Host)) ~reuse:false
+    F32 (signature 3) branches in
+  let p = parts plan in
+  V.close plan;
+  let n = Array.length p.fields in
+  require (n = 4) "the small example has other stages";
+  let rec orders = function
+    | [] -> [[]]
+    | items -> List.concat_map (fun x -> List.map (List.cons x) (orders (List.filter ((<>) x) items))) items in
+  let accepted = List.filter (fun order ->
+    let order = Array.of_list order in
+    let moved a = Array.map (Array.get a) order in
+    let place stage = Option.get (Array.find_index ((=) stage) order) in
+    let after renumber = Array.map (with_sources (fun (slot,version) ->
+      slot,if version = 0 || not renumber then version else place (version-1) + 1)) (moved p.fields) in
+    let args renumber = joined { p with fields=after renumber;codes=moved p.codes;metal=moved p.metal } in
+    let good = Array.for_all Fun.id (Array.mapi (fun i stage ->
+      List.for_all (fun (_,version) -> version = 0 || place (version-1) < place i) (sources stage)) p.fields) in
+    replay ~what:"another order" (args true) good;
+    let old = after false in
+    if good && old <> after true then replay ~what:"an order with old versions" (args false) false;
+    good) (orders (List.init n Fun.id)) in
+  require (List.length accepted = 4) "the product has four places among the stages of the sum";
+  (* Each stage in the slot of each earlier one. This is right only if nobody needs the earlier value
+     any more. The version can also be that of the new value. *)
+  let results = List.map int_of_string (String.split_on_char ',' (List.nth p.head 3)) in
+  let count = ref 0 in
+  for i = 0 to n-2 do for j = i+1 to n-1 do
+    let old = p.fields.(i).(3) and own = p.fields.(j).(3) in
+    let needed = List.mem old results || Array.exists Fun.id (Array.mapi (fun k stage ->
+      k >= j && List.mem_assoc old (sources stage)) p.fields) in
+    let changed forged = joined { p with
+      head=List.mapi (fun k text -> if k <> 3 then text else
+        String.concat "," (List.map (fun slot -> string_of_int (if slot = own then old else slot)) results)) p.head;
+      fields=Array.mapi (fun k stage ->
+        let stage = with_sources (fun (slot,version) -> (if slot = own then old else slot),
+          if forged && k > j && slot = old then j+1 else version) stage in
+        if k = j then stage.(3) <- old;
+        stage) p.fields } in
+    replay ~what:"a slot that is written again" (changed false) (not needed);
+    if needed then (incr count; replay ~what:"a slot with a forged version" (changed true) false)
+  done done;
+  require (!count = 5) "other slots are needed";
+  (* A sum without one of its passes, and one that adds its terms in another number of passes. *)
+  let without i =
+    let others a = Array.of_list (List.filteri (fun k _ -> k <> i) (Array.to_list a)) in
+    joined { p with codes=others p.codes;metal=others p.metal;fields=others (Array.map (with_sources (fun (slot,version) ->
+      (if version = i+1 then fst (List.hd (sources p.fields.(i))) else slot),
+      if version > i then version-1 else version)) p.fields) } in
+  replay ~what:"a sum without its first pass" (without 2) false;
+  replay ~what:"a sum without its terms" (without 1) false
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -1294,8 +1450,10 @@ let steps : type p. p dtype -> string -> (string * int array) array -> next:(str
   let same_state found expected =
     Array.length found = Array.length expected && Array.for_all2 (fun (a,x) (b,y) ->
       a = b && shape x = shape y && agree dtype (bits x) (bits y)) found expected in
-  List.iter (fun (map,reduce) -> List.iter (fun (fuse,reuse) ->
-    let plan = V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype signature source in
+  let fixed (map,reduce) ~fuse ~reuse = V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype signature source
+  and mixed ~fuse ~reuse = V.compile_placed ~checker ~place:scattered ~fuse ~reuse dtype signature source in
+  List.iter (fun compile -> List.iter (fun (fuse,reuse) ->
+    let plan = compile ~fuse ~reuse in
     let before = (Device.memory_statistics ()).live_bytes in
     let state = V.State.create plan ~next (pick is_state first) in
     require (same_state (V.State.read state) (pick is_state first)) (name ^ ": the first state differs");
@@ -1311,7 +1469,7 @@ let steps : type p. p dtype -> string -> (string * int array) array -> next:(str
     V.State.close state;
     V.State.close state;
     require ((Device.memory_statistics ()).live_bytes = before) (name ^ ": memory is left after the last step");
-    V.close plan) options) configs;
+    V.close plan) options) (List.map fixed configs @ if metal then [mixed] else []);
   close_program p
 
 let replace_first text old changed =
@@ -1903,6 +2061,7 @@ let () =
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "casts",casts; "conversions",conversions;
+    "placements",placements;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

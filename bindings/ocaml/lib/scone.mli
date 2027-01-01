@@ -689,7 +689,30 @@ module Verified : sig
   val compile_source : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
 
-  (** From now on, this process runs only programs of [compile_source]. All
+  (** What a stage does for each element that it writes. [Map] computes it, [Pass] adds two
+      neighbours on the way to a sum, and [Loop] adds all terms, for a matrix product or an
+      i32 sum along an axis. [Arrange] puts the terms of sums along an axis in the order of
+      a pass. *)
+  type work = Map | Pass | Loop | Arrange
+
+  type stage = {
+    work : work;
+    elements : int;  (** that the stage writes *)
+    terms : int;  (** that it adds for each of them, or 1 *)
+    results : int list;  (** the results of the program that need this stage, from 0 *)
+    device : device;
+  }
+
+  (** As [compile_source], with a device for each stage. [place] gets all stages in the order of
+      the plan, still on the [Host], and returns their devices in this order. The stages depend only
+      on the program, the shapes, [fuse] and [reuse], so the devices of [stages] can be used again. *)
+  val compile_placed : checker:string -> place:(stage array -> device array) ->
+    ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
+
+  (** The stages of a plan, in the order in which they start. *)
+  val stages : 'p t -> stage array
+
+  (** From now on, this process runs only programs of [compile_source] and [compile_placed]. All
       other functions that run something raise [Invalid_argument]. There is no way
       back. See docs/trusted-base.md for what the proofs assume. *)
   val require_proofs : unit -> unit

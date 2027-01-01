@@ -1029,9 +1029,10 @@ module Verified = struct
   type graph = { inputs : int array array; roots : int array; nodes : node array; shapes : int array array; half : bool array }
   (* An elementwise stage, a pass of a sum, a loop over the [count] terms of each
      element, or the terms of sums in the order of a pass. *)
-  type kind = Map | Pass | Along | Arrange
+  type work = Map | Pass | Loop | Arrange
+  type stage = { work : work; elements : int; terms : int; results : int list; device : device }
   type step = {
-    kind : kind; node : int; device : device; dst : int; count : int; guard : int;
+    kind : work; node : int; device : device; dst : int; count : int; guard : int;
     columns : int; (* of a result in tiles, or 0 if thread i has element i *)
     groups : int;
     sources : (int * int) list; (* slot and version *)
@@ -1043,7 +1044,7 @@ module Verified = struct
   type format = Format : ('p,'host) C.element * H.numbers -> format
   type 'p plan = {
     signature : (string * int) array; format : format; graph : graph; slots : int array; checker : string; arguments : string list;
-    code : (step * executable) list; lock : Mutex.t; mutable closed : bool
+    stages : stage array; code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
   type 'p t = 'p plan
   type trace
@@ -1304,7 +1305,9 @@ module Verified = struct
     | H.Full x -> H.Full (place_formula row column n x)
 
   let max_slots = 65 and max_steps = 128
-  let plan g ~map ~reduce ~fuse ~reuse =
+  (* [place] gives the device of each stage, from its number and what it does. The stages and
+     their order are the same for all devices. Results are the slots and versions of the roots. *)
+  let plan g ~place:device ~fuse ~reuse =
     let stored,reads = partition g fuse in
     let count = Array.length g.nodes and inputs = Array.length g.inputs in
     let last = Array.make count (-1) in
@@ -1325,8 +1328,12 @@ module Verified = struct
     let release slot = if slot >= inputs then used.(slot) <- false in
     let place = Array.make count (0,0) in
     let steps = ref [] and version = ref 0 in
-    let stage ?(columns=0) kind ~device ~node ~count ~guard ~sources ~limits ~types ~half formula =
+    let stage ?product kind ~node ~count ~guard ~sources ~limits ~types ~half formula =
+      let device = device !version kind in
       let dst = acquire () and width = if device = GPU then 32 else 1 in
+      let columns = match product with
+        | Some (m,k,n) when device = GPU && in_tiles m k n -> n
+        | _ -> 0 in
       incr version;
       if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
       let groups = if columns = 0 then (guard+width-1)/width else tiles (guard/columns)*tiles columns in
@@ -1340,7 +1347,7 @@ module Verified = struct
         else H.Sum (H.Thread,H.Product (H.Quotient (H.Thread,width),width)) in
       let pair = H.Apply (H.Plus,H.Padded (left,length),H.Padded (H.Sum (left,H.Number width),length)) in
       let half = max 1 ((count+1)/2) in
-      let result = stage Pass ~device:reduce ~node ~count ~guard:(half*width)
+      let result = stage Pass ~node ~count ~guard:(half*width)
         ~sources:[source] ~limits:[length] ~types:[false] ~half:false (if last then H.Apply (H.Plus,pair,H.Word 0l) else pair) in
       if snd source <> 0 && not (Array.mem source place) then release (fst source);
       if last then result else passes node width result half in
@@ -1352,14 +1359,14 @@ module Verified = struct
        | Input k -> place.(i) <- k,0
        | Constant _ | Binary _ | View _ | Cast _ | Fold _ | Matmul _ ->
          let guard = elements g.shapes.(i) in
-         let kind,device,count = match node with
-           | Fold (axis,a) -> Along,reduce,g.shapes.(a).(axis)
-           | Matmul (_,b) -> Along,reduce,g.shapes.(b).(0)
-           | _ -> Map,map,guard in
-         let columns = match node,g.shapes.(i) with
-           | Matmul _,[|m;n|] when device = GPU && in_tiles m count n -> n
-           | _ -> 0 in
-         place.(i) <- stage ~columns kind ~device ~node:i ~count ~guard
+         let kind,count = match node with
+           | Fold (axis,a) -> Loop,g.shapes.(a).(axis)
+           | Matmul (_,b) -> Loop,g.shapes.(b).(0)
+           | _ -> Map,guard in
+         let product = match node,g.shapes.(i) with
+           | Matmul _,[|m;n|] -> Some (m,count,n)
+           | _ -> None in
+         place.(i) <- stage ?product kind ~node:i ~count ~guard
            ~sources:(read ()) ~limits:(limits ()) ~types:(types ()) ~half:g.half.(i) (lower g reads.(i) i)
        | Sum a ->
          let shape = g.shapes.(a) in
@@ -1367,20 +1374,36 @@ module Verified = struct
            (if g.shapes.(i) = [||] then elements shape else shape.(0))
        | Tall (axis,a) ->
          let count = g.shapes.(a).(axis) in
-         let terms = stage Arrange ~device:reduce ~node:i ~count ~guard:(elements g.shapes.(a))
+         let terms = stage Arrange ~node:i ~count ~guard:(elements g.shapes.(a))
            ~sources:(read ()) ~limits:(limits ()) ~types:(types ()) ~half:false (lower g reads.(i) i) in
          place.(i) <- passes i (elements g.shapes.(i)) terms count);
       List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
     end) g.nodes;
-    List.rev !steps,Array.map (fun root -> fst place.(root)) g.roots
+    List.rev !steps,Array.map (fun root -> place.(root)) g.roots
+
+  let by_kind ~map ~reduce _ = function Map -> map | Pass | Loop | Arrange -> reduce
+  (* What callers see of the stages. A stage is needed by the results that it leads to. *)
+  let describe steps results =
+    let steps = Array.of_list steps in
+    let needed = Array.make (Array.length steps) [] in
+    let need result (_,version) =
+      if version > 0 && not (List.mem result needed.(version-1)) then
+        needed.(version-1) <- result :: needed.(version-1) in
+    Array.iteri (fun result source -> need result source) results;
+    for i = Array.length steps-1 downto 0 do
+      List.iter (fun result -> List.iter (need result) steps.(i).sources) needed.(i)
+    done;
+    Array.mapi (fun i s ->
+      { work=s.kind;elements=s.guard;terms=(match s.kind with Map | Arrange -> 1 | Pass -> 2 | Loop -> s.count);
+        results=List.sort compare needed.(i);device=s.device }) steps
 
   let encode s =
     String.concat ":" (List.map string_of_int
-      ([(match s.kind with Map -> 0 | Pass -> 1 | Along -> 2 | Arrange -> 3);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.columns;s.groups]
+      ([(match s.kind with Map -> 0 | Pass -> 1 | Loop -> 2 | Arrange -> 3);s.node;Bool.to_int (s.device=GPU);s.dst;s.count;s.guard;s.columns;s.groups]
        @ List.concat_map (fun (slot,version) -> [slot;version]) s.sources))
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
-  let terms s = if s.kind = Along then Some s.count else None
+  let terms (s : step) = if s.kind = Loop then Some s.count else None
   let code (Format (element,numbers)) s = match s.device with
     | Host -> H.code numbers s.half s.guard (terms s) s.formula
     | GPU ->
@@ -1623,14 +1646,14 @@ module Verified = struct
       let nan x = Int32.logand x 0x7fffffffl > 0x7f800000l in
       a = b || (nan a && nan b) in
     let run device =
-      let steps,results = plan graph ~map:device ~reduce:device ~fuse ~reuse:true in
+      let steps,results = plan graph ~place:(fun _ _ -> device) ~fuse ~reuse:true in
       let texts = List.map (code (Format (C.F32,H.f32))) steps in
       let code = prepare steps texts (List.map2 metal_source steps texts) in
       Fun.protect ~finally:(fun () -> release code) (fun () ->
         let slots = buffers C.F32 graph code in
         Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
           let found : H.words list = run_stages H.f32 code slots (Array.to_list (Array.mapi (fun i x -> i,x) inputs))
-            [results.(0),Array1.create Int32 c_layout count] in
+            [fst results.(0),Array1.create Int32 c_layout count] in
           List.for_all (fun found -> List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id)) found)) in
     let host = run Host in
     host,run GPU
@@ -1672,13 +1695,14 @@ module Verified = struct
          and no f16 value used twice"
       | _ | exception Invalid_argument _ -> ()
 
-  let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : 'p program) : 'p t =
+  let compile_text text ~checker ~place ~fuse ~reuse (p : 'p program) : 'p t =
     permit text;
     let Format (element,numbers) as format = format p.result in
     let float = numbers.H.float in
     let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
     let graph = parse ~float snapshot in
-    let steps,slots = plan graph ~map ~reduce ~fuse ~reuse in
+    let steps,results = plan graph ~place:(place graph) ~fuse ~reuse in
+    let stages = describe steps results and slots = Array.map fst results in
     let checker = Unix.realpath checker in
     if float && List.exists (fun s -> s.device = GPU) steps then
       require_device ~conversions:(Array.mem true graph.half) checker;
@@ -1689,12 +1713,12 @@ module Verified = struct
         results (fun root -> shape_text graph.shapes.(root)) graph.roots]
       @ List.map encode steps @ texts @ sources in
     check checker "scone15" arguments;
-    { signature=p.signature;format;graph;slots;checker;arguments;code=prepare steps texts sources;
+    { signature=p.signature;format;graph;slots;checker;arguments;stages;code=prepare steps texts sources;
       lock=Mutex.create ();closed=false }
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
-    compile_text "" ~checker ~map ~reduce ~fuse ~reuse p
-  let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) dtype signature source =
+    compile_text "" ~checker ~place:(fun _ -> by_kind ~map ~reduce) ~fuse ~reuse p
+  let compile_with ~checker ~place ~fuse ~reuse dtype signature source =
     let p = Kernel.compile dtype signature source.definition in
     Fun.protect ~finally:(fun () -> close_program p) (fun () ->
       (* Inputs are found by name, so the checked text must have the same names. *)
@@ -1707,8 +1731,18 @@ module Verified = struct
         String.starts_with ~prefix:"int " text && (digit 4 || (digit 5 && text.[4] = '-')) in
       if p.result = 1 && List.exists literal (String.split_on_char '(' source.text) then
         invalid_arg "a verified f32 program has f32 literals, such as 2.0";
-      try compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p
+      try compile_text source.text ~checker ~place ~fuse ~reuse p
       with (Invalid_argument _ | Error _) as rejection -> explain checker source.text signature; raise rejection)
+  let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) dtype signature source =
+    compile_with ~checker ~place:(fun _ -> by_kind ~map ~reduce) ~fuse ~reuse dtype signature source
+  let compile_placed ~checker ~place ?(fuse=true) ?(reuse=true) dtype signature source =
+    compile_with ~checker ~fuse ~reuse dtype signature source ~place:(fun graph ->
+      let steps,results = plan graph ~place:(fun _ _ -> Host) ~fuse ~reuse in
+      let devices = place (describe steps results) in
+      if Array.length devices <> List.length steps then
+        invalid_arg (Printf.sprintf "the placement has %d devices for %d stages" (Array.length devices) (List.length steps));
+      fun i _ -> devices.(i))
+  let stages p = Array.copy p.stages
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->
