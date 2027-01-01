@@ -39,7 +39,7 @@ with a launch that shows the error.
 
 A separate program, built from Lean, accepts or rejects each plan before it runs, and the record of
 each run before its result is returned. If it accepts both, the result is the value of
-the program text. The [statement](trusted-base.md#the-statement) and the
+the program text, also if this has a [gradient](verified-plans.md#gradients). The [statement](trusted-base.md#the-statement) and the
 [assumptions](trusted-base.md#the-assumptions) are written down in one place. For f32 the proof says which
 bits the result has. The host proof assumes the rules of 64-bit arithmetic and conversions.
 On the GPU the proof assumes the f32 rules for a single `+`, `-` or `*`.
