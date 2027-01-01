@@ -310,13 +310,16 @@ sconeml_status sconeml_program_affine_i32(
     const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
     int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
 /* Snapshot a graph for the independent checker. All its nodes have the type
- * that the function names. It has at most 64 inputs, 64 results and 256 nodes.
+ * that the function names, but an F32 graph can convert numbers to F16, move,
+ * repeat or multiply them with MATMUL and convert them back. It has at most 64
+ * inputs, 64 results and 256 nodes.
  * ASCII: shape,...;result id,...;op:operand:...,... with the extents of each
  * input as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT
- * its bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
- * operand and the axis, unless it adds all elements. TRANSPOSE stores its
- * operand and the axes of the result, RESHAPE and BROADCAST their operand and
- * shape. The buffer includes a final NUL. */
+ * its bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, a MATMUL of
+ * F16 operands also its dtype, and SUM its operand and the axis, unless it adds
+ * all elements. TRANSPOSE stores its operand and the axes of the result, RESHAPE
+ * and BROADCAST their operand and shape, and CAST its operand and dtype. The
+ * buffer includes a final NUL. */
 #define SCONEML_I32_GRAPH_CAPACITY 32768u
 #define SCONEML_F32_GRAPH_CAPACITY SCONEML_I32_GRAPH_CAPACITY
 sconeml_status sconeml_program_i32_graph(const sconeml_program *, char *out,

@@ -33,9 +33,7 @@ let () =
 
 The [tutorial](docs/tutorial.md) goes from here to a trained network and a kernel of your own.
 
-Development version: `1.4.0-dev`. The latest release is
-[1.3.0](https://github.com/kingfolk/SconeML/releases/tag/v1.3.0); see the
-[changelog](CHANGELOG.md).
+Version: `1.4.0`; see the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -56,7 +54,8 @@ Development version: `1.4.0-dev`. The latest release is
   this [on the command line](docs/kernel-check.md) and answers in JSON, so that
   [agents](docs/agents.md) can write kernels that nobody has to read.
 - **[Checked OCaml plans](docs/verified-plans.md)** use Lean to check small i32 and f32
-  programs, such as `matmul x w + b` or a [step of training](docs/verified-plans.md#gradients),
+  programs, such as `matmul x w + b` or a [step of training](docs/verified-plans.md#gradients), also in
+  [mixed precision](docs/verified-plans.md#training-in-mixed-precision),
   from their text to the result, on the CPU and Metal, with a
   [list of what is assumed](docs/trusted-base.md). [One page](docs/guarantees.md) compares what
   these ways to run a program promise.
