@@ -302,7 +302,7 @@ let numbers = [|"w",1.;"c",1.5;"s",1.;"t",0x1p-24|]
 let gradient_programs () =
   let text_of signature body = Printf.sprintf "(program (%s) %s)"
     (String.concat " " (Array.to_list (Array.map fst signature))) body in
-  let used = ref 0 and repeated = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
+  let used = ref 0 and repeated = ref 0 and several = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
   let int = Random.State.int state in
   let same ?(places=V.[Host,Host]) ?options name signature source definition =
     let p = Kernel.compile F32 signature definition in
@@ -349,6 +349,24 @@ let gradient_programs () =
       [%verified fun x target w b -> let y = matmul x w in grad (sum ((b - y)*(b*target))) b]
       [%scone fun x target w b -> let y = matmul x w in grad (sum ((b - y)*(b*target))) b])
     [[|2|];[|1;2|];[||];[|1|]]) [0;1;2;3;5;8];
+  (* One pass for several inputs. *)
+  List.iter (fun rows -> List.iter (fun (name,source,definition) ->
+    same ~places:configs name [|"x",[|rows;3|];"target",[|rows;2|];"w",[|3;2|];"b",[|2|]|] source definition) [
+    "the prediction after a step of both",
+      [%verified fun x target w b -> let e = matmul x w + b - target in let loss = sum (e*e) in
+        let dw, db = grad loss (w, b) in matmul x (w - 0.05*dw) + (b - 0.05*db)],
+      [%scone fun x target w b -> let e = matmul x w + b - target in let loss = sum (e*e) in
+        let dw, db = grad loss (w, b) in matmul x (w - 0.05*dw) + (b - 0.05*db)];
+    "the names in another order, and one of them not used",
+      [%verified fun x target w b -> let e = matmul x w + b - target in
+        let db, _, dx = grad (sum (e*e*b)) (b, target, x) in matmul dx w + db],
+      [%scone fun x target w b -> let e = matmul x w + b - target in
+        let db, _, dx = grad (sum (e*e*b)) (b, target, x) in matmul dx w + db];
+    "an input without influence, and the loss once more",
+      [%verified fun x target w b -> let y = matmul x w in let loss = sum (y*target) in
+        let db, dw = grad loss (b, w) in let dw' = grad loss w in matmul x (dw - w*dw') + db],
+      [%scone fun x target w b -> let y = matmul x w in let loss = sum (y*target) in
+        let db, dw = grad loss (b, w) in let dw' = grad loss w in matmul x (dw - w*dw') + db]]) [0;1;3];
   for index = 1 to 150 do
     let m = 1 + int 4 and n = 1 + int 4 in
     let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|];[|n|];[|1;n|]|] in
@@ -390,17 +408,26 @@ let gradient_programs () =
     if shape last <> [||] then total last;
     let loss = Array.length !pool - 1 in
     let inputs = List.sort_uniq compare (snd !pool.(loss)) in
-    let w = if inputs = [] || int 8 = 0 then int (Array.length signature) else List.nth inputs (int (List.length inputs)) in
+    let one () = if inputs = [] || int 8 = 0 then int (Array.length signature) else List.nth inputs (int (List.length inputs)) in
+    (* Of several gradients the program uses one, and the checker looks for the others too. *)
+    let ws = Array.init (1 + int 3) (fun _ -> one ()) in
+    let chosen = int (Array.length ws) in
+    let w = ws.(chosen) in
     if List.mem w inputs then incr used;
+    if Array.length ws > 1 then incr several;
     let step = int 2 = 0 in
     let names = Array.map fst signature in
     let define builder =
       let nodes = List.fold_left (fun nodes (_,node) -> Array.append nodes [|node builder nodes|])
         (Array.mapi (fun i _ -> input builder i) signature) (List.rev !made) in
-      let g = (gradients nodes.(loss) [|nodes.(w)|]).(0) in
+      let g = (gradients nodes.(loss) (Array.map (Array.get nodes) ws)).(chosen) in
       if step then sub nodes.(w) g else g in
-    let g = Printf.sprintf "(grad (var v%d) v%d)" loss w in
+    let single = Array.length ws = 1 in
+    let g = if single then Printf.sprintf "(grad (var v%d) v%d)" loss w else Printf.sprintf "(var g%d)" chosen in
     let body = if step then Printf.sprintf "(sub %s %s)" (name w) g else g in
+    let all letter f = String.concat " " (List.mapi (fun i w -> Printf.sprintf "%s%d" letter (f i w)) (Array.to_list ws)) in
+    let body = if single then body else
+      Printf.sprintf "(grads (%s) (var v%d) (%s) %s)" (all "g" (fun i _ -> i)) loss (all "v" (fun _ w -> w)) body in
     let _,body = List.fold_left (fun (i,body) (text,_) -> i-1,Printf.sprintf "(let ((v%d %s)) %s)" i text body)
       (loss,body) !made in
     let places = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
@@ -410,7 +437,8 @@ let gradient_programs () =
     with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
   require (!used > 75) (Printf.sprintf "only %d losses use the input" !used);
-  require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated)
+  require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated);
+  require (!several > 75) (Printf.sprintf "only %d programs have several gradients" !several)
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -464,6 +492,44 @@ let gradient_graphs () =
       let g = broadcast ~shape:[|3;3|] 1. in broadcast ~shape:[|3|] (sum (g*e + g*e))];
     "the error of all rows",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
       let g = broadcast ~shape:[|3;3|] 1. in sum ~axis:0 (g*y + g*y)]];
+  (* Two gradients of one pass. The result has both, so each has to be right. *)
+  let line = [|"x",[|3;3|];"y",[|3;3|];"w",[|3;3|];"b",[|3|]|] in
+  judge "two gradients" line [%verified fun x y w b -> let e = matmul x w + b - y in
+      let dw, db = grad (sum (e*e)) (w, b) in matmul dw w + db]
+    ~right:[%scone fun x y w b -> let e = matmul x w + b - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in let g = g*e + g*e in
+      matmul (matmul (transpose x) g) w + sum ~axis:0 g] [
+    "one for the other",[%scone fun x y w b -> let e = matmul x w + b - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in let g = g*e + g*e in
+      matmul (broadcast ~shape:[|3;3|] (sum ~axis:0 g)) w + matmul (transpose x) g];
+    "half of the contributions to the bias",[%scone fun x y w b -> let e = matmul x w + b - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in let half = g*e in
+      matmul (matmul (transpose x) (half + half)) w + sum ~axis:0 half];
+    "the gradient for the weights after a step of the bias",[%scone fun x y w b ->
+      let e = matmul x w + b - y in let _ = sum (e*e) in let ones = broadcast ~shape:[|3;3|] 1. in
+      let g = ones*e + ones*e in let db = sum ~axis:0 g in let e' = matmul x w + (b - db) - y in
+      matmul (matmul (transpose x) (ones*e' + ones*e')) w + db]];
+  judge "two gradients with a shared value" [|"w",[||];"b",[||];"s",[||]|]
+    [%verified fun w b s -> let a = w*b in let dw, db = grad (a*s + a*b) (w, b) in dw - db]
+    (* The last use of b adds first: g*a, and then what comes through a. *)
+    ~right:[%scone fun w b s -> let a = w*b in let _ = a*s + a*b in let g = 1. in
+      let h = g*b + g*s in h*b - (g*a + h*w)] [
+    "the contributions to b in another order",[%scone fun w b s -> let a = w*b in let _ = a*s + a*b in let g = 1. in
+      let h = g*b + g*s in h*b - (h*w + g*a)];
+    "the contributions to a in another order",[%scone fun w b s -> let a = w*b in let _ = a*s + a*b in let g = 1. in
+      let h = g*s + g*b in h*b - (g*a + h*w)];
+    "a pass for each",[%scone fun w b s -> let a = w*b in let _ = a*s + a*b in let g = 1. in
+      let h = g*b + g*s in h*b - (g*a + (g*b)*w + (g*s)*w)]];
+  judge "two gradients with an input without influence" [|"w",[|2|];"b",[|2|];"s",[||]|]
+    [%verified fun w b s -> let dw, db = grad (sum w * s) (w, b) in dw + db]
+    ~right:[%scone fun w b s -> let _ = b in let _ = sum w * s in let g = 1. in
+      broadcast ~shape:[|2|] (g*s) + broadcast ~shape:[|2|] 0.] [
+    "only the first one",[%scone fun w b s -> let _ = b in let _ = sum w * s in let g = 1. in
+      broadcast ~shape:[|2|] (g*s)];
+    "a negative zero",[%scone fun w b s -> let _ = b in let _ = sum w * s in let g = 1. in
+      broadcast ~shape:[|2|] (g*s) + broadcast ~shape:[|2|] (-0.)];
+    "the input itself",[%scone fun w b s -> let _ = sum w * s in let g = 1. in
+      broadcast ~shape:[|2|] (g*s) + b]];
   judge "a bias of one row" [|"y",[|1;3|];"b",[|3|]|] [%verified fun y b -> let e = y + b in grad (sum (e*e)) b]
     ~right:[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
       let g = broadcast ~shape:[|1;3|] 1. in reshape ~shape:[|3|] (g*e + g*e)] [
@@ -499,6 +565,8 @@ let gradient_graphs () =
     [%verified fun x y w -> grad (sum (sum ~axis:0 (matmul x w - y))) w];
     [%verified fun x y w -> let e = matmul x w - y in grad (sum (e*e)) e];
     [%verified fun x y w -> let _ = y in grad (sum (x*w)) w];
+    [%verified fun x y w -> let e = matmul x w - y in let dw, de = grad (sum (e*e)) (w, e) in sum dw + sum de];
+    [%verified fun x y w -> let _ = y in let dw, dx = grad (sum (max 0. (matmul x w))) (w, x) in matmul dx dw];
     [%verified fun x y w -> let _ = y in grad (sum (sum ~axis:1 (matmul x w) * w)) w];
     [%verified fun x y w -> let _ = y in let g = grad (sum (x*x)) x in matmul (grad (sum (g*max g 0.)) x) w]];
   (* Every number of the evidence counts, also in the backward pass. These two programs have

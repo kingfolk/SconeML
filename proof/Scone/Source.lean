@@ -24,6 +24,7 @@ inductive Term where
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
   | call (f : String) (args : List Term)
   | grad (loss : Term) (x : String)     -- the derivatives of a scalar for each element of x
+  | grads (ys : List String) (loss : Term) (xs : List String) (body : Term) -- let y, z = grad a (w, b) in body
 
 structure Program where
   params : List String
@@ -71,6 +72,11 @@ def find (x : String) : Scope α → Option (Meaning α × Scope α)
 -- Names that are bound together differ. The name _ cannot be used.
 def distinct (names : List String) : Bool := decide (names.filter (· != "_")).Nodup
 
+def valueOf [Alternative m] (env : Scope α) (x : String) : m α :=
+  match find x env with
+  | some (.value a, _) => pure a
+  | _ => failure
+
 def values (names : List String) (vs : List α) : Scope α :=
   (names.zip vs).map fun (x, v) => (x, .value v)
 
@@ -80,7 +86,7 @@ structure Domain (m : Type → Type) (α : Type) where
   constant : Element → Word → m α
   binary : Binary → α → α → m α
   unary : Form → α → m α
-  gradient : α → α → m α                -- of the first value, for the elements of the second
+  gradient : α → List α → m (List α)    -- of the first value, for the elements of each other one
 
 -- A program has no recursion. The number bounds the depth of the evaluation,
 -- and a program has the same value for all numbers that suffice. Operands and values
@@ -89,10 +95,7 @@ def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α →
   | 0, _, _ => failure
   | n+1, env, t =>
     match t with
-    | .var x =>
-      match find x env with
-      | some (.value a, _) => pure a
-      | _ => failure
+    | .var x => valueOf env x
     | .number t k => D.constant t k
     | .binary op a b => do
       let x ← eval D n env a
@@ -114,10 +117,16 @@ def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α →
         else failure
       | _ => failure
     | .grad loss x => do
-      let y ← eval D n env loss
-      match find x env with
-      | some (.value w, _) => D.gradient y w
+      let a ← eval D n env loss
+      match ← D.gradient a [← valueOf env x] with
+      | [g] => pure g
       | _ => failure
+    | .grads ys loss xs body =>
+      if ys.length = xs.length ∧ distinct ys then do
+        let a ← eval D n env loss
+        let gs ← D.gradient a (← xs.mapM (valueOf env))
+        eval D n (values ys gs ++ env) body
+      else failure
 
 -- A literal has the type of the tensors. A value does not tell how it was computed, so it
 -- has no gradient.

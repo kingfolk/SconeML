@@ -1,19 +1,19 @@
 import Scone.Columns
 
 /- The nodes of Gradient.lean compute the derivatives of the loss if nothing is rounded.
-Let the elements of an input move, each at a rate of its own. Then the loss changes at a
+Let the elements of some inputs move, each at a rate of its own. Then the loss changes at a
 rate that follows from the rules for sums and products, without any gradient. The theorem
-says that this rate is the sum of the elements of the gradient times the rates of the
-elements, for all inputs and all rates. So the gradient has the derivative for each
+says that this rate is the sum of the elements of all gradients times the rates of the
+elements, for all inputs and all rates. So each gradient has the derivative for each
 element, since all rates but one can be zero. -/
 namespace Scone
 
 /-! ## The statement -/
 
--- The inputs xs while input w moves with the rates v, and the others stand still.
-def towards (xs : List (Datum Rat)) (w : Nat) (v : Datum Rat) : List (Datum Moving) :=
+-- The inputs xs while each input i of ws moves with the rates v i, and the others stand still.
+def towards (xs : List (Datum Rat)) (ws : List Nat) (v : Nat → Datum Rat) : List (Datum Moving) :=
   xs.mapIdx fun i x => ⟨x.shape,
-    x.elements.mapIdx fun k a => ⟨a, if i = w then readZero v.elements k else 0⟩, by simp [x.sized]⟩
+    x.elements.mapIdx fun k a => ⟨a, if i ∈ ws then readZero (v i).elements k else 0⟩, by simp [x.sized]⟩
 
 -- Only element k moves, at the rate 1.
 def alone (s : Shape) (k : Nat) : Datum Rat := ⟨s, List.ofFn fun i : Fin (size s) => if i.val = k then 1 else 0, by simp⟩
@@ -277,19 +277,19 @@ theorem valued_iff [Arithmetic α] (t : Tape) (args : List (Datum α)) :
   rfl
 
 section
-variable (xs : List (Datum Rat)) (w : Nat) (v : Datum Rat)
+variable (xs : List (Datum Rat)) (ws : List Nat) (v : Nat → Datum Rat)
 
-private theorem towards_get (i : Nat) : (towards xs w v)[i]? = xs[i]?.map fun x => ⟨x.shape,
-    x.elements.mapIdx fun k a => ⟨a, if i = w then readZero v.elements k else 0⟩, by simp [x.sized]⟩ := by
+private theorem towards_get (i : Nat) : (towards xs ws v)[i]? = xs[i]?.map fun x => ⟨x.shape,
+    x.elements.mapIdx fun k a => ⟨a, if i ∈ ws then readZero (v i).elements k else 0⟩, by simp [x.sized]⟩ := by
   simp [towards, List.getElem?_mapIdx]
 
-theorem towards_shapes : (towards xs w v).map Datum.shape = xs.map Datum.shape := by
+theorem towards_shapes : (towards xs ws v).map Datum.shape = xs.map Datum.shape := by
   apply List.ext_getElem?
   intro i
   rw [List.getElem?_map, towards_get, List.getElem?_map, Option.map_map]
   rfl
 
-private theorem towards_value (i : Nat) : xs[i]? = (towards xs w v)[i]?.map (Datum.map Moving.value) := by
+private theorem towards_value (i : Nat) : xs[i]? = (towards xs ws v)[i]?.map (Datum.map Moving.value) := by
   rw [towards_get, Option.map_map]
   cases xs[i]? with
   | none => rfl
@@ -297,8 +297,8 @@ private theorem towards_value (i : Nat) : xs[i]? = (towards xs w v)[i]?.map (Dat
     refine congrArg some (Datum.ext' _ _ rfl ?_)
     apply List.ext_getElem <;> simp [Datum.map]
 
-private theorem towards_still (i : Nat) (h : i ≠ w) :
-    (towards xs w v)[i]? = xs[i]?.map (Datum.map still) := by
+private theorem towards_still (i : Nat) (h : i ∉ ws) :
+    (towards xs ws v)[i]? = xs[i]?.map (Datum.map still) := by
   rw [towards_get]
   cases xs[i]? with
   | none => rfl
@@ -306,31 +306,31 @@ private theorem towards_still (i : Nat) (h : i ≠ w) :
     refine congrArg some (Datum.ext' _ _ rfl ?_)
     apply List.ext_getElem <;> simp [Datum.map, still, h]
 
-theorem towards_valued (t : Tape) : t.Valued (towards xs w v) ↔ t.Valued xs := by
+theorem towards_valued (t : Tape) : t.Valued (towards xs ws v) ↔ t.Valued xs := by
   rw [valued_iff, valued_iff, towards_shapes]
   exact Iff.rfl
 
 -- Where the numbers are does not depend on how fast they change.
 theorem towards_values (t : Tape) :
-    t.values xs = (t.values (towards xs w v)).map (Option.map (Datum.map Moving.value)) := by
-  refine (scan_map (Node.value (towards xs w v)) (Node.value xs) _ (fun env n => ?_) [] t.nodes).symm
-  refine (preserves_value.value _ env _ n (fun a _ => ?_) _ fun i _ => towards_value xs w v i).symm
+    t.values xs = (t.values (towards xs ws v)).map (Option.map (Datum.map Moving.value)) := by
+  refine (scan_map (Node.value (towards xs ws v)) (Node.value xs) _ (fun env n => ?_) [] t.nodes).symm
+  refine (preserves_value.value _ env _ n (fun a _ => ?_) _ fun i _ => towards_value xs ws v i).symm
   rw [List.getElem?_map]
   cases env[a]? <;> rfl
 
 private theorem towards_read {t : Tape} {j : Nat} {d : Datum Moving}
-    (h : (t.values (towards xs w v))[j]?.join = some d) : (t.values xs)[j]?.join = some (d.map Moving.value) := by
-  rw [towards_values xs w v, List.getElem?_map]
-  cases e : (t.values (towards xs w v))[j]? with
+    (h : (t.values (towards xs ws v))[j]?.join = some d) : (t.values xs)[j]?.join = some (d.map Moving.value) := by
+  rw [towards_values xs ws v, List.getElem?_map]
+  cases e : (t.values (towards xs ws v))[j]? with
   | none => simp [e] at h
   | some o =>
     simp only [e, Option.join_some] at h
     simp [h]
 
--- A node that does not use input w stands still.
+-- A node that uses none of the inputs ws stands still.
 private theorem inactive (t : Tape) (last j : Nat) (le : j ≤ last)
-    (h : (depends w (t.nodes.take (last+1))).getD j false = false) :
-    (t.values (towards xs w v))[j]?.join = (t.values xs)[j]?.join.map (Datum.map still) := by
+    (h : (depends ws (t.nodes.take (last+1))).getD j false = false) :
+    (t.values (towards xs ws v))[j]?.join = (t.values xs)[j]?.join.map (Datum.map still) := by
   induction j using Nat.strongRecOn with
   | ind j ih =>
     cases at_ : t.nodes[j]? with
@@ -339,7 +339,7 @@ private theorem inactive (t : Tape) (last j : Nat) (le : j ≤ last)
       rw [List.getElem?_eq_none (by rwa [Tape.values_length]), List.getElem?_eq_none (by rwa [Tape.values_length])]
       rfl
     | some n =>
-      have step := scan_at (fun before n => n == .input w || n.operands.any fun a => before.getD a false) []
+      have step := scan_at (fun before n => ws.any (n == .input ·) || n.operands.any fun a => before.getD a false) []
         (t.nodes.take (last+1)) j
       simp only [List.length_nil, Nat.zero_add] at step
       rw [List.getElem?_take_of_lt (by omega), at_, Option.map_some] at step
@@ -355,8 +355,7 @@ private theorem inactive (t : Tape) (last j : Nat) (le : j ≤ last)
           have := h.2 a mem
           rwa [List.getD_eq_getElem?_getD, List.getElem?_take_of_lt lt, ← List.getD_eq_getElem?_getD] at this
         · rfl
-      · refine towards_still xs w v i fun eq => h.1 ?_
-        rw [same, eq]
+      · exact towards_still xs ws v i fun mem => h.1 i mem same
 end
 
 /-! ## One step back -/
@@ -616,17 +615,17 @@ private theorem fits_two {D : List (Option (Datum Moving))} {active : List Bool}
     ⟨y, B, 0, lb, hb, gb, fun h => sb (still b lb y hb h), rfl, by grind⟩, sum⟩
 
 -- The contributions of a node add up to what the node itself gives.
-private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool} {t u : Tape} {i g : Nat} {n : Node}
+private theorem contributions_fit {ws : List Nat} {v : Nat → Datum Rat} {active : List Bool} {t u : Tape} {i g : Nat} {n : Node}
     {d : Datum Moving} {G : Datum Rat} {parts : List (Nat × Build Nat)} (before : t.Before u)
     (valued : t.Valued xs) (at_ : t.nodes[i]? = some n)
-    (value : (t.values (towards xs w v))[i]?.join = some d)
-    (still : ∀ a < i, ∀ x, (t.values (towards xs w v))[a]?.join = some x → active.getD a false = false → Still x)
+    (value : (t.values (towards xs ws v))[i]?.join = some d)
+    (still : ∀ a < i, ∀ x, (t.values (towards xs ws v))[a]?.join = some x → active.getD a false = false → Still x)
     (grad : (u.values xs)[g]?.join = some G) (shape : G.shape = d.shape)
     (rule : contributions .f32 (xs.map Datum.shape) u.shapes g n = some parts) :
-    Fits (xs := xs) (t.values (towards xs w v)) active i u parts (pair G d) := by
-  have number {j : Nat} {x : Datum Moving} (h : (t.values (towards xs w v))[j]?.join = some x) :
+    Fits (xs := xs) (t.values (towards xs ws v)) active i u parts (pair G d) := by
+  have number {j : Nat} {x : Datum Moving} (h : (t.values (towards xs ws v))[j]?.join = some x) :
       (u.values xs)[j]?.join = some (x.map Moving.value) :=
-    Tape.values_before before xs _ _ (towards_read xs w v h)
+    Tape.values_before before xs _ _ (towards_read xs ws v h)
   unfold contributions at rule
   split at rule
   · obtain rfl := Option.some.inj rule
@@ -717,7 +716,7 @@ private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool}
     obtain ⟨x, la, hx, op⟩ := unary_node at_ value
     have inside : a < t.length := value_inside hx
     have known : u.shapes[a]?.join = some x.shape := by
-      rw [before_shapes before inside, valued_get valued, towards_read xs w v hx]
+      rw [before_shapes before inside, valued_get valued, towards_read xs ws v hx]
       rfl
     rw [known, Option.map_some] at rule
     obtain rfl := Option.some.inj rule
@@ -786,15 +785,15 @@ private theorem pair_add {g c s : Datum Rat} {x : Datum Moving} (hg : g.shape = 
   rw [eg, ec]
   exact Rat.add_mul ..
 
-private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {t u z : Tape}
+private theorem contribute_step {ws : List Nat} {v : Nat → Datum Rat} {active : List Bool} {t u z : Tape}
     {known known' : Gradients} {a : Nat} {part : Build Nat} {x : Datum Moving} {S : Rat} (before : t.Before u)
-    (valued : t.Valued xs) (valued' : u.Valued xs) (good : Good (u.values xs) (t.values (towards xs w v)) known)
-    (hx : (t.values (towards xs w v))[a]?.join = some x) (gives : Gives xs u part x S)
+    (valued : t.Valued xs) (valued' : u.Valued xs) (good : Good (u.values xs) (t.values (towards xs ws v)) known)
+    (hx : (t.values (towards xs ws v))[a]?.join = some x) (gives : Gives xs u part x S)
     (still : active.getD a false = false → S = 0)
     (run : contribute .f32 (xs.map Datum.shape) active known a part u = some (known', z)) :
-    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs w v)) known' ∧
-      ∀ k, a < k → upTo k (amount (z.values xs) (t.values (towards xs w v)) known') =
-        upTo k (amount (u.values xs) (t.values (towards xs w v)) known) + S := by
+    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs ws v)) known' ∧
+      ∀ k, a < k → upTo k (amount (z.values xs) (t.values (towards xs ws v)) known') =
+        upTo k (amount (u.values xs) (t.values (towards xs ws v)) known) + S := by
   unfold contribute at run
   split at run
   · obtain ⟨c, u1, first, run⟩ := run_bind run
@@ -802,7 +801,7 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
     rw [run_get] at run
     have sW : u1.shapes[c]?.join = some W.shape := by rw [valued_get v0, hW]; rfl
     have sx : u1.shapes[a]?.join = some x.shape := by
-      rw [before_shapes (before.trans b0) (value_inside hx), valued_get valued, towards_read xs w v hx]
+      rw [before_shapes (before.trans b0) (value_inside hx), valued_get valued, towards_read xs ws v hx]
       rfl
     dsimp only at run
     rw [sW, sx] at run
@@ -828,7 +827,7 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
     -- The new gradient of a, whether there was one before or not.
     have new : ∃ s, known' = (fun i => if i = a then some s else known i) ∧ u2.Before z ∧ z.Valued xs ∧
         ∃ N, (z.values xs)[s]?.join = some N ∧ N.shape = x.shape ∧
-        pair N x = amount (u.values xs) (t.values (towards xs w v)) known a + S := by
+        pair N x = amount (u.values xs) (t.values (towards xs ws v)) known a + S := by
       cases k : known a with
       | none =>
         rw [k] at run
@@ -858,7 +857,7 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
         exact ⟨N, x, hN, hx, sN⟩
       · exact (good1.later b2) j g h
     · rw [upTo_congr (g := fun j => if j = a then pair N x else
-          amount (u.values xs) (t.values (towards xs w v)) known j) fun j _ => ?_, upTo_change k a lt, sum]
+          amount (u.values xs) (t.values (towards xs ws v)) known j) fun j _ => ?_, upTo_change k a lt, sum]
       · grind
       · dsimp only
         split
@@ -874,15 +873,15 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
     rw [still (by simpa using off)]
     grind
 
-private theorem parts_step {w : Nat} {v : Datum Rat} {active : List Bool} {t z : Tape} {i : Nat} {known' : Gradients}
+private theorem parts_step {ws : List Nat} {v : Nat → Datum Rat} {active : List Bool} {t z : Tape} {i : Nat} {known' : Gradients}
     (valued : t.Valued xs) (parts : List (Nat × Build Nat)) (u : Tape) (known : Gradients) (S : Rat)
-    (before : t.Before u) (valued' : u.Valued xs) (good : Good (u.values xs) (t.values (towards xs w v)) known)
-    (fits : Fits (xs := xs) (t.values (towards xs w v)) active i u parts S)
+    (before : t.Before u) (valued' : u.Valued xs) (good : Good (u.values xs) (t.values (towards xs ws v)) known)
+    (fits : Fits (xs := xs) (t.values (towards xs ws v)) active i u parts S)
     (run : (parts.foldlM (fun known (a, part) => contribute .f32 (xs.map Datum.shape) active known a part) known :
       Build Gradients) u = some (known', z)) :
-    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs w v)) known' ∧
-      upTo i (amount (z.values xs) (t.values (towards xs w v)) known') =
-        upTo i (amount (u.values xs) (t.values (towards xs w v)) known) + S := by
+    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs ws v)) known' ∧
+      upTo i (amount (z.values xs) (t.values (towards xs ws v)) known') =
+        upTo i (amount (u.values xs) (t.values (towards xs ws v)) known) + S := by
   induction parts generalizing u known S with
   | nil =>
     obtain ⟨rfl, rfl⟩ := run_pure run
@@ -913,17 +912,17 @@ private theorem visit_run (e : Element) (inputs : List Shape) (active : List Boo
   cases contributions e inputs u.shapes _ _ <;> rfl
 
 -- The turn of node i: what it has goes to the nodes before it.
-private theorem visit_step {w last i : Nat} {v : Datum Rat} {t u z : Tape} {known known' : Gradients}
+private theorem visit_step {last i : Nat} {ws : List Nat} {v : Nat → Datum Rat} {t u z : Tape} {known known' : Gradients}
     (le : i ≤ last) (before : t.Before u) (valued : t.Valued xs) (valued' : u.Valued xs)
-    (good : Good (u.values xs) (t.values (towards xs w v)) known)
-    (run : visit .f32 (xs.map Datum.shape) (depends w (t.nodes.take (last+1))) known i u = some (known', z)) :
-    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs w v)) known' ∧
-      upTo i (amount (z.values xs) (t.values (towards xs w v)) known') =
-        upTo (i+1) (amount (u.values xs) (t.values (towards xs w v)) known) := by
-  have still : ∀ a ≤ last, ∀ x, (t.values (towards xs w v))[a]?.join = some x →
-      (depends w (t.nodes.take (last+1))).getD a false = false → Still x := by
+    (good : Good (u.values xs) (t.values (towards xs ws v)) known)
+    (run : visit .f32 (xs.map Datum.shape) (depends ws (t.nodes.take (last+1))) known i u = some (known', z)) :
+    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs ws v)) known' ∧
+      upTo i (amount (z.values xs) (t.values (towards xs ws v)) known') =
+        upTo (i+1) (amount (u.values xs) (t.values (towards xs ws v)) known) := by
+  have still : ∀ a ≤ last, ∀ x, (t.values (towards xs ws v))[a]?.join = some x →
+      (depends ws (t.nodes.take (last+1))).getD a false = false → Still x := by
     intro a la x hx off
-    rw [inactive xs w v t last a la off, Option.map_eq_some_iff] at hx
+    rw [inactive xs ws v t last a la off, Option.map_eq_some_iff] at hx
     obtain ⟨y, _, rfl⟩ := hx
     exact still_map y
   rw [upTo]
@@ -941,14 +940,14 @@ private theorem visit_step {w last i : Nat} {v : Datum Rat} {t u z : Tape} {know
   · rename_i other
     obtain ⟨rfl, rfl⟩ : known = known' ∧ u = z := by simpa using run
     refine ⟨.refl _, valued', good, ?_⟩
-    have none_ : amount (u.values xs) (t.values (towards xs w v)) known i = 0 := by
+    have none_ : amount (u.values xs) (t.values (towards xs ws v)) known i = 0 := by
       cases k : known i with
       | none => exact amount_none k
       | some g =>
         obtain ⟨G, d, hG, hd, _⟩ := good i g k
         rw [amount_known k hG hd]
         refine pair_still _ (still i le d hd ?_)
-        cases on : (depends w (t.nodes.take (last+1))).getD i false with
+        cases on : (depends ws (t.nodes.take (last+1))).getD i false with
         | false => rfl
         | true =>
           have inside : i < u.nodes.length := by
@@ -958,15 +957,15 @@ private theorem visit_step {w last i : Nat} {v : Datum Rat} {t u z : Tape} {know
     rw [none_]
     grind
 
-private theorem turns_step {w last p : Nat} {v : Datum Rat} {t z : Tape} {known' : Gradients}
+private theorem turns_step {last p : Nat} {ws : List Nat} {v : Nat → Datum Rat} {t z : Tape} {known' : Gradients}
     (valued : t.Valued xs) (n : Nat) (le : n = 0 ∨ p + n ≤ last + 1) (u : Tape) (known : Gradients)
     (before : t.Before u) (valued' : u.Valued xs)
-    (good : Good (u.values xs) (t.values (towards xs w v)) known)
+    (good : Good (u.values xs) (t.values (towards xs ws v)) known)
     (run : (List.range' p n).reverse.foldlM
-      (visit .f32 (xs.map Datum.shape) (depends w (t.nodes.take (last+1)))) known u = some (known', z)) :
-    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs w v)) known' ∧
-      upTo p (amount (z.values xs) (t.values (towards xs w v)) known') =
-        upTo (p+n) (amount (u.values xs) (t.values (towards xs w v)) known) := by
+      (visit .f32 (xs.map Datum.shape) (depends ws (t.nodes.take (last+1)))) known u = some (known', z)) :
+    u.Before z ∧ z.Valued xs ∧ Good (z.values xs) (t.values (towards xs ws v)) known' ∧
+      upTo p (amount (z.values xs) (t.values (towards xs ws v)) known') =
+        upTo (p+n) (amount (u.values xs) (t.values (towards xs ws v)) known) := by
   induction n generalizing u known with
   | zero =>
     obtain ⟨rfl, rfl⟩ := run_pure run
@@ -1003,34 +1002,115 @@ private theorem input_value [Arithmetic α] {t : Tape} {inputs : List Shape} (be
   rw [before_nodes begins (by simpa [start] using h)]
   simp [Tape.nodes, start, List.getElem?_eq_getElem h]
 
--- The gradient of a loss is the one of calculus, if nothing is rounded. Whatever the
--- rates v of the elements of input w are, the loss changes at the sum of the products of
--- the gradient and v. The pass only adds nodes, so the loss has its value as before.
-theorem gradient_exact (xs : List (Datum Rat)) (loss w : Nat) (t u : Tape) (g : Nat)
+-- The gradient of input w by the nodes that the pass has found. Without one, it is zeros.
+private def given (V : List (Option (Datum Rat))) (known : Gradients) (w : Nat) (s : Shape) : Datum Rat :=
+  ((known w).bind fun g => V[g]?.join).getD (tabulate s fun _ => 0)
+
+private theorem given_known {V : List (Option (Datum Rat))} {known : Gradients} {w g : Nat} {s : Shape} {G : Datum Rat}
+    (h : known w = some g) (hG : V[g]?.join = some G) : given V known w s = G := by
+  rw [given, h, Option.bind_some, hG, Option.getD_some]
+
+private theorem given_none {V : List (Option (Datum Rat))} {known : Gradients} {w : Nat} {s : Shape}
+    (h : known w = none) : given V known w s = tabulate s fun _ => 0 := by
+  rw [given, h, Option.bind_none, Option.getD_none]
+
+private theorem zeros_read (s : Shape) (i : Nat) : readZero (tabulate s fun _ => (0 : Rat)).elements i = 0 := by
+  by_cases h : i < size s
+  · simp [tabulate, readZero, h]
+  · rw [readZero, List.getElem?_eq_none (by rw [Datum.sized]; exact Nat.le_of_not_lt h)]
+    exact exact_zero
+
+private theorem scalar_zero (k : Nat) : readZero (scalar (0 : Rat)).elements k = 0 := by
+  cases k with
+  | zero => rfl
+  | succ k => exact exact_zero
+
+private theorem answer_step {xs : List (Datum Rat)} {u y z : Tape} {known : Gradients} {w g j : Nat} {x : Datum Rat}
+    (before : u.Before y) (valued : y.Valued xs) (shape : y.shapes[w]?.join = some x.shape)
+    (good : ∀ g, known w = some g → ∃ G, (u.values xs)[g]?.join = some G)
+    (zero_ : known w = none → (y.values xs)[j]?.join = some (scalar (Arithmetic.word 0)))
+    (run : answer .f32 (xs.map Datum.shape) known j w y = some (g, z)) :
+    y.Before z ∧ z.Valued xs ∧ (z.values xs)[g]?.join = some (given (u.values xs) known w x.shape) := by
+  unfold answer at run
+  rw [run_get, shape] at run
+  cases k : known w with
+  | some g' =>
+    rw [k] at run
+    obtain ⟨rfl, rfl⟩ := run_pure run
+    obtain ⟨G, hG⟩ := good _ k
+    exact ⟨.refl _, valued, by rw [given_known k hG]; exact Tape.values_before before xs _ _ hG⟩
+  | none =>
+    rw [k] at run
+    have hZ := zero_ k
+    dsimp only at run
+    rw [given_none k]
+    have zeros : ∀ G : Datum Rat, G.shape = x.shape → (∀ i < size G.shape, readZero G.elements i = 0) →
+        G = tabulate x.shape fun _ => 0 := by
+      intro G same h
+      refine Datum.ext' _ _ same (List.ext_getElem (by rw [G.sized, Datum.sized, same]; rfl) fun i hi hi' => ?_)
+      have a := h i (by rwa [← G.sized])
+      have b := zeros_read x.shape i
+      rw [readZero, List.getElem?_eq_getElem hi, Option.getD_some] at a
+      rw [readZero, List.getElem?_eq_getElem hi', Option.getD_some] at b
+      rw [a, b]
+    split at run
+    · rename_i none_
+      obtain ⟨rfl, rfl⟩ := run_pure run
+      refine ⟨.refl _, valued, hZ.trans (congrArg some (zeros _ none_.symm fun i hi => ?_))⟩
+      obtain rfl : i = 0 := by
+        have : i < 1 := hi
+        omega
+      exact exact_zero
+    · obtain ⟨b2, v2, G, hG, hG'⟩ := push_step valued run
+      simp only [Node.value, hZ, Option.bind_some] at hG
+      obtain ⟨same, read⟩ := repeat_elements rfl hG
+      refine ⟨b2, v2, hG'.trans (congrArg some (zeros _ same fun i hi => ?_))⟩
+      rw [read i (by rwa [← same])]
+      exact exact_zero
+
+private theorem answers_step {xs : List (Datum Rat)} {u z : Tape} {known : Gradients} {j : Nat} (ws gs : List Nat) (y : Tape)
+    (before : u.Before y) (valued : y.Valued xs)
+    (shapes : ∀ w ∈ ws, ∃ x, xs[w]? = some x ∧ y.shapes[w]?.join = some x.shape)
+    (good : ∀ w g, known w = some g → ∃ G, (u.values xs)[g]?.join = some G)
+    (zero_ : ∀ w ∈ ws, known w = none → (y.values xs)[j]?.join = some (scalar (Arithmetic.word 0)))
+    (run : ws.mapM (answer .f32 (xs.map Datum.shape) known j) y = some (gs, z)) :
+    y.Before z ∧ z.Valued xs ∧ All (fun w g => ∃ x, xs[w]? = some x ∧
+      (z.values xs)[g]?.join = some (given (u.values xs) known w x.shape)) ws gs := by
+  induction ws generalizing y gs with
+  | nil =>
+    obtain ⟨rfl, rfl⟩ := run_pure run
+    exact ⟨.refl _, valued, .nil⟩
+  | cons w ws ih =>
+    rw [List.mapM_cons] at run
+    obtain ⟨g, y1, first, run⟩ := run_bind run
+    obtain ⟨rest, y2, second, run⟩ := run_bind run
+    obtain ⟨rfl, rfl⟩ := run_pure run
+    obtain ⟨x, hx, shape⟩ := shapes w (by simp)
+    obtain ⟨b1, v1, value⟩ := answer_step before valued shape (good w) (zero_ w (by simp)) first
+    obtain ⟨b2, v2, all⟩ := ih rest y1 (before.trans b1) v1 (fun w mem => by
+      obtain ⟨x, hx, shape⟩ := shapes w (by simp [mem])
+      refine ⟨x, hx, ?_⟩
+      have inside : w < y.length := by
+        apply Nat.lt_of_not_le
+        intro out
+        rw [List.getElem?_eq_none (by simpa [Tape.shapes] using out)] at shape
+        contradiction
+      rw [before_shapes b1 inside, shape]) (fun w mem k => Tape.values_before b1 xs _ _ (zero_ w (by simp [mem]) k)) second
+    exact ⟨b1.trans b2, v2, .cons ⟨x, hx, Tape.values_before b2 xs _ _ value⟩ all⟩
+
+-- The gradients of a loss are the ones of calculus, if nothing is rounded. Let all inputs
+-- of ws move together, each element at any rate. Then the loss changes at the sum of the
+-- products of each gradient and the rates of its input. This is the chain rule for several
+-- inputs. The pass only adds nodes, so the loss has its value as before.
+theorem gradient_exact (xs : List (Datum Rat)) (loss : Nat) (ws gs : List Nat) (t u : Tape)
     (begins : (start (xs.map Datum.shape)).Before t) (valued : t.Valued xs)
-    (built : gradient .f32 (xs.map Datum.shape) loss w t = some (g, u)) :
-    t.Before u ∧ u.Valued xs ∧ ∃ x G, xs[w]? = some x ∧ (u.values xs)[g]?.join = some G ∧ G.shape = x.shape ∧
-      ∀ v : Datum Rat, v.shape = x.shape →
-        ∃ l, (t.values (towards xs w v))[loss]?.join = some (scalar l) ∧ l.rate = G.dot v := by
-  -- The nodes do not depend on the rates, but the invariant does.
-  suffices h : ∀ v : Datum Rat, t.Before u ∧ u.Valued xs ∧ ∃ x G, xs[w]? = some x ∧
-      (u.values xs)[g]?.join = some G ∧ G.shape = x.shape ∧
-      ∃ l, (t.values (towards xs w v))[loss]?.join = some (scalar l) ∧ l.rate = G.dot v by
-    obtain ⟨before, valued', x, G, hx, hG, shape, _⟩ := h (scalar 0)
-    refine ⟨before, valued', x, G, hx, hG, shape, fun v _ => ?_⟩
-    obtain ⟨_, _, _, G', _, hG', _, rest⟩ := h v
-    rw [hG] at hG'
-    obtain rfl := Option.some.inj hG'
-    exact rest
-  intro v
+    (built : gradient .f32 (xs.map Datum.shape) loss ws t = some (gs, u)) :
+    t.Before u ∧ u.Valued xs ∧ ∃ G : Nat → Datum Rat,
+      All (fun w g => ∃ x, xs[w]? = some x ∧ (u.values xs)[g]?.join = some (G w) ∧ (G w).shape = x.shape) ws gs ∧
+      ∀ v : Nat → Datum Rat, ∃ l, (t.values (towards xs ws v))[loss]?.join = some (scalar l) ∧
+        l.rate = upTo xs.length fun i => if i ∈ ws then (G i).dot (v i) else 0 := by
   unfold gradient at built
   rw [run_get] at built
-  dsimp only at built
-  obtain ⟨s, hs⟩ : ∃ s, t.shapes[w]?.join = some s := by
-    cases hs : t.shapes[w]?.join with
-    | none => rw [hs] at built; contradiction
-    | some s => exact ⟨s, rfl⟩
-  rw [hs] at built
   dsimp only at built
   split at built
   case isFalse => contradiction
@@ -1042,115 +1122,160 @@ theorem gradient_exact (xs : List (Datum Rat)) (loss w : Nat) (t u : Tape) (g : 
   obtain ⟨known, u2, h2, built⟩ := run_bind built
   obtain ⟨b1, v1, O, hO, hO'⟩ := push_step valued h1
   obtain rfl := Option.some.inj hO
-  -- The loss.
-  obtain ⟨d, hd, sd⟩ : ∃ d, (t.values (towards xs w v))[loss]?.join = some d ∧ d.shape = [] := by
-    rw [valued_get ((towards_valued xs w v t).mpr valued), Option.map_eq_some_iff] at hl
-    exact hl
-  have good : Good (u1.values xs) (t.values (towards xs w v)) fun i => if i = loss then some first else none := by
-    intro j g h
-    dsimp only at h
-    split at h
-    · rename_i eq
-      subst eq
-      obtain rfl := Option.some.inj h
-      exact ⟨_, d, hO', hd, sd.symm⟩
-    · contradiction
-  have begin_ : ∀ k, loss < k → upTo k (amount (u1.values xs) (t.values (towards xs w v))
-      fun i => if i = loss then some first else none) = (readZero d.elements 0).rate := by
-    intro k lt
-    rw [upTo_one lt fun i _ ne => amount_none (by simp [ne]), amount_known (by simp) hO' hd, pair, sd, size, upTo, upTo]
-    rw [show readZero (scalar (Arithmetic.word one : Rat)).elements 0 = 1 from exact_one]
-    grind
   have turns : ((List.range (loss+1)).drop (xs.map Datum.shape).length).reverse =
       (List.range' xs.length (loss+1-xs.length)).reverse := by
     rw [List.range_eq_range', List.drop_range', List.length_map]
     simp
   rw [turns] at h2
-  obtain ⟨b2, v2, good2, sum⟩ := turns_step (v := v) valued _ (by omega) u1 _ b1 v1 good h2
-  rw [begin_ _ (by omega)] at sum
-  -- The input w, which is the only one that moves.
-  have hx : xs[w]? = some xs[w] := List.getElem?_eq_getElem inside
-  have hm : (t.values (towards xs w v))[w]?.join = (towards xs w v)[w]? :=
-    input_value begins (towards xs w v) w (by simpa using inside)
-  have hs' : s = xs[w].shape := by
-    rw [valued_get valued, input_value begins xs w (by simpa using inside), hx] at hs
-    exact (Option.some.inj hs).symm
-  rw [towards_get, hx, Option.map_some] at hm
-  have others : ∀ i < xs.length, i ≠ w → amount (u2.values xs) (t.values (towards xs w v)) known i = 0 := by
-    intro i hi ne
+  -- The nodes do not depend on the rates, but the invariant of the pass does.
+  have pass : ∀ v : Nat → Datum Rat, u1.Before u2 ∧ u2.Valued xs ∧ Good (u2.values xs) (t.values (towards xs ws v)) known ∧
+      ∃ l, (t.values (towards xs ws v))[loss]?.join = some (scalar l) ∧
+        upTo xs.length (amount (u2.values xs) (t.values (towards xs ws v)) known) = l.rate := by
+    intro v
+    obtain ⟨d, hd, sd⟩ : ∃ d, (t.values (towards xs ws v))[loss]?.join = some d ∧ d.shape = [] := by
+      rw [valued_get ((towards_valued xs ws v t).mpr valued), Option.map_eq_some_iff] at hl
+      exact hl
+    have good : Good (u1.values xs) (t.values (towards xs ws v)) fun i => if i = loss then some first else none := by
+      intro j g h
+      dsimp only at h
+      split at h
+      · rename_i eq
+        subst eq
+        obtain rfl := Option.some.inj h
+        exact ⟨_, d, hO', hd, sd.symm⟩
+      · contradiction
+    obtain ⟨b2, v2, good2, sum⟩ := turns_step (v := v) valued _ (by omega) u1 _ b1 v1 good h2
+    refine ⟨b2, v2, good2, readZero d.elements 0, by rw [hd, ← scalar_of d sd], ?_⟩
+    have lt : loss < xs.length + (loss + 1 - xs.length) := by omega
+    rw [sum, upTo_one lt fun i _ ne => amount_none (by simp [ne]), amount_known (by simp) hO' hd, pair, sd, size, upTo, upTo]
+    rw [show readZero (scalar (Arithmetic.word one : Rat)).elements 0 = 1 from exact_one]
+    grind
+  obtain ⟨b2, v2, good0, _⟩ := pass fun _ => scalar 0
+  have before := b1.trans b2
+  -- The inputs are the first nodes.
+  have shapes : ∀ w < xs.length, ∃ x, xs[w]? = some x ∧ u2.shapes[w]?.join = some x.shape := by
+    intro w lt
+    refine ⟨xs[w], List.getElem?_eq_getElem lt, ?_⟩
+    rw [valued_get v2, input_value (begins.trans before) xs w (by simpa using lt), List.getElem?_eq_getElem lt]
+    rfl
+  obtain ⟨j, u3, h3, built⟩ := run_bind built
+  obtain ⟨b3, v3, zero_⟩ : u2.Before u3 ∧ u3.Valued xs ∧ ∀ w ∈ ws, known w = none →
+      (u3.values xs)[j]?.join = some (scalar (Arithmetic.word 0)) := by
+    unfold zeroFor at h3
+    split at h3
+    · rename_i all
+      obtain ⟨rfl, rfl⟩ := run_pure h3
+      refine ⟨.refl _, v2, fun w mem k => ?_⟩
+      have := List.all_eq_true.mp all w mem
+      simp [k] at this
+    · obtain ⟨b3, v3, Z, hZ, hZ'⟩ := push_step v2 h3
+      obtain rfl := Option.some.inj hZ
+      exact ⟨b3, v3, fun _ _ _ => hZ'⟩
+  obtain ⟨b4, v4, all⟩ := answers_step ws gs u3 b3 v3 (fun w mem => by
+      obtain ⟨x, hx, shape⟩ := shapes w (inside w mem)
+      have lt : w < u2.length := by
+        apply Nat.lt_of_not_le
+        intro out
+        rw [List.getElem?_eq_none (by simpa [Tape.shapes] using out)] at shape
+        contradiction
+      exact ⟨x, hx, by rw [before_shapes b3 lt, shape]⟩)
+    (fun w g k => by obtain ⟨G, _, hG, _⟩ := good0 w g k; exact ⟨G, hG⟩) zero_ built
+  let G : Nat → Datum Rat := fun w => given (u2.values xs) known w ((xs[w]?.map Datum.shape).getD [])
+  have moving : ∀ (v : Nat → Datum Rat) (w : Nat), w < xs.length →
+      (t.values (towards xs ws v))[w]?.join = (towards xs ws v)[w]? := fun v w lt =>
+    input_value begins (towards xs ws v) w (by simpa using lt)
+  have same : ∀ w x, xs[w]? = some x → (G w).shape = x.shape := by
+    intro w x hx
+    have lt : w < xs.length := (List.getElem?_eq_some_iff.mp hx).1
+    cases k : known w with
+    | none => simp only [G]; rw [given_none k, hx]; rfl
+    | some g =>
+      obtain ⟨g', y, hg, hy, shape⟩ := good0 w g k
+      rw [moving _ w lt, towards_get, hx, Option.map_some, Option.some.injEq] at hy
+      simp only [G]
+      rw [given_known k hg, shape, ← hy]
+  have results : All (fun w g => ∃ x, xs[w]? = some x ∧ (u.values xs)[g]?.join = some (G w) ∧
+      (G w).shape = x.shape) ws gs := by
+    refine all.mono fun w g h => ?_
+    obtain ⟨x, hx, value⟩ := h
+    refine ⟨x, hx, ?_, same w x hx⟩
+    simp only [G, hx, Option.map_some, Option.getD_some]
+    exact value
+  refine ⟨before.trans (b3.trans b4), v4, G, results, fun v => ?_⟩
+  obtain ⟨_, _, good2, l, loss_, sum⟩ := pass v
+  refine ⟨l, loss_, ?_⟩
+  rw [← sum]
+  refine upTo_congr fun i hi => ?_
+  have hx : xs[i]? = some xs[i] := List.getElem?_eq_getElem hi
+  split
+  · rename_i mem
+    cases k : known i with
+    | none =>
+      simp only [G]
+      rw [amount_none k, given_none k, Datum.dot, upTo_congr (g := fun _ => 0) fun j _ => by
+        rw [zeros_read, Rat.zero_mul], upTo_zero]
+    | some g =>
+      obtain ⟨G', y, hG, hy, shape⟩ := good2 i g k
+      have value : G i = G' := given_known k hG
+      rw [amount_known k hG hy, value]
+      rw [moving v i hi, towards_get, hx, Option.map_some, Option.some.injEq] at hy
+      subst hy
+      rw [pair, Datum.dot, shape]
+      refine upTo_congr fun j hj => ?_
+      have at_ : j < xs[i].elements.length := by rw [xs[i].sized]; exact hj
+      simp [readZero, List.getElem?_mapIdx, List.getElem?_eq_getElem at_, mem]
+  · rename_i out
     cases k : known i with
     | none => exact amount_none k
     | some g =>
-      obtain ⟨G, y, hG, hy, _⟩ := good2 i g k
+      obtain ⟨G', y, hG, hy, _⟩ := good2 i g k
       rw [amount_known k hG hy]
-      rw [input_value begins (towards xs w v) i (by simpa using hi), towards_still xs w v i ne,
-        Option.map_eq_some_iff] at hy
+      rw [moving v i hi, towards_still xs ws v i out, Option.map_eq_some_iff] at hy
       obtain ⟨z, _, rfl⟩ := hy
       exact pair_still _ (still_map z)
-  rw [upTo_one inside others] at sum
-  have loss_ : (t.values (towards xs w v))[loss]?.join = some (scalar (readZero d.elements 0)) := by
-    rw [hd, ← scalar_of d sd]
-  cases k : known w with
-  | some g' =>
-    rw [k] at built
-    obtain ⟨rfl, rfl⟩ := run_pure built
-    obtain ⟨G, y, hG, hy, shape⟩ := good2 w g' k
-    rw [hm] at hy
-    obtain rfl := Option.some.inj hy
-    refine ⟨b1.trans b2, v2, xs[w], G, hx, hG, shape, _, loss_, ?_⟩
-    rw [← sum, amount_known k hG hm, pair, Datum.dot, shape]
-    refine upTo_congr fun i hi => ?_
-    have at_ : i < xs[w].elements.length := by rw [xs[w].sized]; exact hi
-    simp [readZero, List.getElem?_mapIdx, List.getElem?_eq_getElem at_]
-  | none =>
-    rw [k] at built
-    rw [amount_none k] at sum
-    obtain ⟨z, u3, h3, built⟩ := run_bind built
-    obtain ⟨b3, v3, Z, hZ, hZ'⟩ := push_step v2 h3
-    obtain rfl := Option.some.inj hZ
-    have before : t.Before u3 := (b1.trans b2).trans b3
-    have nothing : ∀ G : Datum Rat, (∀ i < size G.shape, readZero G.elements i = 0) →
-        (readZero d.elements 0).rate = G.dot v := by
-      intro G h
-      rw [← sum, Datum.dot, upTo_congr (g := fun _ => 0) fun i hi => by rw [h i hi, Rat.zero_mul], upTo_zero]
-    split at built
-    · rename_i none_
-      obtain ⟨rfl, rfl⟩ := run_pure built
-      refine ⟨before, v3, xs[w], _, hx, hZ', by rw [← hs', none_]; rfl, _, loss_, nothing _ fun i hi => ?_⟩
-      obtain rfl : i = 0 := by
-        have : i < 1 := hi
-        omega
-      exact exact_zero
-    · obtain ⟨b4, v4, G, hG, hG'⟩ := push_step v3 built
-      simp only [Node.value, hZ', Option.bind_some] at hG
-      obtain ⟨shape, same⟩ := repeat_elements rfl hG
-      refine ⟨before.trans b4, v4, xs[w], G, hx, hG', by rw [shape, hs'], _, loss_, nothing _ fun i hi => ?_⟩
-      rw [same i (by rwa [← shape])]
-      exact exact_zero
 
--- So each element of the gradient is the derivative with respect to this element: it is the
+-- Inputs at the rate zero stand still.
+private theorem towards_alone (xs : List (Datum Rat)) (ws : List Nat) (w : Nat) (mem : w ∈ ws) (v : Datum Rat) :
+    towards xs ws (fun i => if i = w then v else scalar 0) = towards xs [w] fun _ => v := by
+  apply List.ext_getElem?
+  intro i
+  rw [towards_get, towards_get]
+  refine congrArg (Option.map · xs[i]?) (funext fun x => Datum.ext' _ _ rfl ?_)
+  refine congrArg (List.mapIdx · x.elements) (funext fun k => funext fun a => ?_)
+  by_cases eq : i = w
+  · simp [eq, mem]
+  · simp [eq, scalar_zero]
+
+-- So each element of each gradient is the derivative with respect to this element: it is the
 -- rate of the loss when this element moves at the rate 1 and no other moves.
-theorem gradient_element (xs : List (Datum Rat)) (loss w : Nat) (t u : Tape) (g : Nat)
+theorem gradient_element (xs : List (Datum Rat)) (loss : Nat) (ws gs : List Nat) (t u : Tape)
     (begins : (start (xs.map Datum.shape)).Before t) (valued : t.Valued xs)
-    (built : gradient .f32 (xs.map Datum.shape) loss w t = some (g, u)) :
-    ∃ x G, xs[w]? = some x ∧ (u.values xs)[g]?.join = some G ∧ G.shape = x.shape ∧ ∀ k < size x.shape,
-      ∃ l, (t.values (towards xs w (alone x.shape k)))[loss]?.join = some (scalar l) ∧
-        l.rate = readZero G.elements k := by
-  obtain ⟨_, _, x, G, hx, hG, shape, rates⟩ := gradient_exact xs loss w t u g begins valued built
-  refine ⟨x, G, hx, hG, shape, fun k hk => ?_⟩
-  obtain ⟨l, hl, rate⟩ := rates (alone x.shape k) rfl
+    (built : gradient .f32 (xs.map Datum.shape) loss ws t = some (gs, u)) :
+    All (fun w g => w ∈ ws → ∃ x G, xs[w]? = some x ∧ (u.values xs)[g]?.join = some G ∧ G.shape = x.shape ∧
+      ∀ k < size x.shape, ∃ l, (t.values (towards xs [w] fun _ => alone x.shape k))[loss]?.join = some (scalar l) ∧
+        l.rate = readZero G.elements k) ws gs := by
+  obtain ⟨_, _, G, all, rates⟩ := gradient_exact xs loss ws gs t u begins valued built
+  refine all.mono fun w g ⟨x, hx, hG, shape⟩ mem => ⟨x, G w, hx, hG, shape, fun k hk => ?_⟩
+  obtain ⟨l, hl, rate⟩ := rates fun i => if i = w then alone x.shape k else scalar 0
+  rw [towards_alone xs ws w mem] at hl
   refine ⟨l, hl, ?_⟩
-  rw [rate, Datum.dot, upTo_one (a := k) (by rwa [shape]) fun i hi ne => ?_]
+  rw [rate, upTo_one (a := w) (List.getElem?_eq_some_iff.mp hx).1 fun i _ ne => ?_, if_pos mem, if_pos rfl,
+    Datum.dot, upTo_one (a := k) (by rwa [shape]) fun i hi ne => ?_]
   · simp [alone, readZero, hk]
   · rw [shape] at hi
     simp [alone, readZero, hi, ne]
+  · rw [if_neg ne]
+    split
+    · rw [Datum.dot, upTo_congr (g := fun _ => 0) fun j _ => by rw [scalar_zero, Rat.mul_zero], upTo_zero]
+    · rfl
 
--- With any numbers of f32, rounded or not, the gradient has a value with the shape of the
+-- With any numbers of f32, rounded or not, each gradient has a value with the shape of its
 -- input. The value is that of its nodes, so the rules for f32 fix each bit.
-theorem gradient_value [Arithmetic α] (is : Element.of α = .f32) (args : List (Datum α)) (loss w : Nat) (t u : Tape)
-    (g : Nat) (begins : (start (args.map Datum.shape)).Before t) (valued : t.Valued args)
-    (built : gradient .f32 (args.map Datum.shape) loss w t = some (g, u)) :
-    t.Before u ∧ u.Valued args ∧ ∃ x G, args[w]? = some x ∧ (u.values args)[g]?.join = some G ∧ G.shape = x.shape := by
+theorem gradient_value [Arithmetic α] (is : Element.of α = .f32) (args : List (Datum α)) (loss : Nat) (ws gs : List Nat)
+    (t u : Tape) (begins : (start (args.map Datum.shape)).Before t) (valued : t.Valued args)
+    (built : gradient .f32 (args.map Datum.shape) loss ws t = some (gs, u)) :
+    t.Before u ∧ u.Valued args ∧
+      All (fun w g => ∃ x G, args[w]? = some x ∧ (u.values args)[g]?.join = some G ∧ G.shape = x.shape) ws gs := by
   let xs : List (Datum Rat) := args.map fun x => tabulate x.shape fun _ => 0
   have shapes : xs.map Datum.shape = args.map Datum.shape := by
     simp only [xs, List.map_map]
@@ -1159,13 +1284,14 @@ theorem gradient_value [Arithmetic α] (is : Element.of α = .f32) (args : List 
     rw [valued_iff, valued_iff, shapes, is]
     exact Iff.rfl
   rw [← shapes] at begins built
-  obtain ⟨before, valued', x, G, hx, hG, shape, _⟩ := gradient_exact xs loss w t u g begins ((same t).mpr valued) built
+  obtain ⟨before, valued', G, all, _⟩ := gradient_exact xs loss ws gs t u begins ((same t).mpr valued) built
   have valued'' := (same u).mp valued'
+  refine ⟨before, valued'', all.mono fun w g ⟨x, hx, hG, shape⟩ => ?_⟩
   have at_ : u.shapes[g]?.join = some x.shape := by rw [valued_get valued', hG, ← shape]; rfl
   rw [valued_get valued'', Option.map_eq_some_iff] at at_
   obtain ⟨G', hG', shape'⟩ := at_
   simp only [xs, List.getElem?_map, Option.map_eq_some_iff] at hx
   obtain ⟨y, hy, rfl⟩ := hx
-  exact ⟨before, valued'', y, G', hy, hG', shape'⟩
+  exact ⟨y, G', hy, hG', shape'⟩
 
 end Scone

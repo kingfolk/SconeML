@@ -77,6 +77,27 @@ private def turned (s t : Shape) (ops : List Unary) : Bool := reduced s t == som
   return (← g.eval [tabulate [1] fun _ => F32.word one, tabulate [3, 1] fun cs =>
     F32.word (if cs.getD 0 0 = 0 then 0x4b800000 else one)]).elements.map (·.1)) == some [0x4b800000]
 
+-- Two gradients of one pass. Each node that uses w or b passes its gradient on once, and what
+-- they share is there once: here the two contributions of e * e and their sum.
+private def line (result : Term) : Program := ⟨["x", "w", "b"],
+  .bind [("e", add (mul (v "x") (v "w")) (v "b"))] (.grads ["dw", "db"] (sum (mul (v "e") (v "e"))) ["w", "b"] result)⟩
+#guard (nodes (line (sub (v "dw") (v "db"))) [[3], [3], [3]]).map (fun (root, ns) => (root, ns.drop 4)) ==
+  some (13, [.constant one, .unary (.broadcast [3]) 7, .binary (.each .mul) 8 4, .binary (.each .mul) 8 4,
+    .binary (.each .add) 9 10, .binary (.each .mul) 11 0, .binary (.each .sub) 12 11])
+-- The order of the names is that of the results, and not that of the pass.
+#guard nodes ⟨["x", "w", "b"], .bind [("e", add (mul (v "x") (v "w")) (v "b"))]
+    (.grads ["db", "dw"] (sum (mul (v "e") (v "e"))) ["b", "w"] (sub (v "dw") (v "db")))⟩ [[3], [3], [3]] ==
+  nodes (line (sub (v "dw") (v "db"))) [[3], [3], [3]]
+-- An input without influence gets zeros, in the order of the names.
+#guard nodes ⟨["w", "b"], .grads ["dw", "db"] (sum (v "b")) ["w", "b"] (v "dw")⟩ [[2], [2]] ==
+  some (6, [.unary .sum 1, .constant one, .unary (.broadcast [2]) 3, .constant 0, .unary (.broadcast [2]) 5])
+-- The same input twice is possible. A name for each gradient is needed, and no name twice.
+private def named (ys xs : List String) := accepted (.grads ys (sum (mul (v "x") (v "w"))) xs (v "w")) [[2], [2]]
+#guard named ["a", "b"] ["w", "x"] && named ["a", "b"] ["w", "w"] && named ["_", "_"] ["w", "x"] && named ["w", "x"] ["x", "w"]
+#guard !named ["a"] ["w", "x"] && !named ["a", "b"] ["w"] && !named ["a", "a"] ["w", "x"] && !named ["a", "b"] ["w", "z"]
+-- Each of them has to be an input.
+#guard !accepted (.bind [("y", mul (v "x") (v "w"))] (.grads ["a", "b"] (sum (v "y")) ["w", "y"] (v "a"))) [[2], [2]]
+
 -- The other operand can have any shape that is repeated.
 private def squares (a : Term) := Term.bind [("a", a)] (.grad (sum (mul (v "a") (v "a"))) "w")
 #guard accepted (squares (add (.binary .matmul (v "x") (v "w")) (v "y"))) [[3, 1], [2, 3], [1]]

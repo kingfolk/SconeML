@@ -68,15 +68,16 @@ to the next number above 1.5.
 The checker of [checked plans](verified-plans.md#gradients) uses this definition, and not the builder, so a program
 in `[%verified ...]` can have these gradients.
 
-- The loss is an f32 number without axes, and `w` is the name of an input.
-- Only operations between `w` and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and
+- The loss is an f32 number without axes, and `w` is the name of an input. Several gradients have several
+  names, as in `let dw, db = grad loss (w, b) in`.
+- Only operations between an input and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and
   `matmul` of two matrices. Everything else can use any operation, such as `max x 0.` for an input `x`.
 - An operand that needs a gradient can be repeated along the first axes, like a bias `b` in `matmul x w + b` that
   all rows share, or a number. Other axes cannot be repeated, such as the one column of `s` in `x * s`.
 
 The loss begins with the gradient `1.`. Then it is the turn of each node from the loss back to the first. All users
 of a node have had their turn before it, so its gradient `g` is complete, and it adds a contribution to the gradient
-of each operand that depends on `w`, the left one first:
+of each operand that depends on one of the inputs, the left one first:
 
 | Node | Contribution to `a` | Contribution to `b` |
 | --- | --- | --- |
@@ -87,7 +88,8 @@ of each operand that depends on `w`, the left one first:
 | `sum a` | `g` for each element | |
 
 The first contribution is the gradient so far, and each later one is added to it on the right. If the loss does not
-use `w`, the gradient is zeros. Tests compare these nodes with those of the builder, one by one, for random programs.
+use an input, its gradient is zeros. Several gradients share this pass, so a part that they have in common is there
+once. The gradient for an input has the same bits if others are asked for with it. Tests compare these nodes with those of the builder, one by one, for random programs.
 
 ### An operand that was repeated
 
@@ -114,7 +116,7 @@ A derivative is about exact numbers, and the bits of f32 are about rounding. So 
 same nodes, both in [Derivative.lean](../proof/Scone/Derivative.lean).
 
 **Without rounding, the nodes compute the derivatives.** Take fractions in the place of f32 numbers, and let each
-element of `w` move at a rate of its own. The rates of all results follow from the rules for sums and products
+element of each input in `grad loss (w, b)` move at a rate of its own, all at the same time. The rates of all results follow from the rules for sums and products
 ([Exact.lean](../proof/Scone/Exact.lean)), from the first node to the last:
 
 | Result | Value | Rate |
@@ -123,14 +125,15 @@ element of `w` move at a rate of its own. The rates of all results follow from t
 | `x - y` | `x - y` | `x' - y'` |
 | `x * y` | `x * y` | `x' * y + x * y'` |
 
-`gradient_exact` proves for all inputs and all rates `v` that the rate of the loss is the sum of the products of the
-gradient and `v`, element by element. `gradient_element` says the same for one element that moves at the rate 1 while
-no other moves: the rate of the loss is this element of the gradient. For example, `sum (e * e)` with
+`gradient_exact` proves for all inputs and all rates that the rate of the loss is the sum of the products of each
+gradient and the rates of its input, element by element. This is the chain rule for several inputs: with the rates `w'`
+and `b'`, the rate of the loss is `sum (dw * w') + sum (db * b')`. `gradient_element` is about one element that moves at
+the rate 1 while no other moves: the rate of the loss is this element of its gradient. For example, `sum (e * e)` with
 `e = matmul x w - y` has the gradient `2 (transpose x) e`.
 
 **With rounding, each bit is fixed.** The gradient is the value of its nodes, and the
 [rules for f32](f32-execution.md#the-definition-in-lean) give the bits of each of them. `gradient_value` proves that
-there always is such a value, with the shape of `w`. For an operand that was repeated, `reduced_elements` says which
+there always is such a value, with the shape of the input. For an operand that was repeated, `reduced_elements` says which
 numbers are added for each of its elements, and in which order. In the example [above](#sharing-and-rounding) both programs have
 the gradient `1.5 * (1 + 2^-24)` without rounding, and two different ones in f32.
 
