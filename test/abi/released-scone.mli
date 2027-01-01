@@ -675,7 +675,9 @@ module Verified : sig
       [transpose ?axes], [reshape ~shape], [broadcast ~shape], literals, [let]
       and local functions. Axes and shapes are literals. An f32 program can have
       [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
-      and [matmul] are between them. *)
+      and [matmul] are between them. The input can be repeated for all rows.
+      [grad loss (w, b)] gives several gradients, which [let dw, db = ... in] names.
+      A program that ends in a tuple has several results. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also
@@ -698,16 +700,51 @@ module Verified : sig
   val evidence : 'p t -> string list
 
   (** Takes exactly the declared inputs, in any order. The checker also
-      validates each run before its result is returned. *)
+      validates each run before its results are returned. [execute] is for
+      programs with one result. *)
   val execute : 'p t -> (string * 'p tensor) array -> 'p tensor
 
   (** Returns the same result and the complete replay arguments for this
       run, including device completions and buffer releases. *)
   val execute_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor * string list
 
-  (** The same for a program with one input. *)
+  (** All results of a program, in their order. A failure or a rejection gives none of them. *)
+  val execute_all : 'p t -> (string * 'p tensor) array -> 'p tensor array
+  val execute_all_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor array * string list
+
+  (** As [execute], for a program with one input. *)
   val run : 'p t -> 'p tensor -> 'p tensor
   val run_with_evidence : 'p t -> 'p tensor -> 'p tensor * string list
+
+  (** Steps of one plan whose state stays on the device: results of a step are
+      inputs of the next one, as the weights in training. *)
+  module State : sig
+    type 'p plan := 'p t
+    type 'p t
+
+    (** [next] names the inputs that are state, each with the number of the result
+        that replaces it, from 0. Input and result have the same shape. The tensors
+        are the first state. *)
+    val create : 'p plan -> next:(string * int) array -> (string * 'p tensor) array -> 'p t
+
+    (** One run, for the other inputs. It returns the results that are not state,
+        in their order. The checker validates the run, and that it took the state
+        which the accepted step before it left. Only then all parts of the state
+        move on together. If a step fails or is rejected, the state stays as it
+        was, and the step can be tried again. *)
+    val step : 'p t -> (string * 'p tensor) array -> 'p tensor array
+    val step_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor array * string list
+
+    (** Copies the state to the host, in the order of the inputs. *)
+    val read : 'p t -> (string * 'p tensor) array
+
+    (** The evidence of steps one after another as one list for the checker, which
+        then also compares the state that each step took with the one left before. *)
+    val join : string list list -> string list
+
+    (** The plan stays open. *)
+    val close : 'p t -> unit
+  end
 
   val close : 'p t -> unit
 end

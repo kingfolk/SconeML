@@ -309,11 +309,11 @@ sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
 sconeml_status sconeml_program_affine_i32(
     const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
     int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
-/* Snapshot a one-output graph for the independent checker. All its nodes have
- * the type that the function names. It has at most 64 inputs and 256 nodes.
- * ASCII: shape,...;result id;op:operand:...,... with the extents of each input
- * as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT its
- * bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
+/* Snapshot a graph for the independent checker. All its nodes have the type
+ * that the function names. It has at most 64 inputs, 64 results and 256 nodes.
+ * ASCII: shape,...;result id,...;op:operand:...,... with the extents of each
+ * input as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT
+ * its bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
  * operand and the axis, unless it adds all elements. TRANSPOSE stores its
  * operand and the axes of the result, RESHAPE and BROADCAST their operand and
  * shape. The buffer includes a final NUL. */
@@ -415,9 +415,10 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *, size_t offset,
                                          sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
 
-/* Additive to ABI 1. Verified i32 plans only. Serialize all calls on a trace
-   and its 1..65 distinct, fresh buffers. Finish the run before releasing those
-   buffers. Events are available only after successful finish and all releases.
+/* Additive to ABI 1. Verified plans only. Serialize all calls on a trace
+   and its 1..65 distinct buffers, each fresh or kept from an earlier run.
+   Finish the run before releasing those buffers. Events are available only
+   after successful finish, when each buffer is released or kept.
    The returned string belongs to the trace until release. */
 sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           size_t count,
@@ -425,6 +426,14 @@ sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *,
                                           sconeml_error *) SCONEML_NOEXCEPT;
+/* Takes buffers out of the trace, so that they can stay and enter a later one.
+   After successful finish, the contents of each have a number in the events,
+   which every later write takes away. A run that did not finish gives its
+   buffers back without new numbers, and has no events. */
+sconeml_status sconeml_queue_trace_keep(sconeml_queue_trace *,
+                                        sconeml_buffer *const *buffers,
+                                        size_t count,
+                                        sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_queue_trace_events(sconeml_queue_trace *,
                                           const char **out,
                                           sconeml_error *) SCONEML_NOEXCEPT;
