@@ -13,6 +13,9 @@
 - It can also have [`matmul` of two f16 matrices](docs/verified-plans.md#products-of-f16), such as
   `to_f32 (matmul (to_f16 x) (to_f16 w))`. The products are added in f32, and it is proven for the host and the GPU that
   only the sum is rounded to f16, also if the result is computed in tiles.
+- [Gradients](docs/verified-plans.md#gradients-through-f16) in checked programs can go through both conversions and through
+  f16 products. Each conversion sends its gradient back through the opposite one. It is proven that the gradients are the
+  derivatives if nothing is rounded, and the checker rejects a graph that leaves out one of the roundings to f16.
 - In C, `sconeml_program_f32_graph` accepts programs with such conversions and products. The text of other programs is
   the same as before.
 - The evidence has a new protocol, `scone15`, since it can have conversions. The checker belongs to

@@ -41,6 +41,33 @@ private def bits (p : Program) : Option (List Word) := do
   .binary (.each .add) 10 11, .unary (.transpose [1, 0]) 0, .binary (.matmul .full) 13 12,
   .binary (.each .mul) 5 14, .binary (.each .sub) 2 15])
 
+-- The same step with a product of f16 numbers. Each conversion gives its gradient back through the
+-- opposite one: node 16 rounds the gradient of the product, and the product of node 18 rounds that of
+-- the f16 weights. The sums of the other nodes are those of f32 numbers.
+private def halved (x : Term) := Term.unary (.cast .half) x
+private def whole (x : Term) := Term.unary (.cast .full) x
+private def mixed : Program := ⟨["x", "y", "w"],
+  .bind [("e", sub (whole (.binary .matmul (halved (v "x")) (halved (v "w")))) (v "y"))]
+    (sub (v "w") (mul (.number .f32 0x3d4ccccd) (.grad (sum (mul (v "e") (v "e"))) ["w"])))⟩
+private def batch : List Shape := [[4, 3], [4, 1], [3, 1]]
+#guard nodes mixed batch == some (21, [
+  .unary (.cast .half) 0, .unary (.cast .half) 2, .binary (.matmul .half) 3 4, .unary (.cast .full) 5,
+  .binary (.each .sub) 6 1, .constant 0x3d4ccccd, .binary (.each .mul) 7 7, .unary .sum 9,
+  .constant one, .unary (.broadcast [4, 1]) 11, .binary (.each .mul) 12 7, .binary (.each .mul) 12 7,
+  .binary (.each .add) 13 14, .unary (.cast .half) 15, .unary (.transpose [1, 0]) 3, .binary (.matmul .half) 17 16,
+  .unary (.cast .full) 18, .binary (.each .mul) 8 19, .binary (.each .sub) 2 20])
+-- The gradient of y * to_f32 (to_f16 w) is y, rounded to f16: 2048 for 2049.
+#guard (do
+  let g ← (⟨["w", "y"], .grad (sum (mul (v "y") (whole (halved (v "w"))))) ["w"]⟩ : Program).graph 32 .f32 [[1], [1]]
+  return (← single (g.eval ([0x3f800000, 0x45001000].map fun k => tabulate [1] fun _ => F32.word k))).elements.map (·.1)) ==
+  some [0x45000000]
+-- f16 numbers that are used twice would need a sum of f16 numbers, and no loss is one of them.
+private def reused (h h' : Term) := Term.bind [("h", halved (v "w"))]
+  (.grad (sum (add (whole (.binary .matmul h (halved (v "x")))) (whole (.binary .matmul h' (halved (v "x")))))) ["w"])
+#guard accepted (reused (halved (v "w")) (halved (v "w"))) [[2, 2], [2, 2]]
+#guard accepted (reused (v "h") (halved (v "w"))) [[2, 2], [2, 2]] && !accepted (reused (v "h") (v "h")) [[2, 2], [2, 2]]
+#guard accepted (.grad (whole (halved (v "w"))) ["w"]) [[]] && !accepted (.grad (halved (v "w")) ["w"]) [[]]
+
 -- The left operand of a product is multiplied by the transpose of the right one, and what
 -- is subtracted gets the gradient times -1.
 #guard (nodes ⟨["w", "x"], .grad (sum (.binary .matmul (v "w") (v "x"))) ["w"]⟩ [[2, 3], [3, 4]]).map
@@ -150,6 +177,21 @@ private def matrices : List Shape := [[2, 2], [2, 2]]
 #guard !checkSource (drawn product matrices (replaced 7 (.binary (.matmul .full) 0 5))) product
 #guard !checkSource (drawn product matrices (replaced 6 (.unary (.transpose [0, 1]) 0))) product
 #guard !checkSource (drawn product matrices (replaced 7 (.binary (.matmul .full) 5 6))) product
+
+-- A graph without one of the roundings of the backward pass is another program. Here are the gradient
+-- of the product, that of the f16 weights, or both, as f32 numbers.
+#guard checkSource (drawn mixed batch) mixed
+private def skipped : List Graph := [
+    (16, [.unary (.transpose [1, 0]) 0, .binary (.matmul .full) 16 15, .binary (.each .mul) 8 17, .binary (.each .sub) 2 18]),
+    (16, [.unary (.cast .full) 3, .unary (.transpose [1, 0]) 16, .binary (.matmul .full) 17 15, .binary (.each .mul) 8 18,
+      .binary (.each .sub) 2 19]),
+    (17, [.unary (.transpose [1, 0]) 3, .unary (.cast .full) 17, .unary (.cast .full) 16, .binary (.matmul .full) 18 19,
+      .binary (.each .mul) 8 20, .binary (.each .sub) 2 21]),
+    (16, [.unary (.cast .full) 3, .unary (.transpose [1, 0]) 16, .binary (.matmul .full) 17 15, .unary (.cast .half) 18,
+      .unary (.cast .full) 19, .binary (.each .mul) 8 20, .binary (.each .sub) 2 21])].map fun (count, rest) =>
+  let nodes := (drawn mixed batch).nodes.take count ++ rest
+  ⟨.f32, batch, [nodes.length - 1], nodes⟩
+#guard skipped.all fun g => g.ordered && g.shapes.all Option.isSome && g.precisions.all Option.isSome && !checkSource g mixed
 
 -- The text has the loss and the name.
 #guard Program.text shared == "(program (w c s t) (let ((a (mul (var w) (var c)))) " ++

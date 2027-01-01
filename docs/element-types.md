@@ -57,7 +57,8 @@ let () =
 - **Movement** keeps the bits of every type, including NaNs. The bits of NaNs that
   arithmetic produces are not specified.
 - `range` gives at most 2^11 numbers in f16, which are exact.
-- The gradient of a cast between f32 and f16 is the cast in the other direction. A
+- The gradient of a cast between f32 and f16 is the cast in the other direction, also in
+  [checked plans](verified-plans.md#gradients-through-f16). A
   value that passes through i32 has gradient 0.
 
 The CPU and all Metal backends give the same bits, except for matmuls with the kernel

@@ -112,10 +112,6 @@ def Formula.fits (limit : Point) : Formula → Bool
 
 -- The type of the value is p, if the sources have these types. All arithmetic is that of full
 -- numbers, and only a conversion leads from one type to the other.
-def Precision.other : Precision → Precision
-  | .full => .half
-  | .half => .full
-
 def Formula.typed (sources : List Precision) : Formula → Precision → Bool
   | .load k _, p => sources[k]? == some p
   | .constant _, p => p == .full

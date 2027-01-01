@@ -25,7 +25,8 @@ on the device, and in a plan with both. Only the bits of a NaN are open: all NaN
 
 A program can have a [gradient](verified-plans.md#gradients). Then its value is that of the nodes that
 [Gradient.lean](../proof/Scone/Gradient.lean) defines for it. A separate theorem, `gradient_exact`, says that these
-nodes compute the derivatives [if nothing is rounded](gradients.md#what-is-proven-about-it).
+nodes compute the derivatives [if nothing is rounded](gradients.md#what-is-proven-about-it). Conversions to f16
+change nothing there.
 
 For f32, `verified` has a hypothesis with the name `Rounds`: a single `+`, `-` or `*` of `float` on the device, and a
 single [conversion](verified-plans.md#conversions-to-f16) between `float` and `half`, gives the bits of the definition.

@@ -412,6 +412,36 @@ let gradient_programs () =
         let db, dw = grad loss (b, w) in let dw' = grad loss w in matmul x (dw - w*dw') + db],
       [%scone fun x target w b -> let y = matmul x w in let loss = sum (y*target) in
         let db, dw = grad loss (b, w) in let dw' = grad loss w in matmul x (dw - w*dw') + db]]) [0;1;3];
+  (* Through conversions and f16 products. The gradient of each f16 value is an f16 value. *)
+  let signature = [|"x",[|4;3|];"target",[|4;2|];"w",[|3;2|];"b",[|2|]|] in
+  List.iter (fun (name,source,definition) -> same ~places:configs name signature source definition) [
+    "a step with an f16 product",
+      [%verified fun x target w b -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) + b - target in let loss = sum (e*e) in
+        let dw, db = grad loss (w, b) in loss, w - 0.05*dw, b - 0.05*db],
+      [%scone fun x target w b -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) + b - target in let loss = sum (e*e) in
+        let dw, db = grad loss (w, b) in loss, w - 0.05*dw, b - 0.05*db];
+    "gradients of both operands of an f16 product",
+      [%verified fun x target w b -> let y = to_f32 (matmul (to_f16 (x*2.)) (to_f16 (w - b))) in
+        let dx, dw = grad (sum ((y - target)*y)) (x, w) in matmul dx dw],
+      [%scone fun x target w b -> let y = to_f32 (matmul (to_f16 (x*2.)) (to_f16 (w - b))) in
+        let dx, dw = grad (sum ((y - target)*y)) (x, w) in matmul dx dw];
+    "two f16 products in a row",
+      [%verified fun x target w b -> let y = to_f32 (matmul (matmul (to_f16 x) (to_f16 w)) (to_f16 (matmul (transpose target) x))) in
+        let dx, dw = grad (sum (y*y)) (x, w) in matmul dx dw + b],
+      [%scone fun x target w b -> let y = to_f32 (matmul (matmul (to_f16 x) (to_f16 w)) (to_f16 (matmul (transpose target) x))) in
+        let dx, dw = grad (sum (y*y)) (x, w) in matmul dx dw + b];
+    "conversions without a product",
+      [%verified fun x target w b -> let y = matmul x w + b in let e = to_f32 (to_f16 (y - target)) in
+        let dw, db = grad (sum (e*y)) (w, b) in dw + db],
+      [%scone fun x target w b -> let y = matmul x w + b in let e = to_f32 (to_f16 (y - target)) in
+        let dw, db = grad (sum (e*y)) (w, b) in dw + db];
+    (* An input that is converted twice has two conversions of its gradient, and their sum in f32. *)
+    "two conversions of one input",
+      [%verified fun x target w b -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - target * to_f32 (matmul (to_f16 (x + 1.)) (to_f16 w)) in
+        grad (sum (e*(e+b))) w],
+      [%scone fun x target w b -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - target * to_f32 (matmul (to_f16 (x + 1.)) (to_f16 w)) in
+        grad (sum (e*(e+b))) w]];
+  let halved = ref 0 in
   for index = 1 to 150 do
     let m = 1 + int 4 and n = 1 + int 4 in
     let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|];[|n|];[|1;n|]|] in
@@ -425,11 +455,19 @@ let gradient_programs () =
     let pick fits = match List.filter fits (List.init (Array.length !pool) Fun.id) with
       | [] -> None | found -> Some (List.nth found (int (List.length found))) in
     let total a = append (Printf.sprintf "(sum %s)" (name a)) [||] [a] (fun _ nodes -> sum nodes.(a)) in
-    for _ = 1 to 1 + int 12 do
+    for _ = 1 to 2 + int 15 do
       let count = Array.length !pool in
       let a = if int 3 = 0 then int count else count - 1 - int (min 3 count) in
-      match int 8 with
+      match int 15 with
       | 0 when shape a <> [||] -> total a
+      | 8 -> append (Printf.sprintf "(cast f32 (cast f16 %s))" (name a)) (shape a) [a] (fun _ nodes -> to_f32 (to_f16 nodes.(a)))
+      | (9 | 10 | 11) when Array.length (shape a) = 2 ->
+        (* No f16 value has two uses, since their gradients would need a sum of f16. *)
+        Option.iter (fun b ->
+            incr halved;
+            append (Printf.sprintf "(cast f32 (matmul (cast f16 %s) (cast f16 %s)))" (name a) (name b)) [|(shape a).(0);(shape b).(1)|] [a;b]
+              (fun _ nodes -> let x = to_f16 nodes.(a) in to_f32 (matmul x (to_f16 nodes.(b)))))
+          (pick (fun b -> match shape b with [|k;_|] -> k = (shape a).(1) | _ -> false))
       | 1 -> append "(f32 3f400000)" [||] [] (fun builder _ -> f32 builder 0.75)
       | 2 | 3 when Array.length (shape a) = 2 ->
         Option.iter (fun b ->
@@ -487,9 +525,64 @@ let gradient_programs () =
     with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
   require (!used > 75) (Printf.sprintf "only %d losses use the input" !used);
+  require (!halved > 60) (Printf.sprintf "only %d products of f16" !halved);
   require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated);
   require (!several > 75) (Printf.sprintf "only %d programs have several gradients" !several);
   require (!complete > 30) (Printf.sprintf "only %d programs give all of their gradients" !complete)
+
+(* Each rounding of a step with an f16 product, one at a time. The reference computes the step with
+   floats of 64 bits and rounds them where the program says so. If it leaves out a single rounding, a
+   number of the step is another one. So the bits of a checked plan show that it has all of them. *)
+let rounding_points () =
+  let state = Random.State.make [|104|] in
+  let random count = Array.init count (fun _ -> Int32.float_of_bits (Int32.bits_of_float (Random.State.float state 4. -. 2.))) in
+  let single x = Int32.float_of_bits (Int32.bits_of_float x) in
+  let half x =
+    let unit = Float.ldexp 1. (max (snd (Float.frexp x) - 11) (-24)) in
+    let q = x /. unit in
+    let below = Float.floor q in
+    let up = q -. below > 0.5 || q -. below = 0.5 && Float.rem below 2. <> 0. in
+    (if up then below +. 1. else below) *. unit in
+  let points = [|"to_f16 x";"to_f16 w";"the sums of the product";"the product";"the error";"the gradient of the product";
+    "the sums of the gradient";"the gradient of the f16 weights";"the scaled gradient"|] in
+  (* These are always exact: the product of two f16 numbers as an f32 number, 1 * e, and e + e. The
+     new weights are results, which cannot be anything but f32 numbers. *)
+  let step skipped ((m,k,n),x,target,w) =
+    let rounded round point x = if point = skipped then x else round x in
+    let product ~sums ~result a b rows inner columns = Array.init (rows*columns) (fun i ->
+      let total = ref 0. in
+      for l = 0 to inner-1 do
+        let term = a (i/columns) l *. b l (i mod columns) in
+        require (Float.equal (single term) term || skipped <> -1) "a product of f16 numbers is rounded";
+        total := rounded single sums (!total +. term)
+      done;
+      rounded half result !total) in
+    let hx = Array.map (rounded half 0) x and hw = Array.map (rounded half 1) w in
+    let p = product ~sums:2 ~result:3 (fun i l -> hx.(i*k+l)) (fun l j -> hw.(l*n+j)) m k n in
+    let g = Array.map2 (fun p y -> let e = rounded single 4 (p -. y) in rounded half 5 (2. *. e)) p target in
+    let dw = product ~sums:6 ~result:7 (fun l i -> hx.(i*k+l)) (fun i j -> g.(i*n+j)) k m n in
+    let rate = single 0.05 in
+    Array.map2 (fun w dw -> single (w -. rounded single 8 (rate *. dw))) w dw in
+  (* Three f32 numbers are rounded to f16 as well, which hides most of their own roundings. But the
+     exact 2^26 + 1 - 2^26 is 1, in the product and then in the gradient, and not 0. And twice the
+     error 2049 + 2^-14 is next to the middle of two f16 numbers, which 4098 is. *)
+  let data = [(7,5,2),random 35,random 14,random 10;
+    (1,3,1),[|8192.;1.;-8192.|],[|0.25|],[|8192.;1.;8192.|];
+    (3,1,1),[|8192.;1.;-8192.|],[|-4096.;-0.5;-4096.|],[|0.|];
+    (1,1,1),[|1.|],[|-1.00006103515625|],[|2048.|]] in
+  let words xs = Array.map Int32.bits_of_float xs in
+  Array.iteri (fun point name ->
+    require (List.exists (fun data -> words (step point data) <> words (step (-1) data)) data) (name ^ " makes no difference")) points;
+  let definition = [%scone fun x target w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - target in let loss = sum (e*e) in
+    w - 0.05*grad loss w] in
+  List.iter (fun ((m,k,n),x,target,w as data) ->
+    let inputs = [|"x",tensor_f32 ~shape:[|m;k|] x;"target",tensor_f32 ~shape:[|m;n|] target;"w",tensor_f32 ~shape:[|k;n|] w|] in
+    let expected = words (step (-1) data) in
+    let p = Kernel.compile F32 (Array.map (fun (name,x) -> name,shape x) inputs) definition in
+    require (bits (execute p inputs) = expected) "the ordinary program rounds at other places";
+    check ~source:[%verified fun x target w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - target in let loss = sum (e*e) in
+      w - 0.05*grad loss w] F32 "a step with an f16 product" p inputs [|k;n|] expected;
+    close_program p) data
 
 (* Programs with several results: their order, shapes and values. *)
 let several_results () =
@@ -633,6 +726,32 @@ let gradient_graphs () =
       let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*y + g*y)];
     "the gradient for the other matrix",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
       let g = broadcast ~shape:[|3;1|] 1. in let _ = transpose x in w - sum (matmul (g*e + g*e) (transpose w))]];
+  (* A product of f16 numbers. Without one of the roundings of the backward pass, the gradients are
+     closer to the exact ones, but they are not those of the definition. *)
+  judge "an f16 product" model
+    [%verified fun x y w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - y in let loss = sum (e*e) in w - 0.05*grad loss w]
+    ~right:[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*to_f32 (matmul (transpose x) (to_f16 (g*e + g*e)))] [
+    "no rounding",[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose (to_f32 x)) (g*e + g*e)];
+    "the f32 input",[%scone fun x y w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*e + g*e)];
+    "no rounding of the gradient of the product",[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in
+      let _ = sum (e*e) in let g = broadcast ~shape:[|3;1|] 1. in
+      w - 0.05*to_f32 (to_f16 (matmul (transpose (to_f32 x)) (g*e + g*e)))];
+    "no rounding of the gradient of the weights",[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in
+      let _ = sum (e*e) in let g = broadcast ~shape:[|3;1|] 1. in
+      w - 0.05*matmul (transpose (to_f32 x)) (to_f32 (to_f16 (g*e + g*e)))];
+    "a rounding of each contribution",[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in
+      let _ = sum (e*e) in let g = broadcast ~shape:[|3;1|] 1. in let half = to_f32 (to_f16 (g*e)) in
+      w - 0.05*to_f32 (matmul (transpose x) (to_f16 (half + half)))];
+    "one more rounding",[%scone fun x y w -> let x = to_f16 x in let e = to_f32 (matmul x (to_f16 w)) - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - to_f32 (to_f16 (0.05*to_f32 (matmul (transpose x) (to_f16 (g*e + g*e)))))];
+    "the gradient without conversions",[%scone fun x y w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - y in let _ = sum (e*e) in
+      let e' = matmul x w - y in let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*e' + g*e')]];
+  judge "a conversion alone" [|"y",[|3|];"w",[|3|]|] [%verified fun y w -> grad (sum (y * to_f32 (to_f16 w))) w]
+    ~right:[%scone fun y w -> let _ = sum (y * to_f32 (to_f16 w)) in let g = broadcast ~shape:[|3|] 1. in to_f32 (to_f16 (g*y))] [
+    "no rounding",[%scone fun y w -> let _ = sum (y * to_f32 (to_f16 w)) in let g = broadcast ~shape:[|3|] 1. in g*y]];
   (* Of a bias, each way to add its columns that gives the same number without rounding, and some
      that do not. *)
   judge "a bias" [|"y",[|3;3|];"b",[|3|]|] [%verified fun y b -> let e = y + b in grad (sum (e*e)) b]
@@ -722,6 +841,9 @@ let gradient_graphs () =
     [%verified fun x y w -> grad (sum (sum ~axis:0 (matmul x w - y))) w];
     [%verified fun x y w -> let e = matmul x w - y in grad (sum (e*e)) e];
     [%verified fun x y w -> let _ = y in grad (sum (x*w)) w];
+    [%verified fun x y w -> let _ = y in let h = to_f16 w in grad (sum (to_f32 (matmul (to_f16 x) h) * to_f32 h)) w];
+    [%verified fun x y w -> let _ = y in let h = to_f16 x in grad (sum (to_f32 (matmul h (matmul h (to_f16 w))))) x];
+    [%verified fun x y w -> let _ = y in grad (sum (to_f32 (matmul (to_f16 x) (transpose (to_f16 (transpose w)))))) w];
     [%verified fun x y w -> let e = matmul x w - y in let dw, de = grad (sum (e*e)) (w, e) in sum dw + sum de];
     [%verified fun x y w -> let _ = y in let dw, dx = grad (sum (max 0. (matmul x w))) (w, x) in matmul dx dw];
     [%verified fun x y w -> let _ = y in grad (sum (sum ~axis:1 (matmul x w) * w)) w];
@@ -738,7 +860,8 @@ let gradient_graphs () =
       | _::_::_::before::_,_::_::_::after::_ -> before <> after
       | _ -> false);
     V.close plan)
-    [model,[%verified fun x y w -> let e = matmul x w - y in w - 0.05*grad (sum (e*y)) w];scalars,shared]
+    [model,[%verified fun x y w -> let e = matmul x w - y in w - 0.05*grad (sum (e*y)) w];scalars,shared;
+     model,[%verified fun x y w -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - y in w - 0.05*grad (sum (e*y)) w]]
 
 (* Random programs that were written as OCaml text, see source_generator.ml. *)
 let generated () =
@@ -1771,7 +1894,7 @@ let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
-    "generated",generated; "gradients",(fun () -> gradient_programs (); gradient_graphs ());
+    "generated",generated; "gradients",(fun () -> gradient_programs (); rounding_points (); gradient_graphs ());
     "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps (); interrupted ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());

@@ -70,8 +70,8 @@ in `[%verified ...]` can have these gradients.
 
 - The loss is an f32 number without axes, and `w` is the name of an input. Several gradients have several
   names, as in `let dw, db = grad loss (w, b) in`.
-- Only operations between an input and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and
-  `matmul` of two matrices. Everything else can use any operation, such as `max x 0.` for an input `x`.
+- Only operations between an input and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements,
+  `matmul` of two matrices, `to_f16` and `to_f32`. Everything else can use any operation, such as `max x 0.` for an input `x`.
 - An operand that needs a gradient can be repeated along the first axes, like a bias `b` in `matmul x w + b` that
   all rows share, or a number. Other axes cannot be repeated, such as the one column of `s` in `x * s`.
 
@@ -86,6 +86,12 @@ of each operand that depends on one of the inputs, the left one first:
 | `a * b` | `g * b` | `g * a` |
 | `matmul a b` | `matmul g (transpose b)` | `matmul (transpose a) g` |
 | `sum a` | `g` for each element | |
+| `to_f16 a` | `to_f32 g` | |
+| `to_f32 a` | `to_f16 g` | |
+
+A gradient has the type of its node. So the two products for a `matmul` of f16 matrices are f16 products, and each of their
+elements is [rounded once](element-types.md#numerical-rules). An f16 value has only one contribution, because
+[checked plans](verified-plans.md#gradients-through-f16) cannot add f16 numbers.
 
 The first contribution is the gradient so far, and each later one is added to it on the right. If the loss does not
 use an input, its gradient is zeros. Several gradients share this pass, so a part that they have in common is there
@@ -124,6 +130,10 @@ element of each input in `grad loss (w, b)` move at a rate of its own, all at th
 | `x + y` | `x + y` | `x' + y'` |
 | `x - y` | `x - y` | `x' - y'` |
 | `x * y` | `x * y` | `x' * y + x * y'` |
+| `to_f16 x`, `to_f32 x` | `x` | `x'` |
+
+A conversion changes nothing here, since only its rounding makes a difference. So the exact derivative is that of the
+program without conversions.
 
 `gradient_exact` proves for all inputs and all rates that the rate of the loss is the sum of the products of each
 gradient and the rates of its input, element by element. This is the chain rule for several inputs: with the rates `w'`
@@ -132,7 +142,8 @@ the rate 1 while no other moves: the rate of the loss is this element of its gra
 `e = matmul x w - y` has the gradient `2 (transpose x) e`.
 
 **With rounding, each bit is fixed.** The gradient is the value of its nodes, and the
-[rules for f32](f32-execution.md#the-definition-in-lean) give the bits of each of them. `gradient_value` proves that
+rules for [f32](f32-execution.md#the-definition-in-lean) and [conversions](element-types.md#the-conversions-in-lean)
+give the bits of each of them. `gradient_value` proves that
 there always is such a value, with the shape of the input. For an operand that was repeated, `reduced_elements` says which
 numbers are added for each of its elements, and in which order. In the example [above](#sharing-and-rounding) both programs have
 the gradient `1.5 * (1 + 2^-24)` without rounding, and two different ones in f32.

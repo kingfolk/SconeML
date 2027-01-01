@@ -61,6 +61,11 @@ inductive Precision where
   | half
   deriving DecidableEq, Repr
 
+-- A conversion leads from one type to the other.
+def Precision.other : Precision → Precision
+  | .full => .half
+  | .half => .full
+
 def Precision.round [Arithmetic α] : Precision → α → α
   | .full, x => x
   | .half, x => Arithmetic.half x

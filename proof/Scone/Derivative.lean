@@ -218,10 +218,21 @@ private theorem read_self [Arithmetic α] (x : Datum α) (i : Nat) (h : i < size
     x.at (align x.shape (coordinates x.shape i)) = readZero x.elements i := by
   rw [Datum.at, align_self _ _ h]
 
-private theorem matmul_elements [Arithmetic α] {x y d : Datum α} (h : x.binary (.matmul .full) y = some d) :
+-- Exact numbers are not rounded, so the types of f32 programs do not matter for them.
+private theorem round_exact (p : Precision) (x : Rat) : p.round x = x := by cases p <;> rfl
+private theorem round_moving (p : Precision) (x : Moving) : p.round x = x := by cases p <;> rfl
+
+private theorem cast_same [Arithmetic α] {p : Precision} (exact : ∀ x : α, p.round x = x) (x : Datum α) :
+    x.unary (.cast p) = some x := by
+  rw [Datum.unary, Unary.shape, Option.map_some]
+  refine congrArg some (Datum.ext' _ _ rfl (List.ext_getElem (by rw [Datum.sized, x.sized]; rfl) fun i hi hi' => ?_))
+  have inside : i < size x.shape := by rwa [x.sized] at hi'
+  simp [tabulate, Unary.at, exact, position_coordinates _ _ inside, readZero, List.getElem?_eq_getElem hi']
+
+private theorem matmul_elements [Arithmetic α] {x y d : Datum α} {p : Precision} (h : x.binary (.matmul p) y = some d) :
     ∃ m k n, x.shape = [m, k] ∧ y.shape = [k, n] ∧ d.shape = [m, n] ∧ ∀ i < m, ∀ j < n,
-      readZero d.elements (i*n+j) = Arith.add.apply (fold k fun l =>
-        Arith.mul.apply (readZero x.elements (i*k+l)) (readZero y.elements (l*n+j))) zero := by
+      readZero d.elements (i*n+j) = p.round (Arith.add.apply (fold k fun l =>
+        Arith.mul.apply (readZero x.elements (i*k+l)) (readZero y.elements (l*n+j))) zero) := by
   obtain ⟨s, xs, hx⟩ := x
   obtain ⟨t, ys, hy⟩ := y
   simp only [Datum.binary, Option.map_eq_some_iff] at h
@@ -244,7 +255,7 @@ private theorem matmul_elements [Arithmetic α] {x y d : Datum α} (h : x.binary
       have row : (i*n+j)/n = i := by
         rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt hj, Nat.add_zero]
       have column : (i*n+j)%n = j := by rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hj]
-      simp [Binary.at, Precision.round, Datum.at, coordinates, position, size, row, column]
+      simp [Binary.at, Datum.at, coordinates, position, size, row, column]
     · contradiction
   next => contradiction
 
@@ -477,10 +488,10 @@ private theorem mul_part {g y c : Datum Rat} (h : g.binary (.each .mul) y = some
   rw [(each_elements h).2 i (by rwa [shape]), shape, read_self g i hi]
   rfl
 
-private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary (.matmul .full) y = some d)
+private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} {p : Precision} (h : x.binary (.matmul p) y = some d)
     (shape : g.shape = d.shape) {x' y' cx cy : Datum Rat}
-    (hy : (y.map Moving.value).unary (.transpose [1, 0]) = some y') (hcx : g.binary (.matmul .full) y' = some cx)
-    (hx : (x.map Moving.value).unary (.transpose [1, 0]) = some x') (hcy : x'.binary (.matmul .full) g = some cy) :
+    (hy : (y.map Moving.value).unary (.transpose [1, 0]) = some y') (hcx : g.binary (.matmul p) y' = some cx)
+    (hx : (x.map Moving.value).unary (.transpose [1, 0]) = some x') (hcy : x'.binary (.matmul p) g = some cy) :
     pair g d = pair cx x + pair cy y := by
   obtain ⟨m, k, n, sx, sy, sd, elements⟩ := matmul_elements h
   have dy : ∀ i j, readZero (y.map Moving.value).elements (i*n+j) = (readZero y.elements (i*n+j)).value :=
@@ -506,7 +517,7 @@ private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary
       readZero g.elements (i*n+j) * ((readZero x.elements (i*k+l)).rate * (readZero y.elements (l*n+j)).value) := by
     rw [pair, sx, size, size, size, Nat.mul_one, upTo_rows]
     refine upTo_congr fun i hi => upTo_congr fun l hl => ?_
-    rw [ecx i hi l hl, out, additive_id.fold, Rat.mul_comm, ← upTo_mul]
+    rw [ecx i hi l hl, round_exact, out, additive_id.fold, Rat.mul_comm, ← upTo_mul]
     refine upTo_congr fun j hj => ?_
     rw [ey j hj l hl, dy]
     show _ * (_ * _ : Rat) = _
@@ -515,7 +526,7 @@ private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary
       readZero g.elements (i*n+j) * ((readZero x.elements (i*k+l)).value * (readZero y.elements (l*n+j)).rate) := by
     rw [pair, sy, size, size, size, Nat.mul_one, upTo_rows]
     refine upTo_congr fun l hl => upTo_congr fun j hj => ?_
-    rw [ecy l hl j hj, out, additive_id.fold, Rat.mul_comm, ← upTo_mul]
+    rw [ecy l hl j hj, round_exact, out, additive_id.fold, Rat.mul_comm, ← upTo_mul]
     refine upTo_congr fun i hi => ?_
     rw [ex l hl i hi, dx]
     show _ * (_ * _ : Rat) = _
@@ -525,7 +536,7 @@ private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary
       readZero g.elements (i*n+j) * ((readZero x.elements (i*k+l)).value * (readZero y.elements (l*n+j)).rate) := by
     rw [pair, sd, size, size, size, Nat.mul_one, upTo_rows]
     refine upTo_congr fun i hi => upTo_congr fun j hj => ?_
-    rw [elements i hi j hj, additive_rate.add, additive_rate.zero, additive_rate.fold, Rat.add_zero, ← upTo_mul]
+    rw [elements i hi j hj, round_moving, additive_rate.add, additive_rate.zero, additive_rate.fold, Rat.add_zero, ← upTo_mul]
     refine upTo_congr fun l _ => ?_
     show _ * (_ * _ + _ * _ : Rat) = _
     grind
@@ -543,8 +554,8 @@ private theorem transpose_exists [Arithmetic α] {x : Datum α} {m n : Nat} (sha
     exact .swap ..
   exact ⟨_, by rw [Datum.unary, shape, Unary.shape, if_pos axes]; rfl, rfl⟩
 
-private theorem matmul_exists {x y : Datum Rat} {m k n : Nat} (sx : x.shape = [m, k]) (sy : y.shape = [k, n]) :
-    ∃ d, x.binary (.matmul .full) y = some d ∧ d.shape = [m, n] :=
+private theorem matmul_exists {x y : Datum Rat} {m k n : Nat} (p : Precision) (sx : x.shape = [m, k]) (sy : y.shape = [k, n]) :
+    ∃ d, x.binary (.matmul p) y = some d ∧ d.shape = [m, n] :=
   ⟨_, by rw [Datum.binary, sx, sy, Binary.shape, if_pos ⟨rfl, rfl⟩]; rfl, rfl⟩
 
 private theorem sum_rule {x d : Datum Moving} {g c : Datum Rat} (h : x.unary .sum = some d)
@@ -708,8 +719,8 @@ private theorem contributions_fit {ws : List Nat} {v : Nat → Datum Rat} {activ
     obtain ⟨m, k, n, sx, sy, sd, _⟩ := matmul_elements op
     obtain ⟨y', hy', sy'⟩ := transpose_exists (x := y.map Moving.value) sy
     obtain ⟨x', hx', sx'⟩ := transpose_exists (x := x.map Moving.value) sx
-    obtain ⟨cx, hcx, scx⟩ := matmul_exists (shape.trans sd) sy'
-    obtain ⟨cy, hcy, scy⟩ := matmul_exists sx' (shape.trans sd)
+    obtain ⟨cx, hcx, scx⟩ := matmul_exists _ (shape.trans sd) sy'
+    obtain ⟨cy, hcy, scy⟩ := matmul_exists _ sx' (shape.trans sd)
     refine fits_two la lb hx hy ?_ ?_ (pair_still _) (pair_still _) still
       (matmul_rule op shape hy' hcx hx' hcy)
     · intro z c z' later valued h
@@ -732,6 +743,17 @@ private theorem contributions_fit {ws : List Nat} {v : Nat → Datum Rat} {activ
       simp only [Node.value, Tape.values_before (later.trans b1) xs _ _ grad, hk', hcy, Option.some.injEq] at hc
       subst hc
       exact ⟨b1.trans b2, valued, _, hc', whole_pair (scy.trans sy.symm)⟩
+  · obtain rfl := Option.some.inj rule
+    obtain ⟨x, la, hx, op⟩ := unary_node at_ value
+    rw [cast_same (round_moving _)] at op
+    obtain rfl := Option.some.inj op
+    refine ⟨x, pair G x, 0, la, hx, ?_, fun h => pair_still _ (still _ la x hx h), rfl, by grind⟩
+    intro z c z' later valued h
+    obtain ⟨more, valued, C, hc, hc'⟩ := push_step valued h
+    simp only [Node.value, Tape.values_before later xs _ _ grad, Option.bind_some,
+      cast_same (round_exact _), Option.some.injEq] at hc
+    subst hc
+    exact ⟨more, valued, _, hc', whole_pair shape⟩
   · rename_i a
     obtain ⟨x, la, hx, op⟩ := unary_node at_ value
     have inside : a < t.length := value_inside hx
