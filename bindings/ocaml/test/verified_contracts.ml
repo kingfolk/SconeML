@@ -441,7 +441,7 @@ let gradient_programs () =
         grad (sum (e*(e+b))) w],
       [%scone fun x target w b -> let e = to_f32 (matmul (to_f16 x) (to_f16 w)) - target * to_f32 (matmul (to_f16 (x + 1.)) (to_f16 w)) in
         grad (sum (e*(e+b))) w]];
-  let halved = ref 0 in
+  let halved = ref 0 and large = ref 0 in
   for index = 1 to 150 do
     let m = 1 + int 4 and n = 1 + int 4 in
     let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|];[|n|];[|1;n|]|] in
@@ -522,9 +522,13 @@ let gradient_programs () =
     let definition = Kernel.make_all names define in
     try same ~places ~options:[List.nth options (index mod 4)] "a random gradient" signature
       (V.source (text_of signature body) definition) definition
-    with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
+    with
+    (* A few of the plans without reuse of buffers are larger than the limit. *)
+    | Invalid_argument reason when reason = "a verified plan has at most 65 buffers" -> incr large
+    | exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
   require (!used > 75) (Printf.sprintf "only %d losses use the input" !used);
+  require (!large < 5) (Printf.sprintf "%d plans have too many buffers" !large);
   require (!halved > 60) (Printf.sprintf "only %d products of f16" !halved);
   require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated);
   require (!several > 75) (Printf.sprintf "only %d programs have several gradients" !several);

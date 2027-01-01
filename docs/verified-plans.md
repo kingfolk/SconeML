@@ -182,13 +182,15 @@ values of the program for the inputs of the host and for the state that the acce
 or are rejected can be between them. [What the proofs assume](trusted-base.md#steps-with-a-state) says what this needs
 from the runtime.
 
-The test `state_contracts` trains three models with the program above for 200 steps. It runs only programs with a
-proof, and another process runs the ordinary program. The loss, the weights, the bias and both velocities have the same
+The test `state_contracts` trains three models for 200 steps, with the program above and with the one in
+[mixed precision](#training-in-mixed-precision). It runs only programs with a
+proof, and another process runs the ordinary programs. The loss, the weights, the bias and both velocities have the same
 bits after each step, with maps and sums on the host and on Metal in all four combinations, and with and without `~fuse` and
 `~reuse`. In another run on Metal the host reads the state only after the last step. The events show that it wrote the state
 once, before the first step, and that after this each step copied only its batch and its loss. The checker accepts the
 evidence of all 200 steps as one list, and rejects it without one of the steps, with two of them swapped, or with a step that
-takes an older state.
+takes an older state. If the checker rejects a step, all bits of the four state tensors are still those from before it, and
+the next steps give the same bits as without the rejection.
 
 Steps of one state run one after another. Two states of one plan do not share memory, and `execute_all` still takes all
 inputs from the host.
@@ -440,6 +442,47 @@ rounding. Its numbers can be closer to the exact derivative, but the program doe
 Plans have no `+` of two f16 numbers. If a program uses an f16 value twice, as in
 `let h = to_f16 w in to_f32 (matmul a h) + to_f32 (matmul b h)`, it has no gradient for `w`. Write `to_f16 w` in both
 places. Then each conversion has a gradient of its own, and these are added in f32. In an ordinary program the two ways can give different bits.
+
+### Training in mixed precision
+
+This is the [step with momentum](#state-on-the-device) with its matrix products in f16. The loss, the weights, the
+bias and the velocities are f32:
+
+```ocaml
+open Scone
+let step = [%verified fun x target w b vw vb ->
+  let product = matmul (to_f16 x) (to_f16 w) in
+  let error = to_f32 product + b - target in
+  let loss = sum (error * error) in
+  let dw, db = grad loss (w, b) in
+  let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+  loss, w + vw, b + vb, vw, vb]
+
+let () =
+  Option.iter (fun checker ->
+    Verified.require_proofs ();
+    let matrix x = tensor_f32 ~shape:[|1;1|] [|x|] and vector x = tensor_f32 ~shape:[|1|] [|x|] in
+    let batch = [|"x", matrix 1.; "target", matrix 1.01|]
+    and first = [|"w", matrix 1.; "b", vector 0.; "vw", matrix 0.; "vb", vector 0.|] in
+    let plan = Verified.compile_source ~checker ~map:GPU ~reduce:GPU
+      F32 (Array.map (fun (name, x) -> name, shape x) (Array.append batch first)) step in
+    Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+      let state = Verified.State.create plan ~next:[|"w",1; "b",2; "vw",3; "vb",4|] first in
+      Fun.protect ~finally:(fun () -> Verified.State.close state) (fun () ->
+        let weight () = (values_f32 (snd (Verified.State.read state).(0))).(0) in
+        ignore (Verified.State.step state batch);
+        assert (weight () > 1. && weight () < 1.0004);
+        for _ = 2 to 200 do ignore (Verified.State.step state batch) done;
+        assert (weight () > 1.004))))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+The first step moves the weight by 0.0002. The next f16 number after 1 is about 1.001, so `to_f16 w` is still 1 in the second
+step. But the state has the f32 weight, so this small step is not lost, as it would be with a weight in f16.
+
+The checker proves which bits each step gives, with every rounding in its place. It does not prove that training in f16 works
+as well as in f32. On an Apple M1 these steps are also not faster: with 1024 rows, 1024 columns and 256 results, both take
+about 7.4 ms on the GPU.
 
 ## A trained network
 

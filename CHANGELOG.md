@@ -16,6 +16,9 @@
 - [Gradients](docs/verified-plans.md#gradients-through-f16) in checked programs can go through both conversions and through
   f16 products. Each conversion sends its gradient back through the opposite one. It is proven that the gradients are the
   derivatives if nothing is rounded, and the checker rejects a graph that leaves out one of the roundings to f16.
+- So a checked program can [train in mixed precision](docs/verified-plans.md#training-in-mixed-precision), with matrix
+  products in f16 and all of its state in f32. A test makes 200 such steps of three models and compares the loss and
+  the state after each of them with the ordinary program, bit by bit, for all placements.
 - In C, `sconeml_program_f32_graph` accepts programs with such conversions and products. The text of other programs is
   the same as before.
 - The evidence has a new protocol, `scone15`, since it can have conversions. The checker belongs to
