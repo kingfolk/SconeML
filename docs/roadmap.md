@@ -5,7 +5,8 @@ The [changelog](../CHANGELOG.md) names what each version has.
 
 ## Version 1.4.0 (in development)
 
-The aim is to check a mixed precision training step. In the [model of 1.3](verified-plans.md#state-on-the-device)
+The aim is to check a [mixed precision training step](verified-plans.md#training-in-mixed-precision).
+In the [model of 1.3](verified-plans.md#state-on-the-device)
 the matrix products in both passes should take f16 operands, accumulate in f32 and round each
 output once to f16. The loss, weights, bias and velocities stay in f32. In particular, the next
 step starts with the updated f32 weights, even when the update is too small to change their f16 copy.
@@ -37,7 +38,7 @@ let step = [%verified fun x target w b vw vb ->
    [chain rule](gradients.md#what-is-proven-about-it) with casts interpreted as identities in
    exact arithmetic, and check every rounding point separately in f32 and f16. Reject a
    [backward graph](verified-plans.md#gradients-through-f16) that skips one of those roundings.
-5. [ ] **M105** With [proofs required](trusted-base.md#running-nothing-else), run 200 updates of
+5. [x] **M105** With [proofs required](trusted-base.md#running-nothing-else), run 200 updates of
    each of the [three models of 1.3](../bindings/ocaml/test/state_contracts.ml). Compare all five
    results after every step bit for bit with the ordinary mixed precision program in a separate
    process. Run all four placements with fusion and buffer reuse independently on and off.
