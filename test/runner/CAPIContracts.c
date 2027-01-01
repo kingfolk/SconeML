@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <sconeml.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 static sconeml_error e;
 static void ok(sconeml_status s) {
@@ -39,6 +40,34 @@ static void queue_trace(void) {
   assert(bytes >= 4 && !strcmp(events + length, "w:0:4,r:0:4:0,s,d:0"));
   sconeml_queue_trace_release(trace);
   sconeml_queue_trace_release(NULL);
+  /* Contents that stay have a number, which a write takes away. */
+  ok(sconeml_buffer_create(1, &b, &e));
+  ok(sconeml_queue_trace_create(&b, 1, &trace, &e));
+  ok(sconeml_buffer_write(b, 0, &x, 1, &e));
+  ok(sconeml_queue_trace_finish(trace, &e));
+  bad(sconeml_queue_trace_keep(trace, aliases, 0, &e));
+  bad(sconeml_queue_trace_keep(NULL, &b, 1, &e));
+  ok(sconeml_queue_trace_keep(trace, &b, 1, &e));
+  ok(sconeml_queue_trace_events(trace, &events, &e));
+  unsigned long number = 0, same = 0;
+  assert(sscanf(events, "m:0:0:%*lu:0,w:0:4,s,k:0:%lu%n", &number, &length) ==
+         1);
+  assert(number && !events[length]);
+  sconeml_queue_trace_release(trace);
+  ok(sconeml_queue_trace_create(&b, 1, &trace, &e));
+  out = 0;
+  ok(sconeml_buffer_read(b, 0, &out, 1, &e));
+  assert(out == x);
+  ok(sconeml_queue_trace_finish(trace, &e));
+  ok(sconeml_queue_trace_keep(trace, &b, 1, &e));
+  ok(sconeml_queue_trace_events(trace, &events, &e));
+  assert(sscanf(events, "m:0:0:%*lu:0,t:0:%lu,r:0:4:0,s,k:0:%n", &same,
+                &length) == 1);
+  assert(same == number && strtoul(events + length, NULL, 10) == number);
+  sconeml_queue_trace_release(trace);
+  ok(sconeml_buffer_write(b, 0, &x, 1, &e));
+  bad(sconeml_queue_trace_create(&b, 1, &trace, &e));
+  sconeml_buffer_release(b);
 }
 static void check(const sconeml_result *r, const int64_t *shape, size_t rank,
                   const uint32_t *bits, size_t count) {

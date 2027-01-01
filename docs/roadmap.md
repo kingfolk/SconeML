@@ -31,7 +31,7 @@ let step = [%verified fun x target w b vw vb ->
    output slots. Prove their order, shapes and values, keeping each live through the last stage.
    Reject swapped results of equal shape and premature buffer reuse. Keep the single-result
    [interfaces](compatibility.md) unchanged.
-4. [ ] **M99** Keep the state in private [device buffers](device-tensors.md) across successive
+4. [x] **M99** Keep the state in private [device buffers](device-tensors.md) across successive
    runs of the same plan. Prove that each step reads the last accepted state. Check the
    [queue](verified-plans.md#queue-evidence) and [memory](verified-plans.md#memory-of-a-run)
    evidence before advancing all four tensors together. A failed step must never supply state

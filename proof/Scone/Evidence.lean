@@ -1,4 +1,4 @@
-import Scone.Meaning
+import Scone.Sequence
 import Scone.Text
 import Scone.Rounding
 
@@ -158,12 +158,20 @@ private def readEvent (arg : String) : Option Event := do
   | "s", [] => return .seal
   | "d", [slot] => return .retire slot
   | "m", [slot, start, bytes, busy] => return .block slot start bytes busy
+  | "t", [slot, number] => return .take slot number
+  | "k", [slot, number] => return .keep slot number
   | _, _ => none
 
 def readTrace (arg : String) : Option (List Event) := do
   let events := arg.splitOn ","
   guard (events.length ≤ 2048)
   events.mapM readEvent
+
+def readSequence (args : List String) : Option (Feed × List Nat × List (List Event) × Evidence) := do
+  let _ :: inputs :: results :: before :: count :: rest := args | none
+  let (traces, rest) := rest.splitAt (← count.toNat?)
+  let numbers (text : String) := (fields "," text).mapM String.toNat?
+  return ((← numbers inputs).zip (← numbers results), ← numbers before, ← traces.mapM readTrace, ← readEvidence rest)
 
 /-! ## Graphs
 
@@ -214,7 +222,8 @@ inductive Verdict where
   | accepted
   deriving DecidableEq
 
--- Of a plan before its pipelines exist, or of a run if a trace comes first.
+-- Of a plan before its pipelines exist, of a run if a trace comes first, or of runs one
+-- after another that leave a state on the device.
 def judge (args : List String) : Verdict :=
   match args with
   | "queue" :: trace :: rest =>
@@ -225,6 +234,14 @@ def judge (args : List String) : Verdict :=
         else .inconsistent
       else .malformed
     | _, _ => .malformed
+  | "steps" :: _ =>
+    match readSequence args with
+    | some (feed, before, runs, e) =>
+      if runs ≠ [] ∧ e.plain ∧ sequenceText feed before runs e.arguments = args then
+        if checkSequence e.program e.graph e.plan e.code e.sources feed before runs then .accepted
+        else .inconsistent
+      else .malformed
+    | none => .malformed
   | _ =>
     match readEvidence args with
     | some e =>
@@ -293,7 +310,7 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
   rw [source] at valid
   have compiled : ∃ stages, compile f.graph f.plan = some stages := by
     simp only [checkRun, Bool.and_eq_true] at valid
-    obtain ⟨stages, compiled, _⟩ := validated_run _ _ _ _ valid.1.1.2
+    obtain ⟨stages, compiled, _⟩ := validated_run _ _ _ _ _ _ valid.1.1.2
     exact ⟨stages, compiled⟩
   obtain ⟨stages, compiled⟩ := compiled
   refine ⟨stages, compiled, fun inputs shapes => ?_⟩
@@ -302,5 +319,63 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
       ⟨shapes, element_of f.graph.element⟩
   obtain rfl := Option.some.inj (compiled.symm.trans compiled')
   exact ⟨d, means, shape, sound⟩
+
+theorem accepted_sequence (args : List String) (accepted : judge ("steps" :: args) = .accepted) :
+    ∃ (feed : Feed) (before : List Nat) (runs : List (List Event)) (e : Evidence), runs ≠ [] ∧ e.plain = true ∧
+      sequenceText feed before runs e.arguments = "steps" :: args ∧
+      checkSequence e.program e.graph e.plan e.code e.sources feed before runs = true := by
+  unfold judge at accepted
+  split at accepted
+  · rename_i eq
+    exact absurd (List.cons.inj eq).1 (by decide)
+  · split at accepted
+    · rename_i feed before runs e _
+      split at accepted
+      · rename_i same
+        split at accepted
+        · rename_i valid
+          exact ⟨feed, before, runs, e, same.1, same.2.1, same.2.2, valid⟩
+        · contradiction
+      · contradiction
+    · contradiction
+  · rename_i other
+    exact absurd rfl (other args)
+
+/-- The same for runs one after another, with a part of the results as inputs of the next run.
+The binding gives the texts of all these runs to the checker, or that of one run and the
+numbers of the state before it. If the checker accepts them, each run returns the values of
+the program for the inputs of the host and for the state that the run before it computed.
+The new state has these values too, under the numbers that the recorder gave to it.
+
+`Happened` is what is assumed about each run. Two parts of it, `taken` and `kept`, are about the
+recorder: a number stands for the same data at the end of a run and at the start of
+another. Nothing else is said about the time between them. So other runs can fail or be
+rejected there. What they leave has no number of an accepted run. -/
+theorem verified_steps (program : Program) (e : Evidence) (feed : Feed) (before : List Nat)
+    [Metal.Device] [Metal.Rounds e.graph.element] (runs : List (Run e.graph.element))
+    (source : e.program = some program) (plain : e.plain = true)
+    (accepted : judge (sequenceText feed before (runs.map Run.events) e.arguments) = .accepted) :
+    ∃ stages, compile e.graph e.plan = some stages ∧
+      ∀ (contents : Nat → Storage e.graph.element.Number) (state : List (Datum (e.graph.element.Number))),
+        All (Kept contents) before state → feed.Shaped e.graph state →
+        (∀ r ∈ runs, r.Happened e.plan stages feed contents ∧ r.host.map Datum.shape = e.graph.inputs) →
+        ∃ values, program.Steps feed state (runs.map Run.host) values ∧
+          All (fun (r : Run e.graph.element) ds => r.results = (feed.others ds).map Datum.elements ∧
+            All (Kept contents) (feed.numbers r.events) (feed.pick ds)) runs values := by
+  obtain ⟨feed', before', runs', f, some_, plain', text, valid⟩ := accepted_sequence _ accepted
+  obtain ⟨rfl, rfl, rfl, rest⟩ := sequence_unique _ _ _ _ _ _ _ _ text
+  obtain rfl := Evidence.unique f e plain' plain rest
+  rw [source] at valid
+  have compiled : ∃ stages, compile f.graph f.plan = some stages := by
+    cases runs with
+    | nil => exact absurd rfl some_
+    | cons r runs =>
+      simp only [List.map_cons, checkSequence, checkRun, Bool.and_eq_true] at valid
+      obtain ⟨stages, compiled, _⟩ := validated_run _ _ _ _ _ _ valid.1.1.1.2
+      exact ⟨stages, compiled⟩
+  obtain ⟨stages, compiled⟩ := compiled
+  exact ⟨stages, compiled, fun contents state old shaped happened =>
+    sequence_sound program f.graph f.plan f.code f.sources feed' stages compiled contents before' runs valid
+      (fun r hr => (happened r hr).1) (fun r hr => (happened r hr).2) state old shaped⟩
 
 end Scone

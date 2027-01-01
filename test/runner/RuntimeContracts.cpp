@@ -131,6 +131,137 @@ split(const std::string &log) {
   }
   return {blocks, rest};
 }
+// Contents that stay after a run have a number until something writes to them.
+void keptBuffers() {
+  const auto owner = [] { return std::make_unique<DeviceBuffer>(8); };
+  const auto bytes = [](const std::vector<uint32_t> &values) {
+    return std::as_bytes(std::span(values));
+  };
+  auto state = owner(), other = owner();
+  // One step: y = f(x). The old and the new state both stay.
+  const auto step = [&](DeviceBuffer &x, DeviceBuffer &y, bool first) {
+    DeviceBuffer *slots[] = {&x, &y}, *stay[] = {&y, &x};
+    const auto trace = runtime::traceQueue(slots);
+    if (first)
+      write(x, std::vector<uint32_t>{1, 2});
+    auto work = launch({{&x, Access::Read}, {&y, Access::ReadWrite}}, "",
+                       {{1, 1, 1}, {32, 1, 1}});
+    runtime::finishQueue(*trace);
+    require(work->waits, "a run ended before its work");
+    runtime::keepBuffers(*trace, stay);
+    return split(runtime::queueEvents(*trace));
+  };
+  // The numbers of slots in the events of one kind.
+  const auto numbers = [](const std::string &log, char kind) {
+    std::vector<std::pair<int, uint64_t>> found;
+    std::stringstream events(log);
+    for (std::string event; std::getline(events, event, ',');)
+      if (event[0] == kind)
+        found.push_back({event[2] - '0', std::stoull(event.substr(4))});
+    return found;
+  };
+  const auto [blocks, log] = step(*state, *other, true);
+  const auto kept = numbers(log, 'k');
+  require(blocks.size() == 2 && log.starts_with("w:0:8,g:") &&
+              log.find(",s,k:1:") != std::string::npos && kept.size() == 2 &&
+              kept[0].second && kept[1].second == kept[0].second + 1 &&
+              log.find(",d:") == std::string::npos,
+          "wrong numbers of a state");
+  require(read<uint32_t>(*state) == std::vector<uint32_t>{1, 2},
+          "a kept buffer lost its contents");
+  // The next run gets the same memory, without a producer, before all else.
+  auto third = owner();
+  const auto second = step(*other, *third, false);
+  const auto given = numbers(second.second, 't'),
+             left = numbers(second.second, 'k');
+  require(second.first.size() == 2 && second.first[0][0] == 0 &&
+              !second.first[0][3] && second.first[0][2] == blocks[1][2] &&
+              second.second.starts_with("t:0:") && given.size() == 1 &&
+              given[0].second == kept[0].second && left.size() == 2 &&
+              left[0].second > kept[1].second &&
+              left[1] == std::pair(0, kept[0].second) &&
+              second.second.find(":0:0,c:") != std::string::npos,
+          "a run must name the state that it takes and leave it as it was");
+
+  // Every kind of write takes the number away, and then the buffer cannot enter
+  // a run. Reading does not.
+  const std::function<void(DeviceBuffer &)> writes[] = {
+      [&](auto &b) { b.write(0, bytes({5, 6})); },
+      [&](auto &b) { b.write(4, bytes({5})); },
+      [&](auto &b) { b.contents(); },
+      [&](auto &b) { b.clear(); },
+      [&](auto &b) { launch({{&b, Access::ReadWrite}}); },
+      [&](auto &b) { launch({{&b, Access::Write}}); },
+      [&](auto &b) { runtime::copy(*third, b); }};
+  for (size_t i = 0; i != std::size(writes) + 1; ++i) {
+    auto x = owner(), y = owner();
+    step(*x, *y, true);
+    read<uint32_t>(*y);
+    launch({{y.get(), Access::Read}});
+    runtime::synchronize();
+    if (i < std::size(writes))
+      writes[i](*y);
+    DeviceBuffer *slots[] = {y.get()};
+    std::shared_ptr<runtime::QueueTrace> trace;
+    const auto error = message([&] { trace = runtime::traceQueue(slots); });
+    if (i == 3) { // as a fresh one
+      require(trace != nullptr, "a cleared buffer is a fresh one");
+      y = nullptr;
+      continue;
+    }
+    require(error.empty() == (i == std::size(writes)),
+            "write " + std::to_string(i) + " left the number of a state");
+    if (trace)
+      runtime::keepBuffers(*trace, slots);
+  }
+
+  // A run that fails, or that never comes to its end, gives the state back as
+  // it was. It has no events, and its other buffers get no number.
+  for (const bool fails : {true, false}) {
+    auto lost = owner();
+    DeviceBuffer *slots[] = {third.get(), lost.get()};
+    const auto broken = runtime::traceQueue(slots);
+    auto work = launch(
+        {{third.get(), Access::Read}, {lost.get(), Access::ReadWrite}},
+        fails ? "lost" : "", {{1, 1, 1}, {32, 1, 1}});
+    if (fails)
+      require(message([&] { runtime::finishQueue(*broken); }) == "lost",
+              "a failed step finished");
+    runtime::keepBuffers(*broken, slots);
+    require(work->waits &&
+                !message([&] { runtime::queueEvents(*broken); }).empty(),
+            "a broken run has events");
+    DeviceBuffer *only[] = {lost.get()};
+    require(!message([&] { runtime::traceQueue(only); }).empty(),
+            "a broken run left a state");
+    if (fails)
+      message([] { runtime::synchronize(); });
+  }
+  const auto last = step(*third, *owner(), false);
+  require(numbers(last.second, 't') ==
+              std::vector{std::pair(0, left[0].second)},
+          "a broken run changed the state before it");
+
+  // Only slots of the run, each once, and only after its end.
+  {
+    auto x = owner(), y = owner();
+    DeviceBuffer *slots[] = {x.get()}, *twice[] = {x.get(), x.get()},
+                 *outside[] = {y.get()};
+    const auto trace = runtime::traceQueue(slots);
+    const auto refused = [&](std::span<DeviceBuffer *const> buffers) {
+      return !message([&] { runtime::keepBuffers(*trace, buffers); }).empty();
+    };
+    require(refused(twice) && refused(outside),
+            "kept a buffer twice or one of another run");
+    runtime::finishQueue(*trace);
+    runtime::keepBuffers(*trace, slots);
+    require(refused(slots), "kept a buffer again");
+    // It was never written, and its contents are zeros.
+    require(split(runtime::queueEvents(*trace)).second.starts_with("s,k:0:") &&
+                read<uint32_t>(*x) == std::vector<uint32_t>{0, 0},
+            "an untouched buffer has no contents");
+  }
+}
 void queueTraces() {
   DeviceBuffer unrelated(4);
   auto outside = launch({{&unrelated, Access::ReadWrite}});
@@ -874,6 +1005,7 @@ int main(int argc, char **argv) {
     contents();
     waiting();
     queueTraces();
+    keptBuffers();
     failures();
     pooling();
     timing();

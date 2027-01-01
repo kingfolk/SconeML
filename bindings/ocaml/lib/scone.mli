@@ -716,5 +716,35 @@ module Verified : sig
   val run : 'p t -> 'p tensor -> 'p tensor
   val run_with_evidence : 'p t -> 'p tensor -> 'p tensor * string list
 
+  (** Steps of one plan whose state stays on the device: results of a step are
+      inputs of the next one, as the weights in training. *)
+  module State : sig
+    type 'p plan := 'p t
+    type 'p t
+
+    (** [next] names the inputs that are state, each with the number of the result
+        that replaces it, from 0. Input and result have the same shape. The tensors
+        are the first state. *)
+    val create : 'p plan -> next:(string * int) array -> (string * 'p tensor) array -> 'p t
+
+    (** One run, for the other inputs. It returns the results that are not state,
+        in their order. The checker validates the run, and that it took the state
+        which the accepted step before it left. Only then all parts of the state
+        move on together. If a step fails or is rejected, the state stays as it
+        was, and the step can be tried again. *)
+    val step : 'p t -> (string * 'p tensor) array -> 'p tensor array
+    val step_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor array * string list
+
+    (** Copies the state to the host, in the order of the inputs. *)
+    val read : 'p t -> (string * 'p tensor) array
+
+    (** The evidence of steps one after another as one list for the checker, which
+        then also compares the state that each step took with the one left before. *)
+    val join : string list list -> string list
+
+    (** The plan stays open. *)
+    val close : 'p t -> unit
+  end
+
   val close : 'p t -> unit
 end

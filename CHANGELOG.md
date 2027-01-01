@@ -15,6 +15,12 @@
   `let a, b = f x in`.
 - In C, `sconeml_program_i32_graph` and `sconeml_program_f32_graph` accept programs with up to 64 results, and write the
   nodes of all of them. The text for one result is the same as before.
+- The [state of a checked program](docs/verified-plans.md#state-on-the-device), as the weights in training, can stay on the
+  device between the runs of a plan. `Verified.State` has functions to create it, to run a step and to read it. It is
+  proven that each step uses the state that the last accepted step computed. All parts of the state move on together
+  after the verdict of the checker. After a failed step the state is as it was before. The list of assumptions has a new one, about
+  [the numbers of such buffers](docs/trusted-base.md#the-assumptions).
+- In C, `sconeml_queue_trace_keep` takes buffers out of a finished trace, so that a later one can use their contents.
 - The evidence has a new protocol, `scone14`, since it names the slot and the shape of each result. The checker belongs to
   one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.3.0.
 

@@ -577,6 +577,8 @@ def Event.tag : Event → Char
   | .seal => 's'
   | .retire _ => 'd'
   | .block .. => 'm'
+  | .take .. => 't'
+  | .keep .. => 'k'
 def Event.fields : Event → List Nat
   | .write slot n => [slot, n]
   | .read slot n writer => [slot, n, writer]
@@ -585,6 +587,8 @@ def Event.fields : Event → List Nat
   | .seal => []
   | .retire slot => [slot]
   | .block slot start bytes busy => [slot, start, bytes, busy]
+  | .take slot number => [slot, number]
+  | .keep slot number => [slot, number]
 def Event.text (e : Event) : String := e.tag.toString ++ following ':' (e.fields.map toString)
 
 def traceText (events : List Event) : String := joined ',' (events.map Event.text)
@@ -829,5 +833,29 @@ theorem Evidence.unique (e f : Evidence) (he : e.plain = true) (hf : f.plain = t
     · exact absurd hprogram (program_some _)
     · rw [Program.text_unique _ _ he.1.1 hf.1.1 hprogram]
   rw [this]
+
+/-! ## Runs one after another -/
+
+-- The places of the state among the inputs and among the results, the numbers of the state
+-- before the first run, and the events of all runs.
+def sequenceText (feed : Feed) (before : List Nat) (runs : List (List Event)) (rest : List String) : List String :=
+  ["steps", joined ',' (feed.map fun x => toString x.1), joined ',' (feed.map fun x => toString x.2),
+    joined ',' (before.map toString), toString runs.length] ++ (runs.map traceText ++ rest)
+
+theorem sequence_unique (feed feed' : Feed) (before before' : List Nat) (runs runs' : List (List Event))
+    (rest rest' : List String) (h : sequenceText feed before runs rest = sequenceText feed' before' runs' rest') :
+    feed = feed' ∧ before = before' ∧ runs = runs' ∧ rest = rest' := by
+  have numbers (xs ys : List Nat) (h : joined ',' (xs.map toString) = joined ',' (ys.map toString)) : xs = ys :=
+    (slots_unique xs ys [] [] (.inl rfl) (.inl rfl) (by rw [h])).1
+  simp only [sequenceText, List.cons_append, List.nil_append, List.cons.injEq, true_and] at h
+  obtain ⟨inputs, results, old, count, h⟩ := h
+  have inputs := numbers (feed.map Prod.fst) (feed'.map Prod.fst) (by simpa only [List.map_map] using inputs)
+  have results := numbers (feed.map Prod.snd) (feed'.map Prod.snd) (by simpa only [List.map_map] using results)
+  have count : runs.length = runs'.length := (List.cons.inj (numbers [runs.length] [runs'.length] (by simpa [joined, following] using count))).1
+  obtain ⟨traces, rest⟩ := List.append_inj h (by simpa using count)
+  refine ⟨?_, numbers _ _ old, ?_, rest⟩
+  · rw [← List.zip_unzip feed, ← List.zip_unzip feed', List.unzip_eq_map, List.unzip_eq_map]
+    exact congr (congrArg List.zip inputs) results
+  · exact List.map_inj_right (fun x y h => trace_unique x y h) |>.mp traces
 
 end Scone

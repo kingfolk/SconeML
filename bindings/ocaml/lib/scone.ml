@@ -1040,13 +1040,15 @@ module Verified = struct
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
   (* How the buffers store the numbers, and what the host computes with their bits. *)
   type format = Format : ('p,'host) C.element * H.numbers -> format
-  type 'p t = {
+  type 'p plan = {
     signature : (string * int) array; format : format; graph : graph; slots : int array; checker : string; arguments : string list;
     code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
+  type 'p t = 'p plan
   type trace
   external trace_create : B.owner array -> trace = "scone_trace_create"
   external trace_finish : trace -> unit = "scone_trace_finish"
+  external trace_keep : trace -> B.owner array -> unit = "scone_trace_keep"
   external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> bool -> string = "scone_graph"
 
@@ -1516,17 +1518,20 @@ module Verified = struct
     with exn -> release !code; raise exn
 
   (* Sizes are the maxima of all live prefixes assigned to each slot.
-     Slots are private to one run, including exceptional exits. *)
-  let buffers element graph code =
+     Slots are private to one run, including exceptional exits, or have [given]
+     memory with the state that an earlier run left. *)
+  let buffers ?(given=[]) element graph code =
     let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length graph.inputs-1) code in
     let sizes = Array.make (last_slot+1) 1 in
     Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) graph.inputs;
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) code;
-    Array.map (B.create element) sizes
+    Array.mapi (fun i size -> match List.assoc_opt i given with
+      | Some memory -> { B.memory;count=memory.B.size/C.element_size element;code=B.code element }
+      | None -> B.create element size) sizes
 
   (* One run: copy the inputs, run the stages, read the results in order. Each has a slot. *)
   let run_stages numbers code slots inputs results =
-    Array.iteri (fun i data -> B.copy_in slots.(i) 0 data) inputs;
+    List.iter (fun (slot,data) -> B.copy_in slots.(slot) 0 data) inputs;
     List.iter (fun (s,k) ->
       (* Reads and writes of the host drain this plan. Consecutive GPU stages
          can stay in flight together on the ordered device queue. *)
@@ -1587,7 +1592,7 @@ module Verified = struct
       Fun.protect ~finally:(fun () -> release code) (fun () ->
         let slots = buffers C.F32 graph code in
         Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
-          let found : H.words list = run_stages H.f32 code slots inputs
+          let found : H.words list = run_stages H.f32 code slots (Array.to_list (Array.mapi (fun i x -> i,x) inputs))
             [results.(0),Array1.create Int32 c_layout count] in
           List.for_all (fun found -> List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id)) found)) in
     let host = run Host in
@@ -1665,39 +1670,65 @@ module Verified = struct
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  let execute_all_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
-    if p.closed then invalid_arg "verified plan is closed";
-    permit (List.nth p.arguments 1);
-    if Array.length inputs <> Array.length p.signature then
+  (* The tensors for these inputs, with their slots. They come in any order. *)
+  let arrange (p : 'p t) slots inputs =
+    let signature = Array.of_list (List.map (fun slot -> p.signature.(slot)) slots) in
+    if Array.length inputs <> Array.length signature then
       invalid_arg "a verified plan requires exactly the declared inputs";
-    let Format (element,numbers) = p.format in
-    check_inputs p.signature (Array.map (fun (name,(x : 'p tensor)) -> name,x.type_) inputs);
-    if numbers.H.float && List.exists (fun (s,_) -> s.device = Host) p.code then require_nearest ();
-    let inputs = Array.mapi (fun i (name,_) ->
+    check_inputs signature (Array.map (fun (name,(x : 'p tensor)) -> name,x.type_) inputs);
+    List.map (fun slot ->
+      let name = fst p.signature.(slot) in
       match List.filter (fun (n,_) -> n = name) (Array.to_list inputs) with
       | [_,(x : 'p tensor)] ->
-        if x.dimensions <> p.graph.inputs.(i) then invalid_arg "verified input shape mismatch";
-        x
-      | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.signature in
-    let slots = buffers element p.graph p.code in
-    let run () =
-      let shapes = Array.map (fun root -> p.graph.shapes.(root)) p.graph.roots in
-      let memory shape = Array1.create char c_layout (C.element_size element * elements shape) in
-      let results = run_stages numbers p.code slots (Array.map (fun x -> x.data) inputs)
-        (Array.to_list (Array.map2 (fun slot shape -> slot,memory shape) p.slots shapes)) in
-      Array.map2 (fun shape data : 'p tensor -> { dimensions = Array.copy shape; type_ = slots.(0).B.code; data })
-        shapes (Array.of_list results) in
-    let results,trace =
-      Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
-        let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in
-        match run () with
-        | results -> trace_finish trace; results,trace
-        | exception exn ->
-          let backtrace = Printexc.get_raw_backtrace () in
-          (try trace_finish trace with _ -> ());
-          Printexc.raise_with_backtrace exn backtrace) in
-    let arguments = "queue" :: trace_events trace :: p.arguments in
-    check p.checker "queue" arguments;
+        if x.dimensions <> p.graph.inputs.(slot) then invalid_arg "verified input shape mismatch";
+        slot,x
+      | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) slots
+  let all items = List.init (Array.length items) Fun.id
+
+  (* One run, for the holder of the lock. The slots in [given] already have their data, and
+     the host reads only the results at the places in [reads]. The checker gets the arguments
+     that [evidence] makes of the events. The memory of the slots in [keeps] stays after an
+     accepted run, and that of [given], which no stage writes, in any case. *)
+  let run_checked (p : 'p t) ~given ~inputs ~reads ~keeps ~evidence =
+    if p.closed then invalid_arg "verified plan is closed";
+    permit (List.nth p.arguments 1);
+    let Format (element,numbers) = p.format in
+    if numbers.H.float && List.exists (fun (s,_) -> s.device = Host) p.code then require_nearest ();
+    let slots = buffers ~given element p.graph p.code in
+    let given = List.map fst given in
+    let memory slot = slots.(slot).B.memory in
+    let handles kept = Array.of_list (List.map (fun slot -> (memory slot).B.handle) kept) in
+    let release ~except = Array.iteri (fun slot b -> if not (List.mem slot except) then B.close b) slots in
+    let trace = ref None in
+    try
+      let shape result = p.graph.shapes.(p.graph.roots.(result)) in
+      let results = List.map (fun result ->
+        p.slots.(result),Array1.create char c_layout (C.element_size element * elements (shape result))) reads in
+      let run = trace_create (handles (all slots)) in
+      trace := Some run;
+      let results = run_stages numbers p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
+      trace_finish run;
+      let stay = keeps @ List.filter (fun slot -> not (List.mem slot keeps)) given in
+      if stay <> [] then trace_keep run (handles stay);
+      release ~except:stay;
+      let mode,arguments = evidence (trace_events run) in
+      check p.checker mode (mode :: arguments);
+      Array.of_list (List.map2 (fun result data : 'p tensor ->
+        { dimensions = Array.copy (shape result); type_ = slots.(0).B.code; data }) reads results),
+      mode :: arguments,List.map memory keeps
+    with exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      (* The run may have ended before, and then it has no slots any more. *)
+      let attempt f = try f () with Error _ | Invalid_argument _ -> () in
+      Option.iter (fun run ->
+        attempt (fun () -> trace_finish run);
+        if given <> [] then attempt (fun () -> trace_keep run (handles given))) !trace;
+      release ~except:given;
+      Printexc.raise_with_backtrace exn backtrace
+
+  let execute_all_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
+    let results,arguments,_ = run_checked p ~given:[] ~inputs:(arrange p (all p.signature) inputs)
+      ~reads:(all p.slots) ~keeps:[] ~evidence:(fun events -> "queue",events :: p.arguments) in
     results,arguments)
   let execute_all p inputs = fst (execute_all_with_evidence p inputs)
   let execute_with_evidence p inputs =
@@ -1710,4 +1741,92 @@ module Verified = struct
     | [|name,_|] -> execute_with_evidence p [|name,x|]
     | _ -> invalid_arg "the verified plan does not have one input; use execute"
   let run p x = fst (run_with_evidence p x)
+
+  module State = struct
+    (* Each part of the state has an input and a result, in the order of the inputs. *)
+    type link = { input : int; result : int }
+    type 'p contents =
+      | Initial of (int * 'p tensor) list (* by slot; no run has used them yet *)
+      | Left of (B.memory * string) list (* in the order of the links, with the numbers of the recorder *)
+    type 'p t = { plan : 'p plan; links : link list; guard : Mutex.t; mutable contents : 'p contents; mutable over : bool }
+
+    let create (plan : 'p plan) ~next tensors =
+      let place (name,result) =
+        match List.find_opt (fun i -> fst plan.signature.(i) = name) (all plan.signature) with
+        | None -> invalid_arg ("the verified plan has no input named " ^ name)
+        | Some _ when result < 0 || result >= Array.length plan.slots ->
+          invalid_arg (Printf.sprintf "the verified plan has no result %d" result)
+        | Some input ->
+          if plan.graph.inputs.(input) <> plan.graph.shapes.(plan.graph.roots.(result)) then
+            invalid_arg (Printf.sprintf "result %d does not have the shape of the input %s" result name);
+          { input;result } in
+      let links = List.sort (fun a b -> compare a.input b.input) (List.map place (Array.to_list next)) in
+      let distinct f = List.length (List.sort_uniq compare (List.map f links)) = List.length links in
+      if links = [] then invalid_arg "a state has at least one input";
+      if not (distinct (fun l -> l.input)) then invalid_arg "a part of the state has two results";
+      if not (distinct (fun l -> plan.slots.(l.result))) then invalid_arg "two parts of the state have the same result";
+      { plan;links;guard=Mutex.create ();over=false;
+        contents=Initial (arrange plan (List.map (fun l -> l.input) links) tensors) }
+
+    let using s f = with_lock s.guard (fun () ->
+      if s.over then invalid_arg "the state is closed";
+      f ())
+    let discard memories = List.iter (fun m -> with_lock m.B.guard (fun () -> B.close_raw m.B.handle)) memories
+
+    (* The numbers that a run left, for the slots that it names first. *)
+    let numbers count events =
+      List.filteri (fun i _ -> i < count) (List.filter_map (fun event ->
+        match String.split_on_char ':' event with
+        | ["k";_;number] -> Some number
+        | _ -> None) (String.split_on_char ',' events))
+
+    let step_with_evidence s inputs = using s (fun () -> with_lock s.plan.lock (fun () ->
+      let p = s.plan in
+      let part = List.map (fun l -> l.input) s.links and next = List.map (fun l -> l.result) s.links in
+      let inputs = arrange p (List.filter (fun i -> not (List.mem i part)) (all p.signature)) inputs in
+      let given,inputs,before = match s.contents with
+        | Initial tensors -> [],List.sort (fun (a,_) (b,_) -> compare a b) (tensors @ inputs),[]
+        | Left memories -> List.combine part (List.map fst memories),inputs,List.map snd memories in
+      let join f items = String.concat "," (List.map f items) in
+      let left = ref [] in
+      let results,arguments,memories = run_checked p ~given ~inputs
+        ~reads:(List.filter (fun r -> not (List.mem r next)) (all p.slots))
+        ~keeps:(List.map (fun r -> p.slots.(r)) next)
+        ~evidence:(fun events ->
+          left := numbers (List.length next) events;
+          "steps",join string_of_int part :: join string_of_int next :: join Fun.id before :: "1" :: events :: p.arguments) in
+      (* The state moves on as a whole, and only after the verdict. *)
+      s.contents <- Left (List.combine memories !left);
+      discard (List.filter_map (fun (_,m) -> if List.memq m memories then None else Some m) given);
+      results,arguments))
+    let step s inputs = fst (step_with_evidence s inputs)
+
+    let read s = using s (fun () ->
+      let named slot tensor = fst s.plan.signature.(slot),tensor in
+      Array.of_list (match s.contents with
+        | Initial tensors -> List.map (fun (slot,x) -> named slot x) tensors
+        | Left memories -> List.map2 (fun l (memory,_) ->
+          let dimensions = Array.copy s.plan.graph.inputs.(l.input) in
+          let data = Array1.create char c_layout (4 * elements dimensions) in
+          with_lock memory.B.guard (fun () -> B.read_raw memory.B.handle 0 data);
+          named l.input { dimensions;type_=snd s.plan.signature.(l.input);data }) s.links memories))
+
+    let join steps =
+      let parts = List.map (function
+        | "steps" :: inputs :: results :: before :: "1" :: events :: plan -> (inputs,results,plan),before,events
+        | _ -> invalid_arg "expected the evidence of one step") steps in
+      match parts with
+      | [] -> invalid_arg "no evidence of a step"
+      | ((inputs,results,plan) as first,before,_) :: rest ->
+        if List.exists (fun (other,_,_) -> other <> first) rest then
+          invalid_arg "the steps are of different plans or states";
+        "steps" :: inputs :: results :: before :: string_of_int (List.length parts) ::
+          List.map (fun (_,_,events) -> events) parts @ plan
+
+    let close s = with_lock s.guard (fun () ->
+      if not s.over then begin
+        s.over <- true;
+        match s.contents with Left memories -> discard (List.map fst memories) | Initial _ -> ()
+      end)
+  end
 end
