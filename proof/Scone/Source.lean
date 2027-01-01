@@ -23,8 +23,9 @@ inductive Term where
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
   | call (f : String) (args : List Term)
-  | grad (loss : Term) (x : String)     -- the derivatives of a scalar for each element of x
-  | grads (ys : List String) (loss : Term) (xs : List String) (body : Term) -- let y, z = grad a (w, b) in body
+  | grad (loss : Term) (xs : List String) -- the derivatives of a scalar for the elements of each x
+  | tuple (ts : List Term)              -- a, b
+  | split (ys : List String) (a body : Term) -- let y, z = a in body
 
 structure Program where
   params : List String
@@ -80,6 +81,13 @@ def valueOf [Alternative m] (env : Scope α) (x : String) : m α :=
 def values (names : List String) (vs : List α) : Scope α :=
   (names.zip vs).map fun (x, v) => (x, .value v)
 
+-- A term has a list of values. This is one value, unless the term is a tuple, the
+-- gradients for several inputs, or ends in one of them. An operand has one value.
+def single [Monad m] [Alternative m] (x : m (List α)) : m α := do
+  match ← x with
+  | [a] => pure a
+  | _ => failure
+
 -- What the operations of the language do. Over data they compute values. In Forward.lean
 -- the same rules add nodes to a graph, which is the state of m.
 structure Domain (m : Type → Type) (α : Type) where
@@ -91,42 +99,40 @@ structure Domain (m : Type → Type) (α : Type) where
 -- A program has no recursion. The number bounds the depth of the evaluation,
 -- and a program has the same value for all numbers that suffice. Operands and values
 -- that are bound together are computed in the order of the text.
-def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α → Term → m α
+def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α → Term → m (List α)
   | 0, _, _ => failure
   | n+1, env, t =>
     match t with
-    | .var x => valueOf env x
-    | .number t k => D.constant t k
+    | .var x => do return [← valueOf env x]
+    | .number t k => do return [← D.constant t k]
     | .binary op a b => do
-      let x ← eval D n env a
-      let y ← eval D n env b
-      D.binary op x y
-    | .unary f a => do D.unary f (← eval D n env a)
+      let x ← single (eval D n env a)
+      let y ← single (eval D n env b)
+      return [← D.binary op x y]
+    | .unary f a => do
+      let x ← single (eval D n env a)
+      return [← D.unary f x]
     | .bind bs body =>
       if distinct (bs.map Prod.fst) then do
-        let vs ← bs.mapM fun b => eval D n env b.2
+        let vs ← bs.mapM fun b => single (eval D n env b.2)
         eval D n (values (bs.map Prod.fst) vs ++ env) body
       else failure
+    | .split ys a body => do
+      let vs ← eval D n env a
+      if ys.length = vs.length ∧ distinct ys then eval D n (values ys vs ++ env) body else failure
+    | .tuple ts => ts.mapM fun t => single (eval D n env t)
     | .define f params body rest => eval D n ((f, .function params body) :: env) rest
     | .call f args =>
       match find f env with
       | some (.function params body, scope) =>
         if params.length = args.length ∧ distinct params then do
-          let vs ← args.mapM (eval D n env)
+          let vs ← args.mapM fun a => single (eval D n env a)
           eval D n (values params vs ++ scope) body
         else failure
       | _ => failure
-    | .grad loss x => do
-      let a ← eval D n env loss
-      match ← D.gradient a [← valueOf env x] with
-      | [g] => pure g
-      | _ => failure
-    | .grads ys loss xs body =>
-      if ys.length = xs.length ∧ distinct ys then do
-        let a ← eval D n env loss
-        let gs ← D.gradient a (← xs.mapM (valueOf env))
-        eval D n (values ys gs ++ env) body
-      else failure
+    | .grad loss xs => do
+      let a ← single (eval D n env loss)
+      D.gradient a (← xs.mapM (valueOf env))
 
 -- A literal has the type of the tensors. A value does not tell how it was computed, so it
 -- has no gradient.
@@ -136,7 +142,7 @@ def data [Arithmetic α] : Domain Option (Datum α) where
   unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
   gradient _ _ := none
 
-def Program.eval [Arithmetic α] (p : Program) (depth : Nat) (args : List (Datum α)) : Option (Datum α) :=
+def Program.eval [Arithmetic α] (p : Program) (depth : Nat) (args : List (Datum α)) : Option (List (Datum α)) :=
   if p.params.length = args.length ∧ distinct p.params then
     p.body.eval data depth (values p.params args)
   else none
@@ -149,13 +155,6 @@ inductive Related (R : α → β → Prop) : Scope α → Scope β → Prop wher
     Related R ((x, .value a) :: env) ((x, .value b) :: env')
   | function (f : String) (params : List String) (body : Term) : Related R env env' →
     Related R ((f, .function params body) :: env) ((f, .function params body) :: env')
-
-inductive All (R : α → β → Prop) : List α → List β → Prop where
-  | nil : All R [] []
-  | cons : R a b → All R as bs → All R (a :: as) (b :: bs)
-
-theorem All.length {R : α → β → Prop} (h : All R as bs) : as.length = bs.length := by
-  induction h <;> simp_all
 
 theorem related_values {R : α → β → Prop} (names : List String) (h : All R as bs)
     (e : Related R env env') :

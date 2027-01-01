@@ -20,13 +20,13 @@ def build (e : Element) (inputs : List Shape) : Domain Build Nat where
 -- The inputs are the first nodes.
 def start (inputs : List Shape) : Tape := inputs.zipIdx.map fun (s, i) => (.input i, s)
 
-def Program.build (p : Program) (depth : Nat) (e : Element) (inputs : List Shape) : Option (Nat × Tape) :=
+def Program.build (p : Program) (depth : Nat) (e : Element) (inputs : List Shape) : Option (List Nat × Tape) :=
   if p.params.length = inputs.length ∧ distinct p.params then
     p.body.eval (Scone.build e inputs) depth (values p.params (List.range inputs.length)) (start inputs)
   else none
 
 def Program.graph (p : Program) (depth : Nat) (e : Element) (inputs : List Shape) : Option Graph :=
-  (p.build depth e inputs).map fun (root, t) => ⟨e, inputs, root, t.nodes⟩
+  (p.build depth e inputs).map fun (roots, t) => ⟨e, inputs, roots, t.nodes⟩
 
 /-! ## The value of the graph -/
 
@@ -41,7 +41,9 @@ def Term.direct : Term → Bool
   | .bind bs body => bindingsDirect bs && body.direct
   | .define _ _ body rest => body.direct && rest.direct
   | .call _ args => argumentsDirect args
-  | .grad .. | .grads .. => false
+  | .tuple ts => argumentsDirect ts
+  | .split _ a body => a.direct && body.direct
+  | .grad .. => false
 def bindingsDirect : List (String × Term) → Bool
   | [] => true
   | (_, a) :: bs => a.direct && bindingsDirect bs
@@ -136,12 +138,6 @@ theorem Agree.bind {args : List (Datum α)} {R : Tape → β → γ → Prop} {S
 private theorem holds_before {t u : Tape} (h : t.Before u) (args : List (Datum α)) (i : Nat) (d : Datum α) :
     Holds args t i d → Holds args u i d := Tape.values_before h args i d
 
-theorem All.mono {R S : β → γ → Prop} (h : ∀ b c, R b c → S b c) : All R bs cs → All S bs cs := by
-  intro all
-  induction all with
-  | nil => exact .nil
-  | cons r _ ih => exact .cons (h _ _ r) ih
-
 theorem Related.mono {R S : β → γ → Prop} (h : ∀ b c, R b c → S b c) : Related R env env' → Related S env env' := by
   intro rel
   induction rel with
@@ -199,10 +195,26 @@ theorem unary_agrees (e : Element) (args : List (Datum α)) (is : Element.of α 
       simp only [Node.value, h, Option.bind_some]
     exact Agree.bind (value ▸ step) fun u b c _ valued r => ih u valued b c r
 
+-- One value of both, and a list with this one value.
+theorem single_agrees {args : List (Datum α)} {t : Tape} {x : Build (List Nat)} {y : Option (List (Datum α))}
+    (h : Agree args (fun u => All (Holds args u)) t (x t) y) : Agree args (Holds args) t (single x t) (single y) := by
+  refine Agree.bind h fun u is ds before valued all => ?_
+  cases all with
+  | nil => trivial
+  | cons r rest =>
+    cases rest with
+    | nil => exact ⟨.refl u, valued, r⟩
+    | cons _ _ => trivial
+
+theorem list_agrees {args : List (Datum α)} {t : Tape} {x : Build Nat} {y : Option (Datum α)}
+    (h : Agree args (Holds args) t (x t) y) :
+    Agree args (fun u => All (Holds args u)) t ((do return [← x] : Build (List Nat)) t) (do return [← y]) :=
+  Agree.bind h fun u _ _ _ valued r => ⟨.refl u, valued, .cons r .nil⟩
+
 theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (n : Nat) (env : Scope Nat)
     (env' : Scope (Datum α)) (t : Tape) (valued : t.Valued args) (rel : Related (Holds args t) env env')
     (scope : Direct env) (p : Term) (direct : p.direct = true) :
-    Agree args (Holds args) t (p.eval (build e (args.map Datum.shape)) n env t) (p.eval data n env') := by
+    Agree args (fun u => All (Holds args u)) t (p.eval (build e (args.map Datum.shape)) n env t) (p.eval data n env') := by
   induction n generalizing env env' t p with
   | zero => trivial
   | succ n ih =>
@@ -218,10 +230,12 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       generalize find x env' = b at found
       match a, b, found with
       | none, none, _ => trivial
-      | some (.value i, _), some (.value d, _), r => exact ⟨.refl t, valued, r⟩
+      | some (.value i, _), some (.value d, _), r => exact ⟨.refl t, valued, .cons r .nil⟩
       | some (.function .., _), some (.function .., _), _ => trivial
     | number k bits =>
-      simp only [Term.eval, build, data, is]
+      unfold Term.eval
+      refine list_agrees ?_
+      simp only [build, data, is]
       split
       · exact push_agrees e args is t valued (.constant bits)
       · trivial
@@ -229,8 +243,9 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       simp only [Term.direct, Bool.and_eq_true] at direct
       unfold Term.eval
       dsimp only
-      refine Agree.bind (ih env env' t valued rel scope a direct.1) fun u i x before valued r => ?_
-      refine Agree.bind (ih env env' u valued (later before) scope b direct.2) fun v j y before' valued r' => ?_
+      refine Agree.bind (single_agrees (ih env env' t valued rel scope a direct.1)) fun u i x before valued r => ?_
+      refine Agree.bind (single_agrees (ih env env' u valued (later before) scope b direct.2)) fun v j y before' valued r' => ?_
+      refine list_agrees ?_
       have step := push_agrees e args is v valued (.binary op i j)
       have r := holds_before before' args _ _ r
       simp only [Holds] at r r'
@@ -238,7 +253,8 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
     | unary f a =>
       unfold Term.eval
       dsimp only
-      refine Agree.bind (ih env env' t valued rel scope a direct) fun u i x _ valued r => ?_
+      refine Agree.bind (single_agrees (ih env env' t valued rel scope a direct)) fun u i x _ valued r => ?_
+      refine list_agrees ?_
       have shape : u.shapes[i]?.join = some x.shape := by
         rw [← valued, List.getElem?_map]
         simp only [Holds] at r
@@ -255,7 +271,7 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       dsimp only
       split
       · refine Agree.bind (mapM_agrees t valued bs fun b mem u before valued =>
-            ih env env' u valued (later before) scope b.2 (bindings_direct bs direct.1 b mem))
+            single_agrees (ih env env' u valued (later before) scope b.2 (bindings_direct bs direct.1 b mem)))
           fun u is ds before valued rs => ?_
         exact ih _ _ u valued (related_values _ rs (later before)) (direct_values _ _ scope) body direct.2
       · trivial
@@ -281,13 +297,25 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
         dsimp only
         split
         · refine Agree.bind (mapM_agrees t valued as fun b mem u before valued =>
-              ih env env' u valued (later before) scope b (arguments_direct as direct b mem))
+              single_agrees (ih env env' u valued (later before) scope b (arguments_direct as direct b mem)))
             fun u is ds before valued rs => ?_
           exact ih _ _ u valued (related_values _ rs (inner.mono fun _ _ => holds_before before args _ _))
             (direct_values _ _ outside) _ simple
         · trivial
-    | grad loss x => simp [Term.direct] at direct
-    | grads ys loss xs body => simp [Term.direct] at direct
+    | tuple ts =>
+      exact mapM_agrees t valued ts fun b mem u before valued =>
+        single_agrees (ih env env' u valued (later before) scope b (arguments_direct ts direct b mem))
+    | split ys a body =>
+      simp only [Term.direct, Bool.and_eq_true] at direct
+      unfold Term.eval
+      dsimp only
+      refine Agree.bind (ih env env' t valued rel scope a direct.1) fun u is ds before valued rs => ?_
+      dsimp only
+      rw [rs.length]
+      split
+      · exact ih _ _ u valued (related_values _ rs (later before)) (direct_values _ _ scope) body direct.2
+      · trivial
+    | grad loss xs => simp [Term.direct] at direct
 
 private theorem start_length (inputs : List Shape) : (start inputs).length = inputs.length := by simp [start]
 
@@ -344,7 +372,7 @@ theorem Program.graph_eval (p : Program) (direct : p.body.direct = true) (depth 
     generalize p.body.eval (Scone.build (Element.of α) (args.map Datum.shape)) depth _ _ = x
     match x, y with
     | none, none => exact fun _ => rfl
-    | some (i, t), some d => exact fun ⟨_, _, r⟩ => r
+    | some (is, t), some ds => exact fun ⟨_, _, r⟩ => (r.mapM (g := id) fun _ _ h => h).trans (by rw [List.map_id])
     | none, some _ | some _, none => exact False.elim
   · rfl
 

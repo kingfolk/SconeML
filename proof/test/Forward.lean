@@ -6,7 +6,7 @@ private def add := Term.binary (.each .add)
 private def mul := Term.binary (.each .mul)
 private def four : List Shape := [[], [], [], []]
 private def nodes (p : Program) (inputs : List Shape) (e : Element := .f32) : Option (Nat × List Node) :=
-  (p.graph 16 e inputs).map fun g => (g.root, g.nodes.drop inputs.length)
+  (p.graph 16 e inputs).map fun g => (g.roots.headD 0, g.nodes.drop inputs.length)
 
 -- a * s + a * t for a = w * c, and the same with w * c written twice. A name adds no
 -- node, and each operation in the text adds one.

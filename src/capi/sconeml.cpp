@@ -579,10 +579,10 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
     require(p && out, "missing program or graph buffer");
     const auto &g = p->value;
     verifyTensorProgram(g);
-    require(g.results().size() == 1 && g.arguments().size() <= 64 &&
+    require(g.results().size() <= 64 && g.arguments().size() <= 64 &&
                 g.values().size() <= 256,
-            "expected a graph with one result, at most 64 inputs and at most "
-            "256 nodes");
+            "expected a graph with at most 64 results, 64 inputs and 256 "
+            "nodes");
     std::string graph;
     const auto extents = [&](const std::vector<int64_t> &shape) {
       for (auto extent : shape)
@@ -598,7 +598,10 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
       for (size_t i = 0; i < input.shape.size(); ++i)
         graph += (i ? "x" : "") + std::to_string(input.shape[i]);
     }
-    graph += ";" + std::to_string(g.result()) + ";";
+    graph += ";";
+    for (auto id : g.results())
+      graph += std::to_string(id) + ",";
+    graph.back() = ';';
     for (const auto &node : g.values()) {
       require(node.dtype == dtype, dtype == TensorDType::I32
                                        ? "expected only i32 nodes"

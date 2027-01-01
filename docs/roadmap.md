@@ -27,7 +27,7 @@ let step = [%verified fun x target w b vw vb ->
 2. [x] **M97** Check `grad loss (w, b)` in one reverse pass. Prove the
    [chain rule](gradients.md#what-is-proven-about-it) for both inputs together in exact arithmetic.
    Check the order of contributions to each f32 gradient, including shared terms and unused inputs.
-3. [ ] **M98** Check [several results](movement-and-results.md#several-results) from source to
+3. [x] **M98** Check [several results](verified-plans.md#several-results) from source to
    output slots. Prove their order, shapes and values, keeping each live through the last stage.
    Reject swapped results of equal shape and premature buffer reuse. Keep the single-result
    [interfaces](compatibility.md) unchanged.

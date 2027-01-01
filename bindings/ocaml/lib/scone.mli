@@ -676,7 +676,8 @@ module Verified : sig
       and local functions. Axes and shapes are literals. An f32 program can have
       [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
       and [matmul] are between them. The input can be repeated for all rows.
-      [let dw, db = grad loss (w, b) in] names several gradients. *)
+      [grad loss (w, b)] gives several gradients, which [let dw, db = ... in] names.
+      A program that ends in a tuple has several results. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also
@@ -699,14 +700,19 @@ module Verified : sig
   val evidence : 'p t -> string list
 
   (** Takes exactly the declared inputs, in any order. The checker also
-      validates each run before its result is returned. *)
+      validates each run before its results are returned. [execute] is for
+      programs with one result. *)
   val execute : 'p t -> (string * 'p tensor) array -> 'p tensor
 
   (** Returns the same result and the complete replay arguments for this
       run, including device completions and buffer releases. *)
   val execute_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor * string list
 
-  (** The same for a program with one input. *)
+  (** All results of a program, in their order. A failure or a rejection gives none of them. *)
+  val execute_all : 'p t -> (string * 'p tensor) array -> 'p tensor array
+  val execute_all_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor array * string list
+
+  (** As [execute], for a program with one input. *)
   val run : 'p t -> 'p tensor -> 'p tensor
   val run_with_evidence : 'p t -> 'p tensor -> 'p tensor * string list
 

@@ -117,12 +117,13 @@ variable {α : Type} [Arithmetic α]
 theorem translation_sound (g : Graph) (p : Plan) (code : List String)
     (h : validate g p code = true) (args : List (Datum α)) (accepts : g.Accepts args)
     (mem : Memory α) (loaded : Loaded g args mem) (success : Nat → Bool) :
-    ∃ stages d, code = stages.map (emit g.element) ∧ g.eval args = some d ∧ d.shape = p.shape ∧
-      (∀ v, execute success stages 1 mem p.slot = some v → v = d.elements) ∧
+    ∃ stages ds, code = stages.map (emit g.element) ∧ g.eval args = some ds ∧
+      ds.map Datum.shape = p.results.map Prod.snd ∧
+      (∀ vs, p.results.mapM (fun x => execute success stages 1 mem x.1) = some vs → vs = ds.map Datum.elements) ∧
       (succeeds success stages 1 = true →
-        execute success stages 1 mem p.slot = some d.elements) := by
+        p.results.mapM (fun x => execute success stages 1 mem x.1) = some (ds.map Datum.elements)) := by
   obtain ⟨stages, compiled, text⟩ := validated g p code h
-  obtain ⟨d, rest⟩ := plan_sound g p stages compiled args accepts mem loaded success
-  exact ⟨stages, d, text, rest⟩
+  obtain ⟨ds, rest⟩ := plan_sound g p stages compiled args accepts mem loaded success
+  exact ⟨stages, ds, text, rest⟩
 
 end Scone

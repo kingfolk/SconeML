@@ -7,13 +7,13 @@ namespace Scone
 
 variable {α : Type} [Arithmetic α]
 
--- A program means the value of its graph. This is the value of the text by the rules for
+-- A program means the values of its graph. These are the values of the text by the rules for
 -- data, unless there is a gradient, which depends on the nodes: see `means_eval`.
-def Program.Means (p : Program) (args : List (Datum α)) (d : Datum α) : Prop :=
-  ∃ depth g, p.graph depth (Element.of α) (args.map Datum.shape) = some g ∧ g.eval args = some d
+def Program.Means (p : Program) (args : List (Datum α)) (ds : List (Datum α)) : Prop :=
+  ∃ depth g, p.graph depth (Element.of α) (args.map Datum.shape) = some g ∧ g.eval args = some ds
 
-theorem Program.means_eval (p : Program) (direct : p.body.direct = true) (args : List (Datum α)) (d : Datum α) :
-    p.Means args d ↔ ∃ depth, p.eval depth args = some d := by
+theorem Program.means_eval (p : Program) (direct : p.body.direct = true) (args ds : List (Datum α)) :
+    p.Means args ds ↔ ∃ depth, p.eval depth args = some ds := by
   simp only [Program.Means, ← p.graph_eval direct, Option.bind_eq_some_iff]
 
 private theorem run_bind {f : β → Build γ} {x : Build β} {t : Tape} {r : γ × Tape} :
@@ -33,11 +33,19 @@ private theorem mapM_mono {f g : β → Build γ} (h : ∀ x t r, f x t = some r
     obtain ⟨ys, v, hys, e⟩ := e
     exact ⟨y, u, h x t _ hy, run_bind.mpr ⟨ys, v, ih u _ hys, e⟩⟩
 
-private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : Term) (t : Tape) (r : β × Tape)
+private theorem single_mono {x y : Build (List β)} (h : ∀ t r, x t = some r → y t = some r) (t : Tape) (r : β × Tape)
+    (e : single x t = some r) : single y t = some r := by
+  unfold single at e ⊢
+  rw [run_bind] at e ⊢
+  obtain ⟨vs, u, first, rest⟩ := e
+  exact ⟨vs, u, h _ _ first, rest⟩
+
+private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : Term) (t : Tape) (r : List β × Tape)
     (h : p.eval D n env t = some r) : p.eval D (n+1) env t = some r := by
   induction n generalizing env p t r with
   | zero => contradiction
   | succ n ih =>
+    have one {env : Scope β} {p : Term} := single_mono fun t r => ih env p t r
     cases p with
     | var x => exact h
     | number k bits => exact h
@@ -48,13 +56,13 @@ private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : 
       obtain ⟨x, u, hx, h⟩ := h
       rw [run_bind] at h
       obtain ⟨y, v, hy, h⟩ := h
-      exact ⟨x, u, ih _ _ _ _ hx, run_bind.mpr ⟨y, v, ih _ _ _ _ hy, h⟩⟩
+      exact ⟨x, u, one _ _ hx, run_bind.mpr ⟨y, v, one _ _ hy, h⟩⟩
     | unary f a =>
       unfold Term.eval at h ⊢
       dsimp only at h ⊢
       rw [run_bind] at h ⊢
       obtain ⟨x, u, hx, h⟩ := h
-      exact ⟨x, u, ih _ _ _ _ hx, h⟩
+      exact ⟨x, u, one _ _ hx, h⟩
     | bind bs body =>
       unfold Term.eval at h ⊢
       dsimp only at h ⊢
@@ -63,8 +71,21 @@ private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : 
         rw [if_pos differ, run_bind]
         rw [run_bind] at h
         obtain ⟨vs, u, hv, h⟩ := h
-        exact ⟨vs, u, mapM_mono (fun b t r => ih env b.2 t r) _ _ _ hv, ih _ _ _ _ h⟩
+        exact ⟨vs, u, mapM_mono (fun _ => one) _ _ _ hv, ih _ _ _ _ h⟩
       · contradiction
+    | split ys a body =>
+      unfold Term.eval at h ⊢
+      dsimp only at h ⊢
+      rw [run_bind] at h ⊢
+      obtain ⟨vs, u, hv, h⟩ := h
+      refine ⟨vs, u, ih _ _ _ _ hv, ?_⟩
+      dsimp only at h ⊢
+      split at h
+      · rename_i fits
+        rw [if_pos fits]
+        exact ih _ _ _ _ h
+      · contradiction
+    | tuple ts => exact mapM_mono (fun _ => one) _ _ _ h
     | define f params body rest => exact ih _ _ _ _ h
     | call f args =>
       unfold Term.eval at h ⊢
@@ -78,30 +99,16 @@ private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : 
           rw [if_pos same, run_bind]
           rw [run_bind] at h
           obtain ⟨vs, u, hv, h⟩ := h
-          exact ⟨vs, u, mapM_mono (fun b t r => ih env b t r) _ _ _ hv, ih _ _ _ _ h⟩
+          exact ⟨vs, u, mapM_mono (fun _ => one) _ _ _ hv, ih _ _ _ _ h⟩
         · contradiction
       | some (.value _, _), h => contradiction
       | none, h => contradiction
-    | grad loss x =>
+    | grad loss xs =>
       unfold Term.eval at h ⊢
       dsimp only at h ⊢
       rw [run_bind] at h ⊢
       obtain ⟨y, u, hy, h⟩ := h
-      exact ⟨y, u, ih _ _ _ _ hy, h⟩
-    | grads ys loss xs body =>
-      unfold Term.eval at h ⊢
-      dsimp only at h ⊢
-      split at h
-      · rename_i fits
-        rw [if_pos fits, run_bind]
-        rw [run_bind] at h
-        obtain ⟨y, u, hy, h⟩ := h
-        rw [run_bind] at h
-        obtain ⟨ws, u', hw, h⟩ := h
-        rw [run_bind] at h
-        obtain ⟨gs, u'', hg, h⟩ := h
-        exact ⟨y, u, ih _ _ _ _ hy, run_bind.mpr ⟨ws, u', hw, run_bind.mpr ⟨gs, u'', hg, ih _ _ _ _ h⟩⟩⟩
-      · contradiction
+      exact ⟨y, u, one _ _ hy, h⟩
 
 -- A larger number gives the same graph.
 theorem Program.graph_mono (p : Program) (m n : Nat) (le : m ≤ n) (e : Element) (inputs : List Shape) (g : Graph)
@@ -116,7 +123,7 @@ theorem Program.graph_mono (p : Program) (m n : Nat) (le : m ≤ n) (e : Element
       exact ⟨r, by rw [if_pos same]; exact eval_mono _ _ _ _ _ _ built, rest⟩
     · contradiction
 
-theorem Program.means_unique (p : Program) (args : List (Datum α)) (d e : Datum α)
+theorem Program.means_unique (p : Program) (args d e : List (Datum α))
     (hd : p.Means args d) (he : p.Means args e) : d = e := by
   obtain ⟨m, g, built, hd⟩ := hd
   obtain ⟨n, g', built', he⟩ := he
@@ -131,7 +138,8 @@ The checker builds the graph of the program by the definition and looks for each
 nodes in the given one. So the given graph can have a node once where the program has it
 twice, or the other way round, and other nodes that the program does not use. But each
 node of the program must be there, as it is written, and in particular each contribution
-to a gradient and each of their sums. -/
+to a gradient and each of their sums. The results have to be the same nodes in the same
+order, so two results of equal shape cannot be swapped. -/
 
 def Node.rename (f : Nat → Nat) : Node → Node
   | .binary op a b => .binary op (f a) (f b)
@@ -167,8 +175,9 @@ def checkSource (g : Graph) (p : Program) : Bool :=
   let names := g.names
   g.ordered && g.shapes.all Option.isSome && decide (names = g.nodes.map (Node.rename (first names))) &&
     match p.graph depth g.element g.inputs with
-    | some q => q.shapes[q.root]?.join.isSome &&
-        (places names [] q.nodes).any fun found => found[q.root]? == some (first names g.root)
+    | some q => q.roots.all (fun r => q.shapes[r]?.join.isSome) &&
+        (places names [] q.nodes).any fun found =>
+          q.roots.map (found[·]?) == g.roots.map fun r => some (first names r)
     | none => false
 
 -- The value of a renamed node in another graph, if its operands have their values there.
@@ -270,31 +279,51 @@ private theorem places_value (g : Graph) (args : List (Datum α)) (names : List 
         rw [named]; simp [Graph.values, scan_length]
       simp [List.getElem?_eq_none (Nat.le_of_eq length)]
 
--- Every accepted program has a value, and the graph has the same one.
+private theorem mapM_same {f : β → Option δ} {g : γ → Option δ} {F : β → ε} {G : γ → ε}
+    (same : ∀ a b, F a = G b → f a = g b) :
+    ∀ (as : List β) (bs : List γ), as.map F = bs.map G → as.mapM f = bs.mapM g
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+  | a :: as, b :: bs, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    rw [List.mapM_cons, List.mapM_cons, same a b h.1, mapM_same same as bs h.2]
+
+private theorem mapM_some {f : β → Option γ} (as : List β) (h : ∀ a ∈ as, (f a).isSome = true) :
+    ∃ bs, as.mapM f = some bs := by
+  induction as with
+  | nil => exact ⟨[], rfl⟩
+  | cons a as ih =>
+    obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp (h a (by simp))
+    obtain ⟨bs, hbs⟩ := ih fun a mem => h a (by simp [mem])
+    exact ⟨b :: bs, by rw [List.mapM_cons, hb, hbs]; rfl⟩
+
+-- Every accepted program has its values, and the graph has the same ones in the same order.
 theorem source_sound (g : Graph) (p : Program) (h : checkSource g p = true)
     (args : List (Datum α)) (accepts : g.Accepts args) :
-    ∃ d, p.Means args d ∧ g.eval args = some d := by
+    ∃ ds, p.Means args ds ∧ g.eval args = some ds := by
   simp only [checkSource, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨ordered, _⟩, named⟩, h⟩ := h
   generalize g.names = names at named h
   split at h
   · rename_i q built
-    simp only [Bool.and_eq_true, Option.any_eq_true, beq_iff_eq] at h
-    obtain ⟨shaped, found, h, root⟩ := h
+    simp only [Bool.and_eq_true, Option.any_eq_true, beq_iff_eq, List.all_eq_true] at h
+    obtain ⟨shaped, found, h, roots⟩ := h
     have accepts' : q.Accepts args := by
       simp only [Program.graph, Option.map_eq_some_iff] at built
       obtain ⟨_, _, rfl⟩ := built
       exact accepts
-    have shape := q.shapes_sound args accepts' q.root
-    rw [shape, Option.isSome_map] at shaped
-    obtain ⟨d, value⟩ := Option.isSome_iff_exists.mp shaped
-    refine ⟨d, ⟨depth, q, by rw [accepts.1, accepts.2]; exact built, value⟩, ?_⟩
+    obtain ⟨ds, value⟩ := mapM_some (f := fun r => (q.values args)[r]?.join) q.roots fun r mem => by
+      have := shaped r mem
+      rwa [q.shapes_sound args accepts' r, Option.isSome_map] at this
+    refine ⟨ds, ⟨depth, q, by rw [accepts.1, accepts.2]; exact built, value⟩, ?_⟩
     have same := places_value g args names ordered named q.nodes [] found [] rfl h
-    have at_ : (found.map fun i => (g.values args)[i]?.join)[q.root]? = (q.values args)[q.root]? := by
+    rw [← value, Graph.eval]
+    refine (mapM_same (fun r r' eq => ?_) _ _ roots).symm
+    have at_ : (found.map fun i => (g.values args)[i]?.join)[r]? = (q.values args)[r]? := by
       rw [same]; rfl
-    rw [List.getElem?_map, root, Option.map_some, first_value g args names ordered named] at at_
-    rw [← at_, Option.join_some] at value
-    exact value
+    rw [List.getElem?_map, eq, Option.map_some, first_value g args names ordered named] at at_
+    rw [← at_, Option.join_some]
   · contradiction
 
 end Scone

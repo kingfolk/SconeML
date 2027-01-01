@@ -9,7 +9,7 @@ private def one : List (Datum Word) := [Scone.scalar 5, Scone.scalar 7]
 private def vector (xs : List Word) : Datum Word := tabulate [xs.length] fun cs => xs.getD (cs.getD 0 0) 0
 private def tensor (s : Shape) : Datum Word := tabulate s fun cs => BitVec.ofNat 32 (position s cs)
 private def run (body : Term) (args : List (Datum Word) := one) : Option (Shape × List Word) :=
-  ((Program.mk ["x", "y"] body).eval 16 args).map fun d => (d.shape, d.elements)
+  (single ((Program.mk ["x", "y"] body).eval 16 args)).map fun d => (d.shape, d.elements)
 
 #guard run (add x y) == some ([], [12])
 #guard run (.var "z") == none
@@ -70,9 +70,9 @@ private def shape (f : Form) (s : Shape) : Option Shape :=
 #guard ((Program.mk ["x", "x"] x).eval 16 one).isNone
 
 -- (x + y) * (x + y), with the sum shared or built twice.
-private def shared : Graph := ⟨.i32, [[], []], 3,
+private def shared : Graph := ⟨.i32, [[], []], [3],
   [.input 0, .input 1, .binary (.each .add) 0 1, .binary (.each .mul) 2 2]⟩
-private def twice : Graph := ⟨.i32, [[], []], 4,
+private def twice : Graph := ⟨.i32, [[], []], [4],
   [.input 0, .input 1, .binary (.each .add) 0 1, .binary (.each .add) 0 1, .binary (.each .mul) 2 3]⟩
 private def square : Program := ⟨["x", "y"], .bind [("s", add x y)] (mul (.var "s") (.var "s"))⟩
 private def expanded : Program := ⟨["x", "y"], mul (add x y) (add x y)⟩
@@ -84,11 +84,46 @@ private def expanded : Program := ⟨["x", "y"], mul (add x y) (add x y)⟩
 #guard !checkSource shared ⟨["y", "x"], expanded.body⟩
 #guard !checkSource shared ⟨["x"], expanded.body⟩
 #guard !checkSource shared ⟨["x", "y", "z"], expanded.body⟩
-#guard !checkSource { shared with root := 2 } square
+#guard !checkSource { shared with roots := [2] } square
 #guard !checkSource { shared with inputs := [[2], [3]] } square
 
+-- Several results. They are the nodes of the text in its order, and nothing else has the
+-- same value and another place.
+private def all (body : Term) : Option (List (List Word)) :=
+  ((Program.mk ["x", "y"] body).eval 16 one).map fun ds => ds.map Datum.elements
+private def s := Term.var "s"
+#guard all (.tuple [x, add x y, x]) == some [[5], [12], [5]]
+#guard all (.tuple []) == some []
+#guard all (.tuple [x]) == all x
+#guard all (.split ["a", "b"] (.tuple [y, x]) (add (.var "a") (mul (.var "b") (.var "b")))) == some [[32]]
+-- The names are bound together: the second part still sees the outer x.
+#guard all (.split ["x", "y"] (.tuple [y, x]) (.tuple [x, y])) == some [[7], [5]]
+#guard all (.define "f" ["a"] (.tuple [.var "a", mul (.var "a") (.var "a")]) (.call "f" [y])) == some [[7], [49]]
+#guard all (.define "f" ["a"] (.tuple [.var "a", y]) (.split ["p", "q"] (.call "f" [x]) (add (.var "p") (.var "q")))) ==
+  some [[12]]
+-- The number of names has to fit, and the names have to differ.
+#guard all (.split ["a", "b", "c"] (.tuple [y, x]) x) == none
+#guard all (.split ["a"] (.tuple [y, x]) x) == none
+#guard all (.split ["a", "a"] (.tuple [y, x]) x) == none
+-- A tuple is not an operand, an argument, a part of a tuple or the value of one name.
+private def pair := Term.tuple [x, y]
+#guard all (add pair x) == none
+#guard all (.unary (.sum none false) pair) == none
+#guard all (.tuple [pair, x]) == none
+#guard all (.bind [("s", pair)] x) == none
+#guard all (.define "f" ["a"] x (.call "f" [pair])) == none
+private def results (roots : List Nat) := { shared with roots }
+#guard checkSource (results [3, 2, 0]) ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, x])⟩
+#guard !checkSource (results [2, 3, 0]) ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, x])⟩
+#guard !checkSource (results [3, 2, 1]) ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, x])⟩
+#guard !checkSource (results [3, 2]) ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, x])⟩
+#guard !checkSource (results [3, 2, 0, 0]) ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, x])⟩
+-- A result that is shared in the graph can be written twice in the text.
+#guard checkSource (results [3, 2, 2]) ⟨["x", "y"], .tuple [mul (add x y) (add x y), add x y, add x y]⟩
+#guard checkSource { twice with roots := [4, 2, 3] } ⟨["x", "y"], .bind [("s", add x y)] (.tuple [mul s s, s, s])⟩
+
 -- A sum, a transpose and its reverse are different nodes.
-private def view (op : Unary) : Graph := ⟨.i32, [[2, 2]], 1, [.input 0, .unary op 0]⟩
+private def view (op : Unary) : Graph := ⟨.i32, [[2, 2]], [1], [.input 0, .unary op 0]⟩
 private def written (f : Form) : Program := ⟨["x"], .unary f x⟩
 #guard checkSource (view (.transpose [1, 0])) (written (.transpose none))
 #guard checkSource (view (.transpose [1, 0])) (written (.transpose (some [-1, 0])))
@@ -101,7 +136,7 @@ private def written (f : Form) : Program := ⟨["x"], .unary f x⟩
 #guard !checkSource (view (.sumAxis 1)) (written (.sum (some 1) true))
 #guard !checkSource (view .sum) (written (.sum (some 0) false))
 private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
-  ⟨.i32, [s], 2, [.input 0, .unary op 0, .unary (.reshape t) 1]⟩
+  ⟨.i32, [s], [2], [.input 0, .unary op 0, .unary (.reshape t) 1]⟩
 #guard checkSource (kept [2, 2] (.sumAxis 1) [2, 1]) (written (.sum (some 1) true))
 #guard !checkSource (kept [2, 2] (.sumAxis 1) [1, 2]) (written (.sum (some 1) true))
 #guard checkSource (kept [2, 2] .sum [1, 1]) (written (.sum none true))
@@ -113,7 +148,7 @@ private def kept (s : Shape) (op : Unary) (t : Shape) : Graph :=
 
 -- A literal has the type of the tensors.
 private def plus (t : Element) (k : Word) : Graph :=
-  ⟨t, [[2]], 2, [.input 0, .constant k, .binary (.each .add) 0 1]⟩
+  ⟨t, [[2]], [2], [.input 0, .constant k, .binary (.each .add) 0 1]⟩
 private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.number t k)⟩
 #guard run (add x (.number .i32 2)) == some ([], [7])
 #guard run (add x (.number .f32 2)) == none
@@ -123,7 +158,7 @@ private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.numb
 #guard !checkSource (plus .f32 0) (literal .f32 0x80000000)
 -- The operands of a matrix product have an order.
 private def product (a b : Nat) : Graph :=
-  ⟨.f32, [[2, 2], [2, 2]], 2, [.input 0, .input 1, .binary .matmul a b]⟩
+  ⟨.f32, [[2, 2], [2, 2]], [2], [.input 0, .input 1, .binary .matmul a b]⟩
 #guard checkSource (product 0 1) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 #guard !checkSource (product 1 0) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 #guard !checkSource (product 0 1) ⟨["x", "y"], .binary (.each .mul) (.var "x") (.var "y")⟩
@@ -134,8 +169,8 @@ private def product (a b : Nat) : Graph :=
 #guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 0) false))
 
 -- Without a gradient, the meaning is the value of the text.
-example (d : Datum Word) : square.Means one d ↔ ∃ depth, square.eval depth one = some d :=
-  square.means_eval rfl one d
+example (ds : List (Datum Word)) : square.Means one ds ↔ ∃ depth, square.eval depth one = some ds :=
+  square.means_eval rfl one ds
 
 /-- info: 'Scone.Program.means_eval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Program.means_eval

@@ -4,15 +4,20 @@ open Scone
 private def tensor (s : Shape) (xs : List Word) : Datum Word := tabulate s fun cs => xs.getD (position s cs) 0
 private def vector (xs : List Word) : Datum Word := tensor [xs.length] xs
 private def show_ (d : Option (Datum α)) : Option (Shape × List α) := d.map fun d => (d.shape, d.elements)
+private def value [Arithmetic α] (g : Graph) (args : List (Datum α)) := show_ (single (g.eval args))
 
 -- sum (x * y - 3) + sum x, with x and y of three elements.
-private def g : Graph := ⟨.i32, [[3], [3]], 7, [.input 0, .input 1, .binary (.each .mul) 0 1,
+private def g : Graph := ⟨.i32, [[3], [3]], [7], [.input 0, .input 1, .binary (.each .mul) 0 1,
   .constant 3, .binary (.each .sub) 2 3, .unary .sum 4, .unary .sum 0, .binary (.each .add) 5 6]⟩
 private def x : Datum Word := vector [1, 2, 3]
 private def y : Datum Word := vector [4, 5, 6]
-#guard show_ (g.eval [x, y]) == some ([], [29])
+#guard value g [x, y] == some ([], [29])
 #guard g.shapes == [some [3], some [3], some [3], some [], some [3], some [], some [], some []]
-#guard show_ ({ g with root := 4 }.eval [x, y]) == some ([3], [1, 7, 15])
+#guard value { g with roots := [4] } [x, y] == some ([3], [1, 7, 15])
+-- The results have the order of the roots, and one node can be several of them.
+#guard ({ g with roots := [7, 0, 4, 0] }.eval [x, y]).map (fun ds : List (Datum Word) => ds.map Datum.elements) ==
+  some [[29], [1, 2, 3], [1, 7, 15], [1, 2, 3]]
+#guard ({ g with roots := [7, 8] }.eval [x, y]).isNone
 
 -- Arithmetic wraps. The empty sum is zero.
 #guard show_ ((scalar (0x80000000 : Word)).binary (.each .sub) (scalar 1)) == some ([], [0x7fffffff])
@@ -66,8 +71,8 @@ private def cube := tabulate [2, 3, 4] fun cs => BitVec.ofNat 32 (cs.foldl (10 *
   some ([4, 2, 3], 123)
 
 -- A use before the definition has no value.
-#guard show_ ((⟨.i32, [], 0, [.binary (.each .add) 1 1, .constant 1]⟩ : Graph).eval ([] : List (Datum Word))) == none
-#guard !(⟨.i32, [], 0, [.binary (.each .add) 1 1, .constant 1]⟩ : Graph).ordered
+#guard value ⟨.i32, [], [0], [.binary (.each .add) 1 1, .constant 1]⟩ ([] : List (Datum Word)) == none
+#guard !(⟨.i32, [], [0], [.binary (.each .add) 1 1, .constant 1]⟩ : Graph).ordered
 
 -- Numbers that are the text of their computation show the order of operations.
 private def Symbol := String
@@ -75,9 +80,9 @@ private instance : ToString Symbol := inferInstanceAs (ToString String)
 private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", nofun, nofun⟩
 private instance : BEq Symbol := inferInstanceAs (BEq String)
 private def names (s : Shape) (xs : List String) : Datum Symbol := tabulate s fun cs => xs.getD (position s cs) ""
-private def f : Graph := ⟨.f32, [[2], []], 4, [.input 0, .input 1, .constant 0x3f800000,
+private def f : Graph := ⟨.f32, [[2], []], [4], [.input 0, .input 1, .constant 0x3f800000,
   .binary (.each .mul) 0 1, .binary (.each .sub) 3 2]⟩
-#guard show_ (f.eval [names [2] ["a", "b"], names [] ["c"]]) ==
+#guard value f [names [2] ["a", "b"], names [] ["c"]] ==
   some ([2], ["((a mul c) sub 3f800000)", "((b mul c) sub 3f800000)"])
 -- An element of a matrix product adds the products along a row and a column.
 private def left := names [2, 2] ["a", "b", "c", "d"]
@@ -93,7 +98,7 @@ private def left := names [2, 2] ["a", "b", "c", "d"]
 #guard show_ (left.binary .matmul (names [2] ["x", "y"])) == none
 #guard show_ (left.binary .matmul (names [1, 2, 1] ["x", "y"])) == none
 #guard show_ ((tensor [1, 1] [2]).binary .matmul (tensor [1, 1] [3])) == none  -- i32 has none
-#guard Graph.shapes ⟨.f32, [[2, 3], [3, 4]], 2, [.input 0, .input 1, .binary .matmul 0 1,
+#guard Graph.shapes ⟨.f32, [[2, 3], [3, 4]], [2], [.input 0, .input 1, .binary .matmul 0 1,
   .binary .matmul 1 0]⟩ == [some [2, 3], some [3, 4], some [2, 4], none]
 -- A sum adds neighbours until one number is left, and then zero.
 private def summed (xs : List String) : Option (Shape × List String) :=
@@ -108,8 +113,8 @@ private def summed (xs : List String) : Option (Shape × List String) :=
 #guard show_ (left.unary (.sumAxis 0)) == some ([2], ["((a add c) add 00000000)", "((b add d) add 00000000)"])
 #guard show_ (left.unary (.sumAxis 1)) == some ([2], ["((a add b) add 00000000)", "((c add d) add 00000000)"])
 #guard show_ ((names [2, 1] ["a", "b"]).unary (.transpose [1, 0])) == some ([1, 2], ["a", "b"])
-#guard Graph.shapes ⟨.f32, [[2]], 1, [.input 0, .unary .sum 0]⟩ == [some [2], some []]
-#guard Graph.shapes ⟨.f32, [[2, 3]], 1, [.input 0, .unary (.sumAxis 1) 0]⟩ == [some [2, 3], some [2]]
+#guard Graph.shapes ⟨.f32, [[2]], [1], [.input 0, .unary .sum 0]⟩ == [some [2], some []]
+#guard Graph.shapes ⟨.f32, [[2, 3]], [1], [.input 0, .unary (.sumAxis 1) 0]⟩ == [some [2, 3], some [2]]
 
 -- The theorems use nothing but the standard axioms of Lean. In particular
 -- there is no `sorry`, and no proof trusts compiled code.

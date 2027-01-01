@@ -43,10 +43,11 @@ private def readElement : String → Option Element
   | _ => none
 
 private def readGraph (arg : String) : Option Graph := do
-  let [element, inputs, root, nodes] := arg.splitOn ";" | none
+  let [element, inputs, roots, nodes] := arg.splitOn ";" | none
   let nodes := fields "," nodes
   guard (nodes.length ≤ 256)
-  return ⟨← readElement element, ← (fields "," inputs).mapM readShape, ← root.toNat?, ← nodes.mapM readNode⟩
+  return ⟨← readElement element, ← (fields "," inputs).mapM readShape, ← (fields "," roots).mapM String.toNat?,
+    ← nodes.mapM readNode⟩
 
 private def readPairs : List Nat → Option (List (Nat × Nat))
   | [] => some []
@@ -125,9 +126,10 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "fun", .atom f, .list params, body, rest] =>
       return .define f (← params.mapM readName) (← readTerm n body) (← readTerm n rest)
     | .list (.atom "call" :: .atom f :: args) => return .call f (← args.mapM (readTerm n))
-    | .list [.atom "grad", loss, .atom x] => return .grad (← readTerm n loss) x
-    | .list [.atom "grads", .list ys, loss, .list xs, body] =>
-      return .grads (← ys.mapM readName) (← readTerm n loss) (← xs.mapM readName) (← readTerm n body)
+    | .list (.atom "grad" :: loss :: xs) => return .grad (← readTerm n loss) (← xs.mapM readName)
+    | .list (.atom "tuple" :: ts) => return .tuple (← ts.mapM (readTerm n))
+    | .list [.atom "split", .list ys, a, body] =>
+      return .split (← ys.mapM readName) (← readTerm n a) (← readTerm n body)
     | _ => none
 
 private def readProgram (arg : String) : Option (Option Program) := do
@@ -136,13 +138,14 @@ private def readProgram (arg : String) : Option (Option Program) := do
   return some ⟨← params.mapM readName, ← readTerm depth body⟩
 
 def readEvidence (args : List String) : Option Evidence := do
-  let _ :: source :: graph :: slot :: result :: rest := args | none
+  let _ :: source :: graph :: slots :: shapes :: rest := args | none
   let count := rest.length / 3
   guard (count ≤ 128)
   let (steps, texts) := rest.splitAt count
   let (code, sources) := texts.splitAt count
-  return ⟨← readProgram source, ← readGraph graph,
-    ⟨← steps.mapM readStep, ← slot.toNat?, ← readShape result⟩, code, sources⟩
+  let slots ← (fields "," slots).mapM String.toNat?
+  let shapes ← (fields "," shapes).mapM readShape
+  return ⟨← readProgram source, ← readGraph graph, ⟨← steps.mapM readStep, slots.zip shapes⟩, code, sources⟩
 
 private def readEvent (arg : String) : Option Event := do
   let kind :: fields := arg.splitOn ":" | none
@@ -201,7 +204,7 @@ def valueText (args : List String) : Option String := do
   let g ← readGraph graph
   guard (g.text = graph ∧ g.ordered ∧ inputs.length = g.inputs.length)
   let inputs ← (g.inputs.zip inputs).mapM fun (s, text) => readDatum g.element s text
-  return "".intercalate ((← g.eval inputs).elements.map fun x => hex (bits x))
+  return ",".intercalate ((← g.eval inputs).map fun d => "".intercalate (d.elements.map fun x => hex (bits x)))
 
 /-! ## The verdict -/
 
@@ -251,15 +254,15 @@ theorem accepted_text (trace : String) (rest : List String)
 
 /-- The theorem about the whole path. The binding has a program, a graph, a plan
 with its code, and the events of a run, and gives their text to the checker. If
-the checker accepts it, the program has a value for all inputs of the declared
-shapes, and a result that such a run returns is this value: for every order of the
-loads and stores of all threads, whatever the memory held before, and also if some
-stages may fail.
+the checker accepts it, the program has its values for all inputs of the declared
+shapes, and the results that such a run returns are these values, in the order of the
+text: for every order of the loads and stores of all threads, whatever the memory held
+before, and also if some stages may fail.
 
-The value is that of the definition in Semantics.lean and Float.lean, for i32 and f32
+The values are those of the definition in Semantics.lean and Float.lean, for i32 and f32
 numbers. So for f32 the result has these bits, on the host and on the device and in a
 plan that uses both. Only the bits of a NaN are open: all of them are one number here.
-If the program has a gradient, its value is that of the nodes in Gradient.lean, of which
+If the program has a gradient, its values are those of the nodes in Gradient.lean, of which
 Derivative.lean proves that they compute the derivatives without rounding.
 
 The hypothesis `Rounds` is about the device: a single `+`, `-` or `*` of float gives what
@@ -276,14 +279,14 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
     ∃ stages, compile e.graph e.plan = some stages ∧
       ∀ inputs : List (Datum (e.graph.element.Number)),
         inputs.map Datum.shape = e.graph.inputs →
-        ∃ value, program.Means inputs value ∧ value.shape = e.plan.shape ∧
+        ∃ values, program.Means inputs values ∧ values.map Datum.shape = e.plan.results.map Prod.snd ∧
           ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool)
             (memory : Flat (e.graph.element.Number)),
             Printed e.graph.element held stages 1 → Complete e.graph.element turns stages 1 →
             let result := process e.plan stages held turns (layout (blocks events)) success
               inputs memory
-            (∀ v, result = some v → v = value.elements) ∧
-            (succeeds success stages 1 = true → result = some value.elements) := by
+            (∀ vs, result = some vs → vs = values.map Datum.elements) ∧
+            (succeeds success stages 1 = true → result = some (values.map Datum.elements)) := by
   obtain ⟨f, events', plain', text, trace, valid⟩ := accepted_text _ _ accepted
   obtain rfl := Evidence.unique f e plain' plain text
   obtain rfl := trace_unique events' events trace

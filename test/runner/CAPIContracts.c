@@ -330,6 +330,20 @@ static void checked_graph(void) {
   ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
   assert(strcmp(graph, "2x3;2;0:0,13:0:1:0,5:1:0") == 0);
   sconeml_program_release(p);
+  /* Several results have their order, and one node can be several of them. */
+  size_t results[65] = {sum, m, sum};
+  ok(sconeml_builder_finish_many(b, results, 3, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;2,0,2;0:0,13:0:1:0,5:1:0") == 0);
+  sconeml_program_release(p);
+  for (size_t i = 0; i < 65; ++i)
+    results[i] = m;
+  ok(sconeml_builder_finish_many(b, results, 64, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  sconeml_program_release(p);
+  ok(sconeml_builder_finish_many(b, results, 65, &p, &e));
+  bad(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  sconeml_program_release(p);
   sconeml_builder_release(b);
 }
 

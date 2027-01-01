@@ -80,8 +80,9 @@ let same_graph text graph =
   let answer = Option.value ~default:"missing" (defined_graph text signature) in
   require (answer = graph) (Printf.sprintf "the graph of %s is %s, not %s" text answer graph)
 
-(* Runs all placements and all ways to share stages and buffers. *)
-let check ?(configs=configs) ?(options=options) ?source dtype name program inputs expected_shape expected =
+(* Runs all placements and all ways to share stages and buffers. Each expected result has a
+   shape and its elements. *)
+let check_all ?(configs=configs) ?(options=options) ?source dtype name program inputs expected =
   let first = ref (source <> None) in
   List.iter (fun (map,reduce) ->
     List.iter (fun (fuse,reuse) ->
@@ -91,9 +92,13 @@ let check ?(configs=configs) ?(options=options) ?source dtype name program input
           V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype (Array.map (fun (n,x) -> n,shape x) inputs) source in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
         if !first then (first := false; same_graph (List.nth (V.evidence plan) 1) (List.nth (V.evidence plan) 2));
-        let result = V.execute plan inputs in
-        require (shape result = expected_shape && agree dtype (bits result) expected)
+        let results = if Array.length expected = 1 then [|V.execute plan inputs|] else V.execute_all plan inputs in
+        require (Array.length results = Array.length expected && Array.for_all2 (fun result (expected_shape,expected) ->
+            shape result = expected_shape && agree dtype (bits result) expected) results expected)
           (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) configs
+let check ?configs ?options ?source dtype name program inputs expected_shape expected =
+  check_all ?configs ?options ?source dtype name program inputs [|expected_shape,expected|]
+let computed results = Array.map (fun x -> shape x,bits x) results
 
 (* Twelve inputs do not fit into one stage. *)
 let wide_program () =
@@ -247,7 +252,11 @@ let random_programs numbers total =
           append (Pair (op,a,b)) (tabulate shape (fun place -> f (at value place) (at other place)))
         | _ -> ()
     done;
-    let made = List.rev !made and shape,expected = !pool.(Array.length !pool - 1) in
+    (* Any values can be results, inputs and the same one twice too. *)
+    let last = Array.length !pool - 1 in
+    let roots = if index mod 3 > 0 then [|last|] else
+      Array.init (2 + int 4) (fun _ -> if int 3 = 0 then last else int (last+1)) in
+    let made = List.rev !made and expected = Array.map (Array.get !pool) roots in
     let define builder =
       let nodes = List.fold_left (fun nodes node -> Array.append nodes [|match node with
         | Word k -> constant builder k
@@ -259,7 +268,7 @@ let random_programs numbers total =
         | Reshaped (shape,a) -> reshape ~shape nodes.(a)
         | Repeated (shape,a) -> broadcast ~shape nodes.(a)|])
         (Array.mapi (fun i _ -> input builder i) shapes) made in
-      nodes.(Array.length nodes - 1) in
+      Array.map (Array.get nodes) roots in
     let names = Array.mapi (fun i _ -> name i) shapes in
     let numbers ns = "(" ^ String.concat " " (Array.to_list (Array.map string_of_int ns)) ^ ")" in
     let _,text = List.fold_left (fun (i,text) node ->
@@ -276,19 +285,20 @@ let random_programs numbers total =
         | Reshaped (shape,a) -> Printf.sprintf "(reshape %s (var %s))" (numbers shape) (name a)
         | Repeated (shape,a) -> Printf.sprintf "(broadcast %s (var %s))" (numbers shape) (name a)) rest))
       (Array.length shapes,Fun.id) made in
-    let last = name (Array.length !pool - 1) in
+    let results = Array.to_list (Array.map (fun i -> Printf.sprintf "(var %s)" (name i)) roots) in
     let text = Printf.sprintf "(program (%s) %s)" (String.concat " " (Array.to_list names))
-      (text (Printf.sprintf "(var %s)" last)) in
-    let definition = Kernel.make names define in
+      (text (match results with [result] -> result | _ -> "(tuple " ^ String.concat " " results ^ ")")) in
+    let definition = Kernel.make_all names define in
     let p = Kernel.compile dtype (Array.mapi (fun i shape -> name i,shape) shapes) definition in
     let source = if index mod 2 = 0 then Some (V.source text definition) else None in
     let configs = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
     let inputs = Array.mapi (fun i shape -> name i,tensor dtype ~shape data.(i)) shapes in
     (try
       (* An ordinary program, which computes f32 in another way. *)
-      if float then require (agree dtype (bits (execute p inputs)) expected) "the ordinary program differs";
-      check ~configs ~options:[List.nth options (index mod 4)] ?source dtype (Printf.sprintf "random program %d" index)
-        p inputs shape expected
+      if float then require (Array.for_all2 (fun x (_,expected) -> agree dtype (bits x) expected)
+        (execute_all p inputs) expected) "the ordinary program differs";
+      check_all ~configs ~options:[List.nth options (index mod 4)] ?source dtype (Printf.sprintf "random program %d" index)
+        p inputs expected
      with exn -> failwith (Printf.sprintf "random program %d of seed %d, %s: %s" index Generated_sources.seed text
        (Printexc.to_string exn)));
     close_program p
@@ -302,7 +312,7 @@ let numbers = [|"w",1.;"c",1.5;"s",1.;"t",0x1p-24|]
 let gradient_programs () =
   let text_of signature body = Printf.sprintf "(program (%s) %s)"
     (String.concat " " (Array.to_list (Array.map fst signature))) body in
-  let used = ref 0 and repeated = ref 0 and several = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
+  let used = ref 0 and repeated = ref 0 and several = ref 0 and complete = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
   let int = Random.State.int state in
   let same ?(places=V.[Host,Host]) ?options name signature source definition =
     let p = Kernel.compile F32 signature definition in
@@ -311,8 +321,7 @@ let gradient_programs () =
         (Array.init (Array.fold_left ( * ) 1 shape) (fun _ -> match int 40 with
           | 0 -> -0. | 1 -> 1e-30 | 2 -> 1e30
           | _ -> Float.of_int (int 2001 - 1000) /. 300.))) signature in
-      let oracle = execute p inputs in
-      check ~configs:places ?options ~source F32 name p inputs (shape oracle) (bits oracle)) in
+      check_all ~configs:places ?options ~source F32 name p inputs (computed (execute_all p inputs))) in
   let model = [|"x",[|4;3|];"target",[|4;1|];"w",[|3;1|]|] and scalars = Array.map (fun (x,_) -> x,[||]) numbers in
   List.iter (fun (name,signature,source,definition) -> same ~places:configs name signature source definition) [
     "a step of the linear model",model,
@@ -409,36 +418,148 @@ let gradient_programs () =
     let loss = Array.length !pool - 1 in
     let inputs = List.sort_uniq compare (snd !pool.(loss)) in
     let one () = if inputs = [] || int 8 = 0 then int (Array.length signature) else List.nth inputs (int (List.length inputs)) in
-    (* Of several gradients the program uses one, and the checker looks for the others too. *)
+    (* Of several gradients the program uses one, and the checker looks for the others too. Or the
+       loss and something from each of them are its results. *)
     let ws = Array.init (1 + int 3) (fun _ -> one ()) in
     let chosen = int (Array.length ws) in
     let w = ws.(chosen) in
     if List.mem w inputs then incr used;
     if Array.length ws > 1 then incr several;
+    let all = Array.length ws > 1 && int 2 = 0 in
+    if all then incr complete;
     let step = int 2 = 0 in
     let names = Array.map fst signature in
     let define builder =
       let nodes = List.fold_left (fun nodes (_,node) -> Array.append nodes [|node builder nodes|])
         (Array.mapi (fun i _ -> input builder i) signature) (List.rev !made) in
-      let g = (gradients nodes.(loss) (Array.map (Array.get nodes) ws)).(chosen) in
-      if step then sub nodes.(w) g else g in
-    let single = Array.length ws = 1 in
-    let g = if single then Printf.sprintf "(grad (var v%d) v%d)" loss w else Printf.sprintf "(var g%d)" chosen in
-    let body = if step then Printf.sprintf "(sub %s %s)" (name w) g else g in
-    let all letter f = String.concat " " (List.mapi (fun i w -> Printf.sprintf "%s%d" letter (f i w)) (Array.to_list ws)) in
-    let body = if single then body else
-      Printf.sprintf "(grads (%s) (var v%d) (%s) %s)" (all "g" (fun i _ -> i)) loss (all "v" (fun _ w -> w)) body in
+      let gs = gradients nodes.(loss) (Array.map (Array.get nodes) ws) in
+      let result i = if step then sub nodes.(ws.(i)) gs.(i) else gs.(i) in
+      if all then Array.append [|nodes.(loss)|] (Array.init (Array.length ws) result) else [|result chosen|] in
+    let each f = String.concat " " (List.mapi f (Array.to_list ws)) in
+    let gradient = Printf.sprintf "(grad (var v%d) %s)" loss (each (fun _ w -> Printf.sprintf "v%d" w)) in
+    let result g w = if step then Printf.sprintf "(sub %s %s)" (name w) g else g in
+    let body = if Array.length ws = 1 then result gradient w else
+      let result i w = result (Printf.sprintf "(var g%d)" i) w in
+      Printf.sprintf "(split (%s) %s %s)" (each (fun i _ -> Printf.sprintf "g%d" i)) gradient
+        (if all then Printf.sprintf "(tuple (var v%d) %s)" loss (each result) else result chosen w) in
     let _,body = List.fold_left (fun (i,body) (text,_) -> i-1,Printf.sprintf "(let ((v%d %s)) %s)" i text body)
       (loss,body) !made in
     let places = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
-    let definition = Kernel.make names define in
+    let definition = Kernel.make_all names define in
     try same ~places ~options:[List.nth options (index mod 4)] "a random gradient" signature
       (V.source (text_of signature body) definition) definition
     with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
   require (!used > 75) (Printf.sprintf "only %d losses use the input" !used);
   require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated);
-  require (!several > 75) (Printf.sprintf "only %d programs have several gradients" !several)
+  require (!several > 75) (Printf.sprintf "only %d programs have several gradients" !several);
+  require (!complete > 30) (Printf.sprintf "only %d programs give all of their gradients" !complete)
+
+(* Programs with several results: their order, shapes and values. *)
+let several_results () =
+  let same : type p. p dtype -> string -> (string * int array) array -> p V.source -> p Kernel.t -> unit =
+    fun dtype name signature source definition ->
+    let p = Kernel.compile dtype signature definition in
+    Fun.protect ~finally:(fun () -> close_program p) (fun () ->
+      let inputs = Array.map (fun (name,shape) -> name,tensor dtype ~shape (Array.init (count shape)
+        (fun i -> if Dtype dtype = Dtype I32 then Int32.of_int (i*i - 7*i + 3) else Int32.bits_of_float (float (i*i mod 17 - 7) /. 3.)))) signature in
+      check_all ~source dtype name p inputs (computed (execute_all p inputs))) in
+  let ints name shapes source definition = same I32 name shapes source definition in
+  let pair = [|"x",[|3;4|];"y",[|4|]|] in
+  List.iter (fun (name,source,definition) -> ints name pair source definition) [
+    "two stages",[%verified fun x y -> let a = x + y in a, a * 3 - x],[%scone fun x y -> let a = x + y in a, a * 3 - x];
+    "the later value first",[%verified fun x y -> let a = x + y in a * 3 - x, a],[%scone fun x y -> let a = x + y in a * 3 - x, a];
+    "three of one shape",[%verified fun x y -> x - y, x * y, y - x],[%scone fun x y -> x - y, x * y, y - x];
+    "an input, a number and one value twice",[%verified fun x y -> let a = x * y in a, y, 5, x, a],
+      [%scone fun x y -> let a = x * y in a, y, 5, x, a];
+    "a number that is used",[%verified fun x y -> let k = 7 in let a = x * k in k, a + y],
+      [%scone fun x y -> let k = 7 in let a = x * k in k, a + y];
+    "views of an input and of a result",
+      [%verified fun x y -> let a = x + y in transpose x, a, transpose a, reshape ~shape:[|2;-1|] a, broadcast ~shape:[|2;4|] y],
+      [%scone fun x y -> let a = x + y in transpose x, a, transpose a, reshape ~shape:[|2;-1|] a, broadcast ~shape:[|2;4|] y];
+    "sums and their terms",[%verified fun x y -> let a = x * y in sum a, a, sum ~axis:0 a, sum ~axis:1 ~keep:true a, sum (a - y)],
+      [%scone fun x y -> let a = x * y in sum a, a, sum ~axis:0 a, sum ~axis:1 ~keep:true a, sum (a - y)];
+    "a function with two values",[%verified fun x y -> let f a b = a + b, a - b in let p, q = f x y in let q, _ = f q p in q, p],
+      [%scone fun x y -> let f a b = a + b, a - b in let p, q = f x y in let q, _ = f q p in q, p];
+    "names for a tuple",[%verified fun x y -> let x, y = y, x in x * 2, y * x],[%scone fun x y -> let x, y = y, x in x * 2, y * x]];
+  ints "no elements" [|"x",[|0;3|]|] [%verified fun x -> x + 1, sum x, sum ~axis:0 x] [%scone fun x -> x + 1, sum x, sum ~axis:0 x];
+  (* A step for two parameters with momentum: the loss of the old ones, and the new state. *)
+  List.iter (fun rows ->
+    let signature = [|"x",[|rows;3|];"target",[|rows;2|];"w",[|3;2|];"b",[|2|];"vw",[|3;2|];"vb",[|2|]|] in
+    same F32 "a step with momentum" signature
+      [%verified fun x target w b vw vb ->
+        let error = matmul x w + b - target in let loss = sum (error * error) in
+        let dw, db = grad loss (w, b) in let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+        loss, w + vw, b + vb, vw, vb]
+      [%scone fun x target w b vw vb ->
+        let error = matmul x w + b - target in let loss = sum (error * error) in
+        let dw, db = grad loss (w, b) in let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+        loss, w + vw, b + vb, vw, vb]) [1;2;5];
+  same F32 "only the gradients" [|"x",[|4;3|];"w",[|3|]|]
+    [%verified fun x w -> grad (sum (x*w*w)) (w, x)] [%scone fun x w -> grad (sum (x*w*w)) (w, x)];
+  (* The checker compares the order with the text. Nothing else can: the shapes are equal. *)
+  let signature = [|"x",[|4|]|] in
+  let right = [%verified fun x -> let a = x + 1 in let b = sum (a * a) in a, x - b] in
+  let compile ?map ?reduce ?fuse ?reuse source = V.compile_source ~checker ?map ?reduce ?fuse ?reuse I32 signature source in
+  let plan = compile ~fuse:false right in
+  let arguments = Array.of_list (V.evidence plan) in
+  V.close plan;
+  let text = arguments.(1) in
+  List.iter (fun (what,definition) ->
+    match V.close (compile (V.source text definition)) with
+    | () -> failwith (what ^ " were accepted")
+    | exception Invalid_argument reason ->
+      require (String.starts_with ~prefix:"independent checker rejected scone14 evidence: inconsistent" reason) reason) [
+    "swapped results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in x - b, a];
+    "two equal results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in let _ = x - b in a, a];
+    "more results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in a, x - b, a]];
+  let changed i f = let args = Array.copy arguments in args.(i) <- f args.(i); args in
+  let swap text = String.concat "," (List.rev (String.split_on_char ',' text)) in
+  require (swap arguments.(3) <> arguments.(3)) "both results have one slot";
+  replay arguments true;
+  replay ~what:"results from swapped slots" (changed 3 swap) false;
+  (* Without its first result the program can write the last stage where a was. The same stages are
+     wrong if a is a result, although no stage reads it again. *)
+  let single = compile ~fuse:false (V.source
+    "(program (x) (let ((a (add (var x) (int 1)))) (let ((b (sum (mul (var a) (var a))))) (sub (var x) (var b)))))"
+    [%scone fun x -> let a = x + 1 in let b = sum (a * a) in x - b]) in
+  let reused = Array.of_list (V.evidence single) in
+  V.close single;
+  let steps = (Array.length reused - 5) / 3 in
+  let slot step = List.nth (String.split_on_char ':' reused.(5+step)) 3 in
+  let first = slot 0 and last = reused.(3) in
+  require (last = slot (steps-1)) "the last stage has no result";
+  let overwritten = List.exists (fun step -> slot step = first) (List.init (steps-1) succ) in
+  require overwritten "the slot of a is not used again";
+  let args = Array.copy reused in
+  args.(1) <- text; args.(2) <- arguments.(2); args.(3) <- first ^ "," ^ last; args.(4) <- arguments.(4);
+  replay reused true;
+  replay ~what:"a result that is written again" args false;
+  (* The evidence of a run has one read for each result, in their order. *)
+  List.iter (fun (map,reduce) ->
+    let plan = compile ~map ~reduce right in
+    let x = [|"x",vector [|1l;2l;3l;4l|]|] in
+    let results,evidence = V.execute_all_with_evidence plan x in
+    require (Array.map bits results = [|[|2l;3l;4l;5l|];[|-53l;-52l;-51l;-50l|]|]) "two results differ";
+    let args = Array.of_list evidence in
+    replay args true;
+    let events = Array.of_list (String.split_on_char ',' args.(1)) in
+    let seal = Option.get (Array.find_index ((=) "s") events) in
+    require (events.(seal-1).[0] = 'r' && events.(seal-2).[0] = 'r') "the results are not read at the end";
+    let traced events = Array.mapi (fun i arg -> if i = 1 then String.concat "," (Array.to_list events) else arg) args in
+    let swapped = Array.copy events in
+    swapped.(seal-1) <- events.(seal-2); swapped.(seal-2) <- events.(seal-1);
+    replay ~what:"swapped reads" (traced swapped) false;
+    replay ~what:"a missing read" (traced (Array.append (Array.sub events 0 (seal-1)) (Array.sub events seal (Array.length events-seal)))) false;
+    (* The functions for one result do not choose one of several. *)
+    List.iter (fun run -> match run () with
+      | exception Invalid_argument message -> require (message = "the program has several results; use execute_all") message
+      | (_ : i32 tensor) -> failwith "one of several results")
+      [(fun () -> V.execute plan x);(fun () -> fst (V.execute_with_evidence plan x));(fun () -> V.run plan (snd x.(0)))];
+    V.close plan) configs;
+  let one = compile [%verified fun x -> x * x] in
+  require (Array.map bits (V.execute_all one [|"x",vector [|1l;2l;3l;4l|]|]) = [|[|1l;4l;9l;16l|]|]) "one result differs";
+  V.close one
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -453,7 +574,7 @@ let gradient_graphs () =
     List.iter (fun (name,definition) -> match compile definition with
       | () -> failwith (Printf.sprintf "%s with %s was accepted" what name)
       | exception Invalid_argument reason ->
-        require (String.starts_with ~prefix:"independent checker rejected scone13 evidence: inconsistent" reason) reason) wrong in
+        require (String.starts_with ~prefix:"independent checker rejected scone14 evidence: inconsistent" reason) reason) wrong in
   (* A square matrix fits with and without its transpose. *)
   let model = [|"x",[|3;3|];"y",[|3;1|];"w",[|3;1|]|] in
   let linear = [%verified fun x y w -> let e = matmul x w - y in let loss = sum (e*e) in w - 0.05*grad loss w] in
@@ -585,16 +706,17 @@ let gradient_graphs () =
 
 (* Random programs that were written as OCaml text, see source_generator.ml. *)
 let generated () =
-  List.iteri (fun i (Generated_sources.Case { dtype;text;signature;inputs;shape;expected;verified;definition }) ->
+  List.iteri (fun i (Generated_sources.Case { dtype;text;signature;inputs;expected;verified;definition }) ->
     try
       let inputs = Array.map2 (fun (name,shape) x -> name,tensor dtype ~shape x) signature inputs in
       let p = Kernel.compile dtype signature definition in
       Fun.protect ~finally:(fun () -> close_program p) (fun () ->
-        let ordinary backend = require (agree dtype (bits (execute ~backend p inputs)) expected) "the ordinary program differs" in
+        let ordinary backend = require (Array.for_all2 (fun x (_,expected) -> agree dtype (bits x) expected)
+          (execute_all ~backend p inputs) expected) "the ordinary program differs" in
         ordinary CPU;
         if metal && i mod 8 < 2 then ordinary Metal;
         let configs = if metal && i mod 8 < 2 then [List.nth configs (i/8 mod 4)] else V.[Host,Host] in
-        check ~configs ~options:[List.nth options (i/2 mod 4)] ~source:verified dtype "the checked plan" p inputs shape expected)
+        check_all ~configs ~options:[List.nth options (i/2 mod 4)] ~source:verified dtype "the checked plan" p inputs expected)
     with exn -> failwith (Printf.sprintf "generated program %d of seed %d, %s: %s" i Generated_sources.seed text
       (Printexc.to_string exn))) Generated_sources.cases
 
@@ -1033,7 +1155,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone13 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone14 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -1097,9 +1219,11 @@ let () =
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
     "generated",generated; "gradients",(fun () -> gradient_programs (); gradient_graphs ());
+    "results",several_results;
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
+  if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in
   let chosen = if named = [] then parts else named in
   List.iter (fun (_,run) -> run ()) chosen;

@@ -10,23 +10,26 @@ private def stages : List Stage :=
     [3, 3]⟩]
 private def held (version : Nat) : Held := ⟨.i32, 3, none, if version = 1 then double else total⟩
 private instance : Metal.Device := ⟨fun _ x _ => x⟩  -- not used for i32
-private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true) :
-    Option (List Word) :=
-  process (t := .i32) ⟨[], 2, [3]⟩ stages held (fun _ => []) (layout bs) success
+private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true)
+    (results : List Nat := [2]) : Option (List (List Word)) :=
+  process (t := .i32) ⟨[], results.map fun slot => (slot, [3])⟩ stages held (fun _ => []) (layout bs) success
     [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun _ => old)
 
 private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩]
-#guard run good == some [3, 6, 9]
-#guard run good (old := 0) == some [3, 6, 9]
+#guard run good == some [[3, 6, 9]]
+#guard run good (old := 0) == some [[3, 6, 9]]
 #guard run good (success := (· != 1)) == none
+-- Several results, in the order of the plan. One failure takes all of them.
+#guard run good (results := [1, 2, 0]) == some [[2, 4, 6], [3, 6, 9], [1, 2, 3]]
+#guard run good (results := [1, 2]) (success := (· != 2)) == none
 -- Slot 1 overlaps the input, so that the second stage reads changed data.
-#guard run [⟨0, 0, 16, 0⟩, ⟨1, 4, 16, 0⟩, ⟨2, 32, 12, 0⟩] == some [3, 6, 10]
+#guard run [⟨0, 0, 16, 0⟩, ⟨1, 4, 16, 0⟩, ⟨2, 32, 12, 0⟩] == some [[3, 6, 10]]
 -- An output or an input that is too short, and a slot without memory.
 #guard run [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 8, 0⟩] == none
 #guard run [⟨0, 16, 8, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 #guard run [⟨0, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 
-private def graph : Graph := ⟨.i32, [[3]], 0, [.input 0]⟩
+private def graph : Graph := ⟨.i32, [[3]], [0], [.input 0]⟩
 #guard decide (Placed graph stages good)
 #guard !decide (Placed graph stages [⟨0, 0, 16, 0⟩, ⟨1, 4, 16, 0⟩, ⟨2, 32, 12, 0⟩])
 #guard !decide (Placed graph stages [⟨0, 2, 14, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩])
@@ -46,15 +49,15 @@ private def taken (es : List Event) : Bool := decide (Taken [] es)
 -- plans return the bits of the definition. The factors have a subnormal number, and the
 -- result depends on the order and on the rounding of each product and sum.
 private def product : Graph :=
-  ⟨.f32, [[2, 2], [2, 2]], 3, [.input 0, .input 1, .binary .matmul 0 1, .unary .sum 2]⟩
+  ⟨.f32, [[2, 2], [2, 2]], [3], [.input 0, .input 1, .binary .matmul 0 1, .unary .sum 2]⟩
 private def plan (a b c : Bool) : Plan :=
   let on (gpu : Bool) (guard : Nat) := if gpu then 1 else guard
   ⟨[⟨.fold, 2, a, 2, 2, 4, 0, on a 4, [(0, 0), (1, 0)]⟩, ⟨.reduce, 3, b, 3, 4, 2, 0, on b 2, [(2, 1)]⟩,
-    ⟨.reduce, 3, c, 4, 2, 1, 0, on c 1, [(3, 2)]⟩], 4, []⟩
+    ⟨.reduce, 3, c, 4, 2, 1, 0, on c 1, [(3, 2)]⟩], [(4, [])]⟩
 private def matrix (xs : List Word) : Datum F32 := tabulate [2, 2] fun cs => .word (xs.getD (position [2, 2] cs) 0)
 private def factors : List (Datum product.element.Number) :=
   [matrix [0x3f800001, 0x33800001, 0x00000001, 0xbf7fffff], matrix [0x3f800003, 0x7f000000, 0x3f800001, 0x3eaaaaab]]
-private def computed (device : Metal.Device) (p : Plan) : Option (List Word) := do
+private def computed (device : Metal.Device) (p : Plan) : Option (List (List Word)) := do
   let stages ← compile product p
   let result ← @process .f32 device p stages
     (fun v => (stages[v-1]?.map fun s =>
@@ -63,12 +66,13 @@ private def computed (device : Metal.Device) (p : Plan) : Option (List Word) := 
       (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD [])
     (layout [⟨0, 0, 16, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 16, 0⟩, ⟨3, 48, 8, 0⟩, ⟨4, 56, 4, 0⟩]) (fun _ => true)
     factors fun _ => .word 0x7fc00000
-  return result.map fun x : F32 => x.1
-private def expected : Option (List Word) := (product.eval factors).map fun d => d.elements.map fun x : F32 => x.1
+  return result.map fun xs => xs.map fun x : F32 => x.1
+private def expected : Option (List (List Word)) :=
+  (product.eval factors).map fun ds => ds.map fun d => d.elements.map fun x : F32 => x.1
 private def rounds : Metal.Device := ⟨fun o => F32.apply o.arith⟩
 private def places := [false, true].flatMap fun a => [false, true].flatMap fun b => [false, true].map (plan a b)
 #guard places.length == 8 && places.all fun p => computed rounds p == expected
-#guard expected == some [0x7f000001]
+#guard expected == some [[0x7f000001]]
 -- A device with other products breaks the hypothesis `Rounds`, and a plan that uses them there
 -- has another result.
 private def wrong : Metal.Device := ⟨fun

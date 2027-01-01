@@ -16,6 +16,8 @@ type term =
   | Let of (string * term) list * term
   | Function of string * string list * term * term
   | Call of string * term list
+  | Tuple of term list (* as the value of a Split, and at the end of a function or the program *)
+  | Split of string list * term * term
 
 let state = Random.State.make [|int_of_string Sys.argv.(1)|]
 let int = Random.State.int state
@@ -41,10 +43,26 @@ let used ?(passes=1) shape =
 let insert axis n shape =
   Array.concat [Array.sub shape 0 axis;[|n|];Array.sub shape axis (Array.length shape-axis)]
 let from_end rank axis = if axis < 0 then axis+rank else axis
-let rec eval env term =
+let rec eval env term = match evals env term with
+  | [value] -> value
+  | _ -> failwith "one term has several values"
+and evals env term =
   let arithmetic = if !float then f32_arithmetic else i32_arithmetic in
   let added = if !float then f32_sum else i32_sum in
+  let bind names values = List.filter (fun (x,_) -> x <> "_") (List.map2 (fun x t -> x,Tensor t) names values) @ env in
   match term with
+  | Let (bindings,body) ->
+    let values = List.map (fun (_,a) -> eval env a) bindings in
+    evals (bind (List.map fst bindings) values) body
+  | Split (names,a,body) -> let values = evals env a in evals (bind names values) body
+  | Tuple terms -> List.map (eval env) terms
+  | Function (f,parameters,body,rest) -> evals ((f,Closure (parameters,body,env)) :: env) rest
+  | Call (f,arguments) -> (match List.assoc f env with
+    | Closure (parameters,body,outside) ->
+      let arguments = List.map (fun a -> Tensor (eval env a)) arguments in
+      evals (List.combine parameters arguments @ outside) body
+    | Tensor _ -> assert false)
+  | _ -> [match term with
   | Name x -> (match List.assoc x env with Tensor t -> t | Closure _ -> assert false)
   | Literal (_,bits) -> used [||]; [||],[|bits|]
   | Infix (op,a,b) | Extremum (op,a,b) ->
@@ -79,15 +97,7 @@ let rec eval env term =
     let known = Array.fold_left (fun n extent -> if extent < 0 then n else n*extent) 1 shape in
     Array.map (fun extent -> if extent < 0 then count old/known else extent) shape,elements
   | Broadcast (shape,a) -> let a = eval env a in used shape; tabulate shape (at a)
-  | Let (bindings,body) ->
-    let bound = List.map (fun (x,a) -> x,Tensor (eval env a)) bindings in
-    eval (List.filter (fun (x,_) -> x <> "_") bound @ env) body
-  | Function (f,parameters,body,rest) -> eval ((f,Closure (parameters,body,env)) :: env) rest
-  | Call (f,arguments) -> (match List.assoc f env with
-    | Closure (parameters,body,outside) ->
-      let arguments = List.map (fun a -> Tensor (eval env a)) arguments in
-      eval (List.combine parameters arguments @ outside) body
-    | Tensor _ -> assert false)
+  | Let _ | Split _ | Tuple _ | Function _ | Call _ -> assert false]
 
 (* A term with the given shape. Names in scope have a shape, or are functions. *)
 type kind = Value of int array | Callable of int array list * int array
@@ -147,7 +157,7 @@ let rec term scope shape fuel =
     else raise Unsuitable in
   let rec choose tries =
     if tries = 0 then leaf () else
-    match int 19 with
+    match int 21 with
     | (0 | 1 | 2 | 18) as case when case = 18 || Array.exists free operators ->
       let op = if case = 18 then 3 + int 2 else int 3 in
       if not (free (operation op)) then choose (tries-1) else begin
@@ -206,11 +216,37 @@ let rec term scope shape fuel =
       let body = term (List.map (fun (x,s) -> x,Value s) parameters @ scope) result (part ()) in
       Function (f,List.map fst parameters,body,
         term ((f,Callable (List.map snd parameters,result)) :: scope) shape (fuel-1))
+    | 12 | 13 ->
+      let parts = List.map (fun x -> (if chance 8 then "_" else x),if chance 2 then narrowed shape else some_shape ())
+        (different (2 + int 2)) in
+      let value = several scope (List.map snd parts) (part ()) in
+      let inner = List.filter_map (fun (x,s) -> if x = "_" then None else Some (x,Value s)) parts in
+      Split (List.map fst parts,value,term (inner @ scope) shape (fuel-1))
     | _ when functions <> [] ->
       let f,parameters = pick (Array.of_list functions) in
       Call (f,List.map (fun s -> sub s (part ())) parameters)
     | _ -> choose (tries-1) in
   if fuel <= 0 then leaf () else choose 5
+(* A term with a value for each of these shapes. The PPX finds the results of a program only if its
+   last term is a tuple, and not a call. *)
+and several ?(last=false) scope shapes fuel =
+  let inner = List.map (fun (x,s) -> x,Value s) and again = several ~last in
+  match if fuel <= 0 then 9 else int 8 with
+  | 0 ->
+    let x = pick names and s = List.hd shapes in
+    let value = term scope s (fuel/2) in
+    Let ([x,value],again (inner [x,s] @ scope) shapes (fuel/2))
+  | 1 ->
+    let parts = List.map2 (fun x s -> x,s) (different (List.length shapes)) shapes in
+    let value = several scope shapes (fuel/2) in
+    Split (List.map fst parts,value,again (inner parts @ scope) (if last then shapes else List.map snd parts) (fuel/2))
+  | 2 when not last ->
+    let f = pick names and parameters = List.map2 (fun x s -> x,s) (different (List.length shapes)) shapes in
+    let body = several (inner parameters @ scope) shapes (fuel/2) in
+    Function (f,List.map fst parameters,body,
+      (* No other term calls it: its shape is none. *)
+      Call (f,List.map (fun (_,s) -> term ((f,Callable ([],[|-1|])) :: scope) s (fuel/2)) parameters))
+  | _ -> Tuple (List.map (fun s -> term scope s (fuel / List.length shapes)) shapes)
 
 (* The text. Parentheses are left out in some of the places that do not need them. *)
 let numbers items = "[|" ^ String.concat ";" (Array.to_list (Array.map string_of_int items)) ^ "|]"
@@ -240,6 +276,8 @@ let rec show level term =
     within 0 (Printf.sprintf "let %s %s = %s in %s" (bound f) (String.concat " " parameters) (show 0 body) (show 0 rest))
   | Call (f,[a;b]) when Array.mem f operators -> infix f a b
   | Call (f,arguments) -> apply f [] arguments
+  | Tuple terms -> within 0 (String.concat ", " (List.map (show 1) terms))
+  | Split (names,a,body) -> within 0 (Printf.sprintf "let %s = %s in %s" (String.concat ", " (List.map bound names)) (show 0 a) (show 0 body))
 
 let word () = if not !float then (if chance 2 then Int32.of_int (int 21-10) else Random.State.bits32 state)
   else match int 6 with
@@ -255,26 +293,29 @@ let rec program () =
   let data = List.map (fun (_,shape) -> Array.init (count shape) (fun _ -> word ())) inputs in
   nodes := 0; stages := 0;
   match
-    let result = if chance 2 then snd (List.nth inputs (int (List.length inputs))) else some_shape () in
-    let term = term (List.map (fun (x,shape) -> x,Value shape) inputs) result (3 + int 14) in
-    let value = eval (List.map2 (fun (x,shape) elements -> x,Tensor (shape,elements)) inputs data) term in
-    if fst value <> result then failwith "a term has another shape than intended";
+    let result _ = if chance 2 then snd (List.nth inputs (int (List.length inputs))) else some_shape () in
+    let results = List.init (if chance 3 then 2 + int 3 else 1) result and fuel = 3 + int 14 in
+    let scope = List.map (fun (x,shape) -> x,Value shape) inputs in
+    let term = match results with [result] -> term scope result fuel | _ -> several ~last:true scope results (2*fuel) in
+    let values = evals (List.map2 (fun (x,shape) elements -> x,Tensor (shape,elements)) inputs data) term in
+    if List.map fst values <> results then failwith "a term has another shape than intended";
     if !nodes < 4 then raise Unsuitable;
-    term,value
+    term,values
   with
   | exception Unsuitable -> program ()
-  | term,(shape,expected) ->
+  | term,values ->
     let text = Printf.sprintf "fun %s -> %s" (String.concat " " (List.map fst inputs)) (show 0 term) in
-    Printf.printf "  Case { dtype = %s; text = %S;\n    signature = [|%s|];\n    inputs = [|%s|];\n    shape = %s; expected = %s;\n"
+    Printf.printf "  Case { dtype = %s; text = %S;\n    signature = [|%s|];\n    inputs = [|%s|];\n    expected = [|%s|];\n"
       (if !float then "F32" else "I32") text
       (String.concat ";" (List.map (fun (x,shape) -> Printf.sprintf "%S,%s" x (numbers shape)) inputs))
-      (String.concat ";" (List.map words data)) (numbers shape) (words expected);
+      (String.concat ";" (List.map words data))
+      (String.concat ";" (List.map (fun (shape,elements) -> numbers shape ^ "," ^ words elements) values));
     Printf.printf "    verified = [%%verified %s];\n    definition = [%%scone %s] };\n" text text
 
 let () =
   print_string "(* Written by source_generator.ml. *)\nopen Scone\n\
     type case = Case : { dtype : 'p dtype; text : string; signature : (string * int array) array;\n\
-    \  inputs : int32 array array; shape : int array; expected : int32 array;\n\
+    \  inputs : int32 array array; expected : (int array * int32 array) array;\n\
     \  verified : 'p Verified.source; definition : 'p Kernel.t } -> case\n\
     let seed = "; print_string Sys.argv.(1); print_string "\nlet cases = [\n";
   for i = 1 to 160 do float := i mod 2 = 0; program () done;
