@@ -56,10 +56,15 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
     run_check "verified_contracts-$1" "$task_tests/test/verified_contracts.exe" \
       "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
   }
-  run_verified sizes random f32-sums &
-  run_verified programs-1 floats gradients &
-  run_verified programs-2 layer tiles &
-  run_verified evidence sources generated &
+  task_parts=("sizes random f32-sums" "programs-1 floats gradients" "programs-2 layer tiles" \
+    "evidence sources generated results")
+  # A new part must not be left out here.
+  [[ "$(printf '%s\n' ${task_parts[*]} | sort)" == \
+    "$("$task_tests/test/verified_contracts.exe" "$SCONEML_METAL_CHECKER" --parts | sort)" ]] ||
+    { echo "validate-ocaml.sh does not run each part of verified_contracts once" >&2; exit 1; }
+  for task_part in "${task_parts[@]}"; do
+    run_verified $task_part &
+  done
   finish_checks
   run_check digits "$task_tests/test/digits_contracts.exe" "$SCONEML_METAL_CHECKER" ${task_mode:+"$task_mode"} &
   run_check step "$task_tests/test/step_contracts.exe" "$SCONEML_METAL_CHECKER" ${task_mode:+"$task_mode"} &

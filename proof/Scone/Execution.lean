@@ -89,12 +89,12 @@ def load (l : Layout) : List (Datum α) → Nat → Flat α → Option (Flat α)
   | [], _, m => some m
   | d :: ds, i, m => do load l ds (i+1) (← m.write l i d.elements)
 
--- What a run does with memory: copy the inputs, run the stages, read the result.
+-- What a run does with memory: copy the inputs, run the stages, read the results.
 def process [Device] (p : Plan) (stages : List Stage) (held : Nat → Held) (turns : Nat → List Nat)
-    (l : Layout) (success : Nat → Bool) (args : List (Datum (t.Number))) (m : Flat (t.Number)) : Option (List (t.Number)) := do
+    (l : Layout) (success : Nat → Bool) (args : List (Datum (t.Number))) (m : Flat (t.Number)) : Option (List (List (t.Number))) := do
   let m ← load l args 0 m
   let m ← launch held turns l success stages 1 m
-  m.read l p.slot (size p.shape)
+  p.results.mapM fun x => m.read l x.1 (size x.2)
 
 -- The binding sends the text of what it holds to the checker.
 def Printed (t : Element) (held : Nat → Held) : List Stage → Nat → Prop
@@ -494,16 +494,16 @@ def checkRun (q : Option Program) (g : Graph) (p : Plan) (code sources : List St
 theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
     (events : List Event) (h : checkRun q g p code sources events = true)
     (args : List (Datum (g.element.Number))) (accepts : g.Accepts args) :
-    ∃ stages d, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
+    ∃ stages ds, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
       sources = stages.map (Metal.source g.element) ∧
       Safe (slotCount g stages) 0 (fun _ => 0) [] (accesses events) ∧ Taken [] events ∧
       (accesses events).filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
-      g.eval args = some d ∧ d.shape = p.shape ∧
+      g.eval args = some ds ∧ ds.map Datum.shape = p.results.map Prod.snd ∧
       ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool) (m : Flat (g.element.Number)),
         Printed g.element held stages 1 → Complete g.element turns stages 1 →
         let result := process p stages held turns (layout (blocks events)) success args m
-        (∀ v, result = some v → v = d.elements) ∧
-        (succeeds success stages 1 = true → result = some d.elements) := by
+        (∀ vs, result = some vs → vs = ds.map Datum.elements) ∧
+        (succeeds success stages 1 = true → result = some (ds.map Datum.elements)) := by
   simp only [checkRun, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨_, valid⟩, more⟩, taken⟩ := h
   obtain ⟨stages, compiled, text, trace⟩ := validated_run g p code _ valid
@@ -523,11 +523,8 @@ theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elem
       · rename_i final
         simp only [Option.some.injEq] at whole
         subst whole
-        obtain ⟨⟨content, _⟩, he, rfl⟩ := Option.map_eq_some_iff.mp final.1
-        have shape := final.2
-        rw [g.shapes_sound args accepts] at shape
-        obtain ⟨d, value, shape⟩ := Option.map_eq_some_iff.mp shape
-        refine ⟨stages', d, compiled, text, texts, safe, taken, grids, value, shape,
+        obtain ⟨ds, value, shapes, all⟩ := results_hold g args accepts env' p.results final
+        refine ⟨stages', ds, compiled, text, texts, safe, taken, grids, value, shapes,
           fun held turns success m printed complete => ?_⟩
         have count : args.length = g.inputs.length := by rw [← accepts.1]; simp
         obtain ⟨m1, loaded, has, _⟩ := load_sound l apart args 0 m (by
@@ -556,16 +553,20 @@ theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elem
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
           held turns l apart success p.steps _ _ _ 1 m1 steps room printed complete stored
         have final : ∀ m2, launch held turns l success stages' 1 m1 = some m2 →
-            m2.read l p.slot (size p.shape) = some d.elements := by
+            p.results.mapM (fun x => m2.read l x.1 (size x.2)) = some (ds.map Datum.elements) := by
           intro m2 eq
-          obtain ⟨v, ⟨d', hd', rfl⟩, has⟩ := some_ m2 eq p.slot _ he
-          rw [value] at hd'
+          refine all.mapM fun x d held => ?_
+          obtain ⟨shape, e, r, he, content, hd⟩ := held
+          obtain ⟨v, rep, has⟩ := some_ m2 eq x.1 e he
+          rw [content] at rep
+          obtain ⟨d', hd', rfl⟩ := rep
+          rw [hd] at hd'
           cases hd'
-          have := Flat.read_has m2 l p.slot _ has
+          have := Flat.read_has m2 l x.1 _ has
           rwa [Datum.sized, shape] at this
         simp only [process, loaded, Option.bind_eq_bind, Option.bind_some]
         constructor
-        · intro v hv
+        · intro vs hv
           obtain ⟨m2, eq, read⟩ := Option.bind_eq_some_iff.mp hv
           rw [final m2 eq] at read
           exact (Option.some.inj read).symm
@@ -577,21 +578,21 @@ theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elem
     · contradiction
   · contradiction
 
--- The same for a program: a result is the one that its text means.
+-- The same for a program: the results are those that its text means, in their order.
 theorem program_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
     (events : List Event) (h : checkRun (some q) g p code sources events = true)
     (args : List (Datum (g.element.Number))) (accepts : g.Accepts args) :
-    ∃ stages d, compile g p = some stages ∧ q.Means args d ∧ d.shape = p.shape ∧
+    ∃ stages ds, compile g p = some stages ∧ q.Means args ds ∧ ds.map Datum.shape = p.results.map Prod.snd ∧
       ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool) (m : Flat (g.element.Number)),
         Printed g.element held stages 1 → Complete g.element turns stages 1 →
         let result := process p stages held turns (layout (blocks events)) success args m
-        (∀ v, result = some v → v = d.elements) ∧
-        (succeeds success stages 1 = true → result = some d.elements) := by
-  obtain ⟨stages, d, compiled, _, _, _, _, _, value, shape, sound⟩ :=
+        (∀ vs, result = some vs → vs = ds.map Datum.elements) ∧
+        (succeeds success stages 1 = true → result = some (ds.map Datum.elements)) := by
+  obtain ⟨stages, ds, compiled, _, _, _, _, _, value, shapes, sound⟩ :=
     execution_sound (some q) g p code sources events h args accepts
   simp only [checkRun, Option.all_some, Bool.and_eq_true] at h
   obtain ⟨e, means, same⟩ := source_sound g q h.1.1.1 args accepts
   obtain rfl := Option.some.inj (value.symm.trans same)
-  exact ⟨stages, d, compiled, means, shape, sound⟩
+  exact ⟨stages, ds, compiled, means, shapes, sound⟩
 
 end Scone

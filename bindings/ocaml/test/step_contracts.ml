@@ -90,7 +90,7 @@ let checked checker metal =
       (name ^ " has another gradient");
     match V.compile_source ~checker F32 (signature scalars) (V.source (text source) other) with
     | exception Invalid_argument message ->
-      require (String.starts_with ~prefix:"independent checker rejected scone13 evidence: inconsistent" message) message
+      require (String.starts_with ~prefix:"independent checker rejected scone14 evidence: inconsistent" message) message
     | _ -> failwith (name ^ " was accepted with the backward pass of the other program")) [
     "the shared value",shared,0x3fc00000l,[%scone fun w c s t -> grad ((w * c) * s + (w * c) * t) w];
     "the value written twice",repeated,0x3fc00001l,[%scone fun w c s t -> let a = w * c in grad (a * s + a * t) w]];

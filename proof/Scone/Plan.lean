@@ -3,7 +3,8 @@ import Scone.Tiles
 /- Plans. A slot holds the live prefix of a value, whatever the capacity of
 its buffer. The checker follows which node of the graph each slot holds.
 Fusion, splitting, sharing, slot reuse and placement need no rules of their
-own: a plan is right if the last slot holds the root. -/
+own: a plan is right if after the last stage the slot of each result holds its node. So a
+slot with a result is not written again, and no two results are swapped. -/
 namespace Scone
 variable {α : Type} [Arithmetic α]
 
@@ -396,15 +397,14 @@ def initial (g : Graph) : Slots := fun i =>
 
 structure Plan where
   steps : List Step
-  slot : Nat                -- where the result is read
-  shape : Shape             -- and the shape that the caller gets
+  results : List (Nat × Shape) -- the slots that are read after all steps, and the shapes for the caller
 
 def compile (g : Graph) (p : Plan) : Option (List Stage) :=
   if g.ordered then
     match checkSteps g g.shapes (initial g) 1 p.steps with
     | some (env, stages) =>
-      if (env p.slot).map Entry.content = some (.node g.root) ∧
-          g.shapes[g.root]?.join = some p.shape then some stages else none
+      if p.results.map (fun (slot, shape) => ((env slot).map Entry.content, some shape)) =
+          g.roots.map (fun r => (some (.node r), g.shapes[r]?.join)) then some stages else none
     | none => none
   else none
 
@@ -988,16 +988,43 @@ private theorem initial_agrees (g : Graph) (args : List (Datum α)) (mem : Memor
     simpa using hv.symm
   · contradiction
 
--- For any contents of the other slots and any failures: a result that can be
--- read is the meaning of the graph, and without failures there is one. The
--- caller also gets the right shape.
+-- After the last stage each slot of a result holds its value, which has the right shape.
+theorem results_hold (g : Graph) (args : List (Datum α)) (accepts : g.Accepts args) (env : Slots)
+    (results : List (Nat × Shape))
+    (final : results.map (fun (slot, shape) => ((env slot).map Entry.content, some shape)) =
+      g.roots.map fun r => (some (.node r), g.shapes[r]?.join)) :
+    ∃ ds, g.eval args = some ds ∧ ds.map Datum.shape = results.map Prod.snd ∧
+      All (fun (x : Nat × Shape) (d : Datum α) => d.shape = x.2 ∧ ∃ e r, env x.1 = some e ∧ e.content = .node r ∧
+        (g.values args)[r]?.join = some d) results ds := by
+  unfold Graph.eval
+  generalize g.roots = roots at final
+  induction results generalizing roots with
+  | nil =>
+    obtain rfl : roots = [] := by simpa using final.symm
+    exact ⟨[], rfl, rfl, .nil⟩
+  | cons x results ih =>
+    cases roots with
+    | nil => simp at final
+    | cons r roots =>
+      simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at final
+      obtain ⟨⟨held, shape⟩, rest⟩ := final
+      obtain ⟨ds, value, shapes, all⟩ := ih roots rest
+      obtain ⟨e, he, content⟩ := Option.map_eq_some_iff.mp held
+      rw [g.shapes_sound args accepts] at shape
+      obtain ⟨d, hd, hs⟩ := Option.map_eq_some_iff.mp shape.symm
+      exact ⟨d :: ds, by rw [List.mapM_cons, hd, value]; rfl, by rw [List.map_cons, hs, shapes]; rfl,
+        .cons ⟨hs, e, r, he, content, hd⟩ all⟩
+
+-- For any contents of the other slots and any failures: results that can be
+-- read are the meaning of the graph, and without failures there are some. The
+-- caller also gets the right shapes.
 theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p = some stages)
     (args : List (Datum α)) (accepts : g.Accepts args) (mem : Memory α) (loaded : Loaded g args mem)
     (success : Nat → Bool) :
-    ∃ d, g.eval args = some d ∧ d.shape = p.shape ∧
-      (∀ v, execute success stages 1 mem p.slot = some v → v = d.elements) ∧
-      (succeeds success stages 1 = true →
-        execute success stages 1 mem p.slot = some d.elements) := by
+    let results := p.results.mapM fun x => execute success stages 1 mem x.1
+    ∃ ds, g.eval args = some ds ∧ ds.map Datum.shape = p.results.map Prod.snd ∧
+      (∀ vs, results = some vs → vs = ds.map Datum.elements) ∧
+      (succeeds success stages 1 = true → results = some (ds.map Datum.elements)) := by
   unfold compile at h
   split at h
   · rename_i ordered
@@ -1011,20 +1038,24 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
           success p.steps _ _ _ 1 mem true steps
           (initial_agrees g args mem ordered accepts loaded)
-        obtain ⟨⟨content, _⟩, he, rfl⟩ := Option.map_eq_some_iff.mp final.1
-        have shape := final.2
-        rw [g.shapes_sound args accepts] at shape
-        obtain ⟨d, hd, hs⟩ := Option.map_eq_some_iff.mp shape
-        have rep : ∀ v, execute success stages' 1 mem p.slot = some v → v = d.elements := by
-          intro v hv
-          obtain ⟨d', hd', rfl⟩ := (inv p.slot _ he).1 v hv
+        obtain ⟨ds, value, shapes, all⟩ := results_hold g args accepts env' p.results final
+        have rep : ∀ (x : Nat × Shape) (d : Datum α) (v : List α), (d.shape = x.2 ∧ ∃ e r, env' x.1 = some e ∧
+            e.content = .node r ∧ (g.values args)[r]?.join = some d) →
+            execute success stages' 1 mem x.1 = some v → v = d.elements := by
+          intro x d v holds hv
+          obtain ⟨_, e, r, he, content, hd⟩ := holds
+          have := (inv x.1 e he).1 v hv
+          rw [content] at this
+          obtain ⟨d', hd', rfl⟩ := this
           rw [hd] at hd'
           cases hd'
           rfl
-        refine ⟨d, hd, hs, rep, fun good => ?_⟩
-        have some_ := (inv p.slot _ he).2 (by simpa using good)
+        refine ⟨ds, value, shapes, fun vs run => all.mapM_unique rep run, fun good => all.mapM fun x d holds => ?_⟩
+        have he := holds
+        obtain ⟨_, e, r, he, _⟩ := he
+        have some_ := (inv x.1 e he).2 (by simpa using good)
         obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp some_
-        rw [hv, rep v hv]
+        rw [hv, rep x d v holds hv]
       · contradiction
     · contradiction
   · contradiction
@@ -1035,7 +1066,8 @@ theorem plans_agree (g : Graph) (p q : Plan) (ps qs : List Stage)
     (hp : compile g p = some ps) (hq : compile g q = some qs)
     (args : List (Datum α)) (accepts : g.Accepts args) (mem mem' : Memory α)
     (loaded : Loaded g args mem) (loaded' : Loaded g args mem') :
-    execute (fun _ => true) ps 1 mem p.slot = execute (fun _ => true) qs 1 mem' q.slot := by
+    p.results.mapM (fun x => execute (fun _ => true) ps 1 mem x.1) =
+      q.results.mapM (fun x => execute (fun _ => true) qs 1 mem' x.1) := by
   have all : ∀ (ss : List Stage) v, succeeds (fun _ => true) ss v = true := by
     intro ss
     induction ss with

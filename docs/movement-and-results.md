@@ -49,6 +49,7 @@ extent 1. `dims x` and `dim x axis` give shapes while the graph is built.
 | C | `sconeml_program_execute`, `sconeml_session_execute`, `sconeml_session_launch` | the same names with `_many` |
 | OCaml | `execute`, `Session.run`, `Session.launch` | `execute_all`, `Session.run_all`, `Session.launch_all` |
 
+[Checked plans](verified-plans.md#several-results) have `Verified.execute` and `Verified.execute_all`.
 The functions for several results accept one, and those for one reject several.
 `launch_all` writes each result into a device tensor of its own, so a program can
 update a state on the device: pass the results as the next inputs, and the last

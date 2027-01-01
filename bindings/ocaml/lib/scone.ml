@@ -1026,7 +1026,7 @@ module Verified = struct
      a tall sum first moves them into the order of a pass. *)
   type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
     | Fold of int * int | Tall of int * int | Matmul of int * int | View of view * int
-  type graph = { inputs : int array array; root : int; nodes : node array; shapes : int array array }
+  type graph = { inputs : int array array; roots : int array; nodes : node array; shapes : int array array }
   (* An elementwise stage, a pass of a sum, a loop over the [count] terms of each
      element, or the terms of sums in the order of a pass. *)
   type kind = Map | Pass | Along | Arrange
@@ -1041,7 +1041,7 @@ module Verified = struct
   (* How the buffers store the numbers, and what the host computes with their bits. *)
   type format = Format : ('p,'host) C.element * H.numbers -> format
   type 'p t = {
-    signature : (string * int) array; format : format; graph : graph; slot : int; checker : string; arguments : string list;
+    signature : (string * int) array; format : format; graph : graph; slots : int array; checker : string; arguments : string list;
     code : (step * executable) list; lock : Mutex.t; mutable closed : bool
   }
   type trace
@@ -1086,7 +1086,7 @@ module Verified = struct
   let parse ~float text =
     let fields c text = if text = "" then [||] else Array.of_list (String.split_on_char c text) in
     match String.split_on_char ';' text with
-    | [_;inputs;root;nodes] ->
+    | [_;inputs;roots;nodes] ->
       let shape = function "s" -> [||] | text -> Array.map int_of_string (fields 'x' text) in
       let inputs = Array.map shape (fields ',' inputs) in
       let nodes = Array.map (fun node ->
@@ -1117,7 +1117,7 @@ module Verified = struct
           | _ -> invalid_arg "unsupported node in a verified graph" in
         shapes.(i) <- shape;
         node) nodes in
-      { inputs; root = int_of_string root; nodes; shapes }
+      { inputs; roots = Array.map int_of_string (fields ',' roots); nodes; shapes }
     | _ -> invalid_arg "malformed graph snapshot"
 
   let strides shape =
@@ -1183,14 +1183,13 @@ module Verified = struct
 
   (* Which nodes get a slot, and the slots that the stage of each node reads.
      All others are computed again by the stages that need them. A view is only
-     another index, so it has no slot unless a sum or the result needs one. *)
+     another index, so it has no slot unless a sum or a result needs one. *)
   let max_sources = 8 and max_operations = 32
   let partition g fuse =
     let count = Array.length g.nodes in
     let live = Array.make count false and uses = Array.make count 0 in
     let whole = Array.make count (not fuse) in
-    live.(g.root) <- true;
-    whole.(g.root) <- true;
+    Array.iter (fun root -> live.(root) <- true; whole.(root) <- true) g.roots;
     for i = count-1 downto 0 do
       let use times a = live.(a) <- true; uses.(a) <- uses.(a) + times in
       if live.(i) then match g.nodes.(i) with
@@ -1202,7 +1201,7 @@ module Verified = struct
     done;
     let stored = Array.mapi (fun i node -> match node with
       | Input _ | Sum _ | Fold _ | Tall _ | Matmul _ -> true
-      | Constant _ -> i = g.root
+      | Constant _ -> Array.mem i g.roots
       | View _ -> whole.(i)
       | Binary _ -> whole.(i) || uses.(i) > 1) g.nodes in
     let reads = Array.make count [] and size = Array.make count 0 in
@@ -1298,7 +1297,7 @@ module Verified = struct
     let last = Array.make count (-1) in
     Array.iteri (fun i sources ->
       if stored.(i) then List.iter (fun a -> last.(a) <- i) sources) reads;
-    last.(g.root) <- max_int;
+    Array.iter (fun root -> last.(root) <- max_int) g.roots;
     (* The lowest free slot. Slots of inputs are never written again. *)
     let used = Array.make max_slots false in
     Array.fill used 0 (min inputs max_slots) true;
@@ -1359,7 +1358,7 @@ module Verified = struct
          place.(i) <- passes i (elements g.shapes.(i)) terms count);
       List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
     end) g.nodes;
-    List.rev !steps,fst place.(g.root)
+    List.rev !steps,Array.map (fun root -> fst place.(root)) g.roots
 
   let encode s =
     String.concat ":" (List.map string_of_int
@@ -1525,8 +1524,8 @@ module Verified = struct
     List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) code;
     Array.map (B.create element) sizes
 
-  (* One run: copy the inputs, run the stages, read the result. *)
-  let run_stages numbers code slots inputs slot result =
+  (* One run: copy the inputs, run the stages, read the results in order. Each has a slot. *)
+  let run_stages numbers code slots inputs results =
     Array.iteri (fun i data -> B.copy_in slots.(i) 0 data) inputs;
     List.iter (fun (s,k) ->
       (* Reads and writes of the host drain this plan. Consecutive GPU stages
@@ -1536,7 +1535,7 @@ module Verified = struct
       | Host_loop -> host numbers s sources output
       | Empty_grid -> assert (s.groups=0)
       | Metal_grid grid -> launch grid s sources output) code;
-    B.copy_out slots.(slot) 0 result
+    List.map (fun (slot,result) -> B.copy_out slots.(slot) 0 result) results
 
   (* The proofs say which bits a program returns, if a single operation of the device follows
      the definition of f32. So before the first plan that needs this, the checker computes
@@ -1574,7 +1573,7 @@ module Verified = struct
     let graph = parse ~float:true text in
     let inputs = Array.map probe_input graph.inputs in
     let expected = answer checker "value" ("value" :: text :: Array.to_list (Array.map hex inputs)) in
-    let count = elements graph.shapes.(graph.root) and start = String.length "value " in
+    let count = elements graph.shapes.(graph.roots.(0)) and start = String.length "value " in
     if not (String.starts_with ~prefix:"value " expected) || String.length expected <> start + 8*count then
       rejected "value" expected;
     let expected i = Int32.of_string ("0x" ^ String.sub expected (start + 8*i) 8) in
@@ -1582,14 +1581,15 @@ module Verified = struct
       let nan x = Int32.logand x 0x7fffffffl > 0x7f800000l in
       a = b || (nan a && nan b) in
     let run device =
-      let steps,slot = plan graph ~map:device ~reduce:device ~fuse:true ~reuse:true in
+      let steps,results = plan graph ~map:device ~reduce:device ~fuse:true ~reuse:true in
       let texts = List.map (code (Format (C.F32,H.f32))) steps in
       let code = prepare steps texts (List.map2 metal_source steps texts) in
       Fun.protect ~finally:(fun () -> release code) (fun () ->
         let slots = buffers C.F32 graph code in
         Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
-          let found : H.words = run_stages H.f32 code slots inputs slot (Array1.create Int32 c_layout count) in
-          List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id))) in
+          let found : H.words list = run_stages H.f32 code slots inputs
+            [results.(0),Array1.create Int32 c_layout count] in
+          List.for_all (fun found -> List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id)) found)) in
     let host = run Host in
     host,run GPU
   (* The verdict for each checker. It is kept, so it must not come from another mode. *)
@@ -1616,8 +1616,7 @@ module Verified = struct
 
   (* The builder has gradients of all operations, and the definition in Lean those of a few. *)
   let explain checker text signature =
-    let gradient = List.exists (fun part -> List.exists (fun prefix -> String.starts_with ~prefix part)
-      ["grad ";"grads "]) (String.split_on_char '(' text) in
+    let gradient = List.exists (String.starts_with ~prefix:"grad ") (String.split_on_char '(' text) in
     let inputs = String.concat "," (Array.to_list (Array.map (fun (_,shape) -> shape_text shape) signature)) in
     if gradient then match answer (Unix.realpath checker) "graph" ["graph";text;"f32;" ^ inputs] with
       | "no graph" -> invalid_arg
@@ -1631,15 +1630,17 @@ module Verified = struct
     let float = numbers.H.float in
     let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
     let graph = parse ~float snapshot in
-    let steps,slot = plan graph ~map ~reduce ~fuse ~reuse in
+    let steps,slots = plan graph ~map ~reduce ~fuse ~reuse in
     let checker = Unix.realpath checker in
     if float && List.exists (fun s -> s.device = GPU) steps then require_device checker;
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone13";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let results f items = String.concat "," (Array.to_list (Array.map f items)) in
+    let arguments = ["scone14";text;snapshot;results string_of_int slots;
+        results (fun root -> shape_text graph.shapes.(root)) graph.roots]
       @ List.map encode steps @ texts @ sources in
-    check checker "scone13" arguments;
-    { signature=p.signature;format;graph;slot;checker;arguments;code=prepare steps texts sources;
+    check checker "scone14" arguments;
+    { signature=p.signature;format;graph;slots;checker;arguments;code=prepare steps texts sources;
       lock=Mutex.create ();closed=false }
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
@@ -1664,7 +1665,7 @@ module Verified = struct
   let close p = with_lock p.lock (fun () ->
     if not p.closed then (p.closed <- true; release p.code))
 
-  let execute_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
+  let execute_all_with_evidence (p : 'p t) inputs = with_lock p.lock (fun () ->
     if p.closed then invalid_arg "verified plan is closed";
     permit (List.nth p.arguments 1);
     if Array.length inputs <> Array.length p.signature then
@@ -1680,22 +1681,29 @@ module Verified = struct
       | _ -> invalid_arg ("verified plan requires exactly one input named " ^ name)) p.signature in
     let slots = buffers element p.graph p.code in
     let run () =
-      let dimensions = Array.copy p.graph.shapes.(p.graph.root) in
-      let data = Array1.create char c_layout (C.element_size element * elements dimensions) in
-      let data = run_stages numbers p.code slots (Array.map (fun x -> x.data) inputs) p.slot data in
-      ({ dimensions; type_ = slots.(p.slot).B.code; data } : 'p tensor) in
-    let result,trace =
+      let shapes = Array.map (fun root -> p.graph.shapes.(root)) p.graph.roots in
+      let memory shape = Array1.create char c_layout (C.element_size element * elements shape) in
+      let results = run_stages numbers p.code slots (Array.map (fun x -> x.data) inputs)
+        (Array.to_list (Array.map2 (fun slot shape -> slot,memory shape) p.slots shapes)) in
+      Array.map2 (fun shape data : 'p tensor -> { dimensions = Array.copy shape; type_ = slots.(0).B.code; data })
+        shapes (Array.of_list results) in
+    let results,trace =
       Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
         let trace = trace_create (Array.map (fun b -> b.B.memory.handle) slots) in
         match run () with
-        | result -> trace_finish trace; result,trace
+        | results -> trace_finish trace; results,trace
         | exception exn ->
           let backtrace = Printexc.get_raw_backtrace () in
           (try trace_finish trace with _ -> ());
           Printexc.raise_with_backtrace exn backtrace) in
     let arguments = "queue" :: trace_events trace :: p.arguments in
     check p.checker "queue" arguments;
-    result,arguments)
+    results,arguments)
+  let execute_all p inputs = fst (execute_all_with_evidence p inputs)
+  let execute_with_evidence p inputs =
+    if Array.length p.slots <> 1 then invalid_arg "the program has several results; use execute_all";
+    let results,evidence = execute_all_with_evidence p inputs in
+    results.(0),evidence
   let execute p inputs = fst (execute_with_evidence p inputs)
 
   let run_with_evidence p x = match p.signature with

@@ -309,11 +309,11 @@ sconeml_program_execute_many(const sconeml_program *, const sconeml_tensor *,
 sconeml_status sconeml_program_affine_i32(
     const sconeml_program *, uint32_t *count, uint32_t *factor, uint32_t *bias,
     int32_t *reduce, sconeml_error *) SCONEML_NOEXCEPT;
-/* Snapshot a one-output graph for the independent checker. All its nodes have
- * the type that the function names. It has at most 64 inputs and 256 nodes.
- * ASCII: shape,...;result id;op:operand:...,... with the extents of each input
- * as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT its
- * bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
+/* Snapshot a graph for the independent checker. All its nodes have the type
+ * that the function names. It has at most 64 inputs, 64 results and 256 nodes.
+ * ASCII: shape,...;result id,...;op:operand:...,... with the extents of each
+ * input as in 2x3, or s for a scalar. INPUT stores its argument index, CONSTANT
+ * its bits, ADD/SUB/MUL/MATMUL and MINIMUM/MAXIMUM two operand ids, and SUM its
  * operand and the axis, unless it adds all elements. TRANSPOSE stores its
  * operand and the axes of the result, RESHAPE and BROADCAST their operand and
  * shape. The buffer includes a final NUL. */

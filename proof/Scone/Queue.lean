@@ -84,33 +84,51 @@ theorem reads_grid (s : Stage) (writers : Writers) :
   | nil => rfl
   | cons _ _ _ => simp [Event.grid]
 
+-- After the last stage the host reads the results in order.
+def finalReads (results : List (Nat × Shape)) (writers : Writers) : List Event :=
+  results.map fun (slot, shape) => .read slot (4 * size shape) (writers slot)
+
+theorem Safe.finalReads (results : List (Nat × Shape)) (h : Safe slots last writers [] es) :
+    Safe slots last writers [] (finalReads results writers ++ es) := by
+  unfold Scone.finalReads
+  induction results with
+  | nil => exact h
+  | cons _ _ ih => exact .read rfl ih
+
+theorem finalReads_grid (results : List (Nat × Shape)) (writers : Writers) :
+    (finalReads results writers).filterMap Event.grid = [] := by
+  unfold finalReads
+  induction results with
+  | nil => rfl
+  | cons _ _ _ => simp [Event.grid]
+
 -- Regenerate every field except the actual ticket choices. Interleaved
 -- submissions from other plans may leave gaps. An empty grid issues none.
-def schedule (slots result length : Nat) : List Stage → List Nat → Nat → Writers →
+def schedule (slots : Nat) (results : List (Nat × Shape)) : List Stage → List Nat → Nat → Writers →
     List Nat → Option (List Event)
   | [], ids, _, writers, pending =>
     if ids.isEmpty then
-      some (pending.map Event.complete ++
-        .read result (4*length) (writers result) :: .seal :: (List.range slots).map Event.retire)
+      some (pending.map Event.complete ++ (finalReads results writers ++
+        .seal :: (List.range slots).map Event.retire))
     else none
   | s :: ss, ids, last, writers, pending =>
     let t := s.step
     if t.gpu then
-      if t.groups = 0 then schedule slots result length ss ids last writers pending
+      if t.groups = 0 then schedule slots results ss ids last writers pending
       else match ids with
         | [] => none
         | ticket :: tail =>
           if last < ticket ∧ ∀ s ∈ t.srcs, s.1 ≠ t.dst then
-            (schedule slots result length ss tail ticket (writers.set t.dst ticket)
+            (schedule slots results ss tail ticket (writers.set t.dst ticket)
               (pending ++ [ticket])).map (fun es =>
                 .submit ticket t.dst t.grid (t.srcs.map fun s => (s.1, writers s.1)) :: es)
           else none
     else
-      (schedule slots result length ss ids last (writers.set t.dst 0) []).map (fun es =>
+      (schedule slots results ss ids last (writers.set t.dst 0) []).map (fun es =>
         pending.map Event.complete ++ (s.reads writers ++ .write t.dst (4*t.guard) :: es))
 
 theorem schedule_sound (ss : List Stage)
-    (h : schedule slots result length ss ids last writers pending = some events) :
+    (h : schedule slots results ss ids last writers pending = some events) :
     Safe slots last writers pending events ∧
     events.filterMap Event.grid = ss.filterMap Stage.dispatchGrid := by
   induction ss generalizing ids last writers pending events with
@@ -118,8 +136,8 @@ theorem schedule_sound (ss : List Stage)
     simp only [schedule] at h
     split at h
     · cases h
-      refine ⟨.drain pending (.read rfl .seal), ?_⟩
-      simp [Event.grid]
+      refine ⟨.drain pending (.finalReads results .seal), ?_⟩
+      simp [Event.grid, finalReads_grid]
     · contradiction
   | cons s ss ih =>
     simp only [schedule] at h
@@ -194,7 +212,7 @@ theorem Safe.loads (inputs : List (Shape × Nat)) (writers : Writers)
 
 def audit (g : Graph) (p : Plan) (ss : List Stage) (events : List Event) : Bool :=
   let ids := events.filterMap Event.issued
-  decide ((schedule (slotCount g ss) p.slot (size p.shape) ss ids 0 (fun _ => 0) []).map
+  decide ((schedule (slotCount g ss) p.results ss ids 0 (fun _ => 0) []).map
     (fun es => loads g ++ es) = some events)
 
 theorem audit_sound (h : audit g p ss events = true) :

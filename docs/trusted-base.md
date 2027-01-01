@@ -12,13 +12,13 @@ if a checked program ever gives a wrong result.
 plan with its instructions and Metal sources, and the events of one run, as the binding holds
 them. If the checker accepts their text, then
 
-- the program has a value for all inputs of the declared type and shapes, by the
+- the program has a value for each of its results, for all inputs of the declared type and shapes, by the
   [definition of the language](verified-plans.md#what-a-program-means), and
 - a run of this plan in the [memory](verified-plans.md#memory-of-a-run) of these events
-  returns this value or nothing. This holds for every order in which the threads load and store,
+  returns these values in the order of the program, or nothing. This holds for every order in which the threads load and store,
   and whatever the memory held before.
 
-The value has a definition for each bit, also for f32: [Float.lean](../proof/Scone/Float.lean) says what a
+Each value has a definition for each bit, also for f32: [Float.lean](../proof/Scone/Float.lean) says what a
 single `+`, `-`, `*`, `min` and `max` gives, and [Semantics.lean](../proof/Scone/Semantics.lean) in which order
 `sum` and `matmul` use them. So the theorem says which bits the program returns, for stages on the host,
 on the device, and in a plan with both. Only the bits of a NaN are open: all NaNs are one number.
@@ -47,7 +47,7 @@ checker requires.
 | A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file, with f32 literals rounded to the nearest number | `text` in `bindings/ocaml/test/trust_contracts.ml` |
 | A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
 | A3 | The path given as `checker` leads to the checker built from these files. Each of its answers arrives unchanged, and is for the request with its number | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
-| A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slot of the result | `evidence` in `bindings/ocaml/test/verified_contracts.ml` |
+| A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slots of the results in the order of the plan | `evidence` in `bindings/ocaml/test/verified_contracts.ml`, `several_results` in `bindings/ocaml/test/verified_contracts.ml` |
 | A5 | The OCaml compiler keeps the few forms of `host_stage.ml` as `Host.lean` and `Double.lean` read them. It joins no two operations on floats and leaves none out | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says. They join no two operations on `float`, move none and leave none out, and a load or store of a `float` keeps the number | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |

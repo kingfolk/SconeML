@@ -341,9 +341,9 @@ def Term.sexp : Term → Sexp
   | .define f params body rest =>
     .list [.atom "fun", .atom f, .list (params.map .atom), body.sexp, rest.sexp]
   | .call f args => .list (.atom "call" :: .atom f :: argumentSexps args)
-  | .grad loss x => .list [.atom "grad", loss.sexp, .atom x]
-  | .grads ys loss xs body =>
-    .list [.atom "grads", .list (ys.map .atom), loss.sexp, .list (xs.map .atom), body.sexp]
+  | .grad loss xs => .list (.atom "grad" :: loss.sexp :: xs.map .atom)
+  | .tuple ts => .list (.atom "tuple" :: argumentSexps ts)
+  | .split ys a body => .list [.atom "split", .list (ys.map .atom), a.sexp, body.sexp]
 def bindingSexps : List (String × Term) → List Sexp
   | [] => []
   | (x, a) :: bs => .list [.atom x, a.sexp] :: bindingSexps bs
@@ -469,21 +469,29 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
-  | .grad a x =>
+  | .grad a xs =>
     cases u with
-    | grad b y =>
-      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
-      rw [Term.sexp_unique a b h.2.1, h.2.2.1]
+    | grad b ys =>
+      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, true_and] at h
+      rw [Term.sexp_unique a b h.1, atoms_unique _ _ h.2]
     | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
     | _ => simp [Term.sexp] at h
-  | .grads ys a xs body =>
+  | .tuple ts =>
     cases u with
-    | grads ys' b xs' body' =>
+    | tuple ts' =>
+      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, true_and] at h
+      rw [argumentSexps_unique ts ts' h]
+    | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
+    | _ => simp [Term.sexp] at h
+  | .split ys a body =>
+    cases u with
+    | split ys' a' body' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq] at h
-      rw [atoms_unique _ _ h.2.1, Term.sexp_unique a b h.2.2.1, atoms_unique _ _ h.2.2.2.1,
-        Term.sexp_unique body body' h.2.2.2.2.1]
+      rw [atoms_unique _ _ h.2.1, Term.sexp_unique a a' h.2.2.1, Term.sexp_unique body body' h.2.2.2.1]
     | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h
@@ -554,7 +562,7 @@ def Node.text (n : Node) : String := numbers n.code
 
 def Graph.text (g : Graph) : String :=
   g.element.name ++ (";" ++ (joined ',' (g.inputs.map Shape.text) ++ (";" ++
-    (toString g.root ++ (";" ++ joined ',' (g.nodes.map Node.text))))))
+    (joined ',' (g.roots.map toString) ++ (";" ++ joined ',' (g.nodes.map Node.text))))))
 
 def Step.code (t : Step) : List Nat :=
   [match t.kind with | .map => 0 | .reduce => 1 | .fold => 2 | .arrange => 3, t.node, t.gpu.toNat, t.dst,
@@ -696,6 +704,14 @@ private theorem shape_unique (x y : Shape) (h : x.text = y.text) : x = y := by
     simp only [List.map_cons, List.map_nil, h])).1
   exact (List.cons.inj this).1
 
+private theorem slots_unique (xs ys : List Nat) (r s : List Char) (hr : EndOfList r) (hs : EndOfList s)
+    (h : (joined ',' (xs.map toString)).data ++ r = (joined ',' (ys.map toString)).data ++ s) : xs = ys ∧ r = s := by
+  have stop : ∀ r, EndOfList r → NoNumber ',' r := by
+    rintro r (rfl | ⟨t, rfl⟩)
+    · trivial
+    · exact ⟨by decide, by decide⟩
+  exact separated_unique ',' (by decide) xs ys r s (stop r hr) (stop s hs) h
+
 private theorem nodes_unique (xs ys : List Node)
     (h : joined ',' (xs.map Node.text) = joined ',' (ys.map Node.text)) : xs = ys := by
   refine (joined_unique Node.text (fun _ => True) ',' EndOfList ?_ list_apart ?_ xs ys [] []
@@ -727,14 +743,13 @@ private theorem graph_unique (g h : Graph) (same : g.text = h.text) : g = h := b
   rw [element] at same
   have same := List.append_cancel_left (as := ";".data) (List.append_cancel_left same)
   obtain ⟨inputs, rest⟩ := shapes_unique _ _ _ _ (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) same
-  have ends : ∀ t : List Char, Ends (';' :: t) := fun _ => (by decide : ';'.isDigit = false)
-  obtain ⟨root, last⟩ := nat_unique _ _ _ _ (ends _) (ends _)
+  obtain ⟨roots, last⟩ := slots_unique _ _ _ _ (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩)
     (List.append_cancel_left (as := ";".data) rest)
   have nodes := nodes_unique _ _ (String.ext (List.append_cancel_left (as := ";".data) last))
   obtain ⟨t, i, r, n⟩ := g
   obtain ⟨t', i', r', n'⟩ := h
-  simp only at element inputs root nodes
-  rw [element, inputs, root, nodes]
+  simp only at element inputs roots nodes
+  rw [element, inputs, roots, nodes]
 
 theorem trace_unique (xs ys : List Event) (h : traceText xs = traceText ys) : xs = ys := by
   refine (joined_unique Event.text (fun _ => True) ',' EndOfList ?_ list_apart ?_ xs ys [] []
@@ -766,8 +781,9 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone13", (e.program.map Program.text).getD "", e.graph.text, toString e.plan.slot,
-    e.plan.shape.text] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
+  ["scone14", (e.program.map Program.text).getD "", e.graph.text,
+    joined ',' (e.plan.results.map fun x => toString x.1),
+    joined ',' (e.plan.results.map fun x => Shape.text x.2)] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 
 def Evidence.plain (e : Evidence) : Bool :=
   e.program.all Program.plain && e.code.length == e.plan.steps.length &&
@@ -775,12 +791,12 @@ def Evidence.plain (e : Evidence) : Bool :=
 
 theorem Evidence.unique (e f : Evidence) (he : e.plain = true) (hf : f.plain = true)
     (h : e.arguments = f.arguments) : e = f := by
-  obtain ⟨program, graph, ⟨steps, slot, shape⟩, code, sources⟩ := e
-  obtain ⟨program', graph', ⟨steps', slot', shape'⟩, code', sources'⟩ := f
+  obtain ⟨program, graph, ⟨steps, results⟩, code, sources⟩ := e
+  obtain ⟨program', graph', ⟨steps', results'⟩, code', sources'⟩ := f
   simp only [Evidence.plain, Bool.and_eq_true, beq_iff_eq] at he hf
   simp only [Evidence.arguments, List.cons_append, List.nil_append, List.cons.injEq,
     true_and] at h
-  obtain ⟨hprogram, hgraph, hslot, hshape, h⟩ := h
+  obtain ⟨hprogram, hgraph, hslots, hshapes, h⟩ := h
   have lengths := congrArg List.length h
   simp only [List.length_append, List.length_map] at lengths
   obtain ⟨hsteps, h⟩ := List.append_inj h (by simp only [List.length_map]; omega)
@@ -798,8 +814,13 @@ theorem Evidence.unique (e f : Evidence) (he : e.plain = true) (hf : f.plain = t
         rw [step_unique x y h.1, ih ys h.2]
   obtain rfl := steps _ _ hsteps
   obtain rfl := graph_unique _ _ hgraph
-  obtain rfl := shape_unique _ _ hshape
-  obtain rfl : slot = slot' := (nat_unique _ _ [] [] trivial trivial (by rw [hslot])).1
+  obtain rfl : results = results' := by
+    have slots := (slots_unique (results.map Prod.fst) (results'.map Prod.fst) [] [] (.inl rfl) (.inl rfl) (by
+      simp only [List.map_map]; exact congrArg (String.data · ++ []) hslots)).1
+    have shapes := (shapes_unique (results.map Prod.snd) (results'.map Prod.snd) [] [] (.inl rfl) (.inl rfl) (by
+      simp only [List.map_map]; exact congrArg (String.data · ++ []) hshapes)).1
+    rw [← List.zip_unzip results, ← List.zip_unzip results', List.unzip_eq_map, List.unzip_eq_map]
+    exact congr (congrArg List.zip slots) shapes
   have : program = program' := by
     cases program <;> cases program' <;> simp only [Option.map_some, Option.map_none,
       Option.getD_some, Option.getD_none, Option.all_some] at hprogram he hf

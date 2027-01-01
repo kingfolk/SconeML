@@ -8,6 +8,15 @@
 - They can also have several gradients of one loss, as `let dw, db = grad loss (w, b) in`. The checker follows the one
   pass that gives both. The [chain rule](docs/gradients.md#what-is-proven-about-it) is now proven for inputs that change
   at the same time.
+- A checked program that ends in a tuple has [several results](docs/verified-plans.md#several-results), which
+  `Verified.execute_all` returns. It is proven that they are the values of the tuple in its order. The checker rejects a
+  plan with two results in the wrong places, also if they have one shape, and one that uses the memory of a result
+  again. The functions for one result did not change. Checked programs can also use tuples inside, as
+  `let a, b = f x in`.
+- In C, `sconeml_program_i32_graph` and `sconeml_program_f32_graph` accept programs with up to 64 results, and write the
+  nodes of all of them. The text for one result is the same as before.
+- The evidence has a new protocol, `scone14`, since it names the slot and the shape of each result. The checker belongs to
+  one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.3.0.
 
 ## 1.2.0 (2027-01-01)
 

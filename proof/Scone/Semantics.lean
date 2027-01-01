@@ -88,6 +88,48 @@ def scalar (x : α) : Datum α := ⟨[], [x], rfl⟩
 
 /-! ## Operations -/
 
+/-! ## Two lists, element by element -/
+
+inductive All (R : α → β → Prop) : List α → List β → Prop where
+  | nil : All R [] []
+  | cons : R a b → All R as bs → All R (a :: as) (b :: bs)
+
+theorem All.length {R : α → β → Prop} (h : All R as bs) : as.length = bs.length := by
+  induction h <;> simp_all
+
+theorem All.mono {R S : β → γ → Prop} (h : ∀ b c, R b c → S b c) : All R bs cs → All S bs cs := by
+  intro all
+  induction all with
+  | nil => exact .nil
+  | cons r _ ih => exact .cons (h _ _ r) ih
+
+-- A computation for each element that gives what the relation says.
+theorem All.mapM {R : α → β → Prop} {f : α → Option γ} {g : β → γ} (h : All R as bs)
+    (same : ∀ a b, R a b → f a = some (g b)) : as.mapM f = some (bs.map g) := by
+  induction h with
+  | nil => rfl
+  | cons r _ ih => rw [List.mapM_cons, same _ _ r, ih]; rfl
+
+theorem All.mapM_unique {R : α → β → Prop} {f : α → Option γ} {g : β → γ} {cs : List γ} (h : All R as bs)
+    (same : ∀ a b c, R a b → f a = some c → c = g b) (run : as.mapM f = some cs) : cs = bs.map g := by
+  induction h generalizing cs with
+  | nil => exact (Option.some.inj run).symm
+  | cons r _ ih =>
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at run
+    obtain ⟨c, first, rest, later, rfl⟩ := run
+    rw [same _ _ _ r first, ih later, List.map_cons]
+
+theorem mapM_all {f : α → Option β} {as : List α} {bs : List β} (h : as.mapM f = some bs) :
+    All (fun a b => f a = some b) as bs := by
+  induction as generalizing bs with
+  | nil => obtain rfl := Option.some.inj h; exact .nil
+  | cons a as ih =>
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨b, first, rest, later, rfl⟩ := h
+    exact .cons first (ih later)
+
 variable {α : Type} [Arithmetic α]
 
 -- Shapes meet at the last axis, so here the innermost extent comes first. An
@@ -194,7 +236,7 @@ def Node.operands : Node → List Nat
 structure Graph where
   element : Element
   inputs : List Shape
-  root : Nat
+  roots : List Nat          -- the results, in order
   nodes : List Node
 
 -- The value of a node, from the values of the nodes before it. A missing edge
@@ -228,9 +270,9 @@ def Graph.values (g : Graph) (args : List (Datum α)) : List (Option (Datum α))
 def Graph.shapes (g : Graph) : List (Option Shape) :=
   scan (Node.shape g.element g.inputs) [] g.nodes
 
--- The meaning of a program.
-def Graph.eval (g : Graph) (args : List (Datum α)) : Option (Datum α) :=
-  (g.values args)[g.root]?.join
+-- The meaning of a program: the values of all results.
+def Graph.eval (g : Graph) (args : List (Datum α)) : Option (List (Datum α)) :=
+  g.roots.mapM fun r => (g.values args)[r]?.join
 
 def Graph.Accepts (g : Graph) (args : List (Datum α)) : Prop :=
   args.map Datum.shape = g.inputs ∧ Element.of α = g.element

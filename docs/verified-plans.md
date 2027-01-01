@@ -42,7 +42,8 @@ let () =
 
 Set `SCONEML_METAL_CHECKER` to the trusted executable path to run this example on Metal.
 The differences are 4, 5 and 6, so the result is the scalar 77 - 45 = 32. No shell
-evaluates the path or the plan. `Verified.run plan x` is short for a program with one input.
+evaluates the path or the plan. `Verified.run plan x` is short for a program with one input. A program with
+[several results](#several-results) has `Verified.execute_all`.
 
 ## Programs
 
@@ -50,7 +51,7 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
 | operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. [`grad`](#gradients) of an f32 number for one or more inputs |
-| graph | up to 256 nodes with one result |
+| graph | up to 256 nodes and 64 results |
 | plan | up to 128 stages and 65 buffers |
 
 Everything else is rejected when the plan is compiled, such as f16, other gradients, a mix of types, `min` and
@@ -65,7 +66,7 @@ a new buffer. No choice changes the result.
 
 A view copies nothing. The stage that uses it reads the operand at another index, such as
 `i / 3 + i mod 3 * 5` for the transpose of a matrix with three rows and five columns. The
-result and the operand of a sum of all elements need a slot, so a view in their place is copied.
+results and the operand of a sum of all elements need a slot, so a view in their place is copied.
 A stage goes through one view that changes the index at most, and the operand of a second one
 gets a stage of its own. So do values that would be computed again for each repetition.
 
@@ -90,6 +91,39 @@ terms of each element are added in the same order as before, so the result has t
 planner does this from 2<sup>25</sup> multiplications on, if the result has at least 2<sup>15</sup>
 elements and 16 rows and columns. The kernels of [ordinary programs](matmul-execution.md) also share
 loads through the memory of a group and are still faster, but they are not proven.
+
+## Several results
+
+A program that ends in a tuple has several results. `Verified.execute_all` returns them in the order of the tuple:
+
+```ocaml
+open Scone
+let centered ~checker x =
+  let plan = Verified.compile_source ~checker I32 [|"x", shape x|] [%verified fun x ->
+    let total = sum x in
+    total, x * 3 - total] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute_all plan [|"x", x|])
+
+let () =
+  Option.iter (fun checker ->
+    let results = centered ~checker (tensor_i32 ~shape:[|3|] [|1l; 2l; 6l|]) in
+    assert (Array.map bits results = [|[|9l|]; [|-6l; -3l; 9l|]|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+Each result has a shape of its own, but all have the type of the inputs. A result can be an input or a
+number, and one value can be there twice. The checker knows the order from the text. So it rejects a graph or a plan with two
+results in the wrong places, also if their shapes are equal. A result keeps its slot until all stages have ended,
+also if no later stage reads it. A plan that writes this slot again is rejected.
+
+A run returns all results or none. If a stage fails or the checker rejects the run, there is an exception.
+`execute`, `run` and the functions with evidence of the same names are for one result, and raise
+`Invalid_argument` for a program with several.
+
+Within a program, `let a, b = ... in` names the values of a tuple, of a local function that ends in one, or of
+[several gradients](#gradients). A tuple is no operand and has no tuple in it. The PPX finds the results only if the
+program itself ends in a tuple or in `grad loss (w, b)`, and not in a call that gives a tuple: name its values first.
 
 ## f32
 
@@ -208,8 +242,8 @@ What is accepted:
 
 - The loss is an f32 number without axes. The name is that of an input, also through `let w' = w` or
   the parameter of a function.
-- Several gradients of a loss come from one pass, and each gets a name: `let dw, db = grad loss (w, b) in`. Other
-  tuples have no meaning in a checked program.
+- Several gradients of a loss come from one pass. Name them with `let dw, db = grad loss (w, b) in`, or let the
+  program end in `grad loss (w, b)`.
 - Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`. An operand with the
   input in it can be [repeated](gradients.md#an-operand-that-was-repeated) for all rows, such as the bias in
   `matmul x w + b`. What does not depend on the input can have any operation of checked programs.
@@ -258,7 +292,7 @@ scores to a digit is the OCaml function `read` of the example.
 ## What a program means
 
 [Semantics.lean](../proof/Scone/Semantics.lean) says what a graph computes. The text of a program means
-the value of [its graph](#the-graph-of-a-program). Without `grad` this is the value that one gets from the text
+the values of [its graph](#the-graph-of-a-program), one for each result. Without `grad` these are the values that one gets from the text
 directly, by the rules for names in [Source.lean](../proof/Scone/Source.lean) and the operations on
 tensors, as `means_eval` proves. None of this mentions
 devices, buffers or plans, and all theorems refer to it. A value is a shape with its
@@ -274,8 +308,8 @@ at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
-`let ... and ... in` with single names, local functions of unlabelled parameters, and
-[`grad loss w`](#gradients) for one name, or `let dw, db = grad loss (w, b) in` for several. Axes and
+`let ... and ... in` with single names, [tuples](#several-results) and `let a, b = ... in`, local functions of
+unlabelled parameters, and [`grad loss w`](#gradients) for one name or `grad loss (w, b)` for several. Axes and
 shapes are part of the text, so they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
 shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
@@ -336,19 +370,19 @@ The PPX writes the syntax tree of the program down as text, next to the usual co
 of the graph. `Verified.compile_source` builds the graph and passes both to the checker.
 The checker builds [the graph of the text](#the-graph-of-a-program) itself and looks for each
 of its nodes in the given graph: there must be a node with this operation and these operands,
-also for each step of a [gradient](#gradients), and the last one must be the result.
+also for each step of a [gradient](#gradients), and the nodes of the results must be those of the graph, in the same order.
 A graph may share work that the text repeats, or repeat work that the text shares. It may
 not use algebra: `x + y` does not match a node for `y + x`.
 
-`source_sound` in [Meaning.lean](../proof/Scone/Meaning.lean) proves for each accepted pair that **the text has a value for all inputs of
-the declared shapes, and that the graph has the same one**. `program_sound` joins this with
-the theorems below: a result that the plan returns is the value of the text. So the
+`source_sound` in [Meaning.lean](../proof/Scone/Meaning.lean) proves for each accepted pair that **the text has its values for all inputs of
+the declared shapes, and that the graph has the same ones in the same order**. `program_sound` joins this with
+the theorems below: the results that the plan returns are the values of the text. So the
 translation of the PPX, `Kernel.compile` and the graph builder are not trusted. An error in
 them leads to a rejection. The binding also requires that the inputs of the plan have the
 names of the text in the same order, since `Verified.execute` finds inputs by name.
 
 What remains trusted is the OCaml parser and
-[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 130 lines that write each form
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 120 lines that write each form
 of the syntax tree down. They change nothing but the spelling of literals: an f32 literal becomes
 the bits of its number. `Verified.compile` takes a graph that was built
 in another way. Its evidence has an empty source, and its results are those of the graph.
@@ -364,18 +398,18 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone13` | the protocol |
+| `scone14` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
-| slot | the buffer that holds the result |
-| shape | the shape that the caller gets, such as `2x3` or `s` |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
+| slots | the buffer that holds each result at the end, such as `3,2` |
+| shapes | the shape of each result that the caller gets, such as `2x3,s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
 Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
 `(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
-`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)`, `(grad loss x)` and `(grads (dw db) loss (w b) body)`.
+`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)`, `(grad loss x)`, `(grad loss w b)`, `(tuple a b)` and `(split (x y) a body)` for `let x, y = a in body`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
 and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers
 separated by colons.
@@ -394,8 +428,8 @@ and placement therefore need no rules of their own. On the way through a view or
 operand it computes the index again, by the rules of [Index.lean](../proof/Scone/Index.lean),
 and requires that every index stays inside of the tensor and that no part of it needs more
 than 32 bits. A slot that was overwritten too early
-holds another node, and the expression cannot be built. At the end, the slot of the result
-must hold the result node.
+holds another node, and the expression cannot be built. At the end, the slot of each result
+must hold its node. So no stage may write a result's slot again, and no two results can change places.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host text is
 `host`, the type, the loop length, `sum` with the number of terms if there is a loop, and the
@@ -498,7 +532,7 @@ negative numbers or by zero, and a wrong type have no meaning.
 
 [Execution.lean](../proof/Scone/Execution.lean) puts both kinds of stages together.
 `execution_sound` replaces each stage of a plan by its shader or by the executor, in the
-[memory of the run](#memory-of-a-run). The result is the value of the graph.
+[memory of the run](#memory-of-a-run). The results are the values of the graph.
 
 If you change the program in Host.lean, write the file again from the `proof` folder:
 
@@ -522,7 +556,7 @@ from one request to the next.
 
 ## Versions of the evidence
 
-The first argument names the protocol, such as `scone13`. It says how the rest is written and
+The first argument names the protocol, such as `scone14`. It says how the rest is written and
 what an acceptance means, and a checker knows only its own.
 
 - The binding and the checker come from the same release. The package has the sources of its
@@ -538,7 +572,7 @@ what an acceptance means, and a checker knows only its own.
 ## Queue evidence
 
 `Verified.execute_with_evidence plan inputs` returns the tensor and a list of arguments
-for replay. The list starts with `queue`, followed by a comma-separated event
+for replay, and `Verified.execute_all_with_evidence` all tensors. The list starts with `queue`, followed by a comma-separated event
 stream as one argument, then the complete `Verified.evidence plan` list.
 With these arguments the checker must exit successfully and print `queue accepted`. All run
 functions ask the checker before they return a result. [One process](#the-checker-process) answers
@@ -588,7 +622,7 @@ records the memory of each slot, and the checker requires that
 - each block has room for the longest data that the plan stores in its slot.
 
 [Execution.lean](../proof/Scone/Execution.lean) models all blocks as parts of one flat
-memory. `process` copies the inputs into it, runs each stage on it and reads the result. A
+memory. `process` copies the inputs into it, runs each stage on it and reads the results in their order. A
 store changes the words at an address, whichever slot they belong to, so slots that overlap
 would destroy each other's data. `execution_sound` proves that this does not happen in an
 accepted run. It holds **for any contents of the memory at the start**: no result depends on
@@ -610,10 +644,11 @@ declared shapes, arbitrary old contents of the other slots, and any stages that 
   in the order of a pass, `left_sound` and `right_sound` for a matrix product.
 - `stage_sound` and `steps_sound` follow the slots through the plan. After each pass, the sums of the
   terms that are left are still those of the program, with the same order of additions.
-- `plan_sound` concludes that **a result that can be read is the value of the graph, and has
-  the shape that the caller gets. If no stage fails, there is a result.** A failed producer
+- `results_hold` shows that after the last stage the slot of each result has its value, in the order of the program.
+- `plan_sound` concludes that **results that can be read are the values of the graph, and have
+  the shapes that the caller gets. If no stage fails, there are results.** A failed producer
   invalidates everything that depends on it, across transfers and slot reuse.
-- `plans_agree` follows: any two accepted plans of a graph give the same result.
+- `plans_agree` follows: any two accepted plans of a graph give the same results.
 
 [The translation proof](../proof/Scone/Translation.lean) adds in `translation_sound` that the
 accepted instruction texts are those of the reference emitter for exactly these stages.

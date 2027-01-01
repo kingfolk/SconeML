@@ -66,18 +66,11 @@ let rec term scope e =
   | Pexp_let (Nonrecursive,[{pvb_pat;pvb_constraint=None;pvb_expr={pexp_desc=Pexp_function (params,None,Pfunction_body body);_};_}],rest) ->
     let f = name pvb_pat and params = List.map parameter params in
     list ["fun";f;list params;term (params @ scope) body;term (f :: scope) rest]
-  (* A tuple of names is there only for a gradient, and gets one for each input. *)
-  | Pexp_let (Nonrecursive,[{pvb_pat={ppat_desc=Ppat_tuple results;_};pvb_constraint=None;pvb_expr=
-      {pexp_desc=Pexp_apply ({pexp_desc=Pexp_ident {txt=Lident "grad";_};_},
-        [Nolabel,loss;Nolabel,{pexp_desc=Pexp_tuple inputs;_}]);pexp_loc;_};_}],body)
-    when not (List.mem "grad" scope) ->
-    let results = List.map name results in
-    let inputs = List.map (fun e -> match e.pexp_desc with
-      | Pexp_ident {txt=Lident x;_} when List.mem x scope -> x
-      | _ -> fail ~loc:e.pexp_loc "a verified program takes gradients for its inputs by name, such as grad loss (w, b)") inputs in
-    if List.length results <> List.length inputs then
-      fail ~loc:pexp_loc "expected one name for each gradient, such as let dw, db = grad loss (w, b)";
-    list ["grads";list results;term scope loss;list inputs;term (results @ scope) body]
+  (* Names for the values of a tuple, of several gradients or of a function that ends in them. *)
+  | Pexp_let (Nonrecursive,[{pvb_pat={ppat_desc=Ppat_tuple parts;_};pvb_constraint=None;pvb_expr;_}],body) ->
+    let parts = List.map name parts in
+    list ["split";list parts;term scope pvb_expr;term (parts @ scope) body]
+  | Pexp_tuple parts -> list ("tuple" :: List.map (term scope) parts)
   | Pexp_let (Nonrecursive,bindings,body) when List.for_all (fun b -> b.pvb_constraint = None) bindings ->
     let names = List.map (fun b -> name b.pvb_pat) bindings in
     list ["let";list (List.map (fun b -> list [name b.pvb_pat;term scope b.pvb_expr]) bindings);
@@ -111,13 +104,15 @@ let rec term scope e =
      | "matmul",[a;b] -> list ["matmul";term scope a;term scope b]
      | "sum",[a] -> list ["sum";term scope a]
      | "transpose",[a] -> list ["transpose";term scope a]
-     | "grad",[loss;{pexp_desc=Pexp_ident {txt=Lident w;_};_}] when List.mem w scope ->
-       list ["grad";term scope loss;w]
-     | "grad",[_;{pexp_desc=Pexp_tuple _;_}] ->
-       fail ~loc "a verified program names several gradients at once, such as let dw, db = grad loss (w, b) in"
-     | "grad",_ -> fail ~loc "a verified program takes the gradient for its inputs by name, such as grad loss w"
+     | "grad",[loss;inputs] ->
+       let input e = match e.pexp_desc with
+         | Pexp_ident {txt=Lident x;_} when List.mem x scope -> x
+         | _ -> fail ~loc:e.pexp_loc "a verified program takes gradients for its inputs by name, such as grad loss (w, b)" in
+       list ("grad" :: term scope loss :: List.map input (match inputs.pexp_desc with
+         | Pexp_tuple inputs -> inputs
+         | _ -> [inputs]))
      | _ -> fail ~loc ("a verified program has +, -, *, min and max of two tensors, matmul, sum, transpose, reshape, broadcast, grad and its own functions, not " ^ f))
-  | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let and local functions"
+  | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let, tuples and local functions"
 
 let program e = match e.pexp_desc with
   | Pexp_function (params,None,Pfunction_body body) when params <> [] ->
