@@ -291,7 +291,7 @@ def pair(n, width=1, element='i32'):
 
 
 def plan(graph, slot, shape, stages, source='', element='i32'):
-    return ['scone15', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone16', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -968,7 +968,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone15', 'scone10'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone16', 'scone10'),
                         (2, 'i32;', 'i32; '), (2, 'i32;', 'I32;')]:
     mutate(canonical, index, old, new)
 
@@ -1293,8 +1293,33 @@ run = serve(b''.join(request(k, args) for k, (args, _) in enumerate(seen)))
 assert (run.returncode, run.stderr) == (0, b''), run.stderr
 answers = run.stdout.decode().splitlines(keepends=True)
 assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
+# The same process with the plan once and then only what comes before it. It says the same about each run as for
+# the complete evidence, and names the plans that it does not know.
+runs_of = {}
+for args, words in seen:
+    start = 2 if args[0] == 'queue' else 5 + int(args[4]) if args[0] == 'steps' and args[4].isdigit() else 0
+    if start and len(args) >= start + 5:
+        runs_of.setdefault(tuple(args[start:]), []).append((args[:start], words))
+requests = [['with', str(k), *start] if step else ['plan', str(k), *kept] for k, (kept, runs) in enumerate(runs_of.items())
+            for step, start in [(1, runs[0][0]), (0, None), *((1, start) for start, _ in runs)]]
+run = serve(b''.join(request(k, args) for k, args in enumerate(requests)))
+assert (run.returncode, run.stderr) == (0, b''), run.stderr
+answers = [line.split(' ', 1)[1] for line in run.stdout.decode().splitlines(keepends=True)]
+assert len(answers) == len(requests)
+runs = 0
+for verdicts in runs_of.values():
+    first, plan_, *answers = answers
+    found, answers = answers[:len(verdicts)], answers[len(verdicts):]
+    assert first == 'unknown plan\n'
+    for (start, words), answer in zip(verdicts, found):
+        if plan_ == 'scone16 accepted\n':
+            assert answer == words, (start, answer, words)
+            runs += 1
+        else:
+            assert answer == 'unknown plan\n' and 'accepted' not in words, (start, answer, words)
+assert runs > 150, runs
 # After an answer to a good request, a bad one ends the process without another answer.
-good, words = next((args, words) for args, words in seen if words == 'scone15 accepted\n')
+good, words = next((args, words) for args, words in seen if words == 'scone16 accepted\n')
 for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
     run = serve(request(1, good) + bad)
     if bad == b'2':  # the last line needs no end, and this one has no arguments
@@ -1302,5 +1327,6 @@ for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff'
     else:
         assert run.returncode and run.stdout.decode() == f'1 {words}', (bad, run)
 print(f'Lean graph, plan, code, Metal source, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')
+print(f'runs of kept plans, with the verdicts of the complete evidence: {runs}')
 print(f'f32 results of Lean and of the reference: {compared} compared')
 print(f'conversions between f32 and f16: {conversions} compared')

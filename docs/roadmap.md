@@ -53,7 +53,7 @@ let branches = [%verified fun x w y ->
    all four state tensors unchanged. Report planning time, time per run, waits, bytes copied
    and peak buffer space for the example and the models. Name each case where the automatic
    placement is slower than the best fixed one.
-6. [ ] **M111** Check a plan once. In 1.4 [the checker](verified-plans.md#the-checker-process) reads
+6. [x] **M111** Check a plan once. In 1.4 [the checker](verified-plans.md#the-checker-process) reads
    the whole plan again after each run, which takes 0.7 of the 1.3 ms of that training step. Let its
    process keep the plans that it accepted, so that a run sends only its events and names its
    plan. Prove that the verdict is the one for the complete list. If the process does not have the
