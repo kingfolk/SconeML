@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.4.0 (in development)
+## 1.4.0 (2027-01-01)
+
+A [checked program](docs/verified-plans.md#training-in-mixed-precision) can now train in mixed precision. Its matrix
+products and their gradients multiply f16 numbers, while the loss, the weights, the bias and the velocities are f32. In version
+1.3 all numbers of such a step were f32. Ordinary programs, sessions and kernels are those of 1.3.0.
+
+It is proven which bits each step computes, with every rounding to f16 in its place. It is not proven that training works as
+well as in f32, and on an Apple M1 such a step is not faster. Checked programs have no other arithmetic in f16,
+and a program that uses an f16 value twice has no gradient for it. The list of
+[assumptions](docs/trusted-base.md#the-assumptions) is as long as before, but A5, A6, A9, A13 and A15 now also cover numbers with
+16 bits. All tests ran on an Apple M1 and on the machines of GitHub.
 
 - Lean has a [definition of the conversions](docs/element-types.md#the-conversions-in-lean) between f32 and f16, bit by bit.
   It is proven that `to_f32` is exact, and that `to_f16` gives the closest number and infinity from 65520 on. Tests compare

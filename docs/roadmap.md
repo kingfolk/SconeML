@@ -3,11 +3,11 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.4.0 (in development)
+## Version 1.4.0
 
-The aim is to check a [mixed precision training step](verified-plans.md#training-in-mixed-precision).
+This version checks a [mixed precision training step](verified-plans.md#training-in-mixed-precision).
 In the [model of 1.3](verified-plans.md#state-on-the-device)
-the matrix products in both passes should take f16 operands, accumulate in f32 and round each
+the matrix products in both passes take f16 operands, accumulate in f32 and round each
 output once to f16. The loss, weights, bias and velocities stay in f32. In particular, the next
 step starts with the updated f32 weights, even when the update is too small to change their f16 copy.
 
