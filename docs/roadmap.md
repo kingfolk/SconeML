@@ -34,7 +34,7 @@ let step = [%verified fun x target w ->
    Have Lean check the generated graph against the reverse pass and include it in the
    [whole-run theorem](trusted-base.md#the-statement). Reject a missing contribution, a wrong
    transpose or a changed order of additions. Replay the evidence with the matching checker.
-5. [ ] **M95** Run the example for 200 steps with `Verified.require_proofs ()`. Compare every
+5. [x] **M95** Run the [example](verified-plans.md#gradients) for 200 steps with `Verified.require_proofs ()`. Compare every
    update bit for bit with the ordinary program run in a separate process. Test all four
    placements of maps and reductions with fusion and buffer reuse independently on and off.
    Check that the two rounding examples give their distinct results and that swapping their

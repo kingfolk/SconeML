@@ -6,6 +6,8 @@
   `matmul`. The checker builds the gradient from the text by its own definition and compares each node, so an error in
   the gradients of the builder leads to a rejection. Until now it could only check a graph with the
   gradient already in it, without knowing what was meant. The theorem about a whole run covers these programs.
+  In the tests, 200 updates of three small models have the bits of the ordinary program, for all ways to place the
+  work on the CPU and the GPU.
 - The evidence has a new protocol, `scone13`, since its programs can have gradients. The checker belongs to one version
   of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.2.0.
 - Lean defines the [graph of a program](docs/verified-plans.md#the-graph-of-a-program), not only its value: which

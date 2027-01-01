@@ -56,8 +56,9 @@ Development version: `1.2.0-dev`. The latest release is
   this [on the command line](docs/kernel-check.md) and answers in JSON, so that
   [agents](docs/agents.md) can write kernels that nobody has to read.
 - **[Checked OCaml plans](docs/verified-plans.md)** use Lean to check small i32 and f32
-  programs, such as `matmul x w + b`, from their text to the result, on the CPU and Metal, with
-  a [list of what is assumed](docs/trusted-base.md). [One page](docs/guarantees.md) compares what
+  programs, such as `matmul x w + b` or a [step of training](docs/verified-plans.md#gradients),
+  from their text to the result, on the CPU and Metal, with a
+  [list of what is assumed](docs/trusted-base.md). [One page](docs/guarantees.md) compares what
   these ways to run a program promise.
 - **Work that stays on the device**: [sessions](docs/metal-sessions.md) compile once, and
   [device tensors](docs/device-tensors.md) pass results on without copies or waiting.

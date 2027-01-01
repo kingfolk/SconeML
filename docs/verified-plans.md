@@ -175,30 +175,36 @@ those that are infinite, subnormal, or halfway between two f32 numbers.
 ## Gradients
 
 A checked program can have `grad loss w`. Then the checker knows from the text which gradient was
-meant, and not only from the graph that the builder made of it:
+meant, and not only from the graph that the builder made of it. This trains the linear model of the
+[Readme](../Readme.md), in a process that runs [nothing without a proof](trusted-base.md#running-nothing-else):
 
 ```ocaml
 open Scone
-let step ~checker x target w =
+let step = [%verified fun x target w ->
+  let error = matmul x w - target in
+  let loss = sum (error * error) in
+  w - 0.05 * grad loss w]
+
+let train ~checker x target =
+  let w = ref (tensor_f32 ~shape:[|2; 1|] [|0.; 0.|]) in
   let plan = Verified.compile_source ~checker
-    F32 [|"x", shape x; "target", shape target; "w", shape w|]
-    [%verified fun x target w ->
-      let error = matmul x w - target in
-      let loss = sum (error * error) in
-      w - 0.05 * grad loss w] in
+    F32 [|"x", shape x; "target", shape target; "w", shape !w|] step in
   Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
-    Verified.execute plan [|"x", x; "target", target; "w", w|])
+    for _ = 1 to 200 do
+      w := Verified.execute plan [|"x", x; "target", target; "w", !w|]
+    done);
+  values_f32 !w
 
 let () =
   Option.iter (fun checker ->
-    let x = tensor_f32 ~shape:[|2;2|] [|1.; 2.; 3.; 4.|]
-    and target = tensor_f32 ~shape:[|2;1|] [|1.; 1.|]
-    and w = tensor_f32 ~shape:[|2;1|] [|0.; 0.|] in
-    assert (bits (step ~checker x target w) = [|0x3ecccccdl; 0x3f19999al|]))
+    Verified.require_proofs ();
+    let x = tensor_f32 ~shape:[|4; 2|] [|1.; 0.; 0.; 1.; 1.; 1.; 2.; 1.|]
+    and target = tensor_f32 ~shape:[|4; 1|] [|2.; -3.; -1.; 1.|] in
+    assert (Array.map Float.round (train ~checker x target) = [|2.; -3.|]))
     (Sys.getenv_opt "SCONEML_METAL_CHECKER")
 ```
 
-The errors are -1 and -1, the gradient is -8 and -12, and the new weights are 0.4 and 0.6.
+What is accepted:
 
 - The loss is an f32 number without axes. The name is that of an input, also through `let w' = w` or
   the parameter of a function.
@@ -216,6 +222,12 @@ contributions are added. The checker builds these nodes itself and looks for eac
 it rejects a graph without one of the contributions, with a matrix in the place of its transpose, or with two
 contributions in another order, which can change the last bit. It is [proven](gradients.md#what-is-proven-about-it)
 that these nodes compute the derivatives if nothing is rounded.
+
+Each run is checked by itself: for the weights that it gets, it returns the bits that the text means. The
+test `step_contracts` runs 200 updates of three models in this way, with maps and sums on the host and on
+Metal in all four combinations, and with and without `~fuse` and `~reuse`. Another process runs the ordinary
+program, and the weights after each update have the same bits. That the loss gets smaller is not
+proven.
 
 ## A trained network
 
