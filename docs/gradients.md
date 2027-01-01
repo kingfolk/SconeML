@@ -88,6 +88,34 @@ of each operand that depends on `w`, the left one first:
 The first contribution is the gradient so far, and each later one is added to it on the right. If the loss does not
 use `w`, the gradient is zeros. Tests compare these nodes with those of the builder, one by one, for random programs.
 
+### What is proven about it
+
+A derivative is about exact numbers, and the bits of f32 are about rounding. So there are two statements about the
+same nodes, both in [Derivative.lean](../proof/Scone/Derivative.lean).
+
+**Without rounding, the nodes compute the derivatives.** Take fractions in the place of f32 numbers, and let each
+element of `w` move at a rate of its own. The rates of all results follow from the rules for sums and products
+([Exact.lean](../proof/Scone/Exact.lean)), from the first node to the last:
+
+| Result | Value | Rate |
+| --- | --- | --- |
+| `x + y` | `x + y` | `x' + y'` |
+| `x - y` | `x - y` | `x' - y'` |
+| `x * y` | `x * y` | `x' * y + x * y'` |
+
+`gradient_exact` proves for all inputs and all rates `v` that the rate of the loss is the sum of the products of the
+gradient and `v`, element by element. `gradient_element` says the same for one element that moves at the rate 1 while
+no other moves: the rate of the loss is this element of the gradient. For example, `sum (e * e)` with
+`e = matmul x w - y` has the gradient `2 (transpose x) e`.
+
+**With rounding, each bit is fixed.** The gradient is the value of its nodes, and the
+[rules for f32](f32-execution.md#the-definition-in-lean) give the bits of each of them. `gradient_value` proves that
+there always is such a value, with the shape of `w`. In the example [above](#sharing-and-rounding) both programs have
+the gradient `1.5 * (1 + 2^-24)` without rounding, and two different ones in f32.
+
+Nothing is proven about the distance between the two. Rounding can add up, and a function that rounds has no
+derivative itself.
+
 ## Derivatives where there is a choice
 
 | Operation | Derivative |

@@ -1,0 +1,52 @@
+import Scone
+open Scone
+
+/-! The theorem about gradients, and what both of its sides are for some programs. -/
+
+private def v (x : String) := Term.var x
+private def sub := Term.binary (.each .sub)
+private def mul := Term.binary (.each .mul)
+private def add := Term.binary (.each .add)
+private def sum := Term.unary (.sum none false)
+private def datum (s : Shape) (xs : List Rat) : Datum Rat := tabulate s fun cs => xs.getD (position s cs) 0
+private def value (p : Program) (args : List (Datum Rat)) : Option (List Rat) := do
+  return (← (← p.graph 32 .f32 (args.map Datum.shape)).eval args).elements
+private def rate (p : Program) (args : List (Datum Rat)) (w : Nat) (r : Datum Rat) : Option Rat := do
+  return (readZero (← p.eval 32 (towards args w r)).elements 0).rate
+
+-- With e = x w - y, the loss sum (e * e) has the gradient 2 (transpose x) e. Here e is
+-- (-7/6, 1/6, 3/2).
+private def error := sub (.binary .matmul (v "x") (v "w")) (v "y")
+private def loss : Program := ⟨["x", "y", "w"], .bind [("e", error)] (sum (mul (v "e") (v "e")))⟩
+private def slope : Program := ⟨["x", "y", "w"], .bind [("e", error)] (.grad (sum (mul (v "e") (v "e"))) "w")⟩
+private def args := [datum [3, 2] [1, 2, 3, 4, 5, 6], datum [3, 1] [1, 0, -1], datum [2, 1] [1/2, -1/3]]
+#guard value slope args == some [41/3, 44/3]
+#guard rate loss args 2 (alone [2, 1] 0) == some (41/3)
+#guard rate loss args 2 (alone [2, 1] 1) == some (44/3)
+#guard rate loss args 2 (datum [2, 1] [3, -6]) == some (3 * (41/3) - 6 * (44/3))
+-- A step of 1/1000 changes the loss by this rate and a term of second order.
+#guard (do return ((← value loss (args.set 2 (datum [2, 1] [1/2 + 1/1000, -1/3]))).getD 0 0 -
+  (← value loss args).getD 0 0) * 1000 - 41/3) == some (35/1000)
+
+-- Without rounding it does not matter whether w * c is shared or written twice.
+private def shared : Program := ⟨["w", "c", "s", "t"], .bind [("a", mul (v "w") (v "c"))]
+  (.grad (add (mul (v "a") (v "s")) (mul (v "a") (v "t"))) "w")⟩
+private def repeated : Program := ⟨["w", "c", "s", "t"],
+  .grad (add (mul (mul (v "w") (v "c")) (v "s")) (mul (mul (v "w") (v "c")) (v "t"))) "w"⟩
+private def four : List (Datum Rat) := ([1, 3/2, 1, ((1/2 : Rat))^24] : List Rat).map Scone.scalar
+#guard value shared four == some [3/2 * (1 + (1/2 : Rat)^24)]
+#guard value repeated four == value shared four
+
+-- An input that the loss does not use has no influence on it.
+#guard value ⟨["w", "x"], .grad (sum (v "x")) "w"⟩ [datum [2] [1, 2], datum [2] [3, 4]] == some [0, 0]
+#guard rate ⟨["w", "x"], sum (v "x")⟩ [datum [2] [1, 2], datum [2] [3, 4]] 0 (datum [2] [5, 6]) == some 0
+
+-- The numbers of f32 as fractions.
+#guard (decode 0x3fc00000).exact == 3/2 && (decode 0x80000001).exact == -(1/2 : Rat)^149 && (decode 0x80000000).exact == 0
+
+/-- info: 'Scone.gradient_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gradient_exact
+/-- info: 'Scone.gradient_element' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gradient_element
+/-- info: 'Scone.gradient_value' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gradient_value
