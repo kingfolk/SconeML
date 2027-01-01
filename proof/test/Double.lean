@@ -61,8 +61,9 @@ private def singles : List Word := [0, 1, 0x007fffff, 0x00800000, 0x00800001, 0x
 #guard [Arith.add, .sub, .mul, .minimum, .maximum].all fun op => singles.all fun x => singles.all fun y =>
   apply op x y == some (F32.apply op (.word x) (.word y)).1
 
-#guard flushBody.text == "if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x"
-#guard applyBody.text == "flush (op (flush x) (flush y))"
+#guard flushBody.text (doubleText .add) "x" "x" == "if Float.abs x < 0x1p-126 then Float.copy_sign 0. x else x"
+#guard applyBody.text (doubleText .add) "a" "b" == "flush (flush a +. flush b)"
+#guard applyBody.text (doubleText .maximum) "a" "b" == "flush (Float.max (flush a) (flush b))"
 
 /-- info: 'Scone.Host.apply_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.apply_sound

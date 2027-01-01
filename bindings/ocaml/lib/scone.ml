@@ -1040,8 +1040,8 @@ module Verified = struct
     formula : H.formula; half : bool (* the output is f16 *)
   }
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
-  (* How the buffers store the numbers, and what the host computes with their bits. *)
-  type format = Format : ('p,'host) C.element * H.numbers -> format
+  (* How the buffers store the numbers, and if they are f32 numbers. *)
+  type format = Format : ('p,'host) C.element * bool -> format
   type 'p plan = {
     name : string; (* for the checkers *)
     signature : (string * int) array; format : format; graph : graph; slots : int array; checker : string; arguments : string list;
@@ -1065,8 +1065,8 @@ module Verified = struct
       invalid_arg "f32 stages on the host need the rounding mode to nearest"
 
   let format = function
-    | 0 -> Format (C.I32,H.i32)
-    | 1 -> Format (C.F32,H.f32)
+    | 0 -> Format (C.I32,false)
+    | 1 -> Format (C.F32,true)
     | code -> invalid_arg ("verified programs are i32 or f32, not " ^ dtype_name code)
 
   let elements = Array.fold_left ( * ) 1
@@ -1406,10 +1406,10 @@ module Verified = struct
 
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
   let terms (s : step) = if s.kind = Loop then Some s.count else None
-  let code (Format (element,numbers)) s = match s.device with
-    | Host -> H.code numbers s.half s.guard (terms s) s.formula
+  let code (Format (element,float)) s = match s.device with
+    | Host -> H.code float s.half s.guard (terms s) s.formula
     | GPU ->
-      let name half = if half then "f16" else C.element_name element and text = H.text numbers.H.float true in
+      let name half = if half then "f16" else C.element_name element and text = H.text float true in
       let zero = text (H.Word 0l) in
       let store = match terms s with
         | None -> Printf.sprintf "(store y (global_id 0) %s)\n" (text s.formula)
@@ -1539,16 +1539,19 @@ module Verified = struct
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
   (* Executes the same immutable tree that was serialized. It reads the sources in order, as
-     the bits of numbers of their type. Only the proven functions of H convert them. *)
-  let host numbers s sources output =
+     numbers of their type. Only the proven functions of H convert them. *)
+  let host float s sources output =
+    let single = H.single float s.half (terms s) s.formula in
     let load half count b =
       if half then H.Halves (B.copy_out b 0 (Array1.create Int16_unsigned c_layout count))
+      else if single then H.Singles (B.copy_out b 0 (Array1.create Float32 c_layout count))
       else H.Words (B.copy_out b 0 (Array1.create Int32 c_layout count)) in
     let rec loads = function
       | half :: types,count :: limits,b :: sources -> let x = load half count b in x :: loads (types,limits,sources)
       | _ -> [] in
-    match H.stage numbers s.half (Array.of_list (loads (s.types,s.limits,sources))) s.guard (terms s) s.formula with
+    match H.stage float s.half (Array.of_list (loads (s.types,s.limits,sources))) s.guard (terms s) s.formula with
     | H.Words words -> B.copy_in output 0 words
+    | H.Singles singles -> B.copy_in output 0 singles
     | H.Halves halves -> B.copy_in output 0 halves
 
   let launch grid s sources output =
@@ -1592,13 +1595,13 @@ module Verified = struct
      A read or write of the host waits for the launches that it conflicts with, and other
      stages of the GPU can run while the host computes. [overlap] says so to the recorder.
      All of them have completed before the results are read. *)
-  let run_stages ?(overlap=ignore) numbers code slots inputs results =
+  let run_stages ?(overlap=ignore) float code slots inputs results =
     List.iter (fun (slot,data) -> B.copy_in slots.(slot) 0 data) inputs;
     overlap true;
     List.iter (fun (s,k) ->
       let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
       match k with
-      | Host_loop -> host numbers s sources output
+      | Host_loop -> host float s sources output
       | Empty_grid -> assert (s.groups=0)
       | Metal_grid grid -> launch grid s sources output) code;
     overlap false;
@@ -1664,12 +1667,12 @@ module Verified = struct
       a = b || (nan a && nan b) in
     let run device =
       let steps,results = plan graph ~place:(fun _ _ -> device) ~fuse ~reuse:true in
-      let texts = List.map (code (Format (C.F32,H.f32))) steps in
+      let texts = List.map (code (Format (C.F32,true))) steps in
       let code = prepare steps texts (List.map2 metal_source steps texts) in
       Fun.protect ~finally:(fun () -> release code) (fun () ->
         let slots = buffers C.F32 graph code in
         Fun.protect ~finally:(fun () -> Array.iter B.close slots) (fun () ->
-          let found : H.words list = run_stages H.f32 code slots (Array.to_list (Array.mapi (fun i x -> i,x) inputs))
+          let found : H.words list = run_stages true code slots (Array.to_list (Array.mapi (fun i x -> i,x) inputs))
             [fst results.(0),Array1.create Int32 c_layout count] in
           List.for_all (fun found -> List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id)) found)) in
     let host = run Host in
@@ -1714,8 +1717,7 @@ module Verified = struct
 
   let compile_text text ~checker ~place ~fuse ~reuse (p : 'p program) : 'p t =
     permit text;
-    let Format (element,numbers) as format = format p.result in
-    let float = numbers.H.float in
+    let Format (element,float) as format = format p.result in
     let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
     let graph = parse ~float snapshot in
     let steps,results = plan graph ~place:(place graph) ~fuse ~reuse in
@@ -1788,8 +1790,8 @@ module Verified = struct
   let run_checked (p : 'p t) ~given ~inputs ~reads ~keeps ~evidence =
     if p.closed then invalid_arg "verified plan is closed";
     permit (List.nth p.arguments 1);
-    let Format (element,numbers) = p.format in
-    if numbers.H.float && List.exists (fun (s,_) -> s.device = Host) p.code then require_nearest ();
+    let Format (element,float) = p.format in
+    if float && List.exists (fun (s,_) -> s.device = Host) p.code then require_nearest ();
     let slots = buffers ~given element p.graph p.code in
     let given = List.map fst given in
     let memory slot = slots.(slot).B.memory in
@@ -1803,7 +1805,7 @@ module Verified = struct
       let results = List.map (fun result ->
         p.slots.(result),Array1.create char c_layout (C.element_size element * elements (shape result))) reads in
       trace_start run (handles (all slots));
-      let results = run_stages ~overlap:(trace_overlap run) numbers p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
+      let results = run_stages ~overlap:(trace_overlap run) float p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
       trace_finish run;
       let stay = keeps @ List.filter (fun slot -> not (List.mem slot keeps)) given in
       if stay <> [] then trace_keep run (handles stay);

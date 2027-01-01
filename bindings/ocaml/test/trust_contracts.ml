@@ -304,6 +304,16 @@ let conversions () =
       let small = Int64.(logand b max_int < bits_of_float 0x1p-126) in
       if not (agrees small found expected (zero expected) || (expected = Int32.logor 0x7fc00000l (zero expected) && same found expected))
       then failwith (Printf.sprintf "the bits of %h are %08lx, not %08lx" (Int64.float_of_bits b) found expected) in
+    (* An array of f32 numbers converts in the same way, when it is written and when it is read. *)
+    let single = Bigarray.(Array1.create Float32 c_layout 1) in
+    let float b =
+      float b;
+      single.{0} <- Int64.float_of_bits (Sys.opaque_identity b);
+      let found = Int64.bits_of_float (Sys.opaque_identity single).{0} in
+      let small = Int64.(logand b max_int < bits_of_float 0x1p-126) in
+      if not (agrees small found (widen (narrow b)) (Int64.logand b Int64.min_int) ||
+        Float.is_nan (Int64.float_of_bits b) && Float.is_nan (Int64.float_of_bits found))
+      then failwith (Printf.sprintf "%h is %h in an array" (Int64.float_of_bits b) (Int64.float_of_bits found)) in
     Array.iter (fun x -> bits x; bits (Int32.logor 0x80000000l x)) f32_edges;
     for _ = 1 to 100_000 do bits (Random.State.bits32 state) done;
     List.iter (fun x -> float (Int64.bits_of_float x); float (Int64.bits_of_float (-.x)))
@@ -604,6 +614,57 @@ let views () =
     (fun b -> transpose (input b 0)) "(program (x) (transpose (var x)))"
     (tensor [|columns;rows|] (fun at -> at.(1)*100_000 + at.(0)))
 
+(* The host computes up to 256 elements or terms at once. Here are lengths around this number,
+   indices that begin again in the middle of a block, and formulas that need many blocks. *)
+let blocks () =
+  let value k i = Int32.of_int (i*i*(k+3) + 1009*k - 777*i) in
+  let sizes = [1;3;255;256;257;600] in
+  List.iter (fun n -> List.iter (fun m ->
+    let x i j = value 0 (i*m+j) and y i j = value 1 (i*n+j) and b j = value 2 j in
+    let inputs = [|"x",tensor_i32 ~shape:[|n;m|] (Array.init (n*m) (value 0));
+      "y",tensor_i32 ~shape:[|m;n|] (Array.init (m*n) (value 1));"b",vector (Array.init m (value 2))|] in
+    let agree what source count expected =
+      require (run source inputs = Array.init count expected) (Printf.sprintf "%s of %d and %d elements" what n m) in
+    let total count term =
+      let sum = ref 0l in
+      for k = 0 to count-1 do sum := Int32.add !sum (term k) done;
+      !sum in
+    let open Int32 in
+    agree "a difference" [%verified fun x y b -> (x - transpose y)*3 + b] (Stdlib.( * ) n m) (fun k ->
+      let i = k/m and j = k mod m in add (mul (sub (x i j) (y j i)) 3l) (b j));
+    agree "the sums of rows" [%verified fun x y b -> let _ = b in sum ~axis:1 (x * transpose y)] n (fun i ->
+      total m (fun j -> mul (x i j) (y j i)));
+    agree "the sums of columns" [%verified fun x y b -> sum ~axis:0 (b - x * transpose y)] m (fun j ->
+      total n (fun i -> sub (b j) (mul (x i j) (y j i))));
+    agree "a sum across rows" [%verified fun x y b -> let _ = b in sum ~axis:0 (reshape ~shape:[|-1;1|] (transpose x * y))] 1 (fun _ ->
+      total (Stdlib.( * ) n m) (fun k -> let j = k/n and i = k mod n in mul (x i j) (y j i)))) sizes) sizes;
+  let state = Random.State.make [|256|] in
+  List.iter (fun n ->
+    let xs = Array.init n (value 0) in
+    require (run [%verified fun x -> let f a = x - a*3 in f (f (f (f (f (f (f (f x)))))))] [|"x",vector xs|] =
+        Array.map (fun x -> let f a = Int32.(sub x (mul a 3l)) in f (f (f (f (f (f (f (f x)))))))) xs)
+      (Printf.sprintf "operands in nine blocks, %d elements" n);
+    (* A move keeps all bits on the host, also those of a NaN, and also if the processor makes small
+       numbers zero. *)
+    let x = tensor_f32 ~shape:[|n;3|] (Array.init (3*n) (fun i ->
+      let any = Random.State.bits32 state in
+      Int32.(float_of_bits (match i mod 3 with 0 -> any | 1 -> logor 0x7f800000l any | _ -> logand 0x807fffffl any)))) in
+    let expected = Array.init (3*n) (fun k -> (bits x).(k mod n*3 + k/n)) in
+    let plan = V.compile_source ~checker F32 [|"x",[|n;3|]|] [%verified fun x -> transpose x] in
+    let moved () = bits (V.execute plan [|"x",x|]) = expected in
+    require (moved () && flushing moved) (Printf.sprintf "a move of %d numbers changes their bits" (3*n));
+    V.close plan;
+    (* Products with n terms for each element, and with n elements in a row. *)
+    let number _ = Random.State.float state 2. -. 1. in
+    let inputs = [|"x",tensor_f32 ~shape:[|3;n|] (Array.init (3*n) number);"y",tensor_f32 ~shape:[|n;3|] (Array.init (3*n) number)|] in
+    List.iter (fun (what,source,definition) ->
+      let p = Kernel.compile F32 (signature inputs) definition in
+      let expected = bits (execute p inputs) in
+      close_program p;
+      require (Array.for_all2 same (f32_run ~device:V.Host source inputs) expected) (Printf.sprintf "%s of %d" what n)) [
+      "a product with terms",[%verified fun x y -> matmul x y],[%scone fun x y -> matmul x y];
+      "a product with rows",[%verified fun x y -> matmul y x],[%scone fun x y -> matmul y x]]) sizes
+
 (* No two of eight sources can be exchanged, and a scalar is not a vector. *)
 let sources () =
   let value k i = Int32.of_int ((k+1)*1009 + i*i*(k+3)) in
@@ -796,6 +857,6 @@ let () =
     @ (if metal then ["metal_forms",forms V.GPU] else [])
     @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "half_rules",half_rules; "definition",definition]
     @ (if metal then ["agreement",agreement] else [])
-    @ ["views",views;
+    @ ["views",views; "blocks",blocks;
       "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);
   Printf.printf "Assumptions of the proofs, %s passed\n" (if metal then "CPU and Metal" else "CPU only")

@@ -102,6 +102,12 @@ def Formula.pair (n width : Nat) : Formula :=
   let left := if width ≤ 1 then .times .thread 2 else .plus .thread (.times (.quotient .thread width) width)
   .binary .add (.padded left (n*width)) (.padded (.plus left (.number width)) (n*width))
 
+-- How many blocks of numbers the host keeps while it computes one, see Blocks.lean.
+def Formula.depth : Formula → Nat
+  | .load .. | .constant _ | .padded .. => 1
+  | .binary _ x y => max x.depth (y.depth + 1)
+  | .cast _ x => x.depth
+
 -- All indices are 32-bit words, for the points below the limit.
 def Formula.fits (limit : Point) : Formula → Bool
   | .load _ e => e.fits limit
@@ -279,10 +285,11 @@ def Lane.fits (limit : Point) (l : Lane) : Bool :=
     l.inside.all fun (e, n) => e.fits limit && decide (n < 2^32)
 
 -- What makes every number of a stage a 32-bit word. A loop also counts up to
--- the number of terms, which it compares as a signed number.
+-- the number of terms, which it compares as a signed number. The memory of the host for blocks has
+-- a native integer as its length.
 def Step.Sized (t : Step) (f : Formula) : Prop :=
   f.fits t.limit = true ∧ t.terms.getD 0 < 2^31 ∧ (t.terms = none → f.counts = false) ∧
-  ∀ l ∈ t.lanes f, l.fits t.points = true
+  (∀ l ∈ t.lanes f, l.fits t.points = true) ∧ f.depth < 2^32
 
 instance (t : Step) (f : Formula) : Decidable (t.Sized f) := by
   unfold Step.Sized; infer_instance

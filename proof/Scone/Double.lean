@@ -326,34 +326,31 @@ def flush (x : Real) : Option Real := flushBody.eval (fun _ => none) (fun _ _ =>
 def apply (op : Arith) (a b : Word) : Option Word :=
   (applyBody.eval flush (double op) (decode a) (decode b)).map bitsOfFloat
 
-def Calc.text : Calc → String
-  | .x => "x"
-  | .y => "y"
-  | .whenTiny a b c => "if Float.abs " ++ a.text ++ " < 0x1p-126 then " ++ b.text ++ " else " ++ c.text
-  | .zeroOf a => "Float.copy_sign 0. " ++ a.text
-  | .flush a => "flush " ++ (match a with | .x | .y => a.text | _ => "(" ++ a.text ++ ")")
-  | .operation a b => "op (" ++ a.text ++ ") (" ++ b.text ++ ")"
+-- With the texts of both operands and of the operation.
+def Calc.text (op : String → String → String) (x y : String) : Calc → String
+  | .x => x
+  | .y => y
+  | .whenTiny a b c => "if Float.abs " ++ a.text op x y ++ " < 0x1p-126 then " ++ b.text op x y ++ " else " ++ c.text op x y
+  | .zeroOf a => "Float.copy_sign 0. " ++ a.text op x y
+  | .flush a => "flush " ++ (match a with | .x | .y => a.text op x y | _ => "(" ++ a.text op x y ++ ")")
+  | .operation a b => op (a.text op x y) (b.text op x y)
 
-def doubleName : Arith → String
-  | .add => "( +. )"
-  | .sub => "( -. )"
-  | .mul => "( *. )"
-  | .minimum => "Float.min"
-  | .maximum => "Float.max"
+def doubleText : Arith → String → String → String
+  | .add, a, b => a ++ " +. " ++ b
+  | .sub, a, b => a ++ " -. " ++ b
+  | .mul, a, b => a ++ " *. " ++ b
+  | .minimum, a, b => "Float.min (" ++ a ++ ") (" ++ b ++ ")"
+  | .maximum, a, b => "Float.max (" ++ a ++ ") (" ++ b ++ ")"
+
+-- The text of `apply`. Its operands come from arrays of binary32 and its result goes into one,
+-- which rounds it.
+def operationText (op : Arith) (a b : String) : String := applyBody.text (doubleText op) a b
 
 def calculation : String :=
   "(* An operation on f32 numbers is one on OCaml floats, which have enough digits: rounding to\n" ++
   "   them first changes no result. Exact numbers below 2^-126 become zeros, before and after it.\n" ++
   "   A conversion on a processor that does this for all f32 numbers changes nothing more. *)\n" ++
-  "let flush x = " ++ flushBody.text ++ "\n" ++
-  "let apply op a b =\n" ++
-  "  let x = Int32.float_of_bits a and y = Int32.float_of_bits b in\n" ++
-  "  Int32.bits_of_float (" ++ applyBody.text ++ ")\n" ++
-  "let f32 =\n" ++
-  "  { float = true; add = apply " ++ doubleName .add ++ "; sub = apply " ++ doubleName .sub ++
-  "; mul = apply " ++ doubleName .mul ++ ";\n" ++
-  "    minimum = apply " ++ doubleName .minimum ++ "; maximum = apply " ++ doubleName .maximum ++ ";\n" ++
-  "    half = fun word -> widen (narrow word) }\n"
+  "let[@inline] flush x = " ++ flushBody.text (doubleText .add) "x" "x" ++ "\n"
 
 /-! ## Their result -/
 

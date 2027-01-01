@@ -1,4 +1,4 @@
-import Scone.Host
+import Scone.Blocks
 import Scone.Metal
 import Scone.Meaning
 
@@ -353,11 +353,7 @@ theorem work_ends [Device] (s : Stage) (held : Held) (l : Layout) (i : Nat) :
     · cases 2 * held.guard.toNat <;> trivial
     · rename_i xs result
       split
-      · have count : xs.length = held.guard.toNat := by
-          unfold Host.stage at result
-          split at result
-          · contradiction
-          · simpa using mapM_length _ result
+      · have count : xs.length = held.guard.toNat := Host.stage_length _ _ _ _ _ _ result
         have := stores_ends held.out (l.start s.step.dst) (xs.map (Host.number (t := t)))
         rwa [List.length_map, count] at this
       · cases 2 * held.guard.toNat <;> trivial
@@ -450,7 +446,7 @@ theorem stage_work [Device] [Rounds t] (s : Stage) (held : Held) (l : Layout) (a
       rw [List.map_map]
       exact (List.map_congr_left fun xs _ => same xs).trans (List.map_id xss)
     obtain ⟨output, run, result⟩ := Option.map_eq_some_iff.mp (Host.bits_sound s gpu bounded
-      (xss.map (·.map Host.bits)) (fun k => by
+      (xss.map (·.map Host.bits)) (by simp [← reads]) (fun k => by
         have := congrArg List.length (source k)
         cases at_ : xss[k]? <;> simp_all) held.element held.out held.guard held.terms held.tree (text gpu))
     have out := (Host.code_unique t s gpu _ _ _ _ _ (text gpu)).2.1

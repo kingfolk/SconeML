@@ -59,14 +59,15 @@ let branches = [%verified fun x w y ->
    plan. Prove that the verdict is the one for the complete list. If the process does not have the
    plan, for example after a new start, it must say so, and the binding sends everything
    again. The evidence for a replay stays complete.
-7. [ ] **M112** Make [host stages](verified-plans.md#host-stages) faster. They walk through the
+7. [x] **M112** Make [host stages](verified-plans.md#host-stages) faster. They walk through the
    expression again for each number, which takes 35 ns for a result of a pass and 52 ns for a term
    of a matrix product. So the energy of 100,000 numbers takes 6.8 ms on the host. The GPU needs
    3.3 ms for it and a product of 1024x1024 and 1024x256 together, so overlap would not help.
-   Have Lean write loops for passes and products, and compute other stages in blocks of elements.
-   Prove that the bits stay the same, and test the new forms of OCaml as part of
-   [A5](trusted-base.md#the-assumptions). Prototypes with the same bits were 6 to 9 times as fast
-   for passes and products, and 2 to 3 times for elementwise stages.
+   Have Lean write an executor that computes all stages in blocks of elements or terms. Prove that
+   the bits stay the same, and test the new forms of OCaml as part of
+   [A5](trusted-base.md#the-assumptions). Passes, products and elementwise stages are 3 to 4 times as
+   fast, and conversions to f16 1.5 times. Loops of their own for passes and products would be up
+   to twice as fast again, but each would need its own proof.
 
 M111 and M112 need none of the other items. They come before the costs for M109 are measured, and
 M110 measures the version with all of them. All times above are from one M1.

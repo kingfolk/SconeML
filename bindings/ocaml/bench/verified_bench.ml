@@ -23,7 +23,7 @@ let () =
     let compiled = now () -. start in
     let host = compile Host in
     let ordinary = Array.make samples 0. and checked = Array.make samples 0. in
-    (* The host is slow and computes one element after another. *)
+    (* The host is slow and computes with one thread. *)
     let slow = Array.make (if m*k*n > 20_000_000 then 0 else min samples 5) 0. in
     let timed times sample f =
       let start = now () in
