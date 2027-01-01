@@ -110,6 +110,55 @@ private def wrong : Metal.Device := { rounds with single := fun
   | o, x, y => F32.apply o.arith x y }
 #guard places.map (computed wrong · == expected) == [true, true, true, true, false, false, false, false]
 
+-- matmul x w and sum (y * y), which do not need each other. Each of the four stages can be on the
+-- host or on the device, and the product has four places among those of the sum.
+private def branches : Graph :=
+  ⟨.f32, [[2, 2], [2, 2], [3]], [3, 5], [.input 0, .input 1, .input 2, .binary (.matmul .full) 0 1,
+    .binary (.each .mul) 2 2, .unary .sum 4]⟩
+private def split (gpu : List Bool) (order : List Nat) (slots : List Nat := [3, 4, 5, 6])
+    (results : List Nat := [0, 3]) : Plan :=
+  let at_ (stage : Nat) := (slots.getD stage 0, order.idxOf stage + 1)
+  let stage (k : Nat) : Step :=
+    let g := gpu.getD k false
+    let made (kind : Kind) (node count guard : Nat) (srcs : List (Nat × Nat)) : Step :=
+      ⟨kind, node, g, slots.getD k 0, count, guard, 0, if g then 1 else guard, srcs⟩
+    match k with
+    | 0 => made .fold 3 2 4 [(0, 0), (1, 0)]
+    | 1 => made .map 4 3 3 [(2, 0)]
+    | 2 => made .reduce 5 3 2 [at_ 1]
+    | _ => made .reduce 5 2 1 [at_ 2]
+  ⟨order.map stage, results.map (slots.getD · 0) |>.zip [[2, 2], []]⟩
+private def parted (p : Plan) : Option (List (List Word)) := do
+  let stages ← compile branches p
+  let result ← @process .f32 rounds p stages
+    (fun v => (stages[v-1]?.map fun s =>
+      ⟨.f32, s.out, s.step.guard, s.step.terms.map Int.ofNat, Host.embed s.formula⟩).getD ⟨.f32, .full, 0, none, .constant 0⟩)
+    (fun v => (stages[v-1]?.map fun s =>
+      (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD [])
+    (layout [⟨0, 0, 16, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩, ⟨3, 44, 16, 0⟩, ⟨4, 60, 12, 0⟩, ⟨5, 72, 8, 0⟩, ⟨6, 80, 4, 0⟩])
+    (fun _ => true) (factors ++ [tabulate [3] fun cs => .word ([0x3f800001, 0x4b800000, 0xbeaaaaab].getD (cs.getD 0 0) 0)])
+    fun _ => .half (.word 0x7fc00000)
+  return result.map fun xs => xs.map fun x : F32 => x.1
+private def separate : Option (List (List Word)) :=
+  (branches.eval (factors ++ [tabulate [3] fun cs => .word ([0x3f800001, 0x4b800000, 0xbeaaaaab].getD (cs.getD 0 0) 0)])).map
+    fun ds => ds.map fun d => d.elements.map fun x : F32 => x.1
+private def sixteen := places.flatMap fun p => let on := p.steps.map Step.gpu; [false :: on, true :: on]
+#guard sixteen.length == 16 && sixteen.all fun gpu => parted (split gpu [0, 1, 2, 3]) == separate
+#guard [[0, 1, 2, 3], [1, 0, 2, 3], [1, 2, 0, 3], [1, 2, 3, 0]].all fun order => parted (split [true] order) == separate
+#guard separate.isSome
+private def allowed (p : Plan) : Bool := (compile branches p).isSome
+-- A stage before the one that it reads, also if the version is that of the later stage.
+#guard !allowed (split [true] [0, 2, 1, 3]) && !allowed (split [true] [0, 1, 3, 2]) && !allowed (split [true] [3, 0, 1, 2])
+-- The last pass can write where y * y was, but not in the slot of the product, which is a result.
+#guard allowed (split [true] [0, 1, 2, 3] (slots := [3, 4, 5, 4]))
+#guard !allowed (split [true] [0, 1, 2, 3] (slots := [3, 4, 5, 3]))
+#guard !allowed (split [true] [0, 1, 2, 3] (slots := [3, 3, 5, 6]))
+-- If the product comes between them, it cannot have the slot that the next pass reads.
+#guard !allowed (split [true] [1, 0, 2, 3] (slots := [4, 4, 5, 6]))
+#guard allowed (split [true] [1, 2, 0, 3] (slots := [4, 4, 5, 6]))
+-- The results change places, or one of them is not the whole sum.
+#guard !allowed (split [true] [0, 1, 2, 3] (results := [3, 0])) && !allowed (split [true] [0, 1, 2, 3] (results := [0, 2]))
+
 -- to_f32 (matmul (to_f16 x) (to_f16 w)). The sums are 2048 + x - 2048, where
 -- the f16 number x is next to 1/3, and 65504 + 65504 - 65504. So the second partial sum must not
 -- be rounded to f16.

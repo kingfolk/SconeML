@@ -2,7 +2,10 @@
 
 ## 1.5.0 (in development)
 
-Nothing yet.
+- A [checked program](docs/verified-plans.md#a-device-for-each-stage) can have a device for each stage.
+  `Verified.compile_placed` takes a function that gets all stages and returns their devices, and `Verified.stages` returns
+  the stages of a plan, so that the same choice can be used again. So a matrix product can run on the GPU and a sum of few
+  numbers on the host, and the passes of one sum can be on both.
 
 ## 1.4.0 (2027-01-01)
 

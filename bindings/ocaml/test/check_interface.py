@@ -18,7 +18,7 @@ a = p.parse_args()
 root = pathlib.Path(__file__).resolve().parents[3]
 # These get new cases and fields, see docs/compatibility.md. OCaml itself wants equal types.
 GROWING = ['dtype', 'backend', 'kernel', 'element', 'verdict', 'verification', 'memory_statistics',
-           'compilation_statistics', 'run_statistics', 'step', 'profile']
+           'compilation_statistics', 'run_statistics', 'step', 'profile', 'work', 'stage']
 
 
 def interfaces(scone, safetensors, json):

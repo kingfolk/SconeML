@@ -17,13 +17,13 @@ let branches = [%verified fun x w y ->
   product, energy]
 ```
 
-1. [ ] **M106** Let the planner assign stages independently. For the example, put the product
+1. [x] **M106** Let the planner assign stages independently. For the example, put the product
    on Metal and all stages of `energy` on the host. Have the [checker](verified-plans.md#translation-validation)
    verify the order of producers and consumers, the version of each input and the order of both
    results. Reject a schedule that reads an overwritten value or changes the tree of a sum.
    The passes of one sum can be on both devices: on an M1 the sum of 2<sup>20</sup> numbers takes
-   1.1 ms instead of 1.6 ms if the host adds the last 1024. Let callers give the device of each
-   stage, and read the placement of a plan to use it again.
+   1.1 ms instead of 1.6 ms if the host adds the last 1024. Let callers give the [device of each
+   stage](verified-plans.md#a-device-for-each-stage), and read the placement of a plan to use it again.
 2. [ ] **M107** Prove in Lean that every allowed interleaving of host stages and one ordered
    GPU queue gives the same bits as [serial execution](verified-plans.md#memory-of-a-run).
    A host read waits for the last GPU writer. A host write, including reuse of a slot, waits

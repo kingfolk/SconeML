@@ -19,8 +19,8 @@ belongs to the checker of its release. The C++ interface is not stable: use the 
 ## What can change
 
 - New functions, operations and syntax are added. A program that was rejected can be accepted.
-- `dtype`, `kernel`, `backend`, `Compute.element` and `Compute.verdict` can get new cases, and
-  the records of statistics, profiles and verifications new fields. So a `match` on them needs a case
+- `dtype`, `kernel`, `backend`, `Compute.element`, `Compute.verdict` and `Verified.work` can get new cases, and
+  the records of statistics, profiles, verifications and the stages of checked plans new fields. So a `match` on them needs a case
   for all others, and programs only read these records.
 - The words of error messages, the plans that are chosen, the generated Metal source and all
   times can change. `Scone.Error` and the diagnostics of kernels have codes to rely on.
