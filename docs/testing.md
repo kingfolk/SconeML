@@ -331,7 +331,7 @@ These programs are CTest tests, most with the name of the program. Those for a d
 | `tensor_program_*` | graphs, plans and backends of tensor programs: malformed graphs, ownership, limits, resources |
 | `tensor_program_session_contracts` | [sessions](metal-sessions.md) |
 | `profile_contracts` | [step times](step-times.md) |
-| `runtime_contracts` | device memory and work without waiting |
+| `runtime_contracts`, `runtime_stub_contracts` | device memory and work without waiting; the second one as on a system without Metal |
 | `kernel_contracts` | the [kernel language](kernels.md), with random expressions in the interpreter and on Metal |
 | `kernel_verify_*` | the verifier: known verdicts, conditions of launches, and random kernels whose proofs the interpreter must not contradict |
 | `solver_cache_contracts` | which [answers of z3](#answers-of-z3) are kept for the next run |

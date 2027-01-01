@@ -184,7 +184,7 @@ void keptBuffers() {
           "a run must name the state that it takes and leave it as it was");
 
   // Every kind of write takes the number away, and then the buffer cannot enter
-  // a run. Reading does not.
+  // a run. Reading does not, also if something is copied from the buffer.
   const std::function<void(DeviceBuffer &)> writes[] = {
       [&](auto &b) { b.write(0, bytes({5, 6})); },
       [&](auto &b) { b.write(4, bytes({5})); },
@@ -198,6 +198,11 @@ void keptBuffers() {
     step(*x, *y, true);
     read<uint32_t>(*y);
     launch({{y.get(), Access::Read}});
+    auto target = owner();
+    runtime::copy(*y, *target);
+    require(read<uint32_t>(*target) == read<uint32_t>(*y) &&
+                y->view().size() == 8,
+            "a copy of a kept buffer differs");
     runtime::synchronize();
     if (i < std::size(writes))
       writes[i](*y);
@@ -1002,6 +1007,9 @@ int main(int argc, char **argv) {
     require(argc == 1 || strict, "runtime contracts [--require-metal]");
     const bool metal = runtime::deviceAvailable();
     require(metal || !strict, "real Metal required");
+#ifdef SCONEML_EXPECT_METAL_STUB
+    require(!metal, "the stub has no device");
+#endif
     contents();
     waiting();
     queueTraces();

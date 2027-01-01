@@ -59,6 +59,8 @@ public:
   void clear();
   // Direct host access until the next device use, after waiting for all uses.
   std::span<std::byte> contents();
+  // The same for reading only, after waiting for the work that wrote them.
+  std::span<const std::byte> view();
   // The id<MTLBuffer> for device work that is then passed to submit. If that
   // never happens, contents prepared for Write stay unreadable until replaced.
   void *prepare(Access);
@@ -69,7 +71,7 @@ private:
   friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
   friend void keepBuffers(QueueTrace &, std::span<DeviceBuffer *const>);
   friend struct QueueTrace;
-  std::span<std::byte> writableContents();
+  std::span<std::byte> hostContents(Access);
   void take(bool forHost);
   void recordMemory(uint64_t busy);
   std::shared_ptr<QueueTrace> trace;

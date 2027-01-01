@@ -432,7 +432,8 @@ void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
     }
     std::memcpy(memory->native.contents, in.data(), in.size());
   } else if (!in.empty()) {
-    std::memcpy(writableContents().data() + offset, in.data(), in.size());
+    std::memcpy(hostContents(Access::ReadWrite).data() + offset, in.data(),
+                in.size());
   }
   if (trace) {
     Lock lock(runtime().mutex);
@@ -454,18 +455,25 @@ void DeviceBuffer::clear() {
 std::span<std::byte> DeviceBuffer::contents() {
   if (trace)
     throw std::runtime_error("direct access to verified queue slot");
-  return writableContents();
+  return hostContents(Access::ReadWrite);
 }
-std::span<std::byte> DeviceBuffer::writableContents() {
+std::span<const std::byte> DeviceBuffer::view() {
+  if (trace)
+    throw std::runtime_error("direct access to verified queue slot");
+  return hostContents(Access::Read);
+}
+std::span<std::byte> DeviceBuffer::hostContents(Access access) {
   auto &r = runtime();
   Lock lock(r.mutex);
-  number = 0;
+  if (access != Access::Read)
+    number = 0;
   if (!memory) {
     take(true);
     lock.unlock();
     std::memset(memory->native.contents, 0, bytes);
   } else {
-    waitForReaders(*memory, lock);
+    if (access != Access::Read)
+      waitForReaders(*memory, lock);
     if (memory->writer)
       finish(memory->writer, lock);
     check(*memory);
@@ -579,7 +587,7 @@ void copy(DeviceBuffer &from, DeviceBuffer &to) {
   if (from.size() != to.size())
     throw std::invalid_argument("copied buffers must have equal sizes");
   if (&from != &to && from.size() && !copyNative(from, to))
-    to.write(0, from.contents());
+    to.write(0, from.view());
 }
 void waitForDevice() {
   auto &r = runtime();
