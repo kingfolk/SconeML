@@ -341,6 +341,7 @@ def Term.sexp : Term → Sexp
   | .define f params body rest =>
     .list [.atom "fun", .atom f, .list (params.map .atom), body.sexp, rest.sexp]
   | .call f args => .list (.atom "call" :: .atom f :: argumentSexps args)
+  | .grad loss x => .list [.atom "grad", loss.sexp, .atom x]
 def bindingSexps : List (String × Term) → List Sexp
   | [] => []
   | (x, a) :: bs => .list [.atom x, a.sexp] :: bindingSexps bs
@@ -462,6 +463,15 @@ theorem Term.sexp_unique (t u : Term) (h : t.sexp = u.sexp) : t = u := by
     | call g args' =>
       simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
       rw [h.2.1, argumentSexps_unique args args' h.2.2]
+    | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
+    | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
+    | number t => cases t <;> simp [Term.sexp] at h
+    | _ => simp [Term.sexp] at h
+  | .grad a x =>
+    cases u with
+    | grad b y =>
+      simp only [Term.sexp, Sexp.list.injEq, List.cons.injEq, Sexp.atom.injEq] at h
+      rw [Term.sexp_unique a b h.2.1, h.2.2.1]
     | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> simp [Term.sexp, Binary.name, Arith.name] at h
     | unary f => cases f <;> simp [Term.sexp, Form.sexps] at h
     | number t => cases t <;> simp [Term.sexp] at h

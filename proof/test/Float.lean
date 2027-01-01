@@ -5,7 +5,6 @@ open Scone
 second definition, which does not come from Lean. -/
 
 private def on (op : Arith) (x y : Word) : Word := (F32.apply op (.word x) (.word y)).1
-private def one : Word := 0x3f800000
 private def infinity : Word := 0x7f800000
 private def minus (x : Word) : Word := x ||| 0x80000000
 

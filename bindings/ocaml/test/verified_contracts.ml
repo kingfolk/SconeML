@@ -67,16 +67,18 @@ let replay_mutations plan ~exempt =
 
 (* The graph of a text by the definition in Forward.lean is the one that the binding built:
    the same nodes in the same order, whatever is shared or repeated. *)
-let same_graph plan = match V.evidence plan with
-  | _ :: text :: graph :: _ ->
-    let signature = match String.split_on_char ';' graph with
-      | element :: inputs :: _ -> element ^ ";" ^ inputs
-      | _ -> failwith "malformed graph" in
-    let channel = Unix.open_process_args_in checker [|checker;"graph";text;signature|] in
-    let answer = In_channel.input_all channel in
-    require (Unix.close_process_in channel = Unix.WEXITED 0 && answer = "graph " ^ graph ^ "\n")
-      (Printf.sprintf "the graph of %s is %s, not %s" text answer graph)
-  | _ -> failwith "malformed evidence"
+let defined_graph text signature =
+  let channel = Unix.open_process_args_in checker [|checker;"graph";text;signature|] in
+  let answer = In_channel.input_all channel in
+  match Unix.close_process_in channel with
+  | Unix.WEXITED 0 when String.starts_with ~prefix:"graph " answer -> Some (String.sub answer 6 (String.length answer-7))
+  | _ -> None
+let same_graph text graph =
+  let signature = match String.split_on_char ';' graph with
+    | element :: inputs :: _ -> element ^ ";" ^ inputs
+    | _ -> failwith "malformed graph" in
+  let answer = Option.value ~default:"missing" (defined_graph text signature) in
+  require (answer = graph) (Printf.sprintf "the graph of %s is %s, not %s" text answer graph)
 
 (* Runs all placements and all ways to share stages and buffers. *)
 let check ?(configs=configs) ?(options=options) ?source dtype name program inputs expected_shape expected =
@@ -88,7 +90,7 @@ let check ?(configs=configs) ?(options=options) ?source dtype name program input
         | Some source ->
           V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype (Array.map (fun (n,x) -> n,shape x) inputs) source in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
-        if !first then (first := false; same_graph plan);
+        if !first then (first := false; same_graph (List.nth (V.evidence plan) 1) (List.nth (V.evidence plan) 2));
         let result = V.execute plan inputs in
         require (shape result = expected_shape && agree dtype (bits result) expected)
           (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) configs
@@ -291,6 +293,86 @@ let random_programs numbers total =
        (Printexc.to_string exn)));
     close_program p
   done
+
+(* The reverse pass of Gradient.lean and that of the builder in C++ add the same nodes in the
+   same order, and both have no nodes without a loss of one number. The programs have only
+   operations that the definition covers. Any value of the program can be used several times. *)
+let gradient_graphs () =
+  let text_of signature body = Printf.sprintf "(program (%s) %s)"
+    (String.concat " " (Array.to_list (Array.map fst signature))) body in
+  let used = ref 0 in
+  let same signature body definition =
+    let p = Kernel.compile F32 signature definition in
+    Fun.protect ~finally:(fun () -> close_program p) (fun () ->
+      let plan = V.compile ~checker p in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        let graph = List.nth (V.evidence plan) 2 in
+        (* Only the gradient of an input that the loss does not use has this constant. *)
+        if not (List.mem "1:0" (String.split_on_char ',' graph)) then incr used;
+        same_graph (text_of signature body) graph)) in
+  let model = [|"x",[|4;3|];"target",[|4;1|];"w",[|3;1|]|] and numbers = Array.map (fun x -> x,[||]) [|"w";"c";"s";"t"|] in
+  let error = "(sub (matmul (var x) (var w)) (var target))" in
+  same model (Printf.sprintf "(let ((error %s)) (let ((loss (sum (mul (var error) (var error))))) %s))" error
+      "(sub (var w) (mul (f32 3d4ccccd) (grad (var loss) w)))")
+    [%scone fun x target w -> let error = matmul x w - target in let loss = sum (error*error) in w - 0.05*grad loss w];
+  same model (Printf.sprintf "(grad (sum (mul %s %s)) w)" error error)
+    [%scone fun x target w -> grad (sum ((matmul x w - target) * (matmul x w - target))) w];
+  same model "(grad (sum (var x)) w)" [%scone fun x target w -> let _ = target in grad (sum x) w];
+  same numbers "(let ((a (mul (var w) (var c)))) (grad (add (mul (var a) (var s)) (mul (var a) (var t))) w))"
+    [%scone fun w c s t -> let a = w*c in grad (a*s + a*t) w];
+  same numbers "(grad (add (mul (mul (var w) (var c)) (var s)) (mul (mul (var w) (var c)) (var t))) w)"
+    [%scone fun w c s t -> grad ((w*c)*s + (w*c)*t) w];
+  let state = Random.State.make [|91+Generated_sources.seed|] in
+  let int = Random.State.int state in
+  for index = 1 to 150 do
+    let m = 1 + int 4 and n = 1 + int 4 in
+    let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|]|] in
+    let signature = Array.init (2 + int 4) (fun i -> Printf.sprintf "v%d" i,if i = 0 then shapes.(0) else shapes.(int 6)) in
+    (* Each value with its shape and the inputs that it uses. *)
+    let pool = ref (Array.mapi (fun i (_,shape) -> shape,[i]) signature) and made = ref [] in
+    let shape a = fst !pool.(a) and name a = Printf.sprintf "(var v%d)" a in
+    let append text shape operands node =
+      made := (text,node) :: !made;
+      pool := Array.append !pool [|shape,List.concat_map (fun a -> snd !pool.(a)) operands|] in
+    let pick fits = match List.filter fits (List.init (Array.length !pool) Fun.id) with
+      | [] -> None | found -> Some (List.nth found (int (List.length found))) in
+    let total a = append (Printf.sprintf "(sum %s)" (name a)) [||] [a] (fun _ nodes -> sum nodes.(a)) in
+    for _ = 1 to 1 + int 12 do
+      let count = Array.length !pool in
+      let a = if int 3 = 0 then int count else count - 1 - int (min 3 count) in
+      match int 8 with
+      | 0 when shape a <> [||] -> total a
+      | 1 -> append "(f32 3f400000)" [||] [] (fun builder _ -> f32 builder 0.75)
+      | 2 | 3 when Array.length (shape a) = 2 ->
+        Option.iter (fun b ->
+            append (Printf.sprintf "(matmul %s %s)" (name a) (name b)) [|(shape a).(0);(shape b).(1)|] [a;b]
+              (fun _ nodes -> matmul nodes.(a) nodes.(b)))
+          (pick (fun b -> match shape b with [|k;_|] -> k = (shape a).(1) | _ -> false))
+      | _ ->
+        let text,f = [|"add",add;"sub",sub;"mul",mul|].(int 3) in
+        Option.iter (fun b -> append (Printf.sprintf "(%s %s %s)" text (name a) (name b)) (shape a) [a;b]
+          (fun _ nodes -> f nodes.(a) nodes.(b))) (pick (fun b -> shape b = shape a))
+    done;
+    let last = Array.length !pool - 1 in
+    if shape last <> [||] then total last;
+    let loss = Array.length !pool - 1 in
+    let inputs = List.sort_uniq compare (snd !pool.(loss)) in
+    let w = if inputs = [] || int 8 = 0 then int (Array.length signature) else List.nth inputs (int (List.length inputs)) in
+    let step = int 2 = 0 in
+    let names = Array.map fst signature in
+    let define builder =
+      let nodes = List.fold_left (fun nodes (_,node) -> Array.append nodes [|node builder nodes|])
+        (Array.mapi (fun i _ -> input builder i) signature) (List.rev !made) in
+      let g = (gradients nodes.(loss) [|nodes.(w)|]).(0) in
+      if step then sub nodes.(w) g else g in
+    let g = Printf.sprintf "(grad (var v%d) v%d)" loss w in
+    let body = if step then Printf.sprintf "(sub %s %s)" (name w) g else g in
+    let _,body = List.fold_left (fun (i,body) (text,_) -> i-1,Printf.sprintf "(let ((v%d %s)) %s)" i text body)
+      (loss,body) !made in
+    try same signature body (Kernel.make names define)
+    with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
+  done;
+  require (!used > 75) (Printf.sprintf "only %d losses use the input" !used)
 
 (* Random programs that were written as OCaml text, see source_generator.ml. *)
 let generated () =
@@ -805,7 +887,7 @@ let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
-    "generated",generated;
+    "generated",generated; "gradients",gradient_graphs;
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in

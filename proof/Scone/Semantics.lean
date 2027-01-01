@@ -251,6 +251,12 @@ theorem scan_prefix (f : List α → Node → α) (env : List α) (ns : List Nod
   | cons n ns ih =>
     rw [scan, ih _ (by simp; omega), List.getElem?_append_left h]
 
+theorem scan_length (f : List α → Node → α) (env : List α) (ns : List Node) :
+    (scan f env ns).length = env.length + ns.length := by
+  induction ns generalizing env with
+  | nil => rfl
+  | cons n ns ih => rw [scan, ih]; simp; omega
+
 -- The environment matters only at the operands.
 def Local (f : List α → Node → α) : Prop :=
   ∀ n env env', (∀ a ∈ n.operands, env[a]? = env'[a]?) → f env n = f env' n
