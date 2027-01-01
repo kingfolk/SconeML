@@ -1,8 +1,8 @@
 import Scone
 open Scone
 
--- The mode of the evidence and the verdict about it, the value of a graph, or the graph
--- of a program.
+-- The mode of the evidence and the verdict about it, the value of a graph, the graph of a
+-- program, or the numbers after a conversion.
 def answer (args : List String) : String × UInt32 :=
   if args.head? = some "value" then
     match valueText args.tail with
@@ -12,6 +12,10 @@ def answer (args : List String) : String × UInt32 :=
     match graphText args.tail with
     | some text => (s!"graph {text}", 0)
     | none => ("no graph", 3)
+  else if args.head? = some "cast" then
+    match castText args.tail with
+    | some text => (s!"cast {text}", 0)
+    | none => ("no cast", 3)
   else match judge args with
   | .accepted => (s!"{args.headD ""} accepted", 0)
   | .malformed => ("malformed evidence", 2)

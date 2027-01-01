@@ -3,6 +3,49 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.4.0 (in development)
+
+The aim is to check a mixed precision training step. In the [model of 1.3](verified-plans.md#state-on-the-device)
+the matrix products in both passes should take f16 operands, accumulate in f32 and round each
+output once to f16. The loss, weights, bias and velocities stay in f32. In particular, the next
+step starts with the updated f32 weights, even when the update is too small to change their f16 copy.
+
+```ocaml
+let step = [%verified fun x target w b vw vb ->
+  let product = matmul (to_f16 x) (to_f16 w) in
+  let error = to_f32 product + b - target in
+  let loss = sum (error * error) in
+  let dw, db = grad loss (w, b) in
+  let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+  loss, w + vw, b + vb, vw, vb]
+```
+
+1. [x] **M101** Define both [conversions](element-types.md#numerical-rules) in Lean. Compare
+   `to_f32` on all 65,536 f16 bit patterns with an [independent reference](element-types.md#verification).
+   Test `to_f16` at each rounding tie and its two f32 neighbours. Cover signed zeros, f16
+   subnormals, overflow at 65520, infinities and NaNs.
+2. [ ] **M102** Check the type of each intermediate from the source through the graph and
+   [buffer layout](verified-plans.md#memory-of-a-run). Preserve explicit casts through fusion.
+   Reject a missing cast, a slot of the wrong width or overlapping live buffers. Test odd element
+   counts and reuse of storage between stages of different types.
+3. [ ] **M103** Prove the bits of a two-dimensional f16 [matrix product](verified-plans.md#f32)
+   on the host and Metal, including tiled products and transposed operands. With a column of
+   ones, the row `[2048, 1, -2048]` must give 1. Rounding each partial sum to f16 would give 0.
+   List and test any new [assumptions](trusted-base.md#the-assumptions) about device instructions.
+4. [ ] **M104** Check the [reverse pass](gradients.md#the-definition-in-lean) through both casts
+   and the product. Each cast sends its gradient back through the opposite cast. Prove the
+   chain rule with casts interpreted as identities in exact arithmetic, and check every rounding
+   point separately in f32 and f16. Reject a backward graph that skips one of those roundings.
+5. [ ] **M105** With [proofs required](trusted-base.md#running-nothing-else), run 200 updates of
+   each of the [three models of 1.3](../bindings/ocaml/test/state_contracts.ml). Compare all five
+   results after every step bit for bit with the ordinary mixed precision program in a separate
+   process. Run all four placements with fusion and buffer reuse independently on and off.
+   Repeat on Metal with no intermediate state transfers. Replay the [evidence](verified-plans.md#events-of-a-state)
+   and test that a rejected step leaves all four f32 state tensors unchanged.
+
+The new path keeps f32 inputs and results and the [1.x interfaces](compatibility.md). Other f16
+operations, f16 state, automatic precision selection and [`Fast`](fast-matmul.md) are outside this version.
+
 ## Version 1.3.0
 
 This version trains a linear model with a bias and momentum in one checked plan. In

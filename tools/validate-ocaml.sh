@@ -56,7 +56,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
     run_check "verified_contracts-$1" "$task_tests/test/verified_contracts.exe" \
       "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
   }
-  task_parts=("sizes random f32-sums" "programs-1 floats gradients" "programs-2 layer tiles states" \
+  task_parts=("sizes random f32-sums" "programs-1 floats gradients casts" "programs-2 layer tiles states" \
     "evidence sources generated results")
   # A new part must not be left out here.
   [[ "$(printf '%s\n' ${task_parts[*]} | sort)" == \

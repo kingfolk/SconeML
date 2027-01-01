@@ -2,14 +2,15 @@ import Scone.Semantics
 
 /- What a single operation on f32 numbers gives, bit by bit. This is a part of the
 definition of the language, like Semantics.lean. It computes with exact integers and
-rounds once, by the rules in docs/f32-execution.md. -/
+rounds once, by the rules in docs/f32-execution.md. The conversions between f32 and f16 are here
+too, by the rules in docs/element-types.md. -/
 namespace Scone
 
 /-! ## Exact numbers -/
 
 -- What the bits of a floating point number stand for. A finite one is n * 2^-1074 with
 -- a sign, also if n is zero. The least positive number of binary64 is 2^-1074, so all
--- numbers of binary32 and binary64 have this form.
+-- numbers of binary16, binary32 and binary64 have this form.
 inductive Real where
   | nan
   | infinite (negative : Bool)
@@ -30,6 +31,7 @@ structure Format where
   least : Nat
   top : Nat
 
+def binary16 : Format := ⟨10, 1074-24, 1074+16⟩
 def binary32 : Format := ⟨23, 1074-149, 1074+128⟩
 def binary64 : Format := ⟨52, 0, 1074+1024⟩
 
@@ -147,7 +149,41 @@ def F32.apply (op : Arith) (x y : F32) : F32 :=
 
 instance : Arithmetic F32 := ⟨.f32, F32.word, F32.apply, nofun, nofun⟩
 
--- The numbers of a program.
+/-! ## The conversions between f32 and f16
+
+Every number of binary16 is one of binary32, so the way to f32 is exact, and the way to
+f16 rounds once. The subnormal numbers of binary16 are kept. Those of binary32 are far
+below them and become zeros with their sign. -/
+
+-- As in binary32, with 5 bits for the exponent and 10 for the digits after the first one.
+def decode16 (bits : BitVec 16) : Real :=
+  let negative := bits.toNat / 2^15 = 1
+  let exponent := bits.toNat / 2^10 % 2^5
+  let digits := bits.toNat % 2^10
+  if exponent = 31 then if digits = 0 then .infinite negative else .nan
+  else if exponent = 0 then .finite negative (digits * 2^binary16.least)
+  else .finite negative ((2^10 + digits) * 2^(exponent-1) * 2^binary16.least)
+
+def quiet16 : BitVec 16 := 0x7e00
+
+def encode16 : Real → BitVec 16
+  | .nan => quiet16
+  | .infinite a => BitVec.ofNat 16 (a.toNat * 2^15 + 31 * 2^10)
+  | .finite a n =>
+    let m := n / 2^binary16.least
+    let k := m.log2 - 10
+    BitVec.ofNat 16 (a.toNat * 2^15 + (k * 2^10 + m / 2^k))
+
+-- The closest number of binary16. From 65520 on it is infinite.
+def Real.half : Real → Real
+  | .finite a n => binary16.round 0 a n
+  | x => x
+
+def F32.toF16 (x : F32) : BitVec 16 := encode16 x.real.half
+def F32.ofF16 (bits : BitVec 16) : F32 := .word (encode (decode16 bits))
+
+/-! ## The numbers of a program -/
+
 def Element.Number : Element → Type
   | .i32 => Word
   | .f32 => F32

@@ -63,6 +63,38 @@ let () =
 The CPU and all Metal backends give the same bits, except for matmuls with the kernel
 [`Fast`](fast-matmul.md).
 
+### The conversions in Lean
+
+[Float.lean](../proof/Scone/Float.lean) defines both conversions for [checked plans](verified-plans.md), beside the
+[operations on f32](f32-execution.md#the-definition-in-lean). Every finite number of both types is an integer times
+2<sup>-1074</sup>. So `to_f32` only writes the same number with other bits, and `to_f16` rounds this integer once. A
+NaN is always `0x7e00` in f16 and `0x7fc00000` in f32 there, since the rules do not say which one a conversion gives.
+
+| f32 number | `to_f16` |
+| --- | --- |
+| `1 + 0x1p-11`, halfway between two numbers | 1, which is even |
+| The next f32 number above it | `1 + 0x1p-10` |
+| `0x1p-25`, half of the least f16 number | 0 |
+| The next f32 number above it | `0x1p-24` |
+| The last f32 number below 65520 | 65504, the largest f16 number |
+| 65520 | infinity |
+
+[Half.lean](../proof/Scone/Half.lean) proves for all numbers:
+
+- `to_f32` is exact (`F32.ofF16_real`), and `to_f16 (to_f32 x)` has the bits of `x` if `x` is not a NaN
+  (`F32.toF16_ofF16`).
+- No finite f16 number is closer to an f32 number than the result of `to_f16` (`F32.toF16_closest`), and the result is
+  infinite exactly from 65520 on (`half_infinite`).
+- It does not matter that f32 operations turn subnormal operands into zeros. `to_f16` gives the zero of this sign for
+  them in any case (`Real.half_flush`).
+
+`proof/check.py` compares `to_f32` of all 65,536 f16 bit patterns with the numbers that Python reads from them, and
+`to_f16` at each f32 number halfway between two f16 numbers and at the two f32 numbers next to it. The command
+`sconeml-proof cast f16 3f801000` prints such a result, here `3c00`. The part `casts` of `verified_contracts` compares
+the same numbers with ordinary programs on the CPU and all Metal backends.
+
+Checked plans cannot have conversions yet. This is the first [item of version 1.4](roadmap.md#version-140-in-development).
+
 ## Execution
 
 - Casts are maps, so the `Optimized` backend fuses them with other maps, and one

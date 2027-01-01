@@ -18,6 +18,7 @@ import Scone.Threads
 import Scone.Extrema
 import Scone.Metal
 import Scone.Double
+import Scone.Half
 import Scone.Host
 import Scone.Execution
 import Scone.Sequence
