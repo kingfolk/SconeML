@@ -1,6 +1,6 @@
 import Scone.Host
 import Scone.Metal
-import Scone.Source
+import Scone.Meaning
 
 /- A whole run, in the memory that it got. Metal stages run their shader, host
 stages the OCaml text. -/

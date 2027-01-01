@@ -49,11 +49,11 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination |
+| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. [`grad`](#gradients) of an f32 number for one input |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as f16, a mix of types, `min` and
+Everything else is rejected when the plan is compiled, such as f16, other gradients, a mix of types, `min` and
 `max` of the elements of one tensor, slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
 compared from the last axis, and extents of one are repeated, as in ordinary programs.
 
@@ -172,6 +172,51 @@ longer. The host stages are for tests and small inputs. Compiling the plan for t
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.
 
+## Gradients
+
+A checked program can have `grad loss w`. Then the checker knows from the text which gradient was
+meant, and not only from the graph that the builder made of it:
+
+```ocaml
+open Scone
+let step ~checker x target w =
+  let plan = Verified.compile_source ~checker
+    F32 [|"x", shape x; "target", shape target; "w", shape w|]
+    [%verified fun x target w ->
+      let error = matmul x w - target in
+      let loss = sum (error * error) in
+      w - 0.05 * grad loss w] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute plan [|"x", x; "target", target; "w", w|])
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_f32 ~shape:[|2;2|] [|1.; 2.; 3.; 4.|]
+    and target = tensor_f32 ~shape:[|2;1|] [|1.; 1.|]
+    and w = tensor_f32 ~shape:[|2;1|] [|0.; 0.|] in
+    assert (bits (step ~checker x target w) = [|0x3ecccccdl; 0x3f19999al|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+The errors are -1 and -1, the gradient is -8 and -12, and the new weights are 0.4 and 0.6.
+
+- The loss is an f32 number without axes. The name is that of an input, also through `let w' = w` or
+  the parameter of a function.
+- Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`, and no
+  operand with the input in it is repeated to fit another one. What does not depend on the input can have any
+  operation of checked programs.
+- `grad` can occur several times and in any place. In the loss of another `grad` the nodes of the first one count
+  too, and some of them are a `transpose` or `broadcast`, which have no rule.
+
+For other gradients `compile_source` raises `Invalid_argument` with this list. They work in
+[ordinary programs](gradients.md).
+
+The [definition](gradients.md#the-definition-in-lean) says which nodes the gradient has and in which order the
+contributions are added. The checker builds these nodes itself and looks for each of them in the graph. So
+it rejects a graph without one of the contributions, with a matrix in the place of its transpose, or with two
+contributions in another order, which can change the last bit. It is [proven](gradients.md#what-is-proven-about-it)
+that these nodes compute the derivatives if nothing is rounded.
+
 ## A trained network
 
 [`bindings/ocaml/examples/digits.ml`](../bindings/ocaml/examples/digits.ml) trains a network that reads
@@ -197,9 +242,11 @@ scores to a digit is the OCaml function `read` of the example.
 
 ## What a program means
 
-[Source.lean](../proof/Scone/Source.lean) says what the text of a program means, and
-[Semantics.lean](../proof/Scone/Semantics.lean) does it for graphs. Neither mentions
-devices, buffers or plans, and all theorems refer to them. A value is a shape with its
+[Semantics.lean](../proof/Scone/Semantics.lean) says what a graph computes. The text of a program means
+the value of [its graph](#the-graph-of-a-program). Without `grad` this is the value that one gets from the text
+directly, by the rules for names in [Source.lean](../proof/Scone/Source.lean) and the operations on
+tensors, as `means_eval` proves. None of this mentions
+devices, buffers or plans, and all theorems refer to it. A value is a shape with its
 elements in row-major order, which are 32-bit words with wrapping arithmetic and the order of
 signed numbers, or [f32 numbers](#f32). Each operation says
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
@@ -212,7 +259,8 @@ at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
-`let ... and ... in` with single names, and local functions of unlabelled parameters. Axes and
+`let ... and ... in` with single names, local functions of unlabelled parameters, and
+[`grad loss w`](#gradients) for one name. Axes and
 shapes are part of the text, so they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
 shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
@@ -240,7 +288,7 @@ counts for a gradient is which results are shared, and the order of the operatio
 - `grad loss w` adds the nodes of the [reverse pass](gradients.md#the-definition-in-lean) after those of the loss.
 
 The rules for names are those above, by the same definition. `Program.graph_eval` proves for all inputs that
-the graph of a program without `grad` has the value of the program, and that there is a graph whenever there is a value. The checker prints
+the graph of a program without `grad` has the value of the text, and that there is a graph whenever there is a value. The checker prints
 it for a [source](#translation-validation), a type and the shapes of the inputs:
 
 ```sh
@@ -270,12 +318,13 @@ uses it for the [comparison with the GPU](#f32), and the tests for others. If th
 
 The PPX writes the syntax tree of the program down as text, next to the usual construction
 of the graph. `Verified.compile_source` builds the graph and passes both to the checker.
-The checker evaluates the text over the nodes of the graph: each operation must be a node
-with this operation and these operands, and the whole program must give the result node.
+The checker builds [the graph of the text](#the-graph-of-a-program) itself and looks for each
+of its nodes in the given graph: there must be a node with this operation and these operands,
+also for each step of a [gradient](#gradients), and the last one must be the result.
 A graph may share work that the text repeats, or repeat work that the text shares. It may
 not use algebra: `x + y` does not match a node for `y + x`.
 
-`source_sound` proves for each accepted pair that **the text has a value for all inputs of
+`source_sound` in [Meaning.lean](../proof/Scone/Meaning.lean) proves for each accepted pair that **the text has a value for all inputs of
 the declared shapes, and that the graph has the same one**. `program_sound` joins this with
 the theorems below: a result that the plan returns is the value of the text. So the
 translation of the PPX, `Kernel.compile` and the graph builder are not trusted. An error in
@@ -299,7 +348,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone12` | the protocol |
+| `scone13` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
 | graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the result node, and the nodes in storage order. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
 | slot | the buffer that holds the result |
@@ -310,7 +359,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
 `(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
-`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)` and `(call f a b)`.
+`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)` and `(grad loss x)`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
 and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers
 separated by colons.
@@ -457,7 +506,7 @@ from one request to the next.
 
 ## Versions of the evidence
 
-The first argument names the protocol, such as `scone12`. It says how the rest is written and
+The first argument names the protocol, such as `scone13`. It says how the rest is written and
 what an acceptance means, and a checker knows only its own.
 
 - The binding and the checker come from the same release. The package has the sources of its

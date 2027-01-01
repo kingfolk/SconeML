@@ -65,7 +65,8 @@ to the next number above 1.5.
 ## The definition in Lean
 
 [Gradient.lean](../proof/Scone/Gradient.lean) says which nodes `grad loss w` adds for a part of the operations.
-The checker of [checked plans](verified-plans.md#the-graph-of-a-program) uses this definition, and not the builder.
+The checker of [checked plans](verified-plans.md#gradients) uses this definition, and not the builder, so a program
+in `[%verified ...]` can have these gradients.
 
 - The loss is an f32 number without axes, and `w` is the name of an input.
 - Only operations between `w` and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and

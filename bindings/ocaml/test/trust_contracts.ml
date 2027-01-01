@@ -70,6 +70,8 @@ let text () =
       "(program (x) (matmul (reshape (2 1) (var x)) (reshape (1 2) (sub (var x) (f32 3f800000)))))";
     [%verified fun x -> max 0. (min x 6.)],
       "(program (x) (maximum (f32 00000000) (minimum (var x) (f32 40c00000))))";
+    [%verified fun x -> let f a = sum (a*x) in x - grad (f x) x],
+      "(program (x) (fun f (a) (sum (mul (var a) (var x))) (sub (var x) (grad (call f (var x)) x))))";
     (* The smallest normal number, the largest one, and one with 9 digits. *)
     [%verified fun x -> 0x1p-126 - x*3.40282347e+38 + 1.000_000_12],
       "(program (x) (add (sub (f32 00800000) (mul (var x) (f32 7f7fffff))) (f32 3f800001)))"]
@@ -88,7 +90,7 @@ let checkers () =
   V.close (compile checker);
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
-  let words = "read id sizes; echo \"$id scone12 accepted\"" in
+  let words = "read id sizes; echo \"$id scone13 accepted\"" in
   with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
   (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
   with_script words (fun path ->
@@ -96,10 +98,10 @@ let checkers () =
     for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
     V.close plan);
   List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
-    ["exit 0"; "read id sizes"; "read id sizes; echo scone12 accepted"; "read id sizes; echo \"$id queue accepted\"";
-     "read id sizes; echo \"$id scone12 accepted.\""; "read id sizes; echo \" $id scone12 accepted\"";
-     "read id sizes; echo \"$id scone12 accepted\" >&2"; "read id sizes; printf \"$id scone12 accepted\"";
-     "read id sizes; echo \"$((id+1)) scone12 accepted\"";
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone13 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone13 accepted.\""; "read id sizes; echo \" $id scone13 accepted\"";
+     "read id sizes; echo \"$id scone13 accepted\" >&2"; "read id sizes; printf \"$id scone13 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone13 accepted\"";
      "read id sizes; kill -9 $$"];
   (* One checker answers many runs, also after it rejected something. After a
      fork the new process starts its own. *)

@@ -1614,6 +1614,16 @@ module Verified = struct
   (* The proof of a graph without a text does not say what was meant. *)
   let permit text = permitted (if text = "" then Unchecked else Checked)
 
+  (* The builder has gradients of all operations, and the definition in Lean those of a few. *)
+  let explain checker text signature =
+    let gradient = List.exists (String.starts_with ~prefix:"grad ") (String.split_on_char '(' text) in
+    let inputs = String.concat "," (Array.to_list (Array.map (fun (_,shape) -> shape_text shape) signature)) in
+    if gradient then match answer (Unix.realpath checker) "graph" ["graph";text;"f32;" ^ inputs] with
+      | "no graph" -> invalid_arg
+        "a verified program has no such gradient: the loss must be one f32 number and the name an input, \
+         with only +, -, *, sum and matmul between them, and no repeated axes"
+      | _ | exception Invalid_argument _ -> ()
+
   let compile_text text ~checker ~map ~reduce ~fuse ~reuse (p : 'p program) : 'p t =
     permit text;
     let Format (element,numbers) as format = format p.result in
@@ -1625,9 +1635,9 @@ module Verified = struct
     if float && List.exists (fun s -> s.device = GPU) steps then require_device checker;
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
-    let arguments = ["scone12";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
+    let arguments = ["scone13";text;snapshot;string_of_int slot;shape_text graph.shapes.(graph.root)]
       @ List.map encode steps @ texts @ sources in
-    check checker "scone12" arguments;
+    check checker "scone13" arguments;
     { signature=p.signature;format;graph;slot;checker;arguments;code=prepare steps texts sources;
       lock=Mutex.create ();closed=false }
 
@@ -1646,7 +1656,8 @@ module Verified = struct
         String.starts_with ~prefix:"int " text && (digit 4 || (digit 5 && text.[4] = '-')) in
       if p.result = 1 && List.exists literal (String.split_on_char '(' source.text) then
         invalid_arg "a verified f32 program has f32 literals, such as 2.0";
-      compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p)
+      try compile_text source.text ~checker ~map ~reduce ~fuse ~reuse p
+      with (Invalid_argument _ | Error _) as rejection -> explain checker source.text signature; raise rejection)
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->

@@ -133,6 +133,12 @@ private def product (a b : Nat) : Graph :=
 #guard checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))
 #guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 0) false))
 
+-- Without a gradient, the meaning is the value of the text.
+example (d : Datum Word) : square.Means one d ↔ ∃ depth, square.eval depth one = some d :=
+  square.means_eval rfl one d
+
+/-- info: 'Scone.Program.means_eval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Program.means_eval
 /-- info: 'Scone.source_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms source_sound
 /-- info: 'Scone.Program.means_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
