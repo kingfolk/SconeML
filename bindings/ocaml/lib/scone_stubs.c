@@ -650,15 +650,19 @@ CAMLprim value scone_buffer_read(value v, value at, value data) {
   check(s, &e);
   CAMLreturn(Val_unit);
 }
-CAMLprim value scone_trace_create(value buffers) {
-  CAMLparam1(buffers);
-  CAMLlocal1(out);
+static size_t queue_slots(value buffers, sconeml_buffer *slots[65]) {
   size_t count = Wosize_val(buffers);
   if (!count || count > 65)
     caml_invalid_argument("invalid queue slots");
-  sconeml_buffer *slots[65];
   for (size_t i = 0; i < count; ++i)
     slots[i] = owner(Field(buffers, i), &buffer_ops);
+  return count;
+}
+CAMLprim value scone_trace_create(value buffers) {
+  CAMLparam1(buffers);
+  CAMLlocal1(out);
+  sconeml_buffer *slots[65];
+  size_t count = queue_slots(buffers, slots);
   out = new_owner(&trace_ops);
   sconeml_queue_trace *raw = NULL;
   sconeml_error e;
@@ -673,6 +677,19 @@ CAMLprim value scone_trace_finish(value v) {
   sconeml_error e;
   caml_enter_blocking_section();
   sconeml_status s = sconeml_queue_trace_finish(trace, &e);
+  caml_leave_blocking_section();
+  check(s, &e);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value scone_trace_keep(value v, value buffers) {
+  CAMLparam2(v, buffers);
+  sconeml_queue_trace *trace = owner(v, &trace_ops);
+  sconeml_buffer *slots[65];
+  size_t count = queue_slots(buffers, slots);
+  sconeml_error e;
+  /* Waits for the device after a failed run. */
+  caml_enter_blocking_section();
+  sconeml_status s = sconeml_queue_trace_keep(trace, slots, count, &e);
   caml_leave_blocking_section();
   check(s, &e);
   CAMLreturn(Val_unit);

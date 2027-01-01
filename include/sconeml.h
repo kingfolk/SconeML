@@ -415,9 +415,10 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *, size_t offset,
                                          sconeml_error *) SCONEML_NOEXCEPT;
 void sconeml_buffer_release(sconeml_buffer *) SCONEML_NOEXCEPT;
 
-/* Additive to ABI 1. Verified i32 plans only. Serialize all calls on a trace
-   and its 1..65 distinct, fresh buffers. Finish the run before releasing those
-   buffers. Events are available only after successful finish and all releases.
+/* Additive to ABI 1. Verified plans only. Serialize all calls on a trace
+   and its 1..65 distinct buffers, each fresh or kept from an earlier run.
+   Finish the run before releasing those buffers. Events are available only
+   after successful finish, when each buffer is released or kept.
    The returned string belongs to the trace until release. */
 sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           size_t count,
@@ -425,6 +426,14 @@ sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *,
                                           sconeml_error *) SCONEML_NOEXCEPT;
+/* Takes buffers out of the trace, so that they can stay and enter a later one.
+   After successful finish, the contents of each have a number in the events,
+   which every later write takes away. A run that did not finish gives its
+   buffers back without new numbers, and has no events. */
+sconeml_status sconeml_queue_trace_keep(sconeml_queue_trace *,
+                                        sconeml_buffer *const *buffers,
+                                        size_t count,
+                                        sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_queue_trace_events(sconeml_queue_trace *,
                                           const char **out,
                                           sconeml_error *) SCONEML_NOEXCEPT;

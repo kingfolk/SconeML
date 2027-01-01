@@ -40,6 +40,7 @@ struct Runtime {
   std::map<size_t, std::vector<std::unique_ptr<Memory>>> pool;
   std::deque<std::shared_ptr<Submission>> recent; // in order
   uint64_t submissions = 0;
+  uint64_t numbers = 0; // given to contents that stay after a run
   std::string unreported;
   MemoryStatistics statistics;
 };
@@ -199,7 +200,8 @@ void waitForReaders(Memory &m, Lock &lock) {
 } // namespace
 
 // No allocation in the recorder during submission or destruction. The log has
-// room for 128 stages with up to 8 sources, 64 inputs and 65 buffers.
+// room for 128 stages with up to 8 sources, 64 inputs and 65 buffers, which can
+// all be kept before and after the run.
 struct QueueTrace {
   static constexpr size_t MaxStages = 128, MaxSources = 8, MaxWords = 8192;
   std::vector<uint64_t> log; // kind, number of fields, fields
@@ -212,7 +214,8 @@ struct QueueTrace {
     pending.reserve(MaxStages);
   }
   void record(char kind, std::span<const uint64_t> fields) {
-    if (log.size() + 2 + fields.size() > MaxWords || sealed != (kind == 'd')) {
+    const bool last = kind == 'd' || kind == 'k';
+    if (log.size() + 2 + fields.size() > MaxWords || sealed != last) {
       invalid = true;
       return;
     }
@@ -280,13 +283,17 @@ std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const> buffers) {
   for (size_t i = 0; i < buffers.size(); ++i) {
     auto *b = buffers[i];
     const auto previous = buffers.first(i);
-    if (!b || b->trace || b->memory ||
+    if (!b || b->trace || (b->memory && !b->number) ||
         std::ranges::find(previous, b) != previous.end())
       throw std::invalid_argument("expected distinct fresh queue slots");
   }
   for (auto *b : buffers) {
     b->slot = trace->live++;
     b->trace = trace;
+    if (b->number) {
+      b->recordMemory(lastUse(*b->memory));
+      trace->record('t', {b->slot, b->number});
+    }
   }
   return trace;
 }
@@ -300,6 +307,38 @@ void finishQueue(QueueTrace &trace) {
   trace.sealed = true;
   if (trace.invalid)
     throw std::runtime_error("invalid verified queue lifetime or use");
+}
+
+void keepBuffers(QueueTrace &trace, std::span<DeviceBuffer *const> buffers) {
+  auto &r = runtime();
+  Lock lock(r.mutex);
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    auto *b = buffers[i];
+    const auto previous = buffers.first(i);
+    if (!b || b->trace.get() != &trace ||
+        std::ranges::find(previous, b) != previous.end())
+      throw std::invalid_argument("expected distinct slots of the queue");
+  }
+  // A run that failed may still read them.
+  finishAll(trace.pending, lock);
+  const bool finished = trace.sealed && !trace.invalid;
+  trace.invalid = !finished;
+  for (auto *b : buffers)
+    if (finished && !b->memory) {
+      b->memory = acquire(r, b->bytes, true);
+      std::memset(b->memory->native.contents, 0, b->bytes);
+    }
+  for (auto *b : buffers) {
+    if (finished) {
+      // Its work has succeeded, so that the next run has no producer to name.
+      b->memory->writer = nullptr;
+      if (!b->number)
+        b->number = ++r.numbers;
+      trace.record('k', {b->slot, b->number});
+    }
+    --trace.live;
+    b->trace = nullptr;
+  }
 }
 
 std::string queueEvents(const QueueTrace &trace) {
@@ -341,8 +380,11 @@ DeviceBuffer::~DeviceBuffer() {
 void DeviceBuffer::take(bool forHost) {
   memory = acquire(runtime(), bytes, forHost);
   if (trace)
-    trace->record('m', {slot, uint64_t(uintptr_t(memory->native.contents)),
-                        memory->native.length, memory->busy});
+    recordMemory(memory->busy);
+}
+void DeviceBuffer::recordMemory(uint64_t busy) {
+  trace->record('m', {slot, uint64_t(uintptr_t(memory->native.contents)),
+                      memory->native.length, busy});
 }
 void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
   Lock lock(runtime().mutex);
@@ -384,12 +426,14 @@ void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
         release(r, std::move(memory));
       if (!memory)
         take(true);
+      number = 0;
       memory->writer = nullptr;
       memory->undefined = false;
     }
     std::memcpy(memory->native.contents, in.data(), in.size());
   } else if (!in.empty()) {
-    std::memcpy(writableContents().data() + offset, in.data(), in.size());
+    std::memcpy(hostContents(Access::ReadWrite).data() + offset, in.data(),
+                in.size());
   }
   if (trace) {
     Lock lock(runtime().mutex);
@@ -405,22 +449,31 @@ void DeviceBuffer::clear() {
   Lock lock(r.mutex);
   if (trace)
     trace->invalid = true;
+  number = 0;
   release(r, std::move(memory));
 }
 std::span<std::byte> DeviceBuffer::contents() {
   if (trace)
     throw std::runtime_error("direct access to verified queue slot");
-  return writableContents();
+  return hostContents(Access::ReadWrite);
 }
-std::span<std::byte> DeviceBuffer::writableContents() {
+std::span<const std::byte> DeviceBuffer::view() {
+  if (trace)
+    throw std::runtime_error("direct access to verified queue slot");
+  return hostContents(Access::Read);
+}
+std::span<std::byte> DeviceBuffer::hostContents(Access access) {
   auto &r = runtime();
   Lock lock(r.mutex);
+  if (access != Access::Read)
+    number = 0;
   if (!memory) {
     take(true);
     lock.unlock();
     std::memset(memory->native.contents, 0, bytes);
   } else {
-    waitForReaders(*memory, lock);
+    if (access != Access::Read)
+      waitForReaders(*memory, lock);
     if (memory->writer)
       finish(memory->writer, lock);
     check(*memory);
@@ -433,6 +486,8 @@ void *DeviceBuffer::prepare(Access access) {
   Lock lock(r.mutex);
   if (trace && (replace || trace->sealed))
     throw std::runtime_error("unexpected verified queue device use");
+  if (access != Access::Read)
+    number = 0;
   if (!memory) {
     take(!replace);
     if (!replace)
@@ -532,7 +587,7 @@ void copy(DeviceBuffer &from, DeviceBuffer &to) {
   if (from.size() != to.size())
     throw std::invalid_argument("copied buffers must have equal sizes");
   if (&from != &to && from.size() && !copyNative(from, to))
-    to.write(0, from.contents());
+    to.write(0, from.view());
 }
 void waitForDevice() {
   auto &r = runtime();

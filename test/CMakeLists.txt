@@ -415,6 +415,15 @@ add_executable(runtime_contracts test/runner/RuntimeContracts.cpp)
 target_compile_options(runtime_contracts PRIVATE -fexceptions)
 target_link_libraries(runtime_contracts PRIVATE SconeMLKernel SconeMLTensorProgramResident)
 add_test(NAME runtime_contracts COMMAND runtime_contracts)
+# As on a system without Metal, where copies go through the host.
+add_executable(runtime_stub_contracts test/runner/RuntimeContracts.cpp
+  ${SconeMLDeviceBufferObjects} ${SconeMLTunerObjects} ${SconeMLMetalContextStub}
+  ${SconeMLKernelMetalStub} ${SconeMLResidentObjects} ${SconeMLSessionObjects}
+  ${SconeMLResidentMetalStub})
+target_compile_options(runtime_stub_contracts PRIVATE -fexceptions)
+target_compile_definitions(runtime_stub_contracts PRIVATE SCONEML_EXPECT_METAL_STUB)
+target_link_libraries(runtime_stub_contracts PRIVATE SconeMLKernel SconeMLTensorProgramResident)
+add_test(NAME runtime_stub_contracts COMMAND runtime_stub_contracts)
 add_executable(tensor_program_resident_contracts test/runner/TensorProgramResidentContracts.cpp)
 target_compile_options(tensor_program_resident_contracts PRIVATE -fexceptions)
 target_link_libraries(tensor_program_resident_contracts PRIVATE SconeMLTensorProgramResident)

@@ -32,6 +32,20 @@ gives the bits of the definition. This is A15 below. There is none for the host,
 [proof](verified-plans.md#host-stages) starts from floats of 64 bits (A13 and A14), and none for `min` and `max`
 on the device, which are [bit operations](verified-plans.md#metal-source).
 
+### Steps with a state
+
+`verified_steps` in the same file is about runs one after another that keep a
+[state on the device](verified-plans.md#state-on-the-device). If the checker accepts their text, then each run returns the
+values of the program for the inputs that the host gave to it and for the state that the accepted run before it computed.
+The new state has the right values too. The theorem says nothing about the time between two runs: other runs of the plan can
+fail or be rejected there, and other programs can use the device. It only needs that a number in the events stands for the same
+data at the end of one run and at the start of another. This is A16 below.
+
+The binding asks the checker after each step, with the numbers that the last accepted step left. So A4 includes that it
+keeps these numbers. A list made with `State.join` does not need this: there the checker reads them from the events itself.
+
+### What is not assumed
+
 The planner, the PPX translation, the graph builder, the kernel parser, the Metal exporter,
 the choice of the devices and the readers of the arguments do not appear in the list below.
 They can be wrong, and then the program is rejected. For the readers, this has two reasons:
@@ -47,7 +61,7 @@ checker requires.
 | A1 | The OCaml parser and `ppx_source.ml` write down the program as it is in the file, with f32 literals rounded to the nearest number | `text` in `bindings/ocaml/test/trust_contracts.ml` |
 | A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
 | A3 | The path given as `checker` leads to the checker built from these files. Each of its answers arrives unchanged, and is for the request with its number | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
-| A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slots of the results in the order of the plan | `evidence` in `bindings/ocaml/test/verified_contracts.ml`, `several_results` in `bindings/ocaml/test/verified_contracts.ml` |
+| A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slots of the results in the order of the plan. A state moves on only after an accepted step | `evidence` in `bindings/ocaml/test/verified_contracts.ml`, `several_results` in `bindings/ocaml/test/verified_contracts.ml`, `states` in `bindings/ocaml/test/verified_contracts.ml`, `failed_steps` in `bindings/ocaml/test/verified_contracts.ml` |
 | A5 | The OCaml compiler keeps the few forms of `host_stage.ml` as `Host.lean` and `Double.lean` read them. It joins no two operations on floats and leaves none out | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says. They join no two operations on `float`, move none and leave none out, and a load or store of a `float` keeps the number | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
@@ -59,6 +73,7 @@ checker requires.
 | A13 | In OCaml, a single `+.`, `-.` or `*.` gives the float of 64 bits that is closest to the exact result, and the even one of two. `Float.min`, `Float.max`, `Float.abs`, `Float.copy_sign` and `<` are as `Double.lean` says. The rounding mode is the one to nearest, which the binding tests before each run with such a stage, and does not change while a plan runs | `doubles` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml` |
 | A14 | `Int32.float_of_bits` gives the number with these bits, and `Int32.bits_of_float` the bits of the closest f32 number. If the processor takes small numbers as zeros, both may give a zero of the same sign for a number below 2<sup>-126</sup>, which `flush` makes of it anyway | `conversions` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A15 | A single `+`, `-` or `*` of `float` on the device gives the bits of the [definition](f32-execution.md#the-definition-in-lean), with zeros for small operands and results. In the theorem this is `Rounds`. Each process compares the device with the definition before the [first plan](verified-plans.md#f32) that needs it | `definition` in `bindings/ocaml/test/trust_contracts.ml`, `agreement` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
+| A16 | The contents of a buffer that stays after a run have a number of their own in the trace. While the buffer has this number, its contents are the same | `keptBuffers` in `test/runner/RuntimeContracts.cpp` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
 does not exist or leaves out one of `trust_contracts.ml`.
@@ -92,7 +107,7 @@ calls the C ABI directly.
 ## Not covered
 
 The statement is about programs of the [accepted form](verified-plans.md#programs) with i32 or
-f32 numbers, one run at a time. It does not say how far an f32 result is from the exact one, also not
+f32 numbers, and about steps of one plan one after another. It does not say how far an f32 result is from the exact one, also not
 for a gradient, and nothing about what happens over many steps of training, such as whether the loss gets
 smaller. It says nothing about f16, sessions, compute kernels, gradients
 [without a definition](verified-plans.md#gradients), the

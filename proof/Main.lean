@@ -16,7 +16,7 @@ def answer (args : List String) : String × UInt32 :=
   | .accepted => (s!"{args.headD ""} accepted", 0)
   | .malformed => ("malformed evidence", 2)
   | .inconsistent =>
-    (if args.head? == some "queue" then "inconsistent plan or queue trace" else
+    (if args.head? == some "queue" || args.head? == some "steps" then "inconsistent plan or queue trace" else
       "inconsistent source, graph, stages, launch geometry, data dependencies or emitted code", 3)
 
 def readExactly (input : IO.FS.Stream) (count : Nat) : IO ByteArray := do

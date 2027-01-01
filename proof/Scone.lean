@@ -20,5 +20,6 @@ import Scone.Metal
 import Scone.Double
 import Scone.Host
 import Scone.Execution
+import Scone.Sequence
 import Scone.Text
 import Scone.Evidence

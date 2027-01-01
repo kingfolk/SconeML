@@ -85,16 +85,23 @@ def launch [Device] (held : Nat → Held) (turns : Nat → List Nat) (l : Layout
       launch held turns l success ss (version+1) (← s.device (held version) (turns version) l m)
     else none
 
-def load (l : Layout) : List (Datum α) → Nat → Flat α → Option (Flat α)
+-- Slots of `given` already have their data, and the host leaves them alone.
+def load (l : Layout) (given : List Nat) : List (Datum α) → Nat → Flat α → Option (Flat α)
   | [], _, m => some m
-  | d :: ds, i, m => do load l ds (i+1) (← m.write l i d.elements)
+  | d :: ds, i, m => do load l given ds (i+1) (← if i ∈ given then some m else m.write l i d.elements)
 
--- What a run does with memory: copy the inputs, run the stages, read the results.
-def process [Device] (p : Plan) (stages : List Stage) (held : Nat → Held) (turns : Nat → List Nat)
-    (l : Layout) (success : Nat → Bool) (args : List (Datum (t.Number))) (m : Flat (t.Number)) : Option (List (List (t.Number))) := do
-  let m ← load l args 0 m
+-- What a run does with memory: copy the inputs, run the stages, read results.
+def perform [Device] (stages : List Stage) (held : Nat → Held) (turns : Nat → List Nat) (l : Layout)
+    (success : Nat → Bool) (given : List Nat) (results : List (Nat × Shape)) (args : List (Datum (t.Number)))
+    (m : Flat (t.Number)) : Option (Flat (t.Number) × List (List (t.Number))) := do
+  let m ← load l given args 0 m
   let m ← launch held turns l success stages 1 m
-  p.results.mapM fun x => m.read l x.1 (size x.2)
+  return (m, ← results.mapM fun x => m.read l x.1 (size x.2))
+
+-- A run on its own copies all inputs and reads all results.
+def process [Device] (p : Plan) (stages : List Stage) (held : Nat → Held) (turns : Nat → List Nat)
+    (l : Layout) (success : Nat → Bool) (args : List (Datum (t.Number))) (m : Flat (t.Number)) : Option (List (List (t.Number))) :=
+  (perform stages held turns l success [] p.results args m).map Prod.snd
 
 -- The binding sends the text of what it holds to the checker.
 def Printed (t : Element) (held : Nat → Held) : List Stage → Nat → Prop
@@ -144,9 +151,10 @@ theorem Flat.read_has (m : Flat α) (l : Layout) (slot : Nat) (v : List α) (h :
   simp only [List.length_ofFn] at hi
   simp [h.2 i hi, readZero, hi]
 
-theorem load_sound (l : Layout) (apart : l.Apart) (args : List (Datum α)) (first : Nat) (m : Flat α)
-    (room : ∀ i d, args[i]? = some d → d.elements.length ≤ l.capacity (first + i)) :
-    ∃ m', load l args first m = some m' ∧
+theorem load_sound (l : Layout) (apart : l.Apart) (given : List Nat) (args : List (Datum α)) (first : Nat) (m : Flat α)
+    (room : ∀ i d, args[i]? = some d → d.elements.length ≤ l.capacity (first + i))
+    (there : ∀ i d, args[i]? = some d → first + i ∈ given → m.Has l (first + i) d.elements) :
+    ∃ m', load l given args first m = some m' ∧
       (∀ i d, args[i]? = some d → m'.Has l (first + i) d.elements) ∧
       ∀ slot v, slot < first → m.Has l slot v → m'.Has l slot v := by
   induction args generalizing first m with
@@ -154,16 +162,23 @@ theorem load_sound (l : Layout) (apart : l.Apart) (args : List (Datum α)) (firs
   | cons d ds ih =>
     have fits := room 0 d rfl
     simp only [Nat.add_zero] at fits
-    let m1 := m.store l first fun i => d.elements[i]?.getD (m.view l first i)
-    have here : m1.Has l first d.elements := by
-      apply Flat.has_store _ _ _ _ _ fits
-      intro i hi
-      simp [readZero, hi]
-    obtain ⟨m', eq, loaded, kept⟩ := ih (first+1) m1 (fun i e he => by
-      have := room (i+1) e (by simpa using he)
-      rwa [Nat.add_assoc, Nat.add_comm 1 i])
+    -- One step, with or without a copy, gives the first input its data and changes no other slot.
+    have one : ∃ m1, (if first ∈ given then some m else m.write l first d.elements) = some m1 ∧
+        m1.Has l first d.elements ∧ ∀ slot v, slot ≠ first → m.Has l slot v → m1.Has l slot v := by
+      split
+      · rename_i mem
+        exact ⟨m, rfl, there 0 d rfl mem, fun _ _ _ h => h⟩
+      · refine ⟨_, if_pos fits, Flat.has_store _ _ _ _ _ fits fun i hi => by simp [readZero, hi], fun slot v ne h => ?_⟩
+        exact Flat.keeps m _ l apart first slot (m.store_rest l first _) ne v h
+    obtain ⟨m1, step, here, others⟩ := one
+    have shift (i : Nat) : first + 1 + i = first + (i+1) := by omega
+    obtain ⟨m', eq, loaded, kept⟩ := ih (first+1) m1
+      (fun i e he => by rw [shift]; exact room (i+1) e (by simpa using he))
+      (fun i e he mem => by
+        rw [shift] at mem ⊢
+        exact others _ _ (by omega) (there (i+1) e (by simpa using he) mem))
     refine ⟨m', ?_, ?_, ?_⟩
-    · simp only [load, Flat.write, if_pos fits]
+    · simp only [load, step, Option.bind_eq_bind, Option.bind_some]
       exact eq
     · intro i e he
       cases i with
@@ -172,11 +187,31 @@ theorem load_sound (l : Layout) (apart : l.Apart) (args : List (Datum α)) (firs
         subst he
         exact kept first _ (by omega) here
       | succ i =>
-        have := loaded i e (by simpa using he)
-        rwa [Nat.add_assoc, Nat.add_comm 1 i] at this
+        rw [← shift]
+        exact loaded i e (by simpa using he)
     · intro slot v before h
-      exact kept slot v (by omega)
-        (Flat.keeps m m1 l apart first slot (m.store_rest l first _) (by omega) v h)
+      exact kept slot v (by omega) (others slot v (by omega) h)
+
+omit [Arithmetic α] in
+-- What the host has for the other slots does not matter.
+theorem load_congr (l : Layout) (given : List Nat) (xs ys : List (Datum α)) (first : Nat) (m : Flat α)
+    (count : xs.length = ys.length) (same : ∀ i, first + i ∉ given → xs[i]? = ys[i]?) :
+    load l given xs first m = load l given ys first m := by
+  induction xs generalizing ys first m with
+  | nil => rw [List.length_eq_zero_iff.mp count.symm]
+  | cons x xs ih =>
+    cases ys with
+    | nil => cases count
+    | cons y ys =>
+      have rest (m : Flat α) := ih ys (first+1) m (Nat.succ.inj count) fun i h => by
+        have := same (i+1) (by rwa [Nat.add_comm i 1, ← Nat.add_assoc])
+        simpa using this
+      simp only [load]
+      split
+      · simp only [Option.bind_eq_bind, Option.bind_some, rest]
+      · rename_i copied
+        have : x = y := by simpa using same 0 copied
+        simp only [this, rest]
 
 -- For all turns of the threads, the output has the values of the stage, and all
 -- other memory stays as it is.
@@ -400,8 +435,9 @@ def layout (bs : List Block) : Layout where
 
 def Block.apart (a b : Block) : Prop := a.start + a.bytes ≤ b.start ∨ b.start + b.bytes ≤ a.start
 
--- A slot takes a block once, before its first data. No earlier work still uses
--- the block. The slot keeps it until all work of the run is finished.
+-- A slot takes a block once, before its first data, which can also be those that an
+-- earlier run left there. No earlier work still uses the block. The slot keeps it
+-- until all work of the run is finished.
 def Taken : List Nat → List Event → Prop
   | _, [] => True
   | slots, .block slot _ _ busy :: es => slot ∉ slots ∧ busy = 0 ∧ Taken (slot :: slots) es
@@ -412,6 +448,8 @@ def Taken : List Nat → List Event → Prop
   | slots, .complete _ :: es => Taken slots es
   | _, .seal :: es => blocks es = []
   | slots, .retire _ :: es => Taken slots es
+  | slots, .take slot _ :: es => slot ∈ slots ∧ Taken slots es
+  | slots, .keep .. :: es => Taken slots es
 
 -- One case for each event, so that the time is linear in the length of the trace.
 instance decideTaken : (slots : List Nat) → (es : List Event) → Decidable (Taken slots es)
@@ -431,6 +469,10 @@ instance decideTaken : (slots : List Nat) → (es : List Event) → Decidable (T
   | slots, .complete _ :: es => decideTaken slots es
   | _, .seal :: es => inferInstanceAs (Decidable (blocks es = []))
   | slots, .retire _ :: es => decideTaken slots es
+  | slots, .take slot _ :: es =>
+    have := decideTaken slots es
+    inferInstanceAs (Decidable (slot ∈ slots ∧ Taken slots es))
+  | slots, .keep .. :: es => decideTaken slots es
 
 -- The blocks are disjoint and hold everything that the plan stores.
 def Placed (g : Graph) (ss : List Stage) (bs : List Block) : Prop :=
@@ -482,32 +524,67 @@ def check (q : Option Program) (g : Graph) (p : Plan) (code sources : List Strin
   q.all (checkSource g) && validate g p code &&
     (compile g p).any (Metal.validateSources g.element · sources)
 
+-- The numbers in `before` are those of the state. They are empty for a run that takes all
+-- inputs from the host, and the feed is empty for one that leaves nothing on the device.
 def checkRun (q : Option Program) (g : Graph) (p : Plan) (code sources : List String)
-    (events : List Event) : Bool :=
-  q.all (checkSource g) && validateRun g p code (accesses events) &&
+    (events : List Event) (feed : Feed := []) (before : List Nat := []) : Bool :=
+  q.all (checkSource g) && validateRun g p code feed before (accesses events) &&
     (compile g p).any (fun stages => Metal.validateSources g.element stages sources &&
       decide (Placed g stages (blocks events))) && decide (Taken [] events)
 
+private theorem All.others_from {R : β → γ → Prop} (h : All R xs ys) (P : Nat → Bool) (n : Nat) :
+    All R (((xs.zipIdx n).filter fun x => P x.2).map Prod.fst) (((ys.zipIdx n).filter fun x => P x.2).map Prod.fst) := by
+  induction h generalizing n with
+  | nil => exact .nil
+  | cons first _ ih =>
+    simp only [List.zipIdx_cons, List.filter_cons]
+    split
+    · exact .cons first (ih (n+1))
+    · exact ih (n+1)
+
+theorem All.others {R : β → γ → Prop} (h : All R xs ys) (feed : Feed) : All R (feed.others xs) (feed.others ys) :=
+  h.others_from (fun j => j ∉ feed.map Prod.snd) 0
+
+theorem All.get {R : β → γ → Prop} (h : All R xs ys) (i : Nat) (hx : xs[i]? = some x) (hy : ys[i]? = some y) : R x y := by
+  induction h generalizing i with
+  | nil => simp at hx
+  | cons first _ ih =>
+    cases i with
+    | zero => cases hx; cases hy; exact first
+    | succ i => exact ih i (by simpa using hx) (by simpa using hy)
+
+theorem Feed.others_none (xs : List β) : Feed.others [] xs = xs := by
+  have all : xs.zipIdx.filter (fun x => x.2 ∉ ([] : List (Nat × Nat)).map Prod.snd) = xs.zipIdx :=
+    List.filter_eq_self.mpr fun _ _ => by simp
+  rw [Feed.others, all, List.zipIdx_map_fst]
+
 -- An accepted run computes the graph with the accepted Metal source and the
 -- OCaml executor, in the memory that it got, for every order of all accesses,
--- all data that was in this memory before, and all failures.
-theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
-    (events : List Event) (h : checkRun q g p code sources events = true)
+-- all data that was in this memory before, and all failures. If the slots of the
+-- state have its data before, those of the next state have them after.
+theorem perform_sound [Device] (q : Option Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
+    (events : List Event) (feed : Feed) (before : List Nat)
+    (h : checkRun q g p code sources events feed before = true)
     (args : List (Datum (g.element.Number))) (accepts : g.Accepts args) :
     ∃ stages ds, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
       sources = stages.map (Metal.source g.element) ∧
-      Safe (slotCount g stages) 0 (fun _ => 0) [] (accesses events) ∧ Taken [] events ∧
+      Safe (closing (slotCount g stages) (feed.stays p before (feed.numbers (accesses events)))) 0 (fun _ => 0) []
+        (accesses events) ∧ Taken [] events ∧
       (accesses events).filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
       g.eval args = some ds ∧ ds.map Datum.shape = p.results.map Prod.snd ∧
       ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool) (m : Flat (g.element.Number)),
+        let l := layout (blocks events)
         Printed g.element held stages 1 → Complete g.element turns stages 1 →
-        let result := process p stages held turns (layout (blocks events)) success args m
-        (∀ vs, result = some vs → vs = ds.map Datum.elements) ∧
-        (succeeds success stages 1 = true → result = some (ds.map Datum.elements)) := by
+        (∀ x ∈ feed.given before, ∀ d : Datum (g.element.Number), args[x.1]? = some d →
+          d.elements.length ≤ l.capacity x.1 → m.Has l x.1 d.elements) →
+        let result := perform stages held turns l success ((feed.given before).map Prod.fst) (feed.others p.results) args m
+        (∀ out, result = some out → out.2 = (feed.others ds).map Datum.elements ∧
+          ∀ (j : Nat) x d, p.results[j]? = some x → ds[j]? = some d → out.1.Has l x.1 d.elements) ∧
+        (succeeds success stages 1 = true → ∃ out, result = some out) := by
   simp only [checkRun, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨_, valid⟩, more⟩, taken⟩ := h
-  obtain ⟨stages, compiled, text, trace⟩ := validated_run g p code _ valid
-  obtain ⟨safe, grids⟩ := audit_sound trace
+  obtain ⟨stages, compiled, text, trace⟩ := validated_run g p code feed before _ valid
+  obtain ⟨_, _, _, safe, grids, _⟩ := audit_sound trace
   simp only [compiled, Option.any_some, Metal.validateSources, Bool.and_eq_true,
     decide_eq_true_eq] at more
   obtain ⟨texts, aligned, apart, inputs, room⟩ := more
@@ -525,15 +602,21 @@ theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elem
         subst whole
         obtain ⟨ds, value, shapes, all⟩ := results_hold g args accepts env' p.results final
         refine ⟨stages', ds, compiled, text, texts, safe, taken, grids, value, shapes,
-          fun held turns success m printed complete => ?_⟩
+          fun held turns success m printed complete there => ?_⟩
         have count : args.length = g.inputs.length := by rw [← accepts.1]; simp
-        obtain ⟨m1, loaded, has, _⟩ := load_sound l apart args 0 m (by
+        have wide : ∀ i e, args[i]? = some e → e.elements.length ≤ l.capacity (0 + i) := by
           intro i e he
           have at_ : g.inputs[i]? = some e.shape := by rw [← accepts.1]; simp [he]
           have := inputs (e.shape, i) (by
             rw [List.mem_iff_getElem?]
             exact ⟨i, by simp [at_]⟩)
-          simpa [Datum.sized] using this)
+          simpa [Datum.sized] using this
+        obtain ⟨m1, loaded, has, _⟩ := load_sound l apart ((feed.given before).map Prod.fst) args 0 m wide (by
+          intro i e he mem
+          have fits := wide i e he
+          simp only [Nat.zero_add] at mem fits ⊢
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.mp mem
+          exact there x hx e he fits)
         have stored : Stored g (g.values args) (initial g) l m1 := by
           intro slot e he
           unfold initial at he
@@ -552,31 +635,73 @@ theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elem
         obtain ⟨some_, total⟩ := launch_sound g (g.values args) args g.shapes
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
           held turns l apart success p.steps _ _ _ 1 m1 steps room printed complete stored
+        -- The slot of a result has its data after the last stage.
         have final : ∀ m2, launch held turns l success stages' 1 m1 = some m2 →
-            p.results.mapM (fun x => m2.read l x.1 (size x.2)) = some (ds.map Datum.elements) := by
+            All (fun (x : Nat × Shape) d => d.shape = x.2 ∧ m2.Has l x.1 d.elements) p.results ds := by
           intro m2 eq
-          refine all.mapM fun x d held => ?_
-          obtain ⟨shape, e, r, he, content, hd⟩ := held
+          refine all.mono fun x d holds => ⟨holds.1, ?_⟩
+          obtain ⟨_, e, r, he, content, hd⟩ := holds
           obtain ⟨v, rep, has⟩ := some_ m2 eq x.1 e he
           rw [content] at rep
           obtain ⟨d', hd', rfl⟩ := rep
           rw [hd] at hd'
           cases hd'
-          have := Flat.read_has m2 l x.1 _ has
-          rwa [Datum.sized, shape] at this
-        simp only [process, loaded, Option.bind_eq_bind, Option.bind_some]
+          exact has
+        have read : ∀ m2, launch held turns l success stages' 1 m1 = some m2 →
+            (feed.others p.results).mapM (fun x => m2.read l x.1 (size x.2)) =
+              some ((feed.others ds).map Datum.elements) := by
+          intro m2 eq
+          refine ((final m2 eq).others feed).mapM fun x d holds => ?_
+          have := Flat.read_has m2 l x.1 _ holds.2
+          rwa [Datum.sized, holds.1] at this
+        simp only [perform, loaded, Option.bind_eq_bind, Option.bind_some]
         constructor
-        · intro vs hv
-          obtain ⟨m2, eq, read⟩ := Option.bind_eq_some_iff.mp hv
-          rw [final m2 eq] at read
-          exact (Option.some.inj read).symm
+        · intro out hv
+          obtain ⟨m2, eq, hv⟩ := Option.bind_eq_some_iff.mp hv
+          rw [read m2 eq] at hv
+          cases hv
+          exact ⟨rfl, fun j x d hx hd => ((final m2 eq).get j hx hd).2⟩
         · intro good
           obtain ⟨m2, eq⟩ := total good
-          rw [eq]
-          exact final m2 eq
+          simp only [eq, Option.bind_some, read m2 eq]
+          exact ⟨_, rfl⟩
       · contradiction
     · contradiction
   · contradiction
+
+-- A run on its own.
+theorem execution_sound [Device] (q : Option Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
+    (events : List Event) (h : checkRun q g p code sources events = true)
+    (args : List (Datum (g.element.Number))) (accepts : g.Accepts args) :
+    ∃ stages ds, compile g p = some stages ∧ code = stages.map (emit g.element) ∧
+      sources = stages.map (Metal.source g.element) ∧
+      Safe ((List.range (slotCount g stages)).map Event.retire) 0 (fun _ => 0) [] (accesses events) ∧ Taken [] events ∧
+      (accesses events).filterMap Event.grid = stages.filterMap Stage.dispatchGrid ∧
+      g.eval args = some ds ∧ ds.map Datum.shape = p.results.map Prod.snd ∧
+      ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool) (m : Flat (g.element.Number)),
+        Printed g.element held stages 1 → Complete g.element turns stages 1 →
+        let result := process p stages held turns (layout (blocks events)) success args m
+        (∀ vs, result = some vs → vs = ds.map Datum.elements) ∧
+        (succeeds success stages 1 = true → result = some (ds.map Datum.elements)) := by
+  obtain ⟨stages, ds, compiled, code_, sources_, safe, taken, grids, value, shapes, sound⟩ :=
+    perform_sound q g p code sources events [] [] h args accepts
+  refine ⟨stages, ds, compiled, code_, sources_, ?_, taken, grids, value, shapes,
+    fun held turns success m printed complete => ?_⟩
+  · have all (n : Nat) : closing n (Feed.stays [] p [] (Feed.numbers [] (accesses events))) =
+        (List.range n).map Event.retire := by
+      simp only [closing, Feed.stays, Feed.slots, Feed.given, Feed.inputs, List.filterMap_nil, List.map_nil,
+        List.zip_nil_left, List.filter_nil, List.append_nil, List.nil_append]
+      rw [List.filter_eq_self.mpr fun _ _ => by simp]
+    rwa [all] at safe
+  · obtain ⟨right, total⟩ := sound held turns success m printed complete (by simp [Feed.given, Feed.inputs])
+    simp only [Feed.others_none] at right total
+    constructor
+    · intro vs hv
+      obtain ⟨out, run, rfl⟩ := Option.map_eq_some_iff.mp hv
+      exact (right out run).1
+    · intro good
+      obtain ⟨out, run⟩ := total good
+      exact Option.map_eq_some_iff.mpr ⟨out, run, (right out run).1⟩
 
 -- The same for a program: the results are those that its text means, in their order.
 theorem program_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)

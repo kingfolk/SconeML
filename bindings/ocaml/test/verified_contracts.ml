@@ -1102,6 +1102,246 @@ let evidence () =
     V.close plan;
     reject "a closed plan" (fun () -> V.execute plan inputs)) [host;device]
 
+(* The state of a plan stays on the device. Every step is compared with an ordinary program
+   that gets the state of the step before it from the host. *)
+let steps : type p. p dtype -> string -> (string * int array) array -> next:(string * int) array ->
+    p V.source -> p Kernel.t -> unit = fun dtype name signature ~next source definition ->
+  let p = Kernel.compile dtype signature definition in
+  let data step i (name,shape) = name,tensor dtype ~shape (Array.init (count shape) (fun j ->
+    let k = (j*j + 5*j*step + 11*i + step) mod 17 - 7 in
+    if Dtype dtype = Dtype I32 then Int32.of_int (1000003*k) else Int32.bits_of_float (float k /. 3.))) in
+  let is_state (name,_) = Array.exists (fun (n,_) -> n = name) next in
+  let pick f items = Array.of_list (List.filter f (Array.to_list items)) in
+  let first = Array.mapi (data 0) signature in
+  let length = 4 in
+  (* For each step: the inputs of the host, the other results, and the new state. *)
+  let expected =
+    let state = ref (pick is_state first) in
+    List.init length (fun step ->
+      let host = pick (fun x -> not (is_state x)) (Array.mapi (data step) signature) in
+      let results = execute_all p (Array.append host !state) in
+      state := Array.map (fun (name,_) -> name,results.(List.assoc name (Array.to_list next))) !state;
+      host,pick (fun (i,_) -> not (Array.exists (fun (_,r) -> r = i) next)) (Array.mapi (fun i x -> i,x) results),!state) in
+  let same_state found expected =
+    Array.length found = Array.length expected && Array.for_all2 (fun (a,x) (b,y) ->
+      a = b && shape x = shape y && agree dtype (bits x) (bits y)) found expected in
+  List.iter (fun (map,reduce) -> List.iter (fun (fuse,reuse) ->
+    let plan = V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype signature source in
+    let before = (Device.memory_statistics ()).live_bytes in
+    let state = V.State.create plan ~next (pick is_state first) in
+    require (same_state (V.State.read state) (pick is_state first)) (name ^ ": the first state differs");
+    let evidence = List.mapi (fun step (host,results,after) ->
+      let found,evidence = V.State.step_with_evidence state host in
+      require (Array.length found = Array.length results && Array.for_all2 (fun x (_,y) ->
+        shape x = shape y && agree dtype (bits x) (bits y)) found results) (Printf.sprintf "%s: results of step %d differ" name step);
+      (* Reading the state does not change it. *)
+      if step mod 2 = 1 then
+        require (same_state (V.State.read state) after) (Printf.sprintf "%s: the state after step %d differs" name step);
+      evidence) expected in
+    replay ~what:(name ^ " as one list") (Array.of_list (V.State.join evidence)) true;
+    V.State.close state;
+    V.State.close state;
+    require ((Device.memory_statistics ()).live_bytes = before) (name ^ ": memory is left after the last step");
+    V.close plan) options) configs;
+  close_program p
+
+let replace_first text old changed =
+  let n = String.length old in
+  let rec find i =
+    if i + n > String.length text then failwith (Printf.sprintf "%s is not in %s" old text)
+    else if String.sub text i n = old then i else find (i+1) in
+  let i = find 0 in
+  String.sub text 0 i ^ changed ^ String.sub text (i+n) (String.length text-i-n)
+
+let states () =
+  List.iter (fun rows ->
+    let signature = [|"x",[|rows;3|];"target",[|rows;2|];"w",[|3;2|];"b",[|2|];"vw",[|3;2|];"vb",[|2|]|] in
+    steps F32 "a step with momentum" signature ~next:[|"w",1;"b",2;"vw",3;"vb",4|]
+      [%verified fun x target w b vw vb ->
+        let error = matmul x w + b - target in let loss = sum (error * error) in
+        let dw, db = grad loss (w, b) in let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+        loss, w + vw, b + vb, vw, vb]
+      [%scone fun x target w b vw vb ->
+        let error = matmul x w + b - target in let loss = sum (error * error) in
+        let dw, db = grad loss (w, b) in let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+        loss, w + vw, b + vb, vw, vb]) [1;5];
+  let pair = [|"x",[|3;4|];"y",[|3;4|]|] in
+  steps I32 "only a state" [|"n",[|35|]|] ~next:[|"n",0|] [%verified fun n -> n * n + 1] [%scone fun n -> n * n + 1];
+  (* The names come in another order than the inputs and the results. *)
+  steps I32 "two parts that change places" pair ~next:[|"y",0;"x",1|]
+    [%verified fun x y -> x + y, x * 3, sum y] [%scone fun x y -> x + y, x * 3, sum y];
+  steps I32 "swapped inputs" pair ~next:[|"x",0;"y",1|] [%verified fun x y -> y, x, x - y] [%scone fun x y -> y, x, x - y];
+  steps I32 "a part that stays" pair ~next:[|"x",0;"y",1|] [%verified fun x y -> x, x + y] [%scone fun x y -> x, x + y];
+  steps I32 "the last input" pair ~next:[|"y",1|] [%verified fun x y -> x - y, x] [%scone fun x y -> x - y, x];
+  steps I32 "a literal" pair ~next:[|"y",1|] [%verified fun x y -> x - y, broadcast ~shape:[|3;4|] 7]
+    [%scone fun x y -> x - y, broadcast ~shape:[|3;4|] 7];
+  steps I32 "a result that is used again" pair ~next:[|"y",0|]
+    [%verified fun x y -> let a = x + y in a, a * a, y] [%scone fun x y -> let a = x + y in a, a * a, y];
+  steps I32 "no elements" [|"x",[|0;4|];"n",[||]|] ~next:[|"x",0;"n",1|]
+    [%verified fun x n -> x + n, n + sum x + 1] [%scone fun x n -> x + n, n + sum x + 1]
+
+(* What the checker and the binding say about steps that do not fit together. *)
+let stale_states () =
+  let signature = [|"x",[|3|];"n",[|3|];"m",[|3|]|] in
+  let source = [%verified fun x n m -> sum x, n + x, m + n] in
+  let next = [|"n",1;"m",2|] in
+  let ints values = vector (Array.map Int32.of_int values) in
+  let x = ints [|1;2;3|] and zeros = [|"n",ints [|0;0;0|];"m",ints [|0;0;0|]|] in
+  let value state = Array.map (fun (_,x) -> Array.map Int32.to_int (bits x)) (V.State.read state) in
+  List.iter (fun (map,reduce) ->
+    let plan = V.compile_source ~checker ~map ~reduce I32 signature source in
+    let state = V.State.create plan ~next zeros in
+    let evidence = List.init 4 (fun _ -> snd (V.State.step_with_evidence state [|"x",x|])) in
+    require (value state = [|[|4;8;12|];[|6;12;18|]|]) "four steps differ";
+    let evidence = Array.of_list evidence in
+    Array.iter (fun step -> replay (Array.of_list step) true) evidence;
+    let joined steps = Array.of_list (V.State.join (List.map (Array.get evidence) steps)) in
+    List.iter (fun steps -> replay (joined steps) true) [[0];[0;1];[0;1;2;3];[1;2];[3]];
+    (* A step that is left out, done twice, or done for an older state. *)
+    List.iter (fun steps -> replay ~what:"a stale state" (joined steps) false)
+      [[0;2];[0;0];[1;1];[0;1;1;2];[1;0];[0;1;3];[2;1];[0;1;2;3;0]];
+    let changed i f = let args = Array.of_list evidence.(2) in args.(i) <- f args.(i); args in
+    let old = String.split_on_char ',' (Array.of_list evidence.(1)).(3)
+    and now = String.split_on_char ',' (Array.of_list evidence.(2)).(3) in
+    require (List.length old = 2 && List.length now = 2 && List.for_all2 (<>) old now) "a new state has old numbers";
+    let bad what i f = replay ~what (changed i f) false in
+    bad "the numbers of an older state" 3 (fun _ -> String.concat "," old);
+    bad "one part of an older state" 3 (fun _ -> List.hd old ^ "," ^ List.nth now 1);
+    bad "swapped numbers" 3 (fun _ -> String.concat "," (List.rev now));
+    bad "no numbers" 3 (fun _ -> "");
+    bad "one number" 3 (fun _ -> List.hd now);
+    bad "other inputs" 1 (fun _ -> "0,2");
+    bad "swapped results" 2 (fun _ -> "2,1");
+    bad "a part of the state" 1 (fun _ -> "1");
+    bad "no trace" 4 (fun _ -> "0");
+    let take = "t:1:" ^ List.hd now in
+    bad "an input that an older run left" 5 (fun events -> replace_first events take ("t:1:" ^ List.hd old));
+    bad "a state from the host" 5 (fun events -> replace_first events take "w:1:12");
+    bad "no state" 5 (fun events -> replace_first events (take ^ ",") "");
+    bad "a state that a run changed" 5 (fun events -> replace_first events ("k:1:" ^ List.hd now) ("k:1:" ^ List.hd now ^ "0"));
+    bad "a state that is lost" 5 (fun events -> replace_first events ("k:1:" ^ List.hd now) "d:1");
+    bad "a state that is read" 5 (fun events -> replace_first events ",s," (",r:1:12:0,s,"));
+    bad "a state that stays before the end" 5 (fun events -> replace_first events ",s,k:" ",k:");
+    (* The same events are no run on its own. *)
+    (match evidence.(0) with
+     | _ :: _ :: _ :: _ :: _ :: events :: rest -> replay ~what:"a run that leaves a state" (Array.of_list ("queue" :: events :: rest)) false
+     | _ -> failwith "short evidence");
+    (* On the device nothing of the state goes to the host or comes from it. *)
+    if (map,reduce) = V.(GPU,GPU) then begin
+      let args = Array.of_list evidence.(2) in
+      let results = String.split_on_char ',' args.(7+2) in
+      let moved = List.filter (fun event -> match String.split_on_char ':' event with
+        | ("w" | "r") :: slot :: _ -> slot <> "0" && slot <> List.hd results
+        | _ -> false) (String.split_on_char ',' args.(5)) in
+      require (moved = []) ("the host has parts of the state: " ^ String.concat "," moved)
+    end;
+    (* Wrong calls change nothing. *)
+    let refused what f = match f () with
+      | exception Invalid_argument _ -> ()
+      | _ -> failwith (what ^ " was accepted") in
+    let n = ints [|1;1;1|] in
+    refused "a state from the caller" (fun () -> V.State.step state [|"x",x;"n",n|]);
+    refused "no input" (fun () -> V.State.step state [||]);
+    refused "another name" (fun () -> V.State.step state [|"n",n|]);
+    refused "another shape" (fun () -> V.State.step state [|"x",ints [|1|]|]);
+    List.iter (fun (what,next,tensors) -> refused what (fun () -> V.State.create plan ~next tensors)) [
+      "a name that no input has",[|"k",1|],zeros; "a result that is not there",[|"n",3|],[|zeros.(0)|];
+      "a negative result",[|"n",-1|],[|zeros.(0)|]; "another shape",[|"n",0|],[|zeros.(0)|];
+      "two results for one input",[|"n",1;"n",2|],zeros; "one result for two inputs",[|"n",1;"m",1|],zeros;
+      "an empty state",[||],[||]; "a missing tensor",next,[|zeros.(0)|]; "a wrong tensor",next,[|zeros.(0);"m",ints [|1|]|]];
+    refused "no steps" (fun () -> V.State.join []);
+    refused "a run without state" (fun () -> V.State.join [snd (V.execute_all_with_evidence plan (Array.append [|"x",x|] zeros))]);
+    require (value state = [|[|4;8;12|];[|6;12;18|]|]) "a refused step changed the state";
+    (* Two states of one plan, and runs without state between their steps. *)
+    let other = V.State.create plan ~next [|"m",n;"n",n|] in
+    List.iter (fun _ ->
+      ignore (V.State.step other [|"x",n|]);
+      ignore (V.execute_all plan (Array.append [|"x",x|] zeros));
+      ignore (V.State.step state [|"x",x|])) [();()];
+    require (value state = [|[|6;12;18|];[|15;30;45|]|] && value other = [|[|3;3;3|];[|4;4;4|]|]) "two states are mixed up";
+    let stranger = snd (V.State.step_with_evidence other [|"x",n|]) in
+    replay ~what:"the step of another state" (Array.of_list (V.State.join [evidence.(0);stranger])) false;
+    V.State.close other;
+    refused "a closed state" (fun () -> V.State.step other [|"x",x|]);
+    V.close plan;
+    refused "a closed plan" (fun () -> V.State.step state [|"x",x|]);
+    require (value state = [|[|6;12;18|];[|15;30;45|]|]) "the state went with its plan";
+    V.State.close state) configs
+
+(* A step that the checker rejects, or that ends with an exception, leaves the state as it was,
+   and the same step can be done again. *)
+let failed_steps () =
+  let folder = Filename.temp_dir "scone-state" "" in
+  let file name = Filename.concat folder name in
+  let script = file "checker" and flag = file "reject" and pid = file "pid" in
+  Out_channel.with_open_text script (fun out -> Printf.fprintf out
+    "#!/bin/sh\necho $$ > '%s'\nif [ -e '%s' ]; then read id sizes; echo \"$id inconsistent\"; exec cat > /dev/null; fi\nexec '%s' \"$@\"\n"
+    pid flag (Unix.realpath checker));
+  Unix.chmod script 0o700;
+  (* Ends the waiting checker, so that the next request starts another one. *)
+  let restart () =
+    let pid = int_of_string (String.trim (In_channel.with_open_text pid In_channel.input_all)) in
+    Unix.kill pid Sys.sigkill;
+    ignore (Unix.waitpid [] pid) in
+  Fun.protect ~finally:(fun () -> List.iter (fun f -> if Sys.file_exists f then Sys.remove f) [script;flag;pid]; Sys.rmdir folder) (fun () ->
+    List.iter (fun (map,reduce) ->
+      let n = 120 in
+      let signature = [|"x",[|n;n|];"n",[|n;n|]|] in
+      let plan = V.compile_source ~checker:script ~map ~reduce F32 signature
+        [%verified fun x n -> sum n, matmul n x + matmul x n] in
+      let matrix f = tensor_f32 ~shape:[|n;n|] (Array.init (n*n) (fun i -> float (f (i/n) (i mod n)))) in
+      (* Twice the identity: each step multiplies the state by 4. *)
+      let x = [|"x",matrix (fun i j -> if i = j then 2 else 0)|] in
+      let state = V.State.create plan ~next:[|"n",1|] [|"n",matrix (fun i j -> i - j + 3)|] in
+      let value () = (values_f32 (snd (V.State.read state).(0))).(0) in
+      let used () = (Device.memory_statistics ()).live_bytes in
+      let fail what =
+        let before = value () and memory = used () in
+        (match V.State.step state x with
+         | exception (Invalid_argument _ | Exit) -> ()
+         | _ -> failwith (what ^ " gave results"));
+        require (value () = before) (what ^ " changed the state");
+        require (used () = memory) (what ^ " left memory") in
+      let rejected what =
+        restart ();
+        Out_channel.with_open_text flag ignore;
+        fail what; restart (); fail what;
+        Sys.remove flag;
+        restart () in
+      rejected "a rejected first step";
+      let evidence = ref [] in
+      let step expected =
+        evidence := snd (V.State.step_with_evidence state x) :: !evidence;
+        require (value () = expected) "a step after a failure differs" in
+      step 12.;
+      rejected "a rejected step";
+      step 48.;
+      (* The signal comes in the first of two long stages on the host. *)
+      let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Exit)) in
+      let stopped = ref 0 in
+      List.iter (fun delay ->
+        let before = value () and memory = used () in
+        ignore (Unix.setitimer Unix.ITIMER_REAL { it_value=delay;it_interval=0. });
+        (match V.State.step_with_evidence state x with
+         | exception Exit ->
+           incr stopped;
+           require (value () = before) "a stopped step changed the state";
+           require (used () = memory) "a stopped step left memory"
+         | _,step ->
+           ignore (Unix.setitimer Unix.ITIMER_REAL { it_value=0.;it_interval=0. });
+           evidence := step :: !evidence;
+           require (value () = 4. *. before) "a step beside a signal differs"))
+        (if reduce = Host then [0.0005;0.002;0.004] else []);
+      Sys.set_signal Sys.sigalrm old;
+      if reduce = Host then require (!stopped > 0) "no step was stopped";
+      let before = value () in
+      step (4. *. before);
+      (* The accepted steps fit together, whatever was between them. *)
+      replay (Array.of_list (V.State.join (List.rev !evidence))) true;
+      V.State.close state;
+      V.close plan;
+      restart ()) configs)
+
 (* A fused 65-element map spans three threadgroups. The first reduction
    spans two. Reshaping the first grid preserves the total number of lanes. *)
 let grids () =
@@ -1219,7 +1459,7 @@ let () =
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
     "generated",generated; "gradients",(fun () -> gradient_programs (); gradient_graphs ());
-    "results",several_results;
+    "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in

@@ -125,6 +125,63 @@ Within a program, `let a, b = ... in` names the values of a tuple, of a local fu
 [several gradients](#gradients). A tuple is no operand and has no tuple in it. The PPX finds the results only if the
 program itself ends in a tuple or in `grad loss (w, b)`, and not in a call that gives a tuple: name its values first.
 
+## State on the device
+
+In training, most results of a step are inputs of the next one. `Verified.State` keeps them in device memory between the
+runs of one plan, so that the host copies only what changes:
+
+```ocaml
+open Scone
+let train ~checker ?(map=Verified.Host) ?(reduce=Verified.Host) steps =
+  let zeros shape = tensor_f32 ~shape (Array.make (Array.fold_left ( * ) 1 shape) 0.) in
+  let x = tensor_f32 ~shape:[|3;1|] [|1.;2.;3.|] and target = tensor_f32 ~shape:[|3;1|] [|3.;5.;7.|] in
+  let plan = Verified.compile_source ~checker ~map ~reduce F32
+    [|"x",[|3;1|];"target",[|3;1|];"w",[|1;1|];"b",[|1|];"vw",[|1;1|];"vb",[|1|]|]
+    [%verified fun x target w b vw vb ->
+      let error = matmul x w + b - target in
+      let loss = sum (error * error) in
+      let dw, db = grad loss (w, b) in
+      let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+      loss, w + vw, b + vb, vw, vb] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    let state = Verified.State.create plan ~next:[|"w",1;"b",2;"vw",3;"vb",4|]
+      [|"w",zeros [|1;1|];"b",zeros [|1|];"vw",zeros [|1;1|];"vb",zeros [|1|]|] in
+    Fun.protect ~finally:(fun () -> Verified.State.close state) (fun () ->
+      let losses = List.init steps (fun _ ->
+        let results = Verified.State.step state [|"x",x;"target",target|] in
+        (values_f32 results.(0)).(0)) in
+      losses,Verified.State.read state))
+
+let () =
+  Option.iter (fun checker ->
+    let losses,state = train ~checker 200 in
+    assert (List.hd losses = 83. && List.nth losses 199 < 0.001);
+    assert (Array.map fst state = [|"w";"b";"vw";"vb"|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+`~next` names each input that is state, with the number of the result that replaces it. The input and the result must have
+the same shape. `step` takes the other inputs and returns the other results. `read` copies the state to the host, and can
+be left out until the end.
+
+The checker validates each step before the state moves on. All parts of it move on together, or none does. If a step raises
+an exception, because a stage failed or the checker rejected the run, the state is still the one before this step, and the
+step can be tried again. No stage ever writes to the slot of an input, so this needs no copy: each step writes the new state
+to other memory, and the memory of the old one is released after the verdict.
+
+`step_with_evidence` also returns the arguments for the checker. Its [events](#events-of-a-state) say which state the run
+took. `State.join` makes one list of the evidence of several steps. For this list the checker also compares the state that each
+step took with the one that the step before it left, so a step that is missing, out of order or done for an older state is
+rejected.
+
+`verified_steps` in [Evidence.lean](../proof/Scone/Evidence.lean) is the theorem about such steps: their results are the
+values of the program for the inputs of the host and for the state that the accepted step before computed. Runs that fail
+or are rejected can be between them. [What the proofs assume](trusted-base.md#steps-with-a-state) says what this needs
+from the runtime.
+
+Steps of one state run one after another. Two states of one plan do not share memory, and `execute_all` still takes all
+inputs from the host.
+
 ## f32
 
 Lean proves which bits a program of f32 returns. Rounding makes the order of the operations part of
@@ -588,6 +645,7 @@ many runs. Keep the checker at the trusted path for the lifetime of the plan.
 | `r:slot:bytes:writer` | Host read at offset zero |
 | `s` | Queue finished |
 | `d:slot` | Private buffer released |
+| `t:slot:number`, `k:slot:number` | [Only for a state](#events-of-a-state): contents taken from an earlier run, and contents that stay |
 
 Tickets increase in submission order and can have gaps from other runs.
 Writer zero means a host-produced prefix or a fresh zero buffer. Completion
@@ -611,12 +669,34 @@ until done with it. Finally call `sconeml_queue_trace_release`. A failed
 device submission, early release or overflow prevents publication. Recording
 is specific to these private slots and adds no global device synchronization.
 
+### Events of a state
+
+A step of a [state](#state-on-the-device) takes memory with the results of an earlier run, and leaves new ones. The runtime gives a
+number to the contents of each buffer that stays after a run. It never gives the same number to other contents, and takes the
+number away when anything writes to the buffer. So a number stands for data, and the trace needs no tensor data to say which
+state a run has used.
+
+- `t:slot:number` comes first in a run, for each input that is state, instead of the `w` of the host. The `m` before it has
+  the memory that the slot already has.
+- `k:slot:number` comes after `s`, instead of the `d` of the slot. The new state is first, and then the old one with the
+  numbers that it had. It also stays, because the checker has not seen the run yet.
+
+The arguments of a step start with `steps`. Four arguments follow: the places of the state among the inputs, those of its
+results, the numbers of the state before the first run, and the number of runs. They are empty, for the third one, if the host
+gives the first state. Then comes the trace of each run, and the plan. The checker answers `steps accepted` if each run has
+the events that the plan requires, and has taken the numbers that the run before it left. A trace with these events is no
+`queue` evidence, so a state cannot come from a run that was checked without it.
+
+The C function for this is `sconeml_queue_trace_keep`. It takes buffers out of a finished trace, and
+`sconeml_queue_trace_create` accepts them for a later one as long as they have a number.
+
 ## Memory of a run
 
 Buffers get their memory from a pool, with the data of earlier runs still in it. The trace
 records the memory of each slot, and the checker requires that
 
-- a slot takes its memory once, before its first data, and keeps it until the end of the run,
+- a slot takes its memory once, before its first data, and keeps it until the end of the run
+  (the memory of a [state](#state-on-the-device) has data already),
 - no unfinished submission still uses this memory,
 - the blocks of different slots do not overlap, and start at a multiple of 4 bytes,
 - each block has room for the longest data that the plan stores in its slot.
@@ -659,7 +739,11 @@ tickets from the plan and the observed submission IDs. `audit_sound` proves
 that each launch and each host read sees the last producer of its source, and that no
 submission is pending at a host access. `Safe.accounted` proves
 that completion tickets match submissions in order before any retirement,
-then each private slot retires once.
+then each private slot retires once or stays with its number.
+
+[The proof about steps](../proof/Scone/Sequence.lean) is for runs with a [state](#state-on-the-device). `perform_sound` says
+that a run uses the data that are in the slots of the state, and leaves those of the new state in the slots of its results.
+`next_sound` joins this with the numbers of two runs, and `sequence_sound` with any number of them.
 
 Tests of the definitions for [graphs](../proof/test/Semantics.lean) and
 [texts](../proof/test/Source.lean) run them on small programs, and check that the theorems

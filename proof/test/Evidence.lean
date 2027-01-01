@@ -30,6 +30,9 @@ private def q : Program := ⟨["x", "s"],
 #guard traceText [.block 0 64 256 0, .write 0 12, .submit 5 1 ⟨1, 1, 1, 32, 1, 1⟩ [(0, 0)],
   .complete 5, .read 1 12 5, .seal, .retire 0] ==
   "m:0:64:256:0,w:0:12,g:5:1:1:1:1:32:1:1:0:0,c:5,r:1:12:5,s,d:0"
+#guard traceText [.take 0 4, .seal, .keep 1 5] == "t:0:4,s,k:1:5"
+#guard sequenceText [(2, 1), (3, 0)] [8, 9] [[.seal], [.seal, .retire 0]] ["rest"] ==
+  ["steps", "2,3", "1,0", "8,9", "2", "s", "s,d:0", "rest"]
 
 -- x + 1 on the host.
 private def evidence (source : String) : List String :=
@@ -82,6 +85,55 @@ private def reads (last := "r:1:8:0,r:3:8:0,") := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8
 #guard judge ("queue" :: reads "r:3:8:0,r:1:8:0," :: pair both) == .inconsistent
 #guard judge ("queue" :: reads "r:3:8:0," :: pair both) == .inconsistent
 #guard judge ("queue" :: reads "r:1:8:0,r:3:8:0,r:3:8:0," :: pair both) == .inconsistent
+
+-- Steps of n + 1. The result of each is the input of the next one, under the number that the
+-- recorder gave to it. The second step changes the places of the two blocks.
+private def begins := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,s,k:1:5,d:0"
+private def goes := "m:0:8:8:0,t:0:5,r:0:8:0,m:1:0:8:0,w:1:8,s,k:1:6,k:0:5"
+private def steps (runs : List String) (before := "") (input := "0") (result := "0") (count := toString runs.length) :
+    List String := ["steps", input, result, before, count] ++ (runs ++ evidence text)
+#guard judge (steps [begins]) == .accepted
+#guard judge (steps [begins, goes]) == .accepted
+#guard judge (steps [goes] (before := "5")) == .accepted
+#guard judge (steps [begins, goes, goes.replace ":5" ":6" |>.replace "k:1:6" "k:1:7"]) == .accepted
+-- The state of another step, no state, or one that the host gives.
+#guard judge (steps [goes] (before := "4")) == .inconsistent
+#guard judge (steps [goes]) == .inconsistent
+#guard judge (steps [begins, goes, goes]) == .inconsistent
+#guard judge (steps [begins, begins]) == .inconsistent
+#guard judge (steps [begins] (before := "5")) == .inconsistent
+#guard judge (steps [goes] (before := "5,5")) == .inconsistent
+-- A state that is lost, changed, read, or left before the end.
+#guard judge (steps [begins.replace "k:1:5" "d:1"]) == .inconsistent
+#guard judge (steps [begins.replace "k:1:5,d:0" "k:0:5,d:1"]) == .inconsistent
+#guard judge (steps [begins.replace "k:1:5,d:0" "d:0,k:1:5"]) == .inconsistent
+#guard judge (steps [begins.replace "s,k:1:5" "k:1:5,s"]) == .inconsistent
+#guard judge (steps [begins.replace ",s," ",r:1:8:0,s,"]) == .inconsistent
+#guard judge (steps [goes.replace "k:0:5" "k:0:7"] (before := "5")) == .inconsistent
+#guard judge (steps [goes.replace "k:0:5" "d:0"] (before := "5")) == .inconsistent
+#guard judge (steps [goes.replace "t:0:5" "t:0:5,t:0:5"] (before := "5")) == .inconsistent
+#guard judge (steps [goes.replace "m:0:8:8:0,t:0:5" "t:0:5,m:0:8:8:0"] (before := "5")) == .inconsistent
+#guard judge (steps [goes.replace "m:0:8:8:0" "m:0:8:8:3"] (before := "5")) == .inconsistent
+-- A run on its own leaves nothing, and a step that leaves nothing has no state.
+#guard judge ("queue" :: begins :: evidence text) == .inconsistent
+#guard judge (steps [trace]) == .inconsistent
+#guard judge (steps [trace] (input := "") (result := "")) == .accepted
+-- The places of the state, and the number of steps.
+#guard judge (steps [begins] (input := "1")) == .inconsistent
+#guard judge (steps [begins] (result := "1")) == .inconsistent
+#guard judge (steps [begins] (result := "")) == .malformed
+#guard judge (steps [begins] (input := "00")) == .malformed
+#guard judge (steps [begins] (count := "01")) == .malformed
+#guard judge (steps [begins, goes] (count := "1")) == .malformed
+#guard judge (steps []) == .malformed
+#guard judge ["steps"] == .malformed
+-- Two parts of the state: the results 1 and 0 of a + 1 and (a + 1) * 2 - a are both of shape 2, but the graph has
+-- one input. So only one of them can go there, and the host reads the other one.
+private def one := "m:0:0:8:0,w:0:8,r:0:8:0,m:1:8:8:0,w:1:8,r:1:8:0,m:2:16:8:0,w:2:8,r:2:8:0,r:0:8:0,m:3:24:8:0,w:3:8," ++
+  "r:1:8:0,s,k:3:9,d:0,d:1,d:2"
+#guard judge (["steps", "0", "1", "", "1", one] ++ pair both) == .accepted
+#guard judge (["steps", "0", "0", "", "1", one] ++ pair both) == .inconsistent
+#guard judge (["steps", "0,0", "0,1", "", "1", one] ++ pair both) == .inconsistent
 
 -- A view is part of the program and of the graph, with the numbers as they are written.
 private def turned (source : String) (node := "13:0:1:0") : List String :=

@@ -917,6 +917,16 @@ sconeml_status sconeml_buffer_read_bytes(const sconeml_buffer *buffer,
   });
 }
 void sconeml_buffer_release(sconeml_buffer *buffer) noexcept { delete buffer; }
+static std::vector<sconeml::runtime::DeviceBuffer *>
+queueSlots(sconeml_buffer *const *buffers, size_t count) {
+  require(buffers && count && count <= 65, "invalid queue slots");
+  std::vector<sconeml::runtime::DeviceBuffer *> slots;
+  for (size_t i = 0; i < count; ++i) {
+    require(buffers[i], "null queue slot");
+    slots.push_back(&buffers[i]->value);
+  }
+  return slots;
+}
 sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           size_t count,
                                           sconeml_queue_trace **out,
@@ -924,12 +934,8 @@ sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
   if (out)
     *out = nullptr;
   return call(e, [&] {
-    require(buffers && count && count <= 65 && out, "invalid queue slots");
-    std::vector<sconeml::runtime::DeviceBuffer *> slots;
-    for (size_t i = 0; i < count; ++i) {
-      require(buffers[i], "null queue slot");
-      slots.push_back(&buffers[i]->value);
-    }
+    require(out, "invalid queue slots");
+    const auto slots = queueSlots(buffers, count);
     *out = new sconeml_queue_trace{sconeml::runtime::traceQueue(slots), {}};
   });
 }
@@ -938,6 +944,15 @@ sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *trace,
   return call(e, [&] {
     require(trace, "queue trace is required");
     sconeml::runtime::finishQueue(*trace->value);
+  });
+}
+sconeml_status sconeml_queue_trace_keep(sconeml_queue_trace *trace,
+                                        sconeml_buffer *const *buffers,
+                                        size_t count,
+                                        sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(trace, "queue trace is required");
+    sconeml::runtime::keepBuffers(*trace->value, queueSlots(buffers, count));
   });
 }
 sconeml_status sconeml_queue_trace_events(sconeml_queue_trace *trace,

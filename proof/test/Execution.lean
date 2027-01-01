@@ -29,6 +29,35 @@ private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 3
 #guard run [⟨0, 16, 8, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 #guard run [⟨0, 16, 16, 0⟩, ⟨2, 32, 12, 0⟩] == none
 
+-- A slot of the state keeps the data that are there. What the host has for it does not matter.
+private def resumed (bs : List Block) (given : List Nat) (results : List Nat := [2]) :
+    Option (List Word × List (List Word)) :=
+  (perform (t := .i32) stages held (fun _ => []) (layout bs) (fun _ => true) given (results.map fun slot => (slot, [3]))
+    [tabulate [3] fun _ => (50 : Word)] (fun a => BitVec.ofNat 32 a)).map fun (m, out) =>
+      ((List.range 3).map (m.view (layout bs) 1), out)
+#guard resumed good [0] == some ([8, 10, 12], [[12, 15, 18]])
+#guard resumed good [] == some ([100, 100, 100], [[150, 150, 150]])
+-- The host reads no part of the new state.
+#guard resumed good [0] (results := []) == some ([8, 10, 12], [])
+
+-- The places of the state among the inputs and results.
+private def feed : Feed := [(1, 2), (3, 0)]
+#guard feed.pick ["a", "b", "c"] == ["c", "a"]
+#guard feed.others ["a", "b", "c", "d"] == ["b", "d"]
+#guard feed.place ["s", "t"] ["0", "1", "2", "3"] == ["0", "s", "2", "t"]
+#guard feed.place [] ["0", "1", "2", "3"] == ["0", "1", "2", "3"]
+#guard feed.numbers [.seal, .keep 4 7, .keep 5 8, .keep 1 2, .retire 0] == [7, 8]
+private def fits (feed : Feed) (shapes : List Shape) : Bool :=
+  decide (feed.Fits ⟨.i32, [[2], [3], [2]], [], []⟩ ⟨[], [4, 5, 4].zip shapes⟩)
+#guard fits [(0, 0), (1, 1)] [[2], [3], [2]]
+#guard fits [(0, 2), (2, 0)] [[2], [3], [2]] == false            -- two results in one slot
+#guard fits [(1, 1), (0, 0)] [[2], [3], [2]] == false            -- not in the order of the inputs
+#guard fits [(0, 0), (0, 1)] [[2], [2], [2]] == false
+#guard fits [(0, 1)] [[2], [3], [2]] == false                    -- of another shape
+#guard fits [(3, 0)] [[2], [3], [2]] == false
+#guard fits [(0, 3)] [[2], [3], [2]] == false
+#guard fits [(3, 3)] [[2], [3], [2]] == false
+
 private def graph : Graph := ⟨.i32, [[3]], [0], [.input 0]⟩
 #guard decide (Placed graph stages good)
 #guard !decide (Placed graph stages [⟨0, 0, 16, 0⟩, ⟨1, 4, 16, 0⟩, ⟨2, 32, 12, 0⟩])

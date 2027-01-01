@@ -886,6 +886,49 @@ check(long)
 check(['queue', trace] + long)
 mutate(['queue', trace] + long, 1, 'm:64:262144:', 'm:64:258048:')
 
+# Steps whose state stays on the device: x + y and then twice that sum, on the device. The
+# second result is the input y of the next step. Other work has the tickets between them.
+doubled = plan('3,3;2,3;0:0,0:1,2:0:1,2:2:2', '2,3', '3,3', [
+    ('0:2:1:2:3:3:0:1:0:0:1:0', kernel([3, 3], 3, f'(add {load()} {load(1)})')),
+    ('0:3:1:3:3:3:0:1:2:1', kernel([3], 3, f'(add {load()} {load()})'))])
+
+
+def step(ticket, before, after, blocks='m:0:0:12:0,m:2:16:12:0,m:3:32:12:0,'):
+    given = f'm:1:48:12:0,t:1:{before},' if before else 'm:1:48:12:0,'
+    return (given + blocks + 'w:0:12,' + ('' if before else 'w:1:12,') +
+            f'g:{ticket}:2:1:1:1:32:1:1:0:0:1:0,g:{ticket+1}:3:1:1:1:32:1:1:2:{ticket},'
+            f'c:{ticket},c:{ticket+1},r:2:12:{ticket},s,k:3:{after},' + (f'k:1:{before},' if before else '') +
+            'd:0,' + ('' if before else 'd:1,') + 'd:2')
+
+
+def sequence(before, *runs):
+    return ['steps', '1', '1', before, str(len(runs))] + list(runs) + doubled
+
+
+three = step(4, None, 7), step(9, 7, 8), step(20, 8, 12)
+check(sequence('', *three))
+for k, run in enumerate(three):
+    check(sequence('' if k == 0 else ['7', '8'][k-1], run))
+    check(sequence('6', run), False)
+# A step that is missing, done twice, or done before another one.
+for runs in [(0, 2), (0, 0), (0, 1, 1), (0, 1, 2, 2), (1,), (1, 0), (0, 2, 1)]:
+    check(sequence('', *[three[k] for k in runs]), False)
+check(sequence('7', *three[1:]))
+check(sequence('', three[0], step(9, 7, 8), step(20, 7, 12)), False)  # from the state before the last
+late = sequence('7', three[1])
+for index, old, new in [
+        (1, '1', '0'), (2, '1', '0'), (1, '1', '1,1'), (3, '7', '07'), (4, '1', '2'), (4, '1', '0'),
+        (5, 't:1:7', 't:0:7'), (5, 't:1:7', 't:1:8'), (5, 't:1:7,', ''), (5, 't:1:7,', 't:1:7,t:1:7,'),
+        (5, 't:1:7', 'w:1:12'), (5, 't:1:7', 't:1:7:0'), (5, 'm:1:48:12:0,t:1:7', 't:1:7,m:1:48:12:0'),
+        (5, 'm:1:48:12:0', 'm:1:48:12:8'), (5, 'm:1:48', 'm:1:40'), (5, 'm:1:48:12', 'm:1:48:8'),
+        (5, '0:0:1:0', '0:0:1:8'), (5, 'g:9:2', 'g:9:1'), (5, 's,', 'r:3:12:10,s,'), (5, 's,', 'r:1:12:0,s,'),
+        (5, 's,k:3:8', 'k:3:8,s'), (5, 'k:3:8,k:1:7', 'k:1:7,k:3:8'), (5, 'k:1:7', 'k:1:9'), (5, 'k:1:7', 'd:1'),
+        (5, 'k:3:8,', ''), (5, 'k:3:8', 'd:3'), (5, 'd:0', 'k:0:9'), (5, 'd:0,d:2', 'd:2,d:0'), (5, 'c:10,', ''),
+        (5, 'k:3:8', 'k:2:8')]:
+    mutate(late, index, old, new)
+check(['queue', three[0]] + doubled, False)
+check(['queue', three[1]] + doubled, False)
+
 # Large grids remain symbolic. The largest aligned grid fits u32, one more
 # active lane makes the rounded-up dispatch overflow. Empty maps have no
 # submission, including on GPU.

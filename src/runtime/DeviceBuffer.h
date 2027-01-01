@@ -22,11 +22,19 @@ struct DispatchGrid {
 };
 class DeviceBuffer;
 struct QueueTrace;
-// A serialized, private verified run. Attach once to distinct fresh buffers
-// in slot order, finish before destruction, then collect the event stream.
+// A serialized, private verified run. Attach once to distinct buffers in slot
+// order, which are fresh or kept from an earlier run. Finish before
+// destruction, then collect the event stream.
 // No thread-local state: OCaml may resume the run on a different thread.
 std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
 void finishQueue(QueueTrace &);
+// Takes buffers out of a run, so that they stay when it ends. After a finished
+// run, the contents of each have a number, which no other contents ever get.
+// A buffer that had one still has it if nothing wrote to it. Each later write
+// takes the number away, and only a buffer with a number can enter another
+// run. An unfinished run gives buffers back without new numbers, and has no
+// events.
+void keepBuffers(QueueTrace &, std::span<DeviceBuffer *const>);
 std::string queueEvents(const QueueTrace &);
 
 // Memory shared by the host and the default Metal device, or host memory where
@@ -51,6 +59,8 @@ public:
   void clear();
   // Direct host access until the next device use, after waiting for all uses.
   std::span<std::byte> contents();
+  // The same for reading only, after waiting for the work that wrote them.
+  std::span<const std::byte> view();
   // The id<MTLBuffer> for device work that is then passed to submit. If that
   // never happens, contents prepared for Write stay unreadable until replaced.
   void *prepare(Access);
@@ -59,11 +69,14 @@ private:
   friend void submit(std::shared_ptr<Work>, std::span<const BufferUse>,
                      const DispatchGrid &);
   friend std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
+  friend void keepBuffers(QueueTrace &, std::span<DeviceBuffer *const>);
   friend struct QueueTrace;
-  std::span<std::byte> writableContents();
+  std::span<std::byte> hostContents(Access);
   void take(bool forHost);
+  void recordMemory(uint64_t busy);
   std::shared_ptr<QueueTrace> trace;
   size_t slot = 0;
+  uint64_t number = 0; // of contents that a finished run left, or 0
   size_t bytes;
   std::unique_ptr<Memory> memory; // null: all zero
 };
