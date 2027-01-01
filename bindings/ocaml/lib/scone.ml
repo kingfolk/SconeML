@@ -90,9 +90,8 @@ type 'a expr = { owner : 'a builder; id : int }
 type 'a program = { program : program_owner; mutex : Mutex.t; signature : (string * int) array;
   result : int (* the code of the first result *) }
 type 'a tensor = { dimensions : int array; type_ : int; data : bytes }
-let with_lock mutex f =
-  Mutex.lock mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) f
+(* No signal handler runs between taking the lock and the code that gives it back. *)
+let with_lock = Mutex.protect
 let create_mixed dtype signature =
   let signature = Array.map (fun (name, Dtype t, shape) -> name, Array.copy shape, dtype_code t) signature in
   { raw = create_raw (dtype_code dtype) signature; code = dtype_code dtype; mutex = Mutex.create (); label = ref "";
@@ -1046,7 +1045,8 @@ module Verified = struct
   }
   type 'p t = 'p plan
   type trace
-  external trace_create : B.owner array -> trace = "scone_trace_create"
+  external trace_new : unit -> trace = "scone_trace_new"
+  external trace_start : trace -> B.owner array -> unit = "scone_trace_start"
   external trace_finish : trace -> unit = "scone_trace_finish"
   external trace_keep : trace -> B.owner array -> unit = "scone_trace_keep"
   external trace_events : trace -> string = "scone_trace_events"
@@ -1699,13 +1699,14 @@ module Verified = struct
     let memory slot = slots.(slot).B.memory in
     let handles kept = Array.of_list (List.map (fun slot -> (memory slot).B.handle) kept) in
     let release ~except = Array.iteri (fun slot b -> if not (List.mem slot except) then B.close b) slots in
-    let trace = ref None in
+    (* Both exist before the run. So whenever a signal handler raises, the state can leave
+       the trace again. *)
+    let run = trace_new () and before = handles given in
     try
       let shape result = p.graph.shapes.(p.graph.roots.(result)) in
       let results = List.map (fun result ->
         p.slots.(result),Array1.create char c_layout (C.element_size element * elements (shape result))) reads in
-      let run = trace_create (handles (all slots)) in
-      trace := Some run;
+      trace_start run (handles (all slots));
       let results = run_stages numbers p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
       trace_finish run;
       let stay = keeps @ List.filter (fun slot -> not (List.mem slot keeps)) given in
@@ -1718,11 +1719,11 @@ module Verified = struct
       mode :: arguments,List.map memory keeps
     with exn ->
       let backtrace = Printexc.get_raw_backtrace () in
-      (* The run may have ended before, and then it has no slots any more. *)
-      let attempt f = try f () with Error _ | Invalid_argument _ -> () in
-      Option.iter (fun run ->
-        attempt (fun () -> trace_finish run);
-        if given <> [] then attempt (fun () -> trace_keep run (handles given))) !trace;
+      (* This waits for the device. The state comes first, and before any other signal. If the
+         run has not begun, or has ended already, it has no slots to give back. *)
+      (match given with
+       | [] -> (try trace_finish run with Error _ | Invalid_argument _ -> ())
+       | _ -> (try trace_keep run before with Error _ | Invalid_argument _ -> ()));
       release ~except:given;
       Printexc.raise_with_backtrace exn backtrace
 

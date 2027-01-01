@@ -168,6 +168,8 @@ The checker validates each step before the state moves on. All parts of it move 
 an exception, because a stage failed or the checker rejected the run, the state is still the one before this step, and the
 step can be tried again. No stage ever writes to the slot of an input, so this needs no copy: each step writes the new state
 to other memory, and the memory of the old one is released after the verdict.
+A signal handler that raises an exception, as for Ctrl-C, can end a step at any moment. Then the state is the one before the
+step or, after the verdict, the one after it, always as a whole. `read` shows which one it is.
 
 `step_with_evidence` also returns the arguments for the checker. Its [events](#events-of-a-state) say which state the run
 took. `State.join` makes one list of the evidence of several steps. For this list the checker also compares the state that each

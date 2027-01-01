@@ -731,7 +731,8 @@ module Verified : sig
         in their order. The checker validates the run, and that it took the state
         which the accepted step before it left. Only then all parts of the state
         move on together. If a step fails or is rejected, the state stays as it
-        was, and the step can be tried again. *)
+        was, and the step can be tried again. A signal handler that raises can come
+        after the verdict, and then the state has moved on; [read] shows it. *)
     val step : 'p t -> (string * 'p tensor) array -> 'p tensor array
     val step_with_evidence : 'p t -> (string * 'p tensor) array -> 'p tensor array * string list
 
