@@ -13,6 +13,7 @@ inductive Form where
   | transpose (axes : Option (List Int))  -- without axes, all of them are reversed
   | reshape (shape : List Int)
   | broadcast (shape : List Int)
+  | cast (to : Precision)                 -- to_f32 and to_f16
   deriving DecidableEq
 
 inductive Term where
@@ -37,9 +38,10 @@ def natural (n : Int) : Option Nat := if 0 ≤ n then some n.toNat else none
 
 def axisOf (s : Shape) (a : Int) : Option Nat := natural (if a < 0 then a + s.length else a)
 
--- The operations that are meant for an operand of shape s, one after another.
--- The sum along the only axis of a vector is the sum of all its elements.
-def Form.resolve (s : Shape) : Form → Option (List Unary)
+-- The operations that are meant for an operand of shape s and type p, one after another.
+-- The sum along the only axis of a vector is the sum of all its elements. A conversion to the
+-- type that the operand has already is no operation.
+def Form.resolve (e : Element) (p : Precision) (s : Shape) : Form → Option (List Unary)
   | .sum none keep => some (.sum :: if keep then [.reshape (s.map fun _ => 1)] else [])
   | .sum (some a) keep => do
     let axis ← axisOf s a
@@ -57,6 +59,7 @@ def Form.resolve (s : Shape) : Form → Option (List Unary)
           fun t => [.reshape t]
       else none
   | .broadcast shape => (shape.mapM natural).map fun t => [.broadcast t]
+  | .cast to => if e = .f32 then some (if p = to then [] else [.cast to]) else none
 
 inductive Meaning (α : Type) where
   | value (a : α)
@@ -134,17 +137,24 @@ def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α →
       let a ← single (eval D n env loss)
       D.gradient a (← xs.mapM (valueOf env))
 
--- A literal has the type of the tensors. A value does not tell how it was computed, so it
--- has no gradient.
-def data [Arithmetic α] : Domain Option (Datum α) where
-  constant t k := if t = Element.of α then some (scalar (Arithmetic.word k)) else none
-  binary op x y := x.binary op y
-  unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
+-- A tensor with its type.
+abbrev Typed (α : Type) := Precision × Datum α
+
+def Typed.unary [Arithmetic α] (x : Typed α) (op : Unary) : Option (Typed α) := do
+  return (← op.precision (Element.of α) x.1, ← x.2.unary op)
+
+-- A literal has the type of the inputs, and so have the operands of all arithmetic: nothing is
+-- converted unless the text says so. A value does not tell how it was computed, so it has no
+-- gradient.
+def data [Arithmetic α] : Domain Option (Typed α) where
+  constant t k := if t = Element.of α then some (.full, scalar (Arithmetic.word k)) else none
+  binary op x y := if x.1 = .full ∧ y.1 = .full then (x.2.binary op y.2).map (.full, ·) else none
+  unary f x := do (← f.resolve (Element.of α) x.1 x.2.shape).foldlM Typed.unary x
   gradient _ _ := none
 
 def Program.eval [Arithmetic α] (p : Program) (depth : Nat) (args : List (Datum α)) : Option (List (Datum α)) :=
   if p.params.length = args.length ∧ distinct p.params then
-    p.body.eval data depth (values p.params args)
+    (p.body.eval data depth (values p.params (args.map (.full, ·)))).map (·.map Prod.snd)
   else none
 
 /-! ## Two evaluations of the same text -/

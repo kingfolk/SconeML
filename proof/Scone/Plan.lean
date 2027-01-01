@@ -76,18 +76,21 @@ theorem total_fold (i32 : Element.of α = .i32) (n : Nat) (term : Nat → α) :
 
 -- The value of one output element. A load names a source of its stage. A
 -- padded load reads the first source, and tests its index against the live
--- prefix, never against the capacity of a reused buffer.
+-- prefix, never against the capacity of a reused buffer. A conversion stays one when its
+-- node has no slot, also that to f32, which changes no number.
 inductive Formula where
   | load (source : Nat) (at_ : Index)
   | constant (bits : Word)
   | binary (op : Arith) (x y : Formula)
   | padded (at_ : Index) (limit : Nat)
+  | cast (to : Precision) (x : Formula)
 
 def Formula.evalAt (fetch : Nat → Nat → α) (p : Point) : Formula → α
   | .load k e => fetch k (e.eval p)
   | .constant v => Arithmetic.word v
   | .binary op x y => op.apply (evalAt fetch p x) (evalAt fetch p y)
   | .padded e n => if e.eval p < n then fetch 0 (e.eval p) else zero
+  | .cast to x => to.round (evalAt fetch p x)
 
 def fetchFrom (vs : List (List α)) (k j : Nat) : α := readZero (vs[k]?.getD []) j
 
@@ -105,6 +108,20 @@ def Formula.fits (limit : Point) : Formula → Bool
   | .constant _ => true
   | .binary _ x y => x.fits limit && y.fits limit
   | .padded e n => e.fits limit && decide (n < 2^32)
+  | .cast _ x => x.fits limit
+
+-- The type of the value is p, if the sources have these types. All arithmetic is that of full
+-- numbers, and only a conversion leads from one type to the other.
+def Precision.other : Precision → Precision
+  | .full => .half
+  | .half => .full
+
+def Formula.typed (sources : List Precision) : Formula → Precision → Bool
+  | .load k _, p => sources[k]? == some p
+  | .constant _, p => p == .full
+  | .binary _ x y, p => p == .full && (x.typed sources .full && y.typed sources .full)
+  | .padded _ _, p => p == .full && sources[0]? == some .full
+  | .cast to x, p => p == to && x.typed sources to.other
 
 -- See Index.place.
 def Formula.place (f : Formula) (row column : Index) (n : Nat) : Formula := match f with
@@ -112,6 +129,7 @@ def Formula.place (f : Formula) (row column : Index) (n : Nat) : Formula := matc
   | .constant v => .constant v
   | .binary op x y => .binary op (x.place row column n) (y.place row column n)
   | .padded e k => .padded (e.place row column n) k
+  | .cast to x => .cast to (x.place row column n)
 
 theorem Formula.place_eval (fetch : Nat → Nat → α) (f : Formula) (row column : Index) (n : Nat)
     (p : Point) (inside : column.eval p < n) : (f.place row column n).evalAt fetch p =
@@ -121,12 +139,21 @@ theorem Formula.place_eval (fetch : Nat → Nat → α) (f : Formula) (row colum
   | constant v => rfl
   | binary op x y hx hy => simp only [place, evalAt, hx, hy]
   | padded e k => simp only [place, evalAt, e.place_eval row column n p inside]
+  | cast to x hx => simp only [place, evalAt, hx]
+
+theorem Formula.place_typed (sources : List Precision) (f : Formula) (row column : Index) (n : Nat)
+    (p : Precision) : (f.place row column n).typed sources p = f.typed sources p := by
+  induction f generalizing p with
+  | binary op x y hx hy => simp only [place, typed, hx, hy]
+  | cast to x hx => simp only [place, typed, hx]
+  | _ => rfl
 
 -- Only the terms of a sum have a position.
 def Formula.counts : Formula → Bool
   | .load _ e | .padded e _ => e.counts
   | .constant _ => false
   | .binary _ x y => x.counts || y.counts
+  | .cast _ x => x.counts
 
 /-! ## Stages and what the slots hold -/
 
@@ -213,6 +240,10 @@ def lower (g : Graph) (shapes : List (Option Shape)) (held : List (Option Conten
               | some x, some y => some (.binary op x y)
               | _, _ => none
             | _, _ => none
+          | some (.unary (.cast to) a) =>
+            match lower g shapes held limit fuel a e with
+            | some x => some (.cast to x)
+            | none => none
           | some (.unary op a) =>
             match shapes[a]?.join.bind fun sa => op.index sa s e with
             | some e => lower g shapes held limit fuel a e
@@ -225,11 +256,18 @@ def live (shapes : List (Option Shape)) : Option Content → Option Nat
   | some (.pass r n) => shapes[r]?.join.map (n * size ·)
   | none => none
 
+-- The type of the numbers in a slot. The terms of a sum are those of the graph.
+def Content.precision (types : List (Option Precision)) : Option Content → Precision
+  | some (.node r) => types[r]?.join.getD .full
+  | _ => .full
+
 -- A checked step with everything that was derived for it.
 structure Stage where
   step : Step
   formula : Formula
   limits : List Nat         -- live length of each source
+  types : List Precision    -- of each source
+  out : Precision           -- of the result
 
 -- The threads that compute something, with the terms of each element.
 def Step.points (t : Step) : Point :=
@@ -247,6 +285,12 @@ def Step.Sized (t : Step) (f : Formula) : Prop :=
 
 instance (t : Step) (f : Formula) : Decidable (t.Sized f) := by
   unfold Step.Sized; infer_instance
+
+-- The value that a thread stores has the type of the result. No sum is rounded to f16.
+def Stage.Typed (s : Stage) : Prop :=
+  s.formula.typed s.types s.out = true ∧ (s.step.terms ≠ none → s.out = .full)
+
+instance (s : Stage) : Decidable s.Typed := by unfold Stage.Typed; infer_instance
 
 def heldBy (env : Slots) (t : Step) : List (Option Content) :=
   t.srcs.map (fun s => (env s.1).map Entry.content)
@@ -346,32 +390,34 @@ def checkKind (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
   | .fold => checkFold g shapes held t
   | .arrange => checkArrange g shapes held t
 
-def checkStep (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step) :
+def checkStep (g : Graph) (shapes : List (Option Shape)) (types : List (Option Precision)) (env : Slots) (t : Step) :
     Option (Stage × Content) :=
   if t.Placed g.inputs.length env then
     match checkKind g shapes (heldBy env t) t with
     | some (f, c) =>
-      if t.Sized f then
-        some (⟨t, f, (heldBy env t).map (fun c => (live shapes c).getD 0)⟩, c)
-      else none
+      let s : Stage := ⟨t, f, (heldBy env t).map (fun c => (live shapes c).getD 0),
+        (heldBy env t).map (Content.precision types), Content.precision types (some c)⟩
+      if t.Sized f ∧ s.Typed then some (s, c) else none
     | none => none
   else none
 
-theorem checkStep_parts (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step)
-    (s : Stage) (c : Content) (h : checkStep g shapes env t = some (s, c)) :
+theorem checkStep_parts (g : Graph) (shapes : List (Option Shape)) (types : List (Option Precision)) (env : Slots)
+    (t : Step) (s : Stage) (c : Content) (h : checkStep g shapes types env t = some (s, c)) :
     t.Placed g.inputs.length env ∧ checkKind g shapes (heldBy env t) t = some (s.formula, c) ∧
       t.Sized s.formula ∧ s.step = t ∧
-      s.limits = (heldBy env t).map (fun c => (live shapes c).getD 0) := by
+      s.limits = (heldBy env t).map (fun c => (live shapes c).getD 0) ∧ s.Typed ∧
+      s.types = (heldBy env t).map (Content.precision types) ∧ s.out = Content.precision types (some c) := by
   unfold checkStep at h
   split at h
   · rename_i placed
     split at h
     · rename_i f c' result
+      dsimp only at h
       split at h
       · rename_i fits
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        exact ⟨placed, result, fits, rfl, rfl⟩
+        exact ⟨placed, result, fits.1, rfl, rfl, fits.2, rfl, rfl⟩
       · contradiction
     · contradiction
   · contradiction
@@ -379,13 +425,13 @@ theorem checkStep_parts (g : Graph) (shapes : List (Option Shape)) (env : Slots)
 def Slots.set (env : Slots) (slot : Nat) (e : Entry) : Slots :=
   fun i => if i = slot then some e else env i
 
-def checkSteps (g : Graph) (shapes : List (Option Shape)) :
+def checkSteps (g : Graph) (shapes : List (Option Shape)) (types : List (Option Precision)) :
     Slots → Nat → List Step → Option (Slots × List Stage)
   | env, _, [] => some (env, [])
   | env, version, t :: ts =>
-    match checkStep g shapes env t with
+    match checkStep g shapes types env t with
     | some (stage, c) =>
-      (checkSteps g shapes (env.set t.dst ⟨c, version⟩) (version+1) ts).map
+      (checkSteps g shapes types (env.set t.dst ⟨c, version⟩) (version+1) ts).map
         (fun (env, stages) => (env, stage :: stages))
     | none => none
 
@@ -399,9 +445,11 @@ structure Plan where
   steps : List Step
   results : List (Nat × Shape) -- the slots that are read after all steps, and the shapes for the caller
 
+-- Every node has a type. The caller gets numbers of the type of the graph.
 def compile (g : Graph) (p : Plan) : Option (List Stage) :=
-  if g.ordered then
-    match checkSteps g g.shapes (initial g) 1 p.steps with
+  let types := g.precisions
+  if g.ordered ∧ types.all Option.isSome ∧ (∀ r ∈ g.roots, types[r]?.join = some .full) then
+    match checkSteps g g.shapes types (initial g) 1 p.steps with
     | some (env, stages) =>
       if p.results.map (fun (slot, shape) => ((env slot).map Entry.content, some shape)) =
           g.roots.map (fun r => (some (.node r), g.shapes[r]?.join)) then some stages else none
@@ -543,7 +591,18 @@ theorem lower_sound (args : List (Datum α)) (shapes : List (Option Shape))
                 (repeated_sound y s e p low)
             · contradiction
           · contradiction
-        · rename_i op a node
+        · rename_i to a node
+          have eq := step r _ node
+          rw [value] at eq
+          obtain ⟨x, hx, eq⟩ := Option.bind_eq_some_iff.mp eq.symm
+          split at h
+          · rename_i fx lx
+            simp only [Option.some.injEq] at h
+            subst h
+            rw [cast_elements to x d eq _ inside, ← ih a _ fx lx x hx]
+            rfl
+          · contradiction
+        · rename_i op a _ node
           have eq := step r _ node
           rw [value] at eq
           obtain ⟨x, hx, eq⟩ := Option.bind_eq_some_iff.mp eq.symm
@@ -677,17 +736,17 @@ private theorem terms_sound (args : List (Datum α)) (shapes : List (Option Shap
 
 -- What a checked stage writes is what the checker says that its slot holds.
 theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α))
-    (shapes : List (Option Shape))
+    (shapes : List (Option Shape)) (types : List (Option Precision))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (env : Slots) (t : Step) (stage : Stage) (c : Content)
-    (h : checkStep g shapes env t = some (stage, c)) (vs : List (List α))
+    (h : checkStep g shapes types env t = some (stage, c)) (vs : List (List α))
     (sources : ∀ (k : Nat) (c : Content), (heldBy env t)[k]? = some (some c) →
       ∃ v, vs[k]? = some v ∧ Represents vals c v)
     (count : vs.length = t.srcs.length) :
     Represents vals c (stage.output vs) := by
-  obtain ⟨_, result, _, same, _⟩ := checkStep_parts g shapes env t stage c h
-  obtain ⟨t, f, limits⟩ := stage
+  obtain ⟨_, result, _, same, _⟩ := checkStep_parts g shapes types env t stage c h
+  obtain ⟨t, f, limits, _, _⟩ := stage
   subst same
   unfold checkKind at result
   split at result
@@ -893,11 +952,12 @@ def Agrees (env : Slots) (mem : Memory α) (ok : Bool) : Prop :=
     (ok = true → (mem slot).isSome = true)
 
 theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)) (shapes : List (Option Shape))
+    (types : List (Option Precision))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
     (version : Nat) (mem : Memory α) (ok : Bool)
-    (h : checkSteps g shapes env version ts = some (env', stages))
+    (h : checkSteps g shapes types env version ts = some (env', stages))
     (inv : Agrees vals env mem ok) :
     Agrees vals env' (execute success stages version mem)
       (ok && succeeds success stages version) := by
@@ -914,7 +974,7 @@ theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)
       obtain ⟨env'', rest, tail, rfl, rfl⟩ := h
       rw [execute, succeeds, ← Bool.and_assoc]
       apply ih _ _ _ _ _ tail
-      obtain ⟨placed, _, _, same, _⟩ := checkStep_parts g shapes env t stage c checked
+      obtain ⟨placed, _, _, same, _⟩ := checkStep_parts g shapes types env t stage c checked
       intro slot e he
       simp only [Slots.set] at he
       simp only [Memory.set, same]
@@ -932,7 +992,7 @@ theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)
             rw [same] at got
             have lengths : vs.length = t.srcs.length := by
               simpa using (congrArg List.length got).symm
-            apply stage_sound g vals typeof args shapes step typed env t stage c checked vs _ lengths
+            apply stage_sound g vals typeof args shapes types step typed env t stage c checked vs _ lengths
             intro k c' hk
             simp only [heldBy, List.getElem?_map, Option.map_eq_some_iff] at hk
             obtain ⟨s, hs, e', he', rfl⟩ := hk
@@ -994,8 +1054,8 @@ theorem results_hold (g : Graph) (args : List (Datum α)) (accepts : g.Accepts a
     (final : results.map (fun (slot, shape) => ((env slot).map Entry.content, some shape)) =
       g.roots.map fun r => (some (.node r), g.shapes[r]?.join)) :
     ∃ ds, g.eval args = some ds ∧ ds.map Datum.shape = results.map Prod.snd ∧
-      All (fun (x : Nat × Shape) (d : Datum α) => d.shape = x.2 ∧ ∃ e r, env x.1 = some e ∧ e.content = .node r ∧
-        (g.values args)[r]?.join = some d) results ds := by
+      All (fun (x : Nat × Shape) (d : Datum α) => d.shape = x.2 ∧ ∃ e r, r ∈ g.roots ∧ env x.1 = some e ∧
+        e.content = .node r ∧ (g.values args)[r]?.join = some d) results ds := by
   unfold Graph.eval
   generalize g.roots = roots at final
   induction results generalizing roots with
@@ -1013,7 +1073,8 @@ theorem results_hold (g : Graph) (args : List (Datum α)) (accepts : g.Accepts a
       rw [g.shapes_sound args accepts] at shape
       obtain ⟨d, hd, hs⟩ := Option.map_eq_some_iff.mp shape.symm
       exact ⟨d :: ds, by rw [List.mapM_cons, hd, value]; rfl, by rw [List.map_cons, hs, shapes]; rfl,
-        .cons ⟨hs, e, r, he, content, hd⟩ all⟩
+        .cons ⟨hs, e, r, List.mem_cons_self, he, content, hd⟩ (all.mono fun _ _ ⟨hs, e, r, mem, rest⟩ =>
+          ⟨hs, e, r, List.mem_cons_of_mem _ mem, rest⟩)⟩
 
 -- For any contents of the other slots and any failures: results that can be
 -- read are the meaning of the graph, and without failures there are some. The
@@ -1026,24 +1087,26 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
       (∀ vs, results = some vs → vs = ds.map Datum.elements) ∧
       (succeeds success stages 1 = true → results = some (ds.map Datum.elements)) := by
   unfold compile at h
+  dsimp only at h
   split at h
-  · rename_i ordered
+  · rename_i well
+    have ordered := well.1
     split at h
     · rename_i env' stages' steps
       split at h
       · rename_i final
         simp only [Option.some.injEq] at h
         subst h
-        have inv := steps_sound g (g.values args) accepts.2 args g.shapes
+        have inv := steps_sound g (g.values args) accepts.2 args g.shapes g.precisions
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
           success p.steps _ _ _ 1 mem true steps
           (initial_agrees g args mem ordered accepts loaded)
         obtain ⟨ds, value, shapes, all⟩ := results_hold g args accepts env' p.results final
-        have rep : ∀ (x : Nat × Shape) (d : Datum α) (v : List α), (d.shape = x.2 ∧ ∃ e r, env' x.1 = some e ∧
+        have rep : ∀ (x : Nat × Shape) (d : Datum α) (v : List α), (d.shape = x.2 ∧ ∃ e r, r ∈ g.roots ∧ env' x.1 = some e ∧
             e.content = .node r ∧ (g.values args)[r]?.join = some d) →
             execute success stages' 1 mem x.1 = some v → v = d.elements := by
           intro x d v holds hv
-          obtain ⟨_, e, r, he, content, hd⟩ := holds
+          obtain ⟨_, e, r, _, he, content, hd⟩ := holds
           have := (inv x.1 e he).1 v hv
           rw [content] at this
           obtain ⟨d', hd', rfl⟩ := this
@@ -1052,7 +1115,7 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
           rfl
         refine ⟨ds, value, shapes, fun vs run => all.mapM_unique rep run, fun good => all.mapM fun x d holds => ?_⟩
         have he := holds
-        obtain ⟨_, e, r, he, _⟩ := he
+        obtain ⟨_, e, r, _, he, _⟩ := he
         have some_ := (inv x.1 e he).2 (by simpa using good)
         obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp some_
         rw [hv, rep x d v holds hv]

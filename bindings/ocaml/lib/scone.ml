@@ -1024,8 +1024,9 @@ module Verified = struct
      axis. The other sums name their axis: a fold adds its terms one by one, and
      a tall sum first moves them into the order of a pass. *)
   type node = Input of int | Constant of int32 | Binary of H.operation * int * int | Sum of int
-    | Fold of int * int | Tall of int * int | Matmul of int * int | View of view * int
-  type graph = { inputs : int array array; roots : int array; nodes : node array; shapes : int array array }
+    | Fold of int * int | Tall of int * int | Matmul of int * int | View of view * int | Cast of int
+  (* A node with [half] has f16 numbers: a conversion to f16, and what only moves its elements. *)
+  type graph = { inputs : int array array; roots : int array; nodes : node array; shapes : int array array; half : bool array }
   (* An elementwise stage, a pass of a sum, a loop over the [count] terms of each
      element, or the terms of sums in the order of a pass. *)
   type kind = Map | Pass | Along | Arrange
@@ -1034,7 +1035,8 @@ module Verified = struct
     columns : int; (* of a result in tiles, or 0 if thread i has element i *)
     groups : int;
     sources : (int * int) list; (* slot and version *)
-    limits : int list; formula : H.formula
+    limits : int list; types : bool list; (* of the sources: how many elements, and if they are f16 *)
+    formula : H.formula; half : bool (* the output is f16 *)
   }
   type executable = Host_loop | Metal_grid of C.owner | Empty_grid
   (* How the buffers store the numbers, and what the host computes with their bits. *)
@@ -1093,7 +1095,7 @@ module Verified = struct
       let inputs = Array.map shape (fields ',' inputs) in
       let nodes = Array.map (fun node ->
         Array.to_list (Array.map int_of_string (fields ':' node))) (fields ',' nodes) in
-      let shapes = Array.make (Array.length nodes) [||] in
+      let shapes = Array.make (Array.length nodes) [||] and half = Array.make (Array.length nodes) false in
       let nodes = Array.mapi (fun i node ->
         let node,shape = match node with
           | [0;k] -> Input k,inputs.(k)
@@ -1116,10 +1118,12 @@ module Verified = struct
             View (Transpose axes,a),Array.map (fun axis -> shapes.(a).(axis)) axes
           | 14 :: a :: shape -> View (Reshape,a),Array.of_list shape
           | 25 :: a :: shape -> View (Broadcast,a),Array.of_list shape
+          | [27;a;(1 | 2)] -> Cast a,shapes.(a)
           | _ -> invalid_arg "unsupported node in a verified graph" in
         shapes.(i) <- shape;
+        half.(i) <- (match node with View (_,a) -> half.(a) | Cast a -> not half.(a) | _ -> false);
         node) nodes in
-      { inputs; roots = Array.map int_of_string (fields ',' roots); nodes; shapes }
+      { inputs; roots = Array.map int_of_string (fields ',' roots); nodes; shapes; half }
     | _ -> invalid_arg "malformed graph snapshot"
 
   let strides shape =
@@ -1181,6 +1185,7 @@ module Verified = struct
       strided g.shapes.(i) (Array.map (fun axis -> steps.(axis)) axes) e
     | Fold (axis,_) -> along g.shapes.(a) axis e H.Term
     | Tall (axis,_) -> arranged g.shapes.(a) axis
+    | Cast _ -> e
     | _ -> repeated g.shapes.(a) g.shapes.(i) e
 
   (* Which nodes get a slot, and the slots that the stage of each node reads.
@@ -1197,7 +1202,7 @@ module Verified = struct
       if live.(i) then match g.nodes.(i) with
         | Binary (_,a,b) | Matmul (a,b) -> use 1 a; use 1 b
         | Sum a -> use 1 a; whole.(a) <- true
-        | Fold (_,a) | Tall (_,a) -> use 1 a
+        | Fold (_,a) | Tall (_,a) | Cast a -> use 1 a
         | View (_,a) -> use (if whole.(i) then 1 else uses.(i)) a
         | Input _ | Constant _ -> ()
     done;
@@ -1205,7 +1210,7 @@ module Verified = struct
       | Input _ | Sum _ | Fold _ | Tall _ | Matmul _ -> true
       | Constant _ -> Array.mem i g.roots
       | View _ -> whole.(i)
-      | Binary _ -> whole.(i) || uses.(i) > 1) g.nodes in
+      | Binary _ | Cast _ -> whole.(i) || uses.(i) > 1) g.nodes in
     let reads = Array.make count [] and size = Array.make count 0 in
     (* Views on the way to a source. Each can multiply the terms of an index. *)
     let views = Array.make count 0 in
@@ -1217,7 +1222,7 @@ module Verified = struct
     let repeats i a =
       cost size a > 0 && g.shapes.(a) <> [||] && elements g.shapes.(a) < elements g.shapes.(i) in
     let keep a = match g.nodes.(a) with
-      | Binary _ | View _ -> stored.(a) <- true
+      | Binary _ | View _ | Cast _ -> stored.(a) <- true
       | _ -> () in
     Array.iteri (fun i node -> if live.(i) then
       let compute ?(nested=1) operations operands =
@@ -1239,6 +1244,7 @@ module Verified = struct
         List.iter (fun a -> if cost size a > 0 then keep a) [a;b];
         compute ~nested:2 1 [a;b]
       | Binary (_,a,b) -> compute 1 [a;b]
+      | Cast a -> compute 1 [a]
       | View (_,a) -> compute 0 [a]) g.nodes;
     Array.map2 (&&) live stored,reads
 
@@ -1254,6 +1260,7 @@ module Verified = struct
         | Constant bits -> H.Word bits
         | Binary (op,a,b) -> let x = operand a in H.Apply (op,x,operand b)
         | View (_,a) -> operand a
+        | Cast a -> let x = operand a in if g.half.(r) then H.Half x else H.Full x
         | Input _ | Sum _ | Fold _ | Tall _ | Matmul _ -> assert false in
     match g.nodes.(r) with
     | Fold (_,a) | Tall (_,a) -> build a (locate g r a H.Thread)
@@ -1291,6 +1298,8 @@ module Verified = struct
     | H.Apply (op,x,y) ->
       let x = place_formula row column n x in H.Apply (op,x,place_formula row column n y)
     | H.Padded (e,k) -> H.Padded (place_index row column n e,k)
+    | H.Half x -> H.Half (place_formula row column n x)
+    | H.Full x -> H.Full (place_formula row column n x)
 
   let max_slots = 65 and max_steps = 128
   let plan g ~map ~reduce ~fuse ~reuse =
@@ -1314,12 +1323,12 @@ module Verified = struct
     let release slot = if slot >= inputs then used.(slot) <- false in
     let place = Array.make count (0,0) in
     let steps = ref [] and version = ref 0 in
-    let stage ?(columns=0) kind ~device ~node ~count ~guard ~sources ~limits formula =
+    let stage ?(columns=0) kind ~device ~node ~count ~guard ~sources ~limits ~types ~half formula =
       let dst = acquire () and width = if device = GPU then 32 else 1 in
       incr version;
       if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
       let groups = if columns = 0 then (guard+width-1)/width else tiles (guard/columns)*tiles columns in
-      steps := { kind;node;device;dst;count;guard;columns;groups;sources;limits;formula } :: !steps;
+      steps := { kind;node;device;dst;count;guard;columns;groups;sources;limits;types;formula;half } :: !steps;
       dst,!version in
     (* A pass adds neighbours among the terms of [width] sums. The last one also
        adds zero, which changes only -0. *)
@@ -1330,15 +1339,16 @@ module Verified = struct
       let pair = H.Apply (H.Plus,H.Padded (left,length),H.Padded (H.Sum (left,H.Number width),length)) in
       let half = max 1 ((count+1)/2) in
       let result = stage Pass ~device:reduce ~node ~count ~guard:(half*width)
-        ~sources:[source] ~limits:[length] (if last then H.Apply (H.Plus,pair,H.Word 0l) else pair) in
+        ~sources:[source] ~limits:[length] ~types:[false] ~half:false (if last then H.Apply (H.Plus,pair,H.Word 0l) else pair) in
       if snd source <> 0 && not (Array.mem source place) then release (fst source);
       if last then result else passes node width result half in
     Array.iteri (fun i node -> if stored.(i) then begin
       let read () = List.map (fun a -> place.(a)) reads.(i)
-      and limits () = List.map (fun a -> elements g.shapes.(a)) reads.(i) in
+      and limits () = List.map (fun a -> elements g.shapes.(a)) reads.(i)
+      and types () = List.map (fun a -> g.half.(a)) reads.(i) in
       (match node with
        | Input k -> place.(i) <- k,0
-       | Constant _ | Binary _ | View _ | Fold _ | Matmul _ ->
+       | Constant _ | Binary _ | View _ | Cast _ | Fold _ | Matmul _ ->
          let guard = elements g.shapes.(i) in
          let kind,device,count = match node with
            | Fold (axis,a) -> Along,reduce,g.shapes.(a).(axis)
@@ -1348,7 +1358,7 @@ module Verified = struct
            | Matmul _,[|m;n|] when device = GPU && in_tiles m count n -> n
            | _ -> 0 in
          place.(i) <- stage ~columns kind ~device ~node:i ~count ~guard
-           ~sources:(read ()) ~limits:(limits ()) (lower g reads.(i) i)
+           ~sources:(read ()) ~limits:(limits ()) ~types:(types ()) ~half:g.half.(i) (lower g reads.(i) i)
        | Sum a ->
          let shape = g.shapes.(a) in
          place.(i) <- passes i (elements g.shapes.(i)) place.(a)
@@ -1356,7 +1366,7 @@ module Verified = struct
        | Tall (axis,a) ->
          let count = g.shapes.(a).(axis) in
          let terms = stage Arrange ~device:reduce ~node:i ~count ~guard:(elements g.shapes.(a))
-           ~sources:(read ()) ~limits:(limits ()) (lower g reads.(i) i) in
+           ~sources:(read ()) ~limits:(limits ()) ~types:(types ()) ~half:false (lower g reads.(i) i) in
          place.(i) <- passes i (elements g.shapes.(i)) terms count);
       List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
     end) g.nodes;
@@ -1370,9 +1380,9 @@ module Verified = struct
   (* The exact input of the kernel parser, or the loop that `host` executes. *)
   let terms s = if s.kind = Along then Some s.count else None
   let code (Format (element,numbers)) s = match s.device with
-    | Host -> H.code numbers s.guard (terms s) s.formula
+    | Host -> H.code numbers s.half s.guard (terms s) s.formula
     | GPU ->
-      let name = C.element_name element and text = H.text numbers.H.float true in
+      let name half = if half then "f16" else C.element_name element and text = H.text numbers.H.float true in
       let zero = text (H.Word 0l) in
       let store = match terms s with
         | None -> Printf.sprintf "(store y (global_id 0) %s)\n" (text s.formula)
@@ -1400,8 +1410,8 @@ module Verified = struct
       let each f = String.concat "" (List.mapi f s.limits) in
       String.concat "" [
         "(kernel stage (group 32 1 1)\n";
-        each (fun k _ -> Printf.sprintf "(input x%d %s)\n" k name);
-        Printf.sprintf "(output y %s)\n" name;
+        String.concat "" (List.mapi (fun k half -> Printf.sprintf "(input x%d %s)\n" k (name half)) s.types);
+        Printf.sprintf "(output y %s)\n" (name s.half);
         "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n";
         each (fun k n -> Printf.sprintf "(requires (le (u32 %d) (length x%d)))\n" n k);
         Printf.sprintf "(requires (le (u32 %d) (length y)))\n" s.guard;
@@ -1487,12 +1497,18 @@ module Verified = struct
 
   let release code = List.iter (function _,Metal_grid k -> C.close_raw k | _ -> ()) code
 
-  (* Executes the same immutable tree that was serialized. It reads the
-     sources in order. All numbers are 32 bits here, and nothing converts them. *)
-  let words_of b count : H.words = B.copy_out b 0 (Array1.create Int32 c_layout count)
+  (* Executes the same immutable tree that was serialized. It reads the sources in order, as
+     the bits of numbers of their type. Only the proven functions of H convert them. *)
   let host numbers s sources output =
-    let xs = List.fold_left2 (fun xs count b -> words_of b count :: xs) [] s.limits sources in
-    B.copy_in output 0 (H.stage numbers (Array.of_list (List.rev xs)) s.guard (terms s) s.formula)
+    let load half count b =
+      if half then H.Halves (B.copy_out b 0 (Array1.create Int16_unsigned c_layout count))
+      else H.Words (B.copy_out b 0 (Array1.create Int32 c_layout count)) in
+    let rec loads = function
+      | half :: types,count :: limits,b :: sources -> let x = load half count b in x :: loads (types,limits,sources)
+      | _ -> [] in
+    match H.stage numbers s.half (Array.of_list (loads (s.types,s.limits,sources))) s.guard (terms s) s.formula with
+    | H.Words words -> B.copy_in output 0 words
+    | H.Halves halves -> B.copy_in output 0 halves
 
   let launch grid s sources output =
     let memories = List.map (fun b -> b.B.memory) (sources @ [output]) in
@@ -1517,14 +1533,16 @@ module Verified = struct
       List.rev !code
     with exn -> release !code; raise exn
 
-  (* Sizes are the maxima of all live prefixes assigned to each slot.
+  (* Sizes are the maxima of all live prefixes assigned to each slot, in elements of 32 bits.
+     Two f16 numbers need one, and a slot can have numbers of both types one after another.
      Slots are private to one run, including exceptional exits, or have [given]
      memory with the state that an earlier run left. *)
   let buffers ?(given=[]) element graph code =
     let last_slot = List.fold_left (fun m (s,_) -> max m s.dst) (Array.length graph.inputs-1) code in
     let sizes = Array.make (last_slot+1) 1 in
     Array.iteri (fun i shape -> sizes.(i) <- max 1 (elements shape)) graph.inputs;
-    List.iter (fun (s,_) -> sizes.(s.dst) <- max sizes.(s.dst) s.guard) code;
+    List.iter (fun (s,_) ->
+      sizes.(s.dst) <- max sizes.(s.dst) (if s.half then (s.guard+1)/2 else s.guard)) code;
     Array.mapi (fun i size -> match List.assoc_opt i given with
       | Some memory -> { B.memory;count=memory.B.size/C.element_size element;code=B.code element }
       | None -> B.create element size) sizes
@@ -1565,18 +1583,31 @@ module Verified = struct
      literal 0x80000000l "3:1:0"; literal 0l "9:0:1"; literal 0l "9:1:0"; literal 0x7f800000l "8:0:1"; literal 0l "2:0:1";
      (* Sums of two products, and of three numbers. *)
      Printf.sprintf "f32;%dx2,2x%d;2;0:0,0:1,5:0:1" n n; Printf.sprintf "f32;%dx3;1;0:0,6:0:1" n]
+  (* The same for conversions, which only some plans need. The numbers are at the edges of f16:
+     the largest one, the first that becomes infinite and the one before it, the smallest normal
+     and subnormal ones, their ties, and ties that go down and up. *)
+  let half_edges = [|0l;1l;0x007fffffl;0x00800000l;0x33000000l;0x33000001l;0x33800000l;0x33bfffffl;0x33c00000l;0x33c00001l;
+    0x387fc000l;0x387fdfffl;0x387fe000l;0x38800000l;0x38801000l;0x3f7fefffl;0x3f7ff000l;0x3f800000l;0x3f801000l;0x3f801001l;0x3f803000l;
+    0x477fe000l;0x477fefffl;0x477ff000l;0x47800000l;0x7f7fffffl;0x7f800000l;0x7fc00000l|]
+  let half_probes =
+    let n = 2 * Array.length half_edges in
+    let one nodes root = Printf.sprintf "f32;%d;%d;0:0,%s" n root nodes in
+    [one (Printf.sprintf "27:0:2,27:1:1,25:2:2:%d" n) 3;
+     (* The numbers go through a buffer of f16 numbers in another order, and no conversion is left out after a sum. *)
+     Printf.sprintf "f32;%d;5;0:0,27:0:2,14:1:2:%d,13:2:1:0,27:3:1,14:4:%d" n (n/2) n;
+     one "1:2147483648,2:0:1,27:2:2,27:3:1,4:4:4" 5]
   (* Every row, or column, begins with another number, so that all pairs meet. *)
-  let probe_input shape =
+  let probe_input edges shape =
     let numbers = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in
     let n = Array.length numbers in
     Array1.init Int32 c_layout (elements shape) (fun i ->
-      let first,k = if shape.(0) = n then i / shape.(1),i mod shape.(1) else i mod n,i/n in
+      let first,k = if Array.length shape > 1 && shape.(0) = n then i / shape.(1),i mod shape.(1) else i mod n,i/n in
       numbers.((first + 5*k) mod n))
   let hex (words : H.words) =
     String.concat "" (List.init (Array1.dim words) (fun i -> Printf.sprintf "%08lx" words.{i}))
-  let follows checker text =
+  let follows checker edges ~fuse text =
     let graph = parse ~float:true text in
-    let inputs = Array.map probe_input graph.inputs in
+    let inputs = Array.map (probe_input edges) graph.inputs in
     let expected = answer checker "value" ("value" :: text :: Array.to_list (Array.map hex inputs)) in
     let count = elements graph.shapes.(graph.roots.(0)) and start = String.length "value " in
     if not (String.starts_with ~prefix:"value " expected) || String.length expected <> start + 8*count then
@@ -1586,7 +1617,7 @@ module Verified = struct
       let nan x = Int32.logand x 0x7fffffffl > 0x7f800000l in
       a = b || (nan a && nan b) in
     let run device =
-      let steps,results = plan graph ~map:device ~reduce:device ~fuse:true ~reuse:true in
+      let steps,results = plan graph ~map:device ~reduce:device ~fuse ~reuse:true in
       let texts = List.map (code (Format (C.F32,H.f32))) steps in
       let code = prepare steps texts (List.map2 metal_source steps texts) in
       Fun.protect ~finally:(fun () -> release code) (fun () ->
@@ -1597,16 +1628,21 @@ module Verified = struct
           List.for_all (fun found -> List.for_all (fun i -> same (expected i) found.{i}) (List.init count Fun.id)) found)) in
     let host = run Host in
     host,run GPU
-  (* The verdict for each checker. It is kept, so it must not come from another mode. *)
-  let verdicts : (string,bool * bool) Hashtbl.t = Hashtbl.create 1 and verdicts_lock = Mutex.create ()
-  let require_device checker =
-    let host,device = with_lock verdicts_lock (fun () -> match Hashtbl.find_opt verdicts checker with
-      | Some verdict -> verdict
-      | None ->
-        require_nearest ();
-        let verdict = List.fold_left (fun (host,device) text ->
-          if host && device then follows checker text else host,device) (true,true) probes in
-        Hashtbl.replace verdicts checker verdict; verdict) in
+  (* The verdict for each checker, without and with conversions. It is kept, so it must not come
+     from another mode. *)
+  let verdicts : (string * bool,bool * bool) Hashtbl.t = Hashtbl.create 1 and verdicts_lock = Mutex.create ()
+  let require_device ~conversions checker =
+    let host,device = with_lock verdicts_lock (fun () ->
+      let verdict conversions probes = match Hashtbl.find_opt verdicts (checker,conversions) with
+        | Some verdict -> verdict
+        | None ->
+          require_nearest ();
+          let verdict = List.fold_left (fun (host,device) (edges,fuse,text) ->
+            if host && device then follows checker edges ~fuse text else host,device) (true,true) probes in
+          Hashtbl.replace verdicts (checker,conversions) verdict; verdict in
+      let (host,device) as plain = verdict false (List.map (fun text -> edges,true,text) probes) in
+      if not (conversions && host && device) then plain
+      else verdict true (List.concat_map (fun fuse -> List.map (fun text -> half_edges,fuse,text) half_probes) [true;false])) in
     if not host then invalid_arg "this processor does not follow the f32 rules of verified plans";
     if not device then invalid_arg
       "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host"
@@ -1637,14 +1673,15 @@ module Verified = struct
     let graph = parse ~float snapshot in
     let steps,slots = plan graph ~map ~reduce ~fuse ~reuse in
     let checker = Unix.realpath checker in
-    if float && List.exists (fun s -> s.device = GPU) steps then require_device checker;
+    if float && List.exists (fun s -> s.device = GPU) steps then
+      require_device ~conversions:(Array.mem true graph.half) checker;
     let texts = List.map (code format) steps in
     let sources = List.map2 metal_source steps texts in
     let results f items = String.concat "," (Array.to_list (Array.map f items)) in
-    let arguments = ["scone14";text;snapshot;results string_of_int slots;
+    let arguments = ["scone15";text;snapshot;results string_of_int slots;
         results (fun root -> shape_text graph.shapes.(root)) graph.roots]
       @ List.map encode steps @ texts @ sources in
-    check checker "scone14" arguments;
+    check checker "scone15" arguments;
     { signature=p.signature;format;graph;slots;checker;arguments;code=prepare steps texts sources;
       lock=Mutex.create ();closed=false }
 

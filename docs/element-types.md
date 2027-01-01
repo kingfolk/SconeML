@@ -93,7 +93,8 @@ NaN is always `0x7e00` in f16 and `0x7fc00000` in f32 there, since the rules do 
 `sconeml-proof cast f16 3f801000` prints such a result, here `3c00`. The part `casts` of `verified_contracts` compares
 the same numbers with ordinary programs on the CPU and all Metal backends.
 
-Checked plans cannot have conversions yet. This is the first [item of version 1.4](roadmap.md#version-140-in-development).
+A [checked plan](verified-plans.md#conversions-to-f16) can have both conversions, with the bits of this definition.
+Arithmetic of f16 in checked plans is a later [item of version 1.4](roadmap.md#version-140-in-development).
 
 ## Execution
 

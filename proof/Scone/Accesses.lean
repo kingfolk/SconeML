@@ -11,6 +11,7 @@ def Formula.reads (p : Point) (k j : Nat) : Formula → Prop
   | .padded e n => k = 0 ∧ e.eval p = j ∧ j < n
   | .constant _ => False
   | .binary _ a b => reads p k j a ∨ reads p k j b
+  | .cast _ x => reads p k j x
 
 def Stage.limit (s : Stage) (k : Nat) : Nat := s.limits[k]?.getD 0
 
@@ -20,6 +21,8 @@ structure Stage.Bounded (s : Stage) : Prop where
   indexed : s.step.groups * width s.step.gpu < 2^32
   apart : ∀ x ∈ s.step.srcs, x.1 ≠ s.step.dst
   inside : ∀ p k j, p.Below s.step.limit → s.formula.reads p k j → j < s.limit k
+  typed : s.Typed
+  counted : s.types.length = s.limits.length
   sized : s.step.Sized s.formula
 
 private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
@@ -58,6 +61,12 @@ private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
               · contradiction
             · contradiction
           · split at h
+            · rename_i x hx
+              simp only [Option.some.injEq] at h
+              subst h
+              exact ih _ _ x hx reads
+            · contradiction
+          · split at h
             · exact ih _ _ f h reads
             · contradiction
           · contradiction
@@ -68,11 +77,12 @@ private theorem limit_get (held : List (Option Content)) (shapes : List (Option 
     (held.map (fun c => (live shapes c).getD 0))[k]?.getD 0 = (live shapes c).getD 0 := by
   simp [h]
 
-theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (env : Slots) (t : Step)
-    (s : Stage) (c : Content) (h : checkStep g shapes env t = some (s, c)) : s.Bounded := by
-  obtain ⟨placed, result, sized, same, limits⟩ := checkStep_parts g shapes env t s c h
+theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (types : List (Option Precision)) (env : Slots)
+    (t : Step) (s : Stage) (c : Content) (h : checkStep g shapes types env t = some (s, c)) : s.Bounded := by
+  obtain ⟨placed, result, sized, same, limits, typed, sources, _⟩ := checkStep_parts g shapes types env t s c h
   obtain ⟨_, _, _, apart, _, divided, indexed⟩ := placed
-  refine ⟨by rw [same]; exact divided, by rw [same]; exact indexed, by rw [same]; exact apart, ?_, by rw [same]; exact sized⟩
+  refine ⟨by rw [same]; exact divided, by rw [same]; exact indexed, by rw [same]; exact apart, ?_, typed,
+    by simp [sources, limits], by rw [same]; exact sized⟩
   · intro p k j active reads
     rw [same] at active
     simp only [Stage.limit, limits]
@@ -182,6 +192,7 @@ theorem fetch_congr (a b : Nat → Storage α) (p : Point) (f : Formula)
   | binary _ _ _ l r =>
     simp only [Formula.evalAt, l (fun k j h => agree k j (.inl h)),
       r (fun k j h => agree k j (.inr h))]
+  | cast to x h => simp only [Formula.evalAt, h agree]
 
 -- The points for which a thread evaluates its formula.
 theorem Step.below (t : Step) (i : Nat) (active : i < t.guard) :
@@ -222,6 +233,7 @@ theorem place_reads (f : Formula) (row column : Index) (n : Nat) (p : Point) (k 
   | constant => exact h
   | binary op x y hx hy => exact h.imp hx hy
   | padded e m => exact ⟨h.1, (e.place_eval row column n p inside).symm.trans h.2.1, h.2.2⟩
+  | cast to x hx => exact hx h
 
 theorem Stage.Bounded.positive {s : Stage} (bounded : s.Bounded) (tiled : s.step.columns ≠ 0)
     (id : Nat) (active : id < s.step.points.thread) : 0 < s.step.rows := by
@@ -262,6 +274,15 @@ theorem lane_counts (t : Step) (f : Formula) (l : Lane) (member : l ∈ t.lanes 
     refine ⟨rfl, fun x h => ?_⟩
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with rfl | rfl <;> rfl
+
+theorem lane_typed (t : Step) (f : Formula) (l : Lane) (member : l ∈ t.lanes f) (sources : List Precision)
+    (p : Precision) : l.formula.typed sources p = f.typed sources p := by
+  unfold Step.lanes at member
+  split at member
+  · simp only [List.mem_singleton] at member
+    rw [member]
+  · obtain ⟨i, _, rfl⟩ := List.mem_map.mp member
+    exact f.place_typed ..
 
 -- All loads of a lane are inside of the sources, also those of a lane past the edge.
 theorem lane_reads (s : Stage) (bounded : s.Bounded) (l : Lane) (member : l ∈ s.step.lanes s.formula)

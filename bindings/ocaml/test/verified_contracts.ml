@@ -147,18 +147,20 @@ let programs half () =
    by a backend. Half of them come with a syntax tree, where each node has a name. *)
 type 'p numbers = { dtype : 'p dtype; float : bool; literal : int32 -> string; product : 'p expr -> 'p expr -> 'p expr;
   constant : 'q. 'q builder -> int32 -> 'p expr; arithmetic : (int32 -> int32 -> int32) array;
-  added : int32 array -> int32 (* a sum *) }
+  added : int32 array -> int32; (* a sum *) halve : 'p expr -> f16 expr; full : f16 expr -> 'p expr }
 let words = { dtype = I32; float = false; literal = Printf.sprintf "(int %ld)"; constant = i32;
-  product = (fun _ _ -> invalid_arg "i32 matmul");
+  product = (fun _ _ -> invalid_arg "i32 matmul"); halve = (fun _ -> invalid_arg "i32 conversion"); full = (fun _ -> invalid_arg "i32 conversion");
   arithmetic = i32_arithmetic; added = i32_sum }
 let floats =
   { dtype = F32; float = true; literal = Printf.sprintf "(f32 %08lx)"; constant = (fun b x -> f32 b (Int32.float_of_bits x));
-    product = matmul;
+    product = matmul; halve = to_f16; full = to_f32;
     arithmetic = f32_arithmetic; added = f32_sum }
 type made = Word of int32 | Total of int | Along of int * bool * int | Pair of int * int * int
   | Matrix of int * int | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
+  (* To f16, where these values have numbers of their own, a transpose of one of them, and back to f32. *)
+  | Halved of int | Turned of int | Full of int
 let random_programs numbers total =
-  let { dtype;float;literal;product;constant;arithmetic;added } = numbers in
+  let { dtype;float;literal;product;constant;arithmetic;added;halve;full } = numbers in
   let state = Random.State.make [|63+Generated_sources.seed|] in
   let int = Random.State.int state in
   let rec word () = if float then match int 6 with
@@ -197,16 +199,24 @@ let random_programs numbers total =
         | _ -> base) in
     let name i = Printf.sprintf "v%d" i in
     let data = Array.map (fun shape -> Array.init (count shape) (fun _ -> word ())) shapes in
-    let pool = ref (Array.map2 (fun shape x -> shape,x) shapes data) and made = ref [] in
+    let pool = ref (Array.map2 (fun shape x -> shape,x) shapes data) and made = ref [] and halves = ref [||] in
     let append node value = made := node :: !made; pool := Array.append !pool [|value|] in
     for _ = 1 to 1 + int 14 do
       let a = int (Array.length !pool) in
       let (shape,x) as value = !pool.(a) in
       let rank = Array.length shape in
-      match int (if float then 21 else 17) with
+      let held = Array.length !halves in
+      match int (if float then 26 else 17) with
+      | 21 | 22 -> made := Halved a :: !made; halves := Array.append !halves [|shape,Array.map f32_half x|]
+      | (23 | 24) when held > 0 -> let h = int held in append (Full h) !halves.(h)
+      | 25 when held > 0 ->
+        let h = int held in
+        let rank = Array.length (fst !halves.(h)) in
+        made := Turned h :: !made;
+        halves := Array.append !halves [|transposed (Array.init rank (fun i -> rank-1-i)) !halves.(h)|]
       | 0 -> let k = literal_word () in append (Word k) ([||],[|k|])
       | op when rank > 0 && (if float then op = 17 else op = 1 || op = 2) -> append (Total a) ([||],[|added x|])
-      | op when rank > 0 && op >= (if float then 18 else 14) ->
+      | op when rank > 0 && op >= (if float then 18 else 14) && op < 21 ->
         let axis = int rank and keep = int 3 = 0 in
         let summed,elements = along added axis value in
         let summed = if keep then Array.mapi (fun i n -> if i = axis then 1 else n) shape else summed in
@@ -258,7 +268,10 @@ let random_programs numbers total =
       Array.init (2 + int 4) (fun _ -> if int 3 = 0 then last else int (last+1)) in
     let made = List.rev !made and expected = Array.map (Array.get !pool) roots in
     let define builder =
-      let nodes = List.fold_left (fun nodes node -> Array.append nodes [|match node with
+      let nodes,_ = List.fold_left (fun (nodes,halves) node -> match node with
+        | Halved a -> nodes,Array.append halves [|halve nodes.(a)|]
+        | Turned h -> nodes,Array.append halves [|transpose halves.(h)|]
+        | _ -> Array.append nodes [|match node with
         | Word k -> constant builder k
         | Total a -> sum nodes.(a)
         | Along (axis,keep,a) -> sum ~axis ~keep nodes.(a)
@@ -266,13 +279,20 @@ let random_programs numbers total =
         | Matrix (a,b) -> product nodes.(a) nodes.(b)
         | Transposed (axes,a) -> transpose ?axes nodes.(a)
         | Reshaped (shape,a) -> reshape ~shape nodes.(a)
-        | Repeated (shape,a) -> broadcast ~shape nodes.(a)|])
-        (Array.mapi (fun i _ -> input builder i) shapes) made in
+        | Repeated (shape,a) -> broadcast ~shape nodes.(a)
+        | Full h -> full halves.(h)
+        | Halved _ | Turned _ -> assert false|],halves)
+        (Array.mapi (fun i _ -> input builder i) shapes,[||]) made in
       Array.map (Array.get nodes) roots in
     let names = Array.mapi (fun i _ -> name i) shapes in
     let numbers ns = "(" ^ String.concat " " (Array.to_list (Array.map string_of_int ns)) ^ ")" in
-    let _,text = List.fold_left (fun (i,text) node ->
-      i+1,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" (name i) (match node with
+    let half i = Printf.sprintf "h%d" i in
+    let _,_,text = List.fold_left (fun (i,h,text) node ->
+      let i,h,x = match node with Halved _ | Turned _ -> i,h+1,half h | _ -> i+1,h,name i in
+      i,h,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" x (match node with
+        | Halved a -> Printf.sprintf "(cast f16 (var %s))" (name a)
+        | Turned h -> Printf.sprintf "(transpose (var %s))" (half h)
+        | Full h -> Printf.sprintf "(cast f32 (var %s))" (half h)
         | Word k -> literal k
         | Total a -> Printf.sprintf "(sum (var %s))" (name a)
         | Along (axis,keep,a) ->
@@ -284,7 +304,7 @@ let random_programs numbers total =
         | Transposed (Some axes,a) -> Printf.sprintf "(transpose %s (var %s))" (numbers axes) (name a)
         | Reshaped (shape,a) -> Printf.sprintf "(reshape %s (var %s))" (numbers shape) (name a)
         | Repeated (shape,a) -> Printf.sprintf "(broadcast %s (var %s))" (numbers shape) (name a)) rest))
-      (Array.length shapes,Fun.id) made in
+      (Array.length shapes,0,Fun.id) made in
     let results = Array.to_list (Array.map (fun i -> Printf.sprintf "(var %s)" (name i)) roots) in
     let text = Printf.sprintf "(program (%s) %s)" (String.concat " " (Array.to_list names))
       (text (match results with [result] -> result | _ -> "(tuple " ^ String.concat " " results ^ ")")) in
@@ -509,7 +529,7 @@ let several_results () =
     match V.close (compile (V.source text definition)) with
     | () -> failwith (what ^ " were accepted")
     | exception Invalid_argument reason ->
-      require (String.starts_with ~prefix:"independent checker rejected scone14 evidence: inconsistent" reason) reason) [
+      require (String.starts_with ~prefix:"independent checker rejected scone15 evidence: inconsistent" reason) reason) [
     "swapped results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in x - b, a];
     "two equal results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in let _ = x - b in a, a];
     "more results",[%scone fun x -> let a = x + 1 in let b = sum (a * a) in a, x - b, a]];
@@ -574,7 +594,7 @@ let gradient_graphs () =
     List.iter (fun (name,definition) -> match compile definition with
       | () -> failwith (Printf.sprintf "%s with %s was accepted" what name)
       | exception Invalid_argument reason ->
-        require (String.starts_with ~prefix:"independent checker rejected scone14 evidence: inconsistent" reason) reason) wrong in
+        require (String.starts_with ~prefix:"independent checker rejected scone15 evidence: inconsistent" reason) reason) wrong in
   (* A square matrix fits with and without its transpose. *)
   let model = [|"x",[|3;3|];"y",[|3;1|];"w",[|3;1|]|] in
   let linear = [%verified fun x y w -> let e = matmul x w - y in let loss = sum (e*e) in w - 0.05*grad loss w] in
@@ -1431,7 +1451,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone14 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone15 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -1527,6 +1547,141 @@ let casts () =
       require (same nan results.(1) (convert "f32" ~from:4 ~into:8 rounded)) "both conversions differ")
       (if metal then [CPU;Metal;Resident;Optimized] else [CPU]))
 
+(* Programs with f16 numbers between their conversions. Each stage, buffer and access has the
+   type of its numbers, a buffer can have numbers of both types one after another, and the
+   conversions stay where the program has them, also in a fused stage. *)
+let conversions () =
+  let plus,minus,times = floats.arithmetic.(0),floats.arithmetic.(1),floats.arithmetic.(2) in
+  let half x = Int32.float_of_bits (f32_half (Int32.bits_of_float x)) in
+  let word op a b = Int32.float_of_bits (op (Int32.bits_of_float a) (Int32.bits_of_float b)) in
+  let ( +: ),( -: ),( *: ) = word plus,word minus,word times in
+  let sum xs = Int32.float_of_bits (floats.added (Array.map Int32.bits_of_float xs)) in
+  let edges = [|65519.99609375;65520.;65504.;-65536.;0x1p-24;0x1p-25;-0x1.000002p-25;0x1.ffcp-15;0x1.ffep-15;0x1p-149;
+    1.00048828125;1.0009765625;1.00146484375;2049.;2051.;0.1;-0.1;0.;-0.;Float.infinity;Float.neg_infinity;Float.nan|] in
+  let run ?options name source definition inputs dims expected =
+    let signature = Array.map (fun (name,x) -> name,shape x) inputs in
+    let p = Kernel.compile F32 signature definition in
+    let expected = Array.map Int32.bits_of_float expected in
+    require (agree F32 (bits (execute p inputs)) expected) (name ^ " differs in an ordinary program");
+    check ?options ~source F32 name p inputs dims expected;
+    close_program p in
+  List.iter (fun n ->
+    let state = Random.State.make [|n;16|] in
+    let number i = if i < Array.length edges && n > 30 then edges.(i) else
+      Int32.float_of_bits (Int32.bits_of_float (Float.ldexp (Random.State.float state 2. -. 1.) (Random.State.int state 24 - 8))) in
+    let xs = Array.init n number and ys = Array.init n (fun i -> if i < 30 then 1. else number i) in
+    let inputs = [|"x",tensor_f32 ~shape:[|n|] xs;"y",tensor_f32 ~shape:[|n|] ys|] in
+    let options = if n = 33 then options else [true,true;false,true] in
+    let each f = Array.map2 f xs ys in
+    let run name source definition expected = run ~options (Printf.sprintf "%s of %d numbers" name n) source definition inputs [|n|] expected in
+    run "both conversions" [%verified fun x y -> to_f32 (to_f16 x) - y] [%scone fun x y -> to_f32 (to_f16 x) - y]
+      (each (fun x y -> half x -: y));
+    (* The f16 numbers of h are in a buffer, since two others need them. *)
+    run "a shared conversion" [%verified fun x y -> let h = to_f16 (x*y) in to_f32 h * to_f32 h - x]
+      [%scone fun x y -> let h = to_f16 (x*y) in to_f32 h * to_f32 h - x]
+      (each (fun x y -> let h = half (x *: y) in (h *: h) -: x));
+    (* Values of both types take the buffers of each other. *)
+    run "a chain of both types"
+      [%verified fun x y -> let a = to_f32 (to_f16 (x+y)) in let b = a*a in let c = to_f32 (to_f16 (b-y)) in
+        let d = to_f16 (c+a) in let e = to_f32 d * y in e - to_f32 (to_f16 e)]
+      [%scone fun x y -> let a = to_f32 (to_f16 (x+y)) in let b = a*a in let c = to_f32 (to_f16 (b-y)) in
+        let d = to_f16 (c+a) in let e = to_f32 d * y in e - to_f32 (to_f16 e)]
+      (each (fun x y -> let a = half (x +: y) in let b = a *: a in let c = half (b -: y) in
+        let e = half (c +: a) *: y in e -: half e));
+    run "a converted literal" [%verified fun x y -> to_f32 (to_f16 0.1) * x + y] [%scone fun x y -> to_f32 (to_f16 0.1) * x + y]
+      (each (fun x y -> (half (Int32.float_of_bits 0x3dcccccdl) *: x) +: y));
+    (* A conversion to the type that the numbers have is no stage and no node. *)
+    run "conversions to the same type" [%verified fun x y -> to_f32 x - to_f32 (to_f16 (to_f16 y))]
+      [%scone fun x y -> to_f32 x - to_f32 (to_f16 (to_f16 y))] (each (fun x y -> x -: half y));
+    let total = sum (each (fun x y -> half (x *: y))) in
+    run "a sum of converted numbers" [%verified fun x y -> x + to_f32 (to_f16 (sum (to_f32 (to_f16 (x*y)))))]
+      [%scone fun x y -> x + to_f32 (to_f16 (sum (to_f32 (to_f16 (x*y)))))]
+      (each (fun x _ -> x +: half total))) [1;3;33;65;1023];
+  (* f16 numbers in another order, repeated and along an axis. *)
+  let m = Array.init 21 (fun i -> Float.ldexp (float_of_int (2049+14*i)) (i-12)) and v = [|1.;-3.;0.1|] in
+  let at i j = half m.(i*3+j) in
+  let inputs = [|"m",tensor_f32 ~shape:[|7;3|] m;"v",tensor_f32 ~shape:[|3|] v|] in
+  let v = Array.map (fun x -> Int32.float_of_bits (Int32.bits_of_float x)) v in
+  run "a converted transpose" [%verified fun m v -> to_f32 (transpose (to_f16 m)) * reshape ~shape:[|3;1|] v]
+    [%scone fun m v -> to_f32 (transpose (to_f16 m)) * reshape ~shape:[|3;1|] v] inputs [|3;7|]
+    (Array.init 21 (fun e -> at (e mod 7) (e/7) *: v.(e/7)));
+  run "repeated f16 numbers" [%verified fun m v -> m - to_f32 (broadcast ~shape:[|7;3|] (to_f16 v))]
+    [%scone fun m v -> m - to_f32 (broadcast ~shape:[|7;3|] (to_f16 v))] inputs [|7;3|]
+    (Array.init 21 (fun e -> Int32.float_of_bits (Int32.bits_of_float m.(e)) -: half v.(e mod 3)));
+  run "sums of rows of converted numbers" [%verified fun m v -> let _ = v in sum ~axis:1 (to_f32 (reshape ~shape:[|3;7|] (to_f16 m)))]
+    [%scone fun m v -> let _ = v in sum ~axis:1 (to_f32 (reshape ~shape:[|3;7|] (to_f16 m)))] inputs [|3|]
+    (Array.init 3 (fun i -> sum (Array.init 7 (fun j -> half m.(7*i+j)))));
+  (* A conversion can be wrong in each part of the evidence. *)
+  let signature = [|"x",[|3|];"y",[|3|]|] in
+  let source = [%verified fun x y -> let h = to_f16 (x*y) in to_f32 h * to_f32 h - x] in
+  let inputs = [|"x",tensor_f32 ~shape:[|3|] [|0.1;2049.;65520.|];"y",tensor_f32 ~shape:[|3|] [|1.;1.;1.|]|] in
+  List.iter (fun (map,fuse) ->
+    let plan = V.compile_source ~checker ~map ~reduce:map ~fuse ~reuse:false F32 signature source in
+    replay_mutations plan ~exempt:(fun i changed ->
+      let args = V.evidence plan in
+      let stages = Stdlib.((List.length args - 5)/3) in
+      (* Nodes 4 and 5 are the same conversion of h. *)
+      i = 2 && String.ends_with ~suffix:",4:5:5,3:6:0" changed ||
+      i >= 5 && Stdlib.(i < 5+stages) && match String.split_on_char ':' (List.nth args i),String.split_on_char ':' changed with
+        | _::_::_::before::_,_::_::_::after::_ -> before <> after
+        | _ -> false);
+    let args = Array.of_list (V.evidence plan) in
+    let found = ref 0 in
+    Array.iteri (fun i original ->
+      List.iter (fun (old,other) ->
+        let changed = try replace_first original old other with Failure _ -> original in
+        if changed <> original then begin
+          incr found;
+          args.(i) <- changed; replay ~what:(Printf.sprintf "%s for %s in argument %d" other old i) args false; args.(i) <- original
+        end) ["f16","f32";"f16","i16";"(cast f16 (mul (var x) (var y)))","(mul (var x) (var y))";"(cast f32 (var h))","(var h)";
+          ":2,",":1,";",27:",",14:";"convert f32","convert f16";"half*","float*";"half a","float a";"k_to_half(","half(";"float(","("])
+      (Array.copy args);
+    require (!found > 8) "no changes of the types";
+    (* In a run, the buffer of h has 6 bytes of numbers, and all others 12. *)
+    let _,record = V.execute_with_evidence plan inputs in
+    V.close plan;
+    let record = Array.of_list record in
+    replay record true;
+    let events = record.(1) in
+    let trace what changed =
+      require (changed <> events) ("no change: " ^ what);
+      record.(1) <- changed; replay ~what:(what ^ ": " ^ changed) record false; record.(1) <- events in
+    List.iter (fun changed -> if changed <> events && not (longer events changed) then trace "a number" changed) (mutations events);
+    let blocks = List.filter_map (fun event -> match String.split_on_char ':' event with
+      | ["m";slot;start;bytes;_] -> Some (slot,int_of_string start,int_of_string bytes)
+      | _ -> None) (String.split_on_char ',' events) in
+    let move slot start bytes = String.concat "," (List.map (fun event -> match String.split_on_char ':' event with
+      | ["m";s;_;_;busy] when s = slot -> Printf.sprintf "m:%s:%d:%d:%s" s start bytes busy
+      | _ -> event) (String.split_on_char ',' events)) in
+    (* No buffer is used again in this plan, and each pair of them is live together at some time. *)
+    let _,first,_ = List.hd blocks in
+    List.iter (fun (slot,start,bytes) -> if start <> first then begin
+      trace "the same memory" (move slot first bytes);
+      trace "overlapping memory" (move slot Stdlib.(first+8) bytes);
+      trace "a block of f16 numbers for f32" (move slot start 4)
+    end) blocks) (if metal then V.[Host,true;GPU,true;GPU,false] else V.[Host,true;Host,false]);
+  (* What the types do not allow, and texts that are not those of the graph. *)
+  let compile text definition = V.close (V.compile_source ~checker F32 signature (V.source text definition)) in
+  let honest = [%scone fun x y -> to_f32 (to_f16 x) + y] in
+  compile "(program (x y) (add (cast f32 (cast f16 (var x))) (var y)))" honest;
+  List.iter (fun text -> reject text (fun () -> compile text honest)) [
+    "(program (x y) (add (var x) (var y)))";
+    "(program (x y) (add (cast f16 (var x)) (var y)))";
+    "(program (x y) (add (cast f32 (var x)) (var y)))";
+    "(program (x y) (add (cast f32 (cast f16 (var y))) (var x)))";
+    "(program (x y) (add (cast i32 (cast f16 (var x))) (var y)))";
+    "(program (x y) (add (cast f32 (cast f16 (cast f32 (cast f16 (var x))))) (var y)))"];
+  reject "a missing conversion" (fun () ->
+    compile "(program (x y) (add (cast f32 (cast f16 (var x))) (var y)))" [%scone fun x y -> x + y]);
+  reject "an f16 sum" (fun () ->
+    V.close (V.compile_source ~checker F32 signature [%verified fun x y -> to_f32 (to_f16 x + to_f16 y)]));
+  (* OCaml has no type for some of these. The definition in Lean has no graph for any of them. *)
+  let graph text = defined_graph ("(program (x y) " ^ text ^ ")") "f32;3,3" in
+  require (graph "(add (cast f32 (cast f16 (var x))) (var y))" <> None) "no graph of a program with conversions";
+  List.iter (fun text -> require (graph text = None) ("a graph of " ^ text)) [
+    "(add (var x) (cast f16 (var y)))"; "(cast f32 (add (cast f16 (var x)) (cast f16 (var y))))";
+    "(sum (cast f16 (var x)))"]
+
 (* Without names all parts run. They are independent, so that a script can run
    them at the same time. *)
 let () =
@@ -1537,7 +1692,7 @@ let () =
     "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps (); interrupted ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
-    "casts",casts;
+    "casts",casts; "conversions",conversions;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

@@ -13,6 +13,7 @@ type term =
   | Transpose of int array option * term
   | Reshape of int array * term
   | Broadcast of int array * term
+  | Converted of bool * term (* to f16 and back to f32, with a transpose between both or without one *)
   | Let of (string * term) list * term
   | Function of string * string list * term * term
   | Call of string * term list
@@ -27,7 +28,7 @@ let operators = [|"+";"-";"*"|]
 let operation op = if op < 3 then operators.(op) else if op = 3 then "min" else "max"
 let names = [|"x";"y";"a";"b";"x'";"_x";"int";"i32";"f32";"var";"add";"program";"let_";"fun'";
   "keep";"axis";"shape";"call";"scone";"sum";"transpose";"reshape";"broadcast";"matmul";
-  "min";"max"|]
+  "min";"max";"to_f16";"to_f32"|]
 let rec different n =
   let found = List.init n (fun _ -> pick names) in
   if List.length (List.sort_uniq compare found) = n then found else different n
@@ -97,6 +98,11 @@ and evals env term =
     let known = Array.fold_left (fun n extent -> if extent < 0 then n else n*extent) 1 shape in
     Array.map (fun extent -> if extent < 0 then count old/known else extent) shape,elements
   | Broadcast (shape,a) -> let a = eval env a in used shape; tabulate shape (at a)
+  | Converted (turned,a) ->
+    let shape,elements = eval env a in
+    used ~passes:3 shape;
+    let a = shape,Array.map f32_half elements in
+    if turned then transposed (Array.init (Array.length shape) (fun i -> Array.length shape-1-i)) a else a
   | Let _ | Split _ | Tuple _ | Function _ | Call _ -> assert false]
 
 (* A term with the given shape. Names in scope have a shape, or are functions. *)
@@ -157,7 +163,7 @@ let rec term scope shape fuel =
     else raise Unsuitable in
   let rec choose tries =
     if tries = 0 then leaf () else
-    match int 21 with
+    match int 23 with
     | (0 | 1 | 2 | 18) as case when case = 18 || Array.exists free operators ->
       let op = if case = 18 then 3 + int 2 else int 3 in
       if not (free (operation op)) then choose (tries-1) else begin
@@ -174,6 +180,9 @@ let rec term scope shape fuel =
       let k = extent () in
       let left = sub [|shape.(0);k|] (part ()) in
       Product (left,sub [|k;shape.(1)|] (part ()))
+    | 19 | 20 when !float && free "to_f16" && free "to_f32" ->
+      let turned = free "transpose" && chance 2 in
+      Converted (turned,sub (if turned then Array.init rank (fun i -> shape.(rank-1-i)) else shape) (part ()))
     | 4 | 5 when free "sum" ->
       let ones = List.filter (fun i -> shape.(i) = 1) (List.init rank Fun.id) in
       let without = pick [|None;Some false|] in
@@ -269,6 +278,9 @@ let rec show level term =
   | Transpose (axes,a) -> apply "transpose" (match axes with None -> [] | Some axes -> ["~axes:" ^ numbers axes]) [a]
   | Reshape (shape,a) -> apply "reshape" ["~shape:" ^ numbers shape] [a]
   | Broadcast (shape,a) -> apply "broadcast" ["~shape:" ^ numbers shape] [a]
+  | Converted (turned,a) ->
+    let inner = "(to_f16 " ^ show 4 a ^ ")" in
+    within 3 ("to_f32 " ^ if turned then "(transpose " ^ inner ^ ")" else inner)
   | Let (bindings,body) ->
     within 0 (Printf.sprintf "let %s in %s" (String.concat " and " (List.map (fun (x,a) -> bound x ^ " = " ^ show 0 a) bindings))
       (show 0 body))
@@ -288,7 +300,7 @@ let words items = "[|" ^ String.concat ";" (Array.to_list (Array.map (Printf.spr
 let rec program () =
   (* The names of inputs have no quotes and are no words of the tensor language. *)
   let rec plain n = let xs = different n in
-    if List.exists (fun x -> String.contains x '\'' || List.mem x ["sum";"axis";"matmul";"min";"max"]) xs then plain n else xs in
+    if List.exists (fun x -> String.contains x '\'' || List.mem x ["sum";"axis";"matmul";"min";"max";"to_f16";"to_f32"]) xs then plain n else xs in
   let inputs = List.map (fun x -> x,some_shape ()) (plain (1 + int 4)) in
   let data = List.map (fun (_,shape) -> Array.init (count shape) (fun _ -> word ())) inputs in
   nodes := 0; stages := 0;

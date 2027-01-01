@@ -329,6 +329,7 @@ def Form.sexps : Form → List Sexp
   | .transpose axes => .atom "transpose" :: axes.toList.map integers
   | .reshape shape => [.atom "reshape", integers shape]
   | .broadcast shape => [.atom "broadcast", integers shape]
+  | .cast to => [.atom "cast", .atom to.name]
 
 mutual
 def Term.sexp : Term → Sexp
@@ -378,6 +379,9 @@ private theorem integers_unique (ms ns : List Int) (h : integers ms = integers n
       simp only [List.map_cons, List.cons.injEq, Sexp.atom.injEq] at h
       rw [(int_unique m n [] [] trivial trivial (by rw [h.1])).1, ih ns h.2]
 
+private theorem precision_name (p q : Precision) : p.name = q.name ↔ p = q := by
+  cases p <;> cases q <;> decide
+
 private theorem form_unique (f g : Form) (h : f.sexps = g.sexps) : f = g := by
   cases f <;> cases g <;> simp [Form.sexps] at h <;> try rfl
   case sum.sum a k b l =>
@@ -390,6 +394,7 @@ private theorem form_unique (f g : Form) (h : f.sexps = g.sexps) : f = g := by
     cases a <;> cases b <;> simp at h
     · rfl
     · rw [integers_unique _ _ h]
+  case cast.cast p q => rw [(precision_name p q).mp h]
   all_goals rw [integers_unique _ _ h]
 
 mutual
@@ -544,6 +549,11 @@ def Shape.text : Shape → String
   | [] => "s"
   | s => joined 'x' (s.map toString)
 
+-- The numbers that C ABI 1 gives to the types.
+def Precision.code : Precision → Nat
+  | .full => 1
+  | .half => 2
+
 def Node.code : Node → List Nat
   | .input i => [0, i]
   | .constant k => [1, k.toNat]
@@ -558,6 +568,7 @@ def Node.code : Node → List Nat
   | .unary (.transpose axes) a => 13 :: a :: axes
   | .unary (.reshape shape) a => 14 :: a :: shape
   | .unary (.broadcast shape) a => 25 :: a :: shape
+  | .unary (.cast to) a => [27, a, to.code]
 def Node.text (n : Node) : String := numbers n.code
 
 def Graph.text (g : Graph) : String :=
@@ -593,6 +604,9 @@ def Event.text (e : Event) : String := e.tag.toString ++ following ':' (e.fields
 
 def traceText (events : List Event) : String := joined ',' (events.map Event.text)
 
+private theorem precision_code (p q : Precision) : p.code = q.code ↔ p = q := by
+  cases p <;> cases q <;> decide
+
 private theorem code_unique (n m : Node) (h : n.code = m.code) : n = m := by
   cases n with
   | constant k =>
@@ -612,7 +626,7 @@ private theorem code_unique (n m : Node) (h : n.code = m.code) : n = m := by
   | unary f a =>
     cases m with
     | binary op => rcases op with (_ | _ | _ | _ | _) | _ <;> cases f <;> simp [Node.code] at h
-    | unary g b => cases f <;> cases g <;> simp [Node.code] at h <;> simp [h]
+    | unary g b => cases f <;> cases g <;> simp [Node.code, precision_code] at h <;> simp [h]
     | _ => cases f <;> simp [Node.code] at h
   | input i =>
     cases m with
@@ -785,7 +799,7 @@ structure Evidence where
   sources : List String
 
 def Evidence.arguments (e : Evidence) : List String :=
-  ["scone14", (e.program.map Program.text).getD "", e.graph.text,
+  ["scone15", (e.program.map Program.text).getD "", e.graph.text,
     joined ',' (e.plan.results.map fun x => toString x.1),
     joined ',' (e.plan.results.map fun x => Shape.text x.2)] ++ (e.plan.steps.map Step.text ++ (e.code ++ e.sources))
 

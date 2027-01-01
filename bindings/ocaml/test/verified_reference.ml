@@ -59,6 +59,18 @@ let f32_arithmetic =
   [|rounded ( +. );rounded ( -. );rounded ( *. );
     rounded (chosen (fun a b -> if before b a then b else a));
     rounded (chosen (fun a b -> if before a b then b else a))|]
+(* The closest f16 number, which is an f32 number too, by exact arithmetic on OCaml floats. *)
+let f32_half word =
+  let x = value word in
+  if Float.is_nan x then word
+  else if Float.abs x >= 65520. then Int32.bits_of_float (Float.copy_sign Float.infinity x)
+  else
+    let _,e = Float.frexp x in
+    let unit = Float.ldexp 1. (max (e-11) (-24)) in
+    let q = Float.abs x /. unit in
+    let below = Float.floor q in
+    let up = q -. below > 0.5 || q -. below = 0.5 && Float.rem below 2. = 1. in
+    Int32.bits_of_float (Float.copy_sign ((if up then below +. 1. else below) *. unit) x)
 (* As docs/sum-execution.md says it: chunks of 256 with zeros at the end, eight
    levels in each, no small number and no -0, until one number is left. *)
 let rec f32_sum words =

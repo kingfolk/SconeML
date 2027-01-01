@@ -5,8 +5,14 @@
 - Lean has a [definition of the conversions](docs/element-types.md#the-conversions-in-lean) between f32 and f16, bit by bit.
   It is proven that `to_f32` is exact, and that `to_f16` gives the closest number and infinity from 65520 on. Tests compare
   all f16 numbers, and f32 numbers at each place where the result of `to_f16` changes, with Python and with ordinary
-  programs on all backends. This is the first step to a checked program with both types, which cannot have conversions yet.
-  `sconeml-proof cast` prints the result for given bits.
+  programs on all backends. `sconeml-proof cast` prints the result for given bits.
+- A [checked program](docs/verified-plans.md#conversions-to-f16) of f32 can have `to_f16` and `to_f32`. It is proven that
+  each one rounds where the program says so, also inside of a fused stage, and that no stage reads f16 numbers as f32
+  numbers or the other way round, although stages of both types can use the same memory. The checker rejects a graph
+  without one of the conversions, and arithmetic, inputs and results of f16.
+- In C, `sconeml_program_f32_graph` accepts programs with such conversions. The text of other programs is the same as before.
+- The evidence has a new protocol, `scone15`, since it can have conversions. The checker belongs to
+  one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.4.0.
 
 ## 1.3.0 (2027-01-01)
 

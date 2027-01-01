@@ -3,7 +3,7 @@ loads and stores in every way. If no thread stores to an address that another
 one uses, there is no data race, and all ways lead to the same memory. -/
 namespace Scone
 
--- Addresses count numbers, which have 4 bytes in both types.
+-- What each address holds. Memory.lean says what that is for numbers.
 abbrev Flat (α : Type) := Nat → α
 
 variable {α : Type}

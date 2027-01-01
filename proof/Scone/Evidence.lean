@@ -35,6 +35,8 @@ private def readNode (arg : String) : Option Node := do
   | 13 :: a :: axes => return .unary (.transpose axes) a
   | 14 :: a :: shape => return .unary (.reshape shape) a
   | 25 :: a :: shape => return .unary (.broadcast shape) a
+  | [27, a, 1] => return .unary (.cast .full) a
+  | [27, a, 2] => return .unary (.cast .half) a
   | _ => none
 
 private def readElement : String → Option Element
@@ -118,6 +120,8 @@ private def readTerm : Nat → Sexp → Option Term
       return .unary (.reshape (← readIntegers shape)) (← readTerm n a)
     | .list [.atom "broadcast", .list shape, a] =>
       return .unary (.broadcast (← readIntegers shape)) (← readTerm n a)
+    | .list [.atom "cast", .atom "f32", a] => return .unary (.cast .full) (← readTerm n a)
+    | .list [.atom "cast", .atom "f16", a] => return .unary (.cast .half) (← readTerm n a)
     | .list [.atom "let", .list bindings, body] => do
       let bindings ← bindings.mapM fun
         | .list [.atom x, a] => return (x, ← readTerm n a)
@@ -188,7 +192,7 @@ def graphText (args : List String) : Option String := do
 
 /-! ## Values
 
-Graph.eval for inputs that are given as bits. It is the definition that the theorems
+Graph.eval for a graph in which the types fit together, and for inputs that are given as bits. It is the definition that the theorems
 are about, so other programs can compare their results with it. -/
 
 -- Eight digits for each element, or four of an f16 number.
@@ -211,7 +215,7 @@ private def readDatum (t : Element) (s : Shape) (text : String) : Option (Datum 
 def valueText (args : List String) : Option String := do
   let graph :: inputs := args | none
   let g ← readGraph graph
-  guard (g.text = graph ∧ g.ordered ∧ inputs.length = g.inputs.length)
+  guard (g.text = graph ∧ g.ordered ∧ g.precisions.all Option.isSome ∧ inputs.length = g.inputs.length)
   let inputs ← (g.inputs.zip inputs).mapM fun (s, text) => readDatum g.element s text
   return ",".intercalate ((← g.eval inputs).map fun d => "".intercalate (d.elements.map fun x => hex (bits x)))
 
@@ -291,9 +295,15 @@ plan that uses both. Only the bits of a NaN are open: all of them are one number
 If the program has a gradient, its values are those of the nodes in Gradient.lean, of which
 Derivative.lean proves that they compute the derivatives without rounding.
 
-The hypothesis `Rounds` is about the device: a single `+`, `-` or `*` of float gives what
-the definition says. For i32 it says nothing. The host needs no such hypothesis, since
-its sequence of binary64 operations is proven to give these bits.
+A program can convert numbers to f16 and back. Each such conversion rounds once, where the
+program says so, also in a fused stage. The types of all nodes, buffers and accesses are
+part of what is checked, and a load of a number that was stored with another type would have
+no result.
+
+The hypothesis `Rounds` is about the device: a single `+`, `-` or `*` of float, a conversion
+and the comparison of `k_to_half` give what the definition says. For i32 it says nothing.
+The host needs no such hypothesis, since its sequence of binary64 operations and its
+conversions are proven to give these bits.
 
 The hypotheses `Printed` and `Complete` say that the binding holds the trees that
 it printed and that the device runs each thread of a grid to its end. What else is
@@ -307,7 +317,7 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
         inputs.map Datum.shape = e.graph.inputs →
         ∃ values, program.Means inputs values ∧ values.map Datum.shape = e.plan.results.map Prod.snd ∧
           ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool)
-            (memory : Flat (e.graph.element.Number)),
+            (memory : Flat (Cell e.graph.element.Number)),
             Printed e.graph.element held stages 1 → Complete e.graph.element turns stages 1 →
             let result := process e.plan stages held turns (layout (blocks events)) success
               inputs memory
@@ -365,7 +375,7 @@ theorem verified_steps (program : Program) (e : Evidence) (feed : Feed) (before 
     (source : e.program = some program) (plain : e.plain = true)
     (accepted : judge (sequenceText feed before (runs.map Run.events) e.arguments) = .accepted) :
     ∃ stages, compile e.graph e.plan = some stages ∧
-      ∀ (contents : Nat → Storage e.graph.element.Number) (state : List (Datum (e.graph.element.Number))),
+      ∀ (contents : Nat → Flat (Cell e.graph.element.Number)) (state : List (Datum (e.graph.element.Number))),
         All (Kept contents) before state → feed.Shaped e.graph state →
         (∀ r ∈ runs, r.Happened e.plan stages feed contents ∧ r.host.map Datum.shape = e.graph.inputs) →
         ∃ values, program.Steps feed state (runs.map Run.host) values ∧

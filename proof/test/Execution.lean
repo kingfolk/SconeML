@@ -5,15 +5,15 @@ open Scone
 private def double : Host.Tree := .binary .mul (.load 0 .thread) (.constant 2)
 private def total : Host.Tree := .binary .add (.load 0 .thread) (.load 1 .thread)
 private def stages : List Stage :=
-  [⟨⟨.map, 0, false, 1, 3, 3, 0, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3]⟩,
+  [⟨⟨.map, 0, false, 1, 3, 3, 0, 3, [(0, 0)]⟩, .binary .mul (.load 0 .thread) (.constant 2), [3], [.full], .full⟩,
    ⟨⟨.map, 0, false, 2, 3, 3, 0, 3, [(0, 0), (1, 1)]⟩, .binary .add (.load 0 .thread) (.load 1 .thread),
-    [3, 3]⟩]
-private def held (version : Nat) : Held := ⟨.i32, 3, none, if version = 1 then double else total⟩
-private instance : Metal.Device := ⟨fun _ x _ => x⟩  -- not used for i32
+    [3, 3], [.full, .full], .full⟩]
+private def held (version : Nat) : Held := ⟨.i32, .full, 3, none, if version = 1 then double else total⟩
+private instance : Metal.Device := ⟨fun _ x _ => x, id, id, fun _ => false⟩  -- not used for i32
 private def run (bs : List Block) (old : Word := 99) (success : Nat → Bool := fun _ => true)
     (results : List Nat := [2]) : Option (List (List Word)) :=
   process (t := .i32) ⟨[], results.map fun slot => (slot, [3])⟩ stages held (fun _ => []) (layout bs) success
-    [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun _ => old)
+    [tabulate [3] fun cs => 1 + BitVec.ofNat 32 (cs.getD 0 0)] (fun a => .word (a % 2 == 1) old)
 
 private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 32, 12, 0⟩]
 #guard run good == some [[3, 6, 9]]
@@ -33,8 +33,8 @@ private def good : List Block := [⟨0, 16, 16, 0⟩, ⟨1, 0, 16, 0⟩, ⟨2, 3
 private def resumed (bs : List Block) (given : List Nat) (results : List Nat := [2]) :
     Option (List Word × List (List Word)) :=
   (perform (t := .i32) stages held (fun _ => []) (layout bs) (fun _ => true) given (results.map fun slot => (slot, [3]))
-    [tabulate [3] fun _ => (50 : Word)] (fun a => BitVec.ofNat 32 a)).map fun (m, out) =>
-      ((List.range 3).map (m.view (layout bs) 1), out)
+    [tabulate [3] fun _ => (50 : Word)] (fun a => .word (a % 2 == 1) (BitVec.ofNat 32 (a/2)))).bind fun (m, out) =>
+      (m.read (layout bs) .full 1 3).map (·, out)
 #guard resumed good [0] == some ([8, 10, 12], [[12, 15, 18]])
 #guard resumed good [] == some ([100, 100, 100], [[150, 150, 150]])
 -- The host reads no part of the new state.
@@ -90,24 +90,64 @@ private def computed (device : Metal.Device) (p : Plan) : Option (List (List Wor
   let stages ← compile product p
   let result ← @process .f32 device p stages
     (fun v => (stages[v-1]?.map fun s =>
-      ⟨.f32, s.step.guard, s.step.terms.map Int.ofNat, Host.embed s.formula⟩).getD ⟨.f32, 0, none, .constant 0⟩)
+      ⟨.f32, s.out, s.step.guard, s.step.terms.map Int.ofNat, Host.embed s.formula⟩).getD ⟨.f32, .full, 0, none, .constant 0⟩)
     (fun v => (stages[v-1]?.map fun s =>
       (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD [])
     (layout [⟨0, 0, 16, 0⟩, ⟨1, 16, 16, 0⟩, ⟨2, 32, 16, 0⟩, ⟨3, 48, 8, 0⟩, ⟨4, 56, 4, 0⟩]) (fun _ => true)
-    factors fun _ => .word 0x7fc00000
+    factors fun _ => .half (.word 0x7fc00000)
   return result.map fun xs => xs.map fun x : F32 => x.1
 private def expected : Option (List (List Word)) :=
   (product.eval factors).map fun ds => ds.map fun d => d.elements.map fun x : F32 => x.1
-private def rounds : Metal.Device := ⟨fun o => F32.apply o.arith⟩
+private def rounds : Metal.Device :=
+  ⟨fun o => F32.apply o.arith, Arithmetic.half, id, fun x => Metal.beyond x.real⟩
 private def places := [false, true].flatMap fun a => [false, true].flatMap fun b => [false, true].map (plan a b)
 #guard places.length == 8 && places.all fun p => computed rounds p == expected
 #guard expected == some [[0x7f000001]]
 -- A device with other products breaks the hypothesis `Rounds`, and a plan that uses them there
 -- has another result.
-private def wrong : Metal.Device := ⟨fun
+private def wrong : Metal.Device := { rounds with single := fun
   | .times, x, y => .word ((F32.apply .mul x y).1 - 1)
-  | o, x, y => F32.apply o.arith x y⟩
+  | o, x, y => F32.apply o.arith x y }
 #guard places.map (computed wrong · == expected) == [true, true, true, true, false, false, false, false]
+
+-- a = to_f16 (x * y), b = to_f32 a + y, c = to_f16 b and to_f32 c * x: f16 and f32 numbers take
+-- turns in two slots, and in each stage on the host or on the device.
+private def mixed : Graph := ⟨.f32, [[3], [3]], [8], [.input 0, .input 1, .binary (.each .mul) 0 1, .unary (.cast .half) 2,
+  .unary (.cast .full) 3, .binary (.each .add) 4 1, .unary (.cast .half) 5, .unary (.cast .full) 6, .binary (.each .mul) 7 0]⟩
+private def turns (gpu : List Bool) : Plan :=
+  let stage (k node dst : Nat) (srcs : List (Nat × Nat)) : Step :=
+    let g := gpu.getD k false
+    ⟨.map, node, g, dst, 3, 3, 0, if g then 1 else 3, srcs⟩
+  ⟨[stage 0 3 2 [(0, 0), (1, 0)], stage 1 5 3 [(2, 1), (1, 0)], stage 2 6 2 [(3, 2)], stage 3 8 3 [(2, 3), (0, 0)]], [(3, [3])]⟩
+private def thirds : List (Datum mixed.element.Number) :=
+  [[0x45001000, 0x3dcccccd, 0xc77ff000], [0x3f800000, 0x40400000, 0x3f800000]].map fun xs => tabulate [3] fun cs => .word (xs.getD (cs.getD 0 0) 0)
+private def mixedRun (device : Metal.Device) (p : Plan) (bs : List Block) : Option (List (List Word)) := do
+  let stages ← compile mixed p
+  let result ← @process .f32 device p stages
+    (fun v => (stages[v-1]?.map fun s =>
+      ⟨.f32, s.out, s.step.guard, none, Host.embed s.formula⟩).getD ⟨.f32, .full, 0, none, .constant 0⟩)
+    (fun v => (stages[v-1]?.map fun s =>
+      (List.range 32).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD []) (layout bs) (fun _ => true)
+    thirds fun _ => .half (.word 0x7fc00000)
+  return result.map fun xs => xs.map fun x : F32 => x.1
+private def room : List Block := [⟨0, 0, 12, 0⟩, ⟨1, 12, 12, 0⟩, ⟨2, 24, 6, 0⟩, ⟨3, 32, 12, 0⟩]
+private def expected_ : Option (List (List Word)) :=
+  (mixed.eval thirds).map fun ds => ds.map fun d => d.elements.map fun x : F32 => x.1
+#guard expected_ == some [[0x4a801000, 0x3ea90000, 0x7f800000]]
+private def devices := [[], [true], [false, true], [true, true, true, true], [false, false, true, true]]
+#guard devices.all fun gpu => mixedRun rounds (turns gpu) room == expected_
+-- A device whose conversion gives the next number above.
+#guard mixedRun { rounds with narrow := fun x => .word ((Arithmetic.half x).1 + 0x2000) } (turns [true]) room != expected_
+-- The f16 numbers need 6 bytes, and the slots of f32 numbers 12. Blocks that overlap by one f16
+-- number change what a later stage reads, or leave half of a number.
+#guard mixedRun rounds (turns []) (room.set 2 ⟨2, 24, 4, 0⟩) == none
+#guard mixedRun rounds (turns []) (room.set 3 ⟨3, 32, 10, 0⟩) == none
+#guard mixedRun rounds (turns []) (room.set 2 ⟨2, 22, 6, 0⟩) == none
+#guard mixedRun rounds (turns []) (room.set 3 ⟨3, 28, 12, 0⟩) == expected_  -- a and b are not needed together
+#guard !decide (Placed mixed ((compile mixed (turns [])).getD []) (room.set 3 ⟨3, 28, 12, 0⟩))
+#guard decide (Placed mixed ((compile mixed (turns [])).getD []) room)
+#guard (compile mixed (turns [])).map (·.map fun s => (s.types, s.out)) == some [([.full, .full], .half), ([.half, .full], .full),
+  ([.full], .half), ([.half, .full], .full)]
 
 /-- info: 'Scone.execution_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms execution_sound

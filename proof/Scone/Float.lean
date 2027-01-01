@@ -147,8 +147,6 @@ def F32.real (x : F32) : Real := decode x.1
 def F32.apply (op : Arith) (x y : F32) : F32 :=
   .word (encode (Real.apply finish32 op x.real.flush y.real.flush))
 
-instance : Arithmetic F32 := ⟨.f32, F32.word, F32.apply, nofun, nofun⟩
-
 /-! ## The conversions between f32 and f16
 
 Every number of binary16 is one of binary32, so the way to f32 is exact, and the way to
@@ -184,6 +182,8 @@ def F32.ofF16 (bits : BitVec 16) : F32 := .word (encode (decode16 bits))
 
 /-! ## The numbers of a program -/
 
+instance : Arithmetic F32 := ⟨.f32, F32.word, F32.apply, fun x => .ofF16 x.toF16, nofun, nofun⟩
+
 def Element.Number : Element → Type
   | .i32 => Word
   | .f32 => F32
@@ -191,6 +191,10 @@ def Element.Number : Element → Type
 instance : (e : Element) → Arithmetic e.Number
   | .i32 => inferInstanceAs (Arithmetic Word)
   | .f32 => inferInstanceAs (Arithmetic F32)
+
+instance : (e : Element) → DecidableEq e.Number
+  | .i32 => inferInstanceAs (DecidableEq Word)
+  | .f32 => inferInstanceAs (DecidableEq F32)
 
 theorem element_of (t : Element) : Element.of t.Number = t := by cases t <;> rfl
 

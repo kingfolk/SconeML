@@ -340,9 +340,9 @@ theorem permuted_dot (s : Shape) (axes : List Nat) (perm : axes.Perm (List.range
 -- Which element of an operand is repeated as element e of a result of shape s.
 def repeated (operand s : Shape) (e : Index) : Index := strided s (spread operand s.length) e
 
--- The same for the operations on one tensor. A sum is no view.
+-- The same for the operations on one tensor. A sum is no view, and a conversion computes.
 def Unary.index (operand s : Shape) (e : Index) : Unary → Option Index
-  | .sum | .sumAxis _ => none
+  | .sum | .sumAxis _ | .cast _ => none
   | .transpose axes => some (strided s (permuted operand axes) e)
   | .reshape _ => some e
   | .broadcast _ => some (repeated operand s e)
@@ -468,7 +468,7 @@ theorem unary_index (op : Unary) (x d : Datum α) (h : x.unary op = some d) (e e
   have low : e.eval p < size s := inside
   rw [tabulate_read _ _ _ low]
   cases op with
-  | sum | sumAxis _ => simp [Unary.index] at index
+  | sum | sumAxis _ | cast _ => simp [Unary.index] at index
   | transpose axes =>
     simp only [Unary.index, Option.some.injEq] at index
     subst index
@@ -488,5 +488,12 @@ theorem unary_index (op : Unary) (x d : Datum α) (h : x.unary op = some d) (e e
     simp only [Unary.index, Option.some.injEq] at index
     subst index
     exact repeated_sound x s e p low
+
+theorem cast_elements (to : Precision) (x d : Datum α) (h : x.unary (.cast to) = some d) (i : Nat)
+    (inside : i < size d.shape) : readZero d.elements i = to.round (readZero x.elements i) := by
+  simp only [Datum.unary, Unary.shape, Option.map_some, Option.some.injEq] at h
+  subst h
+  have low : i < size x.shape := inside
+  rw [tabulate_read _ _ _ low, Unary.at, position_coordinates _ _ low]
 
 end Scone

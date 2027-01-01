@@ -650,9 +650,10 @@ module Session : sig
 end
 
 (** Plans checked by the independent Lean executable. The program has tensors
-    of i32 or of f32 as inputs, one result, and consists of constants, [+], [-],
+    of i32 or of f32 as inputs and results, and consists of constants, [+], [-],
     [*], [min] and [max] of two tensors, [sum], [matmul] of two matrices (f32),
-    [transpose], [reshape] and [broadcast]. Tensors have at most 8 axes. *)
+    [transpose], [reshape] and [broadcast]. An f32 program can convert numbers to
+    f16, move or repeat them and convert them back. Tensors have at most 8 axes. *)
 module Verified : sig
   type device = Host | GPU
 
@@ -672,8 +673,8 @@ module Verified : sig
 
   (** A program with its syntax tree, written as [[%verified fun x y -> ...]].
       It has [+], [-], [*], [min], [max], [matmul], [sum ?axis ?keep],
-      [transpose ?axes], [reshape ~shape], [broadcast ~shape], literals, [let]
-      and local functions. Axes and shapes are literals. An f32 program can have
+      [transpose ?axes], [reshape ~shape], [broadcast ~shape], [to_f16], [to_f32],
+      literals, [let] and local functions. Axes and shapes are literals. An f32 program can have
       [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
       and [matmul] are between them. The input can be repeated for all rows.
       [grad loss (w, b)] gives several gradients, which [let dw, db = ... in] names.

@@ -23,6 +23,7 @@ instance : Arithmetic Rat where
     | .mul, x, y => x * y
     | .minimum, x, y => if y < x then y else x
     | .maximum, x, y => if x < y then y else x
+  half x := x                        -- nothing rounds here
   assoc := nofun
   zeros := nofun
 
@@ -42,6 +43,7 @@ instance : Arithmetic Moving where
     | .mul, x, y => ⟨x.value * y.value, x.rate * y.value + x.value * y.rate⟩
     | .minimum, x, y => if y.value < x.value then y else x
     | .maximum, x, y => if x.value < y.value then y else x
+  half x := x
   assoc := nofun
   zeros := nofun
 
@@ -189,6 +191,7 @@ structure Preserves (φ : α → β) : Prop where
   element : Element.of α = Element.of β
   word : ∀ k, φ (Arithmetic.word k) = Arithmetic.word k
   apply : ∀ (op : Arith) x y, φ (op.apply x y) = op.apply (φ x) (φ y)
+  rounded : ∀ x, φ (Arithmetic.half x) = Arithmetic.half (φ x)
 
 def Datum.map {α β : Type} (φ : α → β) (x : Datum α) : Datum β := ⟨x.shape, x.elements.map φ, by simp [x.sized]⟩
 
@@ -239,6 +242,11 @@ theorem Preserves.total (n : Nat) (f : Nat → α) : φ (total n f) = total n fu
     · rw [ih (half n) (by unfold half; omega)]
       exact congrArg _ (funext (step n f))
 
+theorem Preserves.round (p : Precision) (x : α) : φ (p.round x) = p.round (φ x) := by
+  cases p with
+  | full => rfl
+  | half => exact h.rounded x
+
 theorem Preserves.binary (op : Binary) (x y : Datum α) :
     (x.map φ).binary op (y.map φ) = (x.binary op y).map (Datum.map φ) := by
   have at_ : ∀ cs, op.at (x.map φ) (y.map φ) cs = φ (op.at x y cs) := by
@@ -255,7 +263,7 @@ theorem Preserves.unary (op : Unary) (x : Datum α) :
   have at_ : ∀ s cs, op.at (x.map φ) s cs = φ (op.at x s cs) := by
     intro s cs
     have read : ∀ xs : List α, readZero (xs.map φ) = fun i => φ (readZero xs i) := fun xs => funext (h.read xs)
-    cases op <;> simp only [Unary.at, Datum.at, Datum.map, read, h.total]
+    cases op <;> simp only [Unary.at, Datum.at, Datum.map, read, h.total, h.round]
   have shape : (x.map φ).shape = x.shape := rfl
   simp only [Datum.unary, shape, at_, Option.map_map, Function.comp_def, Datum.map_tabulate]
 
@@ -277,7 +285,7 @@ theorem Preserves.value (args : List (Datum α)) (env : List (Option (Datum α))
 end
 
 theorem preserves_value : Preserves Moving.value := by
-  refine ⟨rfl, fun _ => rfl, fun op x y => ?_⟩
+  refine ⟨rfl, fun _ => rfl, fun op x y => ?_, fun _ => rfl⟩
   cases op <;> first
     | rfl
     | (simp only [Arith.apply, Arithmetic.apply]; split <;> rfl)
@@ -286,7 +294,7 @@ theorem preserves_value : Preserves Moving.value := by
 def still (x : Rat) : Moving := ⟨x, 0⟩
 
 theorem preserves_still : Preserves still := by
-  refine ⟨rfl, fun _ => rfl, fun op x y => ?_⟩
+  refine ⟨rfl, fun _ => rfl, fun op x y => ?_, fun _ => rfl⟩
   cases op
   case add => exact congrArg (Moving.mk _) (show (0 : Rat) = 0 + 0 by grind)
   case sub => exact congrArg (Moving.mk _) (show (0 : Rat) = 0 - 0 by grind)

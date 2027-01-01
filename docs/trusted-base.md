@@ -19,7 +19,7 @@ them. If the checker accepts their text, then
   and whatever the memory held before.
 
 Each value has a definition for each bit, also for f32: [Float.lean](../proof/Scone/Float.lean) says what a
-single `+`, `-`, `*`, `min` and `max` gives, and [Semantics.lean](../proof/Scone/Semantics.lean) in which order
+single `+`, `-`, `*`, `min`, `max`, `to_f16` and `to_f32` gives, and [Semantics.lean](../proof/Scone/Semantics.lean) in which order
 `sum` and `matmul` use them. So the theorem says which bits the program returns, for stages on the host,
 on the device, and in a plan with both. Only the bits of a NaN are open: all NaNs are one number.
 
@@ -27,10 +27,11 @@ A program can have a [gradient](verified-plans.md#gradients). Then its value is 
 [Gradient.lean](../proof/Scone/Gradient.lean) defines for it. A separate theorem, `gradient_exact`, says that these
 nodes compute the derivatives [if nothing is rounded](gradients.md#what-is-proven-about-it).
 
-For f32, `verified` has a hypothesis with the name `Rounds`: a single `+`, `-` or `*` of `float` on the device
-gives the bits of the definition. This is A15 below. There is none for the host, where the
-[proof](verified-plans.md#host-stages) starts from floats of 64 bits (A13 and A14), and none for `min` and `max`
-on the device, which are [bit operations](verified-plans.md#metal-source).
+For f32, `verified` has a hypothesis with the name `Rounds`: a single `+`, `-` or `*` of `float` on the device, and a
+single [conversion](verified-plans.md#conversions-to-f16) between `float` and `half`, gives the bits of the definition.
+This is A15 below. There is none for the host, where the
+[proof](verified-plans.md#host-stages) starts from floats of 64 bits and from integers (A5, A13 and A14), and none for
+`min` and `max` on the device, which are [bit operations](verified-plans.md#metal-source).
 
 ### Steps with a state
 
@@ -62,17 +63,17 @@ checker requires.
 | A2 | Lean checks proofs correctly and compiles the checker correctly. Its three standard axioms hold, and no others are used | `verified` in `proof/test/Evidence.lean`, `sorry` in `proof/check.py` |
 | A3 | The path given as `checker` leads to the checker built from these files. Each of its answers arrives unchanged, and is for the request with its number | `checkers` in `bindings/ocaml/test/trust_contracts.ml` |
 | A4 | The binding follows the plan: it copies each input to its slot, runs the accepted stages in order and returns the slots of the results in the order of the plan. A state moves on only after an accepted step | `evidence` in `bindings/ocaml/test/verified_contracts.ml`, `several_results` in `bindings/ocaml/test/verified_contracts.ml`, `states` in `bindings/ocaml/test/verified_contracts.ml`, `failed_steps` in `bindings/ocaml/test/verified_contracts.ml`, `interrupted` in `bindings/ocaml/test/verified_contracts.ml` |
-| A5 | The OCaml compiler keeps the few forms of `host_stage.ml` as `Host.lean` and `Double.lean` read them. It joins no two operations on floats and leaves none out | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
-| A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says. They join no two operations on `float`, move none and leave none out, and a load or store of a `float` keeps the number | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
+| A5 | The OCaml compiler keeps the few forms of `host_stage.ml` as `Host.lean` and `Double.lean` read them, also those of `int` and of arrays with 16 bits for each element. It joins no two operations on floats and leaves none out | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
+| A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says. They join no two operations on `float`, move none and leave none out, which includes the conversions. A load or store of a `float` or `half` keeps the number, and stores of two neighbours of type `half` by two threads do not disturb each other | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
 | A8 | The device runs each thread of a grid to its end. If the threads do not race, their loads and stores have the effect of some order of them. Stages that share a buffer run one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
-| A9 | Copies between OCaml arrays and device memory keep every bit | `copies` in `bindings/ocaml/test/trust_contracts.ml` |
+| A9 | Copies between OCaml arrays and device memory keep every bit, for all three types of elements | `copies` in `bindings/ocaml/test/trust_contracts.ml` |
 | A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 | A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
-| A13 | In OCaml, a single `+.`, `-.` or `*.` gives the float of 64 bits that is closest to the exact result, and the even one of two. `Float.min`, `Float.max`, `Float.abs`, `Float.copy_sign` and `<` are as `Double.lean` says. The rounding mode is the one to nearest, which the binding tests before each run with such a stage, and does not change while a plan runs | `doubles` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml` |
+| A13 | In OCaml, a single `+.`, `-.` or `*.` gives the float of 64 bits that is closest to the exact result, and the even one of two. `Float.min`, `Float.max`, `Float.abs`, `Float.copy_sign` and `<` are as `Double.lean` says, and `Float.of_int` of a number below 1024 is exact. The rounding mode is the one to nearest, which the binding tests before each run with such a stage, and does not change while a plan runs | `doubles` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A14 | `Int32.float_of_bits` gives the number with these bits, and `Int32.bits_of_float` the bits of the closest f32 number. If the processor takes small numbers as zeros, both may give a zero of the same sign for a number below 2<sup>-126</sup>, which `flush` makes of it anyway | `conversions` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
-| A15 | A single `+`, `-` or `*` of `float` on the device gives the bits of the [definition](f32-execution.md#the-definition-in-lean), with zeros for small operands and results. In the theorem this is `Rounds`. Each process compares the device with the definition before the [first plan](verified-plans.md#f32) that needs it | `definition` in `bindings/ocaml/test/trust_contracts.ml`, `agreement` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
+| A15 | A single `+`, `-` or `*` of `float` on the device gives the bits of the [definition](f32-execution.md#the-definition-in-lean), with zeros for small operands and results. So does `half(x)`, except for finite numbers from 65520 on, for which nothing is assumed. `float(x)` of a `half` gives the same number, and `fabs(x) >= 65520.0f` compares as it says. In the theorem this is `Rounds`. Each process compares the device with the definition before the [first plan](verified-plans.md#f32) that needs it | `definition` in `bindings/ocaml/test/trust_contracts.ml`, `agreement` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A16 | The contents of a buffer that stays after a run have a number of their own in the trace. While the buffer has this number, its contents are the same | `keptBuffers` in `test/runner/RuntimeContracts.cpp` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
@@ -107,8 +108,8 @@ calls the C ABI directly.
 ## Not covered
 
 The statement is about programs of the [accepted form](verified-plans.md#programs) with i32 or
-f32 numbers, and about steps of one plan one after another. It does not say how far an f32 result is from the exact one, also not
+f32 numbers, which can be [rounded to f16](verified-plans.md#conversions-to-f16) on the way, and about steps of one plan one after another. It does not say how far an f32 result is from the exact one, also not
 for a gradient, and nothing about what happens over many steps of training, such as whether the loss gets
-smaller. It says nothing about f16, sessions, compute kernels, gradients
+smaller. It says nothing about arithmetic in f16, sessions, compute kernels, gradients
 [without a definition](verified-plans.md#gradients), the
 CPU backend for ordinary programs, or how long a run takes and whether it ends.

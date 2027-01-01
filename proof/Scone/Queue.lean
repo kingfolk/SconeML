@@ -71,21 +71,26 @@ theorem Safe.drain (pending : List Nat) (h : Safe ending last writers [] es) :
   | nil => exact h
   | cons _ _ ih => exact .complete ih
 
+-- The size of a number in a buffer.
+def Precision.bytes : Precision → Nat
+  | .full => 4
+  | .half => 2
+
 -- The host reads its sources in order.
 def Stage.reads (s : Stage) (writers : Writers) : List Event :=
-  (s.step.srcs.zip s.limits).map fun (src, n) => .read src.1 (4*n) (writers src.1)
+  (s.step.srcs.zip (s.limits.zip s.types)).map fun (src, n, p) => .read src.1 (p.bytes * n) (writers src.1)
 
 theorem Safe.reads (s : Stage) (h : Safe ending last writers [] es) :
     Safe ending last writers [] (s.reads writers ++ es) := by
   unfold Stage.reads
-  induction s.step.srcs.zip s.limits with
+  induction s.step.srcs.zip (s.limits.zip s.types) with
   | nil => exact h
   | cons _ _ ih => exact .read rfl ih
 
 theorem reads_grid (s : Stage) (writers : Writers) :
     (s.reads writers).filterMap Event.grid = [] := by
   unfold Stage.reads
-  induction s.step.srcs.zip s.limits with
+  induction s.step.srcs.zip (s.limits.zip s.types) with
   | nil => rfl
   | cons _ _ _ => simp [Event.grid]
 
@@ -130,7 +135,7 @@ def schedule (ending : List Event) (results : List (Nat × Shape)) : List Stage 
           else none
     else
       (schedule ending results ss ids last (writers.set t.dst 0) []).map (fun es =>
-        pending.map Event.complete ++ (s.reads writers ++ .write t.dst (4*t.guard) :: es))
+        pending.map Event.complete ++ (s.reads writers ++ .write t.dst (s.out.bytes * t.guard) :: es))
 
 theorem schedule_sound (ss : List Stage)
     (calm : ending.filterMap Event.grid = [])

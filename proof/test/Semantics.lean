@@ -77,7 +77,7 @@ private def cube := tabulate [2, 3, 4] fun cs => BitVec.ofNat 32 (cs.foldl (10 *
 -- Numbers that are the text of their computation show the order of operations.
 private def Symbol := String
 private instance : ToString Symbol := inferInstanceAs (ToString String)
-private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", nofun, nofun⟩
+private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", fun a => s!"(half {a})", nofun, nofun⟩
 private instance : BEq Symbol := inferInstanceAs (BEq String)
 private def names (s : Shape) (xs : List String) : Datum Symbol := tabulate s fun cs => xs.getD (position s cs) ""
 private def f : Graph := ⟨.f32, [[2], []], [4], [.input 0, .input 1, .constant 0x3f800000,

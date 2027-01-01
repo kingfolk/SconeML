@@ -28,7 +28,7 @@ private def run (e : Exp) (env : Env Word := []) := e.eval none none none env
 -- (x + -5) * s, for two elements.
 private def tree : Tree := .binary .mul (.binary .add (.load 0 .thread) (.constant 0xfffffffb))
   (.load 1 (.number 0))
-#guard code .i32 2 none tree ==
+#guard code .i32 .full 2 none tree ==
   some "host i32 2 (mul (add (load x0 (global_id 0)) (i32 -5)) (load x1 (u32 0)))"
 #guard stage .i32 (α := Word) [[7, 8], [3]] 2 none tree == some [6, 9]
 #guard stage .i32 (α := Word) [[7], [3]] 2 none tree == none
@@ -38,16 +38,16 @@ private def tree : Tree := .binary .mul (.binary .add (.load 0 .thread) (.consta
 #guard stage .i32 (α := Word) [[1, 2, 3]] 2 none (embed (.pair 3 1)) == some [3, 3]
 -- Two sums of three terms each.
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 4 none (embed (.pair 3 2)) == some [4, 6, 5, 6]
-#guard code .i32 1 none (embed (.pair 1 1)) ==
+#guard code .i32 .full 1 none (embed (.pair 1 1)) ==
   some ("host i32 1 (add (select (lt (mul (global_id 0) (u32 2)) (u32 1)) (load x0 (mul (global_id 0) (u32 2))) (i32 0)) " ++
     "(select (lt (add (mul (global_id 0) (u32 2)) (u32 1)) (u32 1)) (load x0 (add (mul (global_id 0) (u32 2)) (u32 1))) (i32 0)))")
-#guard (code .f32 1 none (.padded .thread 1)) ==
+#guard (code .f32 .full 1 none (.padded .thread 1)) ==
   some "host f32 1 (select (lt (global_id 0) (u32 1)) (load x0 (global_id 0)) (f32 0x00000000))"
 
 -- The transpose of a matrix with two rows, and an index that is outside.
 private def turned : Tree :=
   .load 0 (.sum (.quotient .thread 2) (.product (.remainder .thread 2) 3))
-#guard code .i32 6 none turned == some
+#guard code .i32 .full 6 none turned == some
   "host i32 6 (load x0 (add (div (global_id 0) (u32 2)) (mul (rem (global_id 0) (u32 2)) (u32 3))))"
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 6 none turned == some [1, 4, 2, 5, 3, 6]
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5]] 6 none turned == none
@@ -56,7 +56,7 @@ private def turned : Tree :=
 -- The sums of two rows, and those of three columns.
 private def rows : Tree := .load 0 (.sum (.product .thread 3) .term)
 private def columns : Tree := .load 0 (.sum .thread (.product .term 3))
-#guard code .i32 2 (some 3) rows ==
+#guard code .i32 .full 2 (some 3) rows ==
   some "host i32 2 sum 3 (load x0 (add (mul (global_id 0) (u32 3)) term))"
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 2 (some 3) rows == some [6, 15]
 #guard stage .i32 (α := Word) [[1, 2, 3, 4, 5, 6]] 3 (some 2) columns == some [5, 7, 9]
@@ -71,10 +71,10 @@ private def columns : Tree := .load 0 (.sum .thread (.product .term 3))
 -- Numbers that are the text of their computation show the order of operations.
 private def Symbol := String
 private instance : ToString Symbol := inferInstanceAs (ToString String)
-private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", nofun, nofun⟩
+private instance : Arithmetic Symbol := ⟨.f32, hex, fun op a b => s!"({a} {op.name} {b})", fun a => s!"(half {a})", nofun, nofun⟩
 private instance : BEq Symbol := inferInstanceAs (BEq String)
 private def names : List (List Symbol) := [["a", "b"], ["c"]]
-#guard code .f32 2 none tree ==
+#guard code .f32 .full 2 none tree ==
   some "host f32 2 (mul (add (load x0 (global_id 0)) (f32 0xfffffffb)) (load x1 (u32 0)))"
 #guard stage .f32 names 2 none tree ==
   some ["((a add fffffffb) mul c)", "((b add fffffffb) mul c)"]
@@ -93,7 +93,27 @@ private def odd : List Bits := [⟨1⟩, ⟨0x80000001⟩, ⟨0x7fa00001⟩, ⟨
 #guard stage .f32 (α := Bits) [[⟨0x4b800000⟩, ⟨0x3f800000⟩, ⟨0x3f800000⟩]] 1 (some 3) (.load 0 .term) == some [⟨0x4b800000⟩]
 #guard stage .f32 (α := Bits) [[⟨0x3f800000⟩, ⟨0x3f800000⟩, ⟨0x4b800000⟩]] 1 (some 3) (.load 0 .term) == some [⟨0x4b800001⟩]
 
+-- Conversions are part of the tree, and only the type of the output is part of the first words.
+private def converted : Tree := .cast .full (.cast .half (.binary .mul (.load 0 .thread) (.load 1 (.number 0))))
+#guard code .f32 .full 2 none converted ==
+  some "host f32 2 (convert f32 (convert f16 (mul (load x0 (global_id 0)) (load x1 (u32 0)))))"
+#guard code .f32 .half 2 none (.cast .half (.load 0 .thread)) == some "host f16 2 (convert f16 (load x0 (global_id 0)))"
+#guard stage .f32 names 2 none converted == some ["(half (a mul c))", "(half (b mul c))"]
+-- 2049 is a tie that goes down, 2051 one that goes up, 65519 and 65520 are on both sides of the
+-- limit, and 2^-24 and 2^-25 are the smallest number and a tie.
+#guard stage .f32 (α := Bits) [[⟨0x45001000⟩, ⟨0x45003000⟩, ⟨0x477fef00⟩, ⟨0xc77ff000⟩, ⟨0x33800000⟩, ⟨0xb3000000⟩, ⟨0x7f800001⟩]]
+  7 none (.cast .full (.cast .half (.load 0 .thread))) ==
+  some [⟨0x45000000⟩, ⟨0x45004000⟩, ⟨0x477fe000⟩, ⟨0xff800000⟩, ⟨0x33800000⟩, ⟨0x80000000⟩, ⟨quiet⟩]
+#guard [0x3f800000, 0x80000000, 0xff800000, 0x33800000, 0x477fe000].map narrow ==
+  [some 0x3c00, some 0x8000, some 0xfc00, some 1, some 0x7bff]
+#guard [0x3c00, 0x8000, 0xfc00, 1, 0x3ff, 0x7bff].map widen ==
+  [some 0x3f800000, some 0x80000000, some 0xff800000, some 0x33800000, some 0x387fc000, some 0x477fe000]
+
 /-- info: 'Scone.Host.stage_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.stage_sound
+/-- info: 'Scone.Host.narrow_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Host.narrow_sound
+/-- info: 'Scone.Host.widen_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Host.widen_sound
 /-- info: 'Scone.Host.bits_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Host.bits_sound

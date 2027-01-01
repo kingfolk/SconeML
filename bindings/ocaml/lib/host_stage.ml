@@ -13,10 +13,45 @@ type formula =
   | Word of int32 (* the number with these bits *)
   | Apply of operation * formula * formula
   | Padded of index * int (* one of the first source, or zero past the length *)
+  | Half of formula (* the closest f16 number, which is an f32 number too *)
+  | Full of formula (* an f16 number as an f32 number *)
 
-(* The elements of a tensor, as the bits of the numbers. Nothing converts them. *)
+(* From the bits of an f32 number to those of the closest f16 number, and back. *)
+let narrow word =
+  let bits = Int32.to_int word land 0xffffffff in
+  let sign = (bits / 0x80000000) * 32768 in
+  let a = bits mod 0x80000000 in
+  if 0x7f800000 < a then 32256
+  else if 0x477fefff < a then (sign + 31744)
+  else if a < 0x33000000 then sign
+  else let e = a / 0x00800000 in
+  let d = 0x00800000 + (a mod 0x00800000) in
+  let k = if e < 113 then 113
+  else e in
+  let step = 1 lsl ((k + 13) - e) in
+  let q = d / step in
+  let r = 2 * (d mod step) in
+  let up = if step < r then 1
+  else if r < step then 0
+  else q mod 2 in
+  (sign + ((k - 113) * 1024)) + (q + up)
+let widen bits =
+  let sign = (bits / 32768) * 0x80000000 in
+  let e = (bits / 1024) mod 32 in
+  let d = bits mod 1024 in
+  let a = if 30 < e then (if d < 1 then 0x7f800000 else 0x7fc00000)
+  else if e < 1 then (Int32.to_int (Int32.bits_of_float (Float.of_int d *. 0x1p-24)))
+  else ((e + 112) * 0x00800000) + (d * 8192) in
+  Int32.of_int (sign + a)
+
+(* The elements of a tensor, as the bits of the numbers. All f16 numbers are converted to
+   f32 when they are read, and the executor stores no others as f16. *)
 type words = (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t
-let get (words : words) i = words.{i}
+type halves = (int, Bigarray.int16_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
+type elements = Words of words | Halves of halves
+let get elements i = match elements with
+  | Words words -> words.{i}
+  | Halves halves -> widen halves.{i}
 
 (* The operations on them. *)
 type numbers = {
@@ -26,11 +61,12 @@ type numbers = {
   mul : int32 -> int32 -> int32;
   minimum : int32 -> int32 -> int32;
   maximum : int32 -> int32 -> int32;
+  half : int32 -> int32;
 }
 
 let i32 =
   { float = false; add = Int32.add; sub = Int32.sub; mul = Int32.mul;
-    minimum = Int32.min; maximum = Int32.max }
+    minimum = Int32.min; maximum = Int32.max; half = Fun.id }
 
 (* An operation on f32 numbers is one on OCaml floats, which have enough digits: rounding to
    them first changes no result. Exact numbers below 2^-126 become zeros, before and after it.
@@ -41,7 +77,8 @@ let apply op a b =
   Int32.bits_of_float (flush (op (flush x) (flush y)))
 let f32 =
   { float = true; add = apply ( +. ); sub = apply ( -. ); mul = apply ( *. );
-    minimum = apply Float.min; maximum = apply Float.max }
+    minimum = apply Float.min; maximum = apply Float.max;
+    half = fun word -> widen (narrow word) }
 
 let rec place = function
   | Thread -> "(global_id 0)"
@@ -72,6 +109,8 @@ let rec text float gpu = function
   | Padded (at,n) ->
     let j = place at in
     "(select (lt " ^ j ^ " (u32 " ^ (string_of_int n) ^ ")) (load x0 " ^ j ^ (if float then (if gpu then ") (bits f32 (add (u32 0) (sub (group_count 1) (u32 1)))))" else ") (f32 0x00000000))") else ") (i32 0))")
+  | Half a -> "(convert f16 " ^ (text float gpu a) ^ ")"
+  | Full a -> "(convert f32 " ^ (text float gpu a) ^ ")"
 
 let rec eval numbers sources i term = function
   | Load (k,at) -> get sources.(k) (index i term at)
@@ -84,9 +123,13 @@ let rec eval numbers sources i term = function
   | Padded (at,n) ->
     let j = index i term at in
     if j < n then (get sources.(0) j) else 0l
+  | Half a -> numbers.half (eval numbers sources i term a)
+  | Full a -> eval numbers sources i term a
 
-let code numbers guard terms formula =
-  "host " ^ (if numbers.float then "f32" else "i32") ^ " " ^ string_of_int guard ^ " "
+(* With `half` the output has f16 numbers. Only f32 stages have such an output. *)
+let code numbers half guard terms formula =
+  "host " ^ (if numbers.float then "f" else "i") ^ (if half then "16 " else "32 ")
+  ^ string_of_int guard ^ " "
   ^ (match terms with None -> "" | Some n -> "sum " ^ string_of_int n ^ " ")
   ^ text numbers.float false formula
 
@@ -97,8 +140,11 @@ let sum numbers n f =
   in
   from 0 0l
 
-let stage numbers sources guard terms formula =
-  Bigarray.(Array1.init Int32 C_layout) guard (fun i ->
-      match terms with
-      | None -> eval numbers sources i 0 formula
-      | Some n -> sum numbers n (fun term -> eval numbers sources i term formula))
+let stage numbers half sources guard terms formula =
+  let value i = match terms with
+    | None -> eval numbers sources i 0 formula
+    | Some n -> sum numbers n (fun term -> eval numbers sources i term formula)
+  in
+  if half then
+    Halves (Bigarray.(Array1.init Int16_unsigned C_layout) guard (fun i -> narrow (value i)))
+  else Words (Bigarray.(Array1.init Int32 C_layout) guard value)

@@ -350,6 +350,30 @@ static void checked_graph(void) {
   assert(strcmp(strrchr(graph, ','), ",9:1:0") == 0);
   sconeml_program_release(p);
   sconeml_builder_release(b);
+  /* f16 nodes between two conversions, whose text has the code of the type.
+   * No input, result or operation is f16. */
+  size_t half, moved, back;
+  ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_cast(b, m, SCONEML_F16, &half, &e));
+  ok(sconeml_builder_transpose(b, half, axes, 2, &moved, &e));
+  ok(sconeml_builder_cast(b, moved, SCONEML_F32, &back, &e));
+  ok(sconeml_builder_finish(b, back, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;3;0:0,27:0:2,13:1:1:0,27:2:1") == 0);
+  bad(sconeml_program_i32_graph(p, graph, sizeof graph, &e));
+  sconeml_program_release(p);
+  ok(sconeml_builder_finish(b, moved, &p, &e));
+  bad(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  sconeml_program_release(p);
+  ok(sconeml_builder_binary(b, SCONEML_ADD, half, half, &sum, &e));
+  ok(sconeml_builder_cast(b, sum, SCONEML_F32, &back, &e));
+  ok(sconeml_builder_finish(b, back, &p, &e));
+  bad(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
   /* The operands of a product have an order. */
   ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
   ok(sconeml_builder_input(b, 0, &m, &e));
