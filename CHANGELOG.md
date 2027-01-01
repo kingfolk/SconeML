@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0 (in development)
+
+Nothing yet.
+
 ## 1.4.0 (2027-01-01)
 
 A [checked program](docs/verified-plans.md#training-in-mixed-precision) can now train in mixed precision. Its matrix
