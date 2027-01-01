@@ -1,0 +1,150 @@
+(* Training a linear model with a bias and momentum in one checked plan, whose state stays on the
+   device. This process runs only programs with a proof. Another one runs the ordinary program,
+   and all five results must have the same bits after each of 200 steps.
+   Arguments: the checker, --require-metal. The other process gets `ordinary` and a backend. *)
+open Scone
+module V = Verified
+let require b message = if not b then failwith message
+let steps = 200
+
+(* The batches take turns. All of a model have the same shapes. *)
+type model = { name : string; batches : (f32 tensor * f32 tensor) array; w : f32 tensor; b : f32 tensor }
+let models =
+  let random = Random.State.make [|13|] in
+  let tensor shape = tensor_f32 ~shape
+    (Array.init (Array.fold_left ( * ) 1 shape) (fun _ -> Random.State.float random 2. -. 1.)) in
+  let scaled factor x = tensor_f32 ~shape:(shape x) (Array.map (fun x -> x *. factor) (values_f32 x)) in
+  let model name batches rows columns results scale =
+    { name;batches=Array.init batches (fun _ -> scaled scale (tensor [|rows;columns|]),tensor [|rows;results|]);
+      w=tensor [|columns;results|];b=tensor [|results|] } in
+  [ (* The targets are those of the weights 2 and -3 and the bias 0.5. *)
+    { name="a line"; w=tensor_f32 ~shape:[|2;1|] [|0.;0.|]; b=tensor_f32 ~shape:[|1|] [|0.|];
+      batches=[|tensor_f32 ~shape:[|4;2|] [|1.;0.;0.;1.;1.;1.;2.;1.|],tensor_f32 ~shape:[|4;1|] [|2.5;-2.5;-0.5;1.5|]|] };
+    model "three batches" 3 13 5 3 0.5; model "several groups of threads" 2 40 33 2 0.2 ]
+let zeros x = tensor_f32 ~shape:(shape x) (Array.map (fun _ -> 0.) (values_f32 x))
+let batch m k =
+  let x,target = m.batches.(k mod Array.length m.batches) in
+  [|"x",x;"target",target|]
+let first m = [|"w",m.w;"b",m.b;"vw",zeros m.w;"vb",zeros m.b|]
+let signature m = Array.map (fun (name,x) -> name,shape x) (Array.append (batch m 0) (first m))
+let next = [|"w",1;"b",2;"vw",3;"vb",4|]
+let line results = String.concat " " (List.concat_map (fun x ->
+  List.map (Printf.sprintf "%08lx") (Array.to_list (bits x))) (Array.to_list results))
+
+(* One line for the loss and the new state after each step. *)
+let ordinary metal =
+  let step = [%scone fun x target w b vw vb ->
+    let error = matmul x w + b - target in
+    let loss = sum (error * error) in
+    let dw, db = grad loss (w, b) in
+    let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+    loss, w + vw, b + vb, vw, vb] in
+  List.iter (fun m ->
+    let program = Kernel.compile F32 (signature m) step in
+    let run,close = if not metal then execute_all ~backend:CPU program,ignore else
+      let session = Session.create ~backend:Optimized program in
+      Session.run_all session,(fun () -> Session.close session) in
+    let state = ref (first m) in
+    for k = 0 to steps-1 do
+      let results = run (Array.append (batch m k) !state) in
+      state := Array.map (fun (name,i) -> name,results.(i)) next;
+      print_endline (line results)
+    done;
+    close (); close_program program) models
+
+(* A checker of its own for lists that are too long for a command line. *)
+let replay checker evidence =
+  let input,output = Unix.open_process_args checker [|checker;"serve"|] in
+  List.iteri (fun k args ->
+    output_string output (String.concat " " (string_of_int k :: List.map (fun arg -> string_of_int (String.length arg)) args));
+    output_char output '\n';
+    List.iter (output_string output) args;
+    flush output) evidence;
+  close_out output;
+  let answers = In_channel.input_lines input in
+  require (Unix.close_process (input,output) = Unix.WEXITED 0) "the checker failed";
+  answers
+
+let checked checker metal =
+  let expected backend =
+    let channel = Unix.open_process_args_in Sys.executable_name [|Sys.executable_name;"ordinary";backend|] in
+    let lines = In_channel.input_lines channel in
+    require (Unix.close_process_in channel = Unix.WEXITED 0) ("the ordinary program failed on " ^ backend);
+    lines in
+  let lines = expected "CPU" in
+  require (List.length lines = steps * List.length models) "the ordinary program made too few steps";
+  if metal then require (expected "Metal" = lines) "the ordinary program has other bits on Metal";
+  let lines = Array.of_list lines in
+  V.require_proofs ();
+  let step = [%verified fun x target w b vw vb ->
+    let error = matmul x w + b - target in
+    let loss = sum (error * error) in
+    let dw, db = grad loss (w, b) in
+    let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+    loss, w + vw, b + vb, vw, vb] in
+  let train ?(fuse=true) ?(reuse=true) (map,reduce) m f =
+    let plan = V.compile_source ~checker ~map ~reduce ~fuse ~reuse F32 (signature m) step in
+    Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+      let state = V.State.create plan ~next (first m) in
+      Fun.protect ~finally:(fun () -> V.State.close state) (fun () -> f state)) in
+  let state_of state = Array.map snd (V.State.read state) in
+
+  (* All five results after each step, for all placements and both ways to share stages and
+     buffers. The placements run at the same time, since most of their time is waiting. *)
+  let places = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host,Host] in
+  let choices = [true,true;true,false;false,true;false,false] in
+  List.iter Domain.join (List.map (fun place -> Domain.spawn (fun () ->
+    List.iteri (fun i m -> List.iter (fun (fuse,reuse) -> train ~fuse ~reuse place m (fun state ->
+      for k = 0 to steps-1 do
+        let loss = V.State.step state (batch m k) in
+        require (line (Array.append loss (state_of state)) = lines.(i*steps+k))
+          (Printf.sprintf "%s differs after step %d" m.name (k+1))
+      done;
+      if i = 0 then
+        let state = Array.map values_f32 (state_of state) in
+        require (Array.for_all2 (fun a b -> Float.abs (a -. b) < 1e-2) [|2.;-3.;0.5|] (Array.append state.(0) state.(1)))
+          "the model did not learn")) choices) models)) places);
+
+  (* On the device alone, with a look at the state only after the last step. *)
+  let place = if metal then V.(GPU,GPU) else V.(Host,Host) in
+  List.iteri (fun i m ->
+    let evidence = train place m (fun state ->
+      let evidence = List.init steps (fun k ->
+        let loss,evidence = V.State.step_with_evidence state (batch m k) in
+        let expected = lines.(i*steps+k) in
+        require (line loss = String.sub expected 0 8) "a loss differs";
+        evidence) in
+      let expected = lines.(i*steps+steps-1) in
+      require (line (state_of state) = String.sub expected 9 (String.length expected-9))
+        (m.name ^ ": the state at the end differs");
+      evidence) in
+    (* The host writes the batch and reads the loss. Before the first step it also writes the
+       state, and never again. *)
+    if metal then List.iteri (fun k step ->
+      let transfers = List.filter_map (fun event -> match String.split_on_char ':' event with
+        | "w" :: slot :: _ -> Some ("write " ^ slot)
+        | "r" :: _ :: bytes :: _ -> Some ("read " ^ bytes)
+        | "t" :: slot :: _ -> Some ("take " ^ slot)
+        | _ -> None) (String.split_on_char ',' (List.nth step 5)) in
+      require (transfers = (if k = 0 then List.init 6 (fun slot -> Printf.sprintf "write %d" slot)
+          else ["take 2";"take 3";"take 4";"take 5";"write 0";"write 1"]) @ ["read 4"])
+        (Printf.sprintf "%s: transfers of step %d: %s" m.name (k+1) (String.concat ", " transfers))) evidence;
+    (* All steps again, and then without one, in another order, and with a step that takes the
+       state from before the last one. *)
+    let step = Array.of_list evidence in
+    let list f = V.State.join (List.init steps (fun k -> step.(f k))) in
+    let missing = V.State.join (List.filteri (fun k _ -> k <> 100) evidence) in
+    let swapped = list (fun k -> if k = 100 then 101 else if k = 101 then 100 else k) in
+    let twice = V.State.join (evidence @ [step.(steps-1)]) in
+    let numbers k = List.nth step.(k) 3 in
+    let stale = List.mapi (fun i arg -> if i = 3 then numbers 99 else arg) step.(100) in
+    let answers = replay checker [list Fun.id;missing;swapped;twice;step.(100);stale] in
+    let bad = "inconsistent plan or queue trace" in
+    require (answers = List.mapi (Printf.sprintf "%d %s") ["steps accepted";bad;bad;bad;"steps accepted";bad])
+      (String.concat "; " answers)) models;
+  Printf.printf "Checked training with a state: %d steps of %d models have the five results of the ordinary program, for %d plans each\n"
+    steps (List.length models) (List.length places * List.length choices)
+
+let () = match Sys.argv with
+  | [|_;"ordinary";backend|] -> ordinary (backend = "Metal")
+  | _ -> checked Sys.argv.(1) (Array.mem "--require-metal" Sys.argv)

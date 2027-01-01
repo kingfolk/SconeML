@@ -36,7 +36,7 @@ let step = [%verified fun x target w b vw vb ->
    [queue](verified-plans.md#queue-evidence) and [memory](verified-plans.md#memory-of-a-run)
    evidence before advancing all four tensors together. A failed step must never supply state
    to the next one.
-5. [ ] **M100** With [proofs required](trusted-base.md#running-nothing-else), compare all five
+5. [x] **M100** With [proofs required](trusted-base.md#running-nothing-else), compare all five
    results after each of 200 steps against an ordinary program in a separate process. Cover all
    four placements with fusion and reuse independently on and off. In a separate Metal run,
    read the state only at the end, verify the same final bits and check the trace for zero
