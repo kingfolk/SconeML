@@ -99,7 +99,10 @@ let rec term scope e =
      | "matmul",[a;b] -> list ["matmul";term scope a;term scope b]
      | "sum",[a] -> list ["sum";term scope a]
      | "transpose",[a] -> list ["transpose";term scope a]
-     | _ -> fail ~loc ("a verified program has +, -, *, min and max of two tensors, matmul, sum, transpose, reshape, broadcast and its own functions, not " ^ f))
+     | "grad",[loss;{pexp_desc=Pexp_ident {txt=Lident w;_};_}] when List.mem w scope ->
+       list ["grad";term scope loss;w]
+     | "grad",_ -> fail ~loc "a verified program takes the gradient for one of its inputs by name, such as grad loss w"
+     | _ -> fail ~loc ("a verified program has +, -, *, min and max of two tensors, matmul, sum, transpose, reshape, broadcast, grad and its own functions, not " ^ f))
   | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let and local functions"
 
 let program e = match e.pexp_desc with

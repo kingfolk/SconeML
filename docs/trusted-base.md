@@ -23,6 +23,10 @@ single `+`, `-`, `*`, `min` and `max` gives, and [Semantics.lean](../proof/Scone
 `sum` and `matmul` use them. So the theorem says which bits the program returns, for stages on the host,
 on the device, and in a plan with both. Only the bits of a NaN are open: all NaNs are one number.
 
+A program can have a [gradient](verified-plans.md#gradients). Then its value is that of the nodes that
+[Gradient.lean](../proof/Scone/Gradient.lean) defines for it. A separate theorem, `gradient_exact`, says that these
+nodes compute the derivatives [if nothing is rounded](gradients.md#what-is-proven-about-it).
+
 For f32, `verified` has a hypothesis with the name `Rounds`: a single `+`, `-` or `*` of `float` on the device
 gives the bits of the definition. This is A15 below. There is none for the host, where the
 [proof](verified-plans.md#host-stages) starts from floats of 64 bits (A13 and A14), and none for `min` and `max`
@@ -88,6 +92,8 @@ calls the C ABI directly.
 ## Not covered
 
 The statement is about programs of the [accepted form](verified-plans.md#programs) with i32 or
-f32 numbers, one run at a time. It does not say how far an f32 result is from the exact one, and
-it says nothing about f16, sessions, compute kernels, gradients, the
+f32 numbers, one run at a time. It does not say how far an f32 result is from the exact one, also not
+for a gradient, and nothing about what happens over many steps of training, such as whether the loss gets
+smaller. It says nothing about f16, sessions, compute kernels, gradients
+[without a definition](verified-plans.md#gradients), the
 CPU backend for ordinary programs, or how long a run takes and whether it ends.

@@ -30,7 +30,7 @@ let step = [%verified fun x target w ->
    dot product of the gradient and any input direction with the forward derivative in that
    direction. Separately specify the f32 bits of the reverse pass with the
    [rounding rules of 1.1](verified-plans.md#f32).
-4. [ ] **M94** Keep `grad` in the [source evidence](verified-plans.md#translation-validation).
+4. [x] **M94** Keep [`grad`](verified-plans.md#gradients) in the [source evidence](verified-plans.md#translation-validation).
    Have Lean check the generated graph against the reverse pass and include it in the
    [whole-run theorem](trusted-base.md#the-statement). Reject a missing contribution, a wrong
    transpose or a changed order of additions. Replay the evidence with the matching checker.

@@ -2,6 +2,12 @@
 
 ## 1.2.0 (in development)
 
+- [Checked programs](docs/verified-plans.md#gradients) can have `grad loss w`, for losses with `+`, `-`, `*`, `sum` and
+  `matmul`. The checker builds the gradient from the text by its own definition and compares each node, so an error in
+  the gradients of the builder leads to a rejection. Until now it could only check a graph with the
+  gradient already in it, without knowing what was meant. The theorem about a whole run covers these programs.
+- The evidence has a new protocol, `scone13`, since its programs can have gradients. The checker belongs to one version
+  of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.2.0.
 - Lean defines the [graph of a program](docs/verified-plans.md#the-graph-of-a-program), not only its value: which
   results are shared and in which order the operations come. A gradient depends on both. It is proven that the graph
   has the value of the program, and `sconeml-proof graph` prints it.

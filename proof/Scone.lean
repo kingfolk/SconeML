@@ -5,6 +5,7 @@ import Scone.Source
 import Scone.Tape
 import Scone.Gradient
 import Scone.Forward
+import Scone.Meaning
 import Scone.Exact
 import Scone.Derivative
 import Scone.Plan

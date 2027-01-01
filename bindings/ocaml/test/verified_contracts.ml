@@ -294,36 +294,50 @@ let random_programs numbers total =
     close_program p
   done
 
-(* The reverse pass of Gradient.lean and that of the builder in C++ add the same nodes in the
-   same order, and both have no nodes without a loss of one number. The programs have only
-   operations that the definition covers. Any value of the program can be used several times. *)
-let gradient_graphs () =
+(* Programs with a gradient. The reverse pass of Gradient.lean and that of the builder in C++ add
+   the same nodes in the same order, which `check` compares for each text, and a checked plan
+   gives the bits of the ordinary program. The random programs have only operations that
+   the definition covers. Any value of the program can be used several times. *)
+let numbers = [|"w",1.;"c",1.5;"s",1.;"t",0x1p-24|]
+let gradient_programs () =
   let text_of signature body = Printf.sprintf "(program (%s) %s)"
     (String.concat " " (Array.to_list (Array.map fst signature))) body in
-  let used = ref 0 in
-  let same signature body definition =
+  let used = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
+  let int = Random.State.int state in
+  let same ?(places=V.[Host,Host]) ?options name signature source definition =
     let p = Kernel.compile F32 signature definition in
     Fun.protect ~finally:(fun () -> close_program p) (fun () ->
-      let plan = V.compile ~checker p in
-      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
-        let graph = List.nth (V.evidence plan) 2 in
-        (* Only the gradient of an input that the loss does not use has this constant. *)
-        if not (List.mem "1:0" (String.split_on_char ',' graph)) then incr used;
-        same_graph (text_of signature body) graph)) in
-  let model = [|"x",[|4;3|];"target",[|4;1|];"w",[|3;1|]|] and numbers = Array.map (fun x -> x,[||]) [|"w";"c";"s";"t"|] in
-  let error = "(sub (matmul (var x) (var w)) (var target))" in
-  same model (Printf.sprintf "(let ((error %s)) (let ((loss (sum (mul (var error) (var error))))) %s))" error
-      "(sub (var w) (mul (f32 3d4ccccd) (grad (var loss) w)))")
-    [%scone fun x target w -> let error = matmul x w - target in let loss = sum (error*error) in w - 0.05*grad loss w];
-  same model (Printf.sprintf "(grad (sum (mul %s %s)) w)" error error)
-    [%scone fun x target w -> grad (sum ((matmul x w - target) * (matmul x w - target))) w];
-  same model "(grad (sum (var x)) w)" [%scone fun x target w -> let _ = target in grad (sum x) w];
-  same numbers "(let ((a (mul (var w) (var c)))) (grad (add (mul (var a) (var s)) (mul (var a) (var t))) w))"
-    [%scone fun w c s t -> let a = w*c in grad (a*s + a*t) w];
-  same numbers "(grad (add (mul (mul (var w) (var c)) (var s)) (mul (mul (var w) (var c)) (var t))) w)"
-    [%scone fun w c s t -> grad ((w*c)*s + (w*c)*t) w];
-  let state = Random.State.make [|91+Generated_sources.seed|] in
-  let int = Random.State.int state in
+      let inputs = Array.map (fun (name,shape) -> name,tensor_f32 ~shape
+        (Array.init (Array.fold_left ( * ) 1 shape) (fun _ -> match int 40 with
+          | 0 -> -0. | 1 -> 1e-30 | 2 -> 1e30
+          | _ -> Float.of_int (int 2001 - 1000) /. 300.))) signature in
+      let oracle = execute p inputs in
+      check ~configs:places ?options ~source F32 name p inputs (shape oracle) (bits oracle)) in
+  let model = [|"x",[|4;3|];"target",[|4;1|];"w",[|3;1|]|] and scalars = Array.map (fun (x,_) -> x,[||]) numbers in
+  List.iter (fun (name,signature,source,definition) -> same ~places:configs name signature source definition) [
+    "a step of the linear model",model,
+      [%verified fun x target w -> let error = matmul x w - target in let loss = sum (error*error) in w - 0.05*grad loss w],
+      [%scone fun x target w -> let error = matmul x w - target in let loss = sum (error*error) in w - 0.05*grad loss w];
+    "the same without names",model,
+      [%verified fun x target w -> grad (sum ((matmul x w - target) * (matmul x w - target))) w],
+      [%scone fun x target w -> grad (sum ((matmul x w - target) * (matmul x w - target))) w];
+    "the gradient for a left operand",model,
+      [%verified fun x target w -> let y = matmul x w in x - grad (sum ((y - target) * y)) x],
+      [%scone fun x target w -> let y = matmul x w in x - grad (sum ((y - target) * y)) x];
+    "an input without influence",model,
+      [%verified fun x target w -> let _ = target in grad (sum x) w],[%scone fun x target w -> let _ = target in grad (sum x) w];
+    "a gradient in a function",model,
+      [%verified fun x target w -> let step f w = let e = f - target in w - grad (sum (e*e)) w in step (matmul x w) w],
+      [%scone fun x target w -> let step f w = let e = f - target in w - grad (sum (e*e)) w in step (matmul x w) w];
+    "other operations beside the input",model,
+      [%verified fun x target w -> let y = max 0. (transpose ~axes:[|1;0|] (transpose x)) in
+        grad (sum (matmul y w - target * sum ~axis:0 target)) w],
+      [%scone fun x target w -> let y = max 0. (transpose ~axes:[|1;0|] (transpose x)) in
+        grad (sum (matmul y w - target * sum ~axis:0 target)) w];
+    "a shared value",scalars,
+      [%verified fun w c s t -> let a = w*c in grad (a*s + a*t) w],[%scone fun w c s t -> let a = w*c in grad (a*s + a*t) w];
+    "a value written twice",scalars,
+      [%verified fun w c s t -> grad ((w*c)*s + (w*c)*t) w],[%scone fun w c s t -> grad ((w*c)*s + (w*c)*t) w]];
   for index = 1 to 150 do
     let m = 1 + int 4 and n = 1 + int 4 in
     let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|]|] in
@@ -358,6 +372,7 @@ let gradient_graphs () =
     let loss = Array.length !pool - 1 in
     let inputs = List.sort_uniq compare (snd !pool.(loss)) in
     let w = if inputs = [] || int 8 = 0 then int (Array.length signature) else List.nth inputs (int (List.length inputs)) in
+    if List.mem w inputs then incr used;
     let step = int 2 = 0 in
     let names = Array.map fst signature in
     let define builder =
@@ -369,10 +384,94 @@ let gradient_graphs () =
     let body = if step then Printf.sprintf "(sub %s %s)" (name w) g else g in
     let _,body = List.fold_left (fun (i,body) (text,_) -> i-1,Printf.sprintf "(let ((v%d %s)) %s)" i text body)
       (loss,body) !made in
-    try same signature body (Kernel.make names define)
+    let places = if metal && index mod 8 = 0 then [List.nth configs (index/8 mod 4)] else V.[Host,Host] in
+    let definition = Kernel.make names define in
+    try same ~places ~options:[List.nth options (index mod 4)] "a random gradient" signature
+      (V.source (text_of signature body) definition) definition
     with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
   require (!used > 75) (Printf.sprintf "only %d losses use the input" !used)
+
+(* Backward passes that were written by hand, for the text of a gradient. The ones that the
+   definition gives are accepted. The others are wrong in one place, or only add the
+   contributions in another order, which can change the last bit. *)
+let gradient_graphs () =
+  let judge what signature source ~right wrong =
+    let plan = V.compile_source ~checker F32 signature source in
+    let text = List.nth (V.evidence plan) 1 in
+    V.close plan;
+    let compile definition = V.close (V.compile_source ~checker F32 signature (V.source text definition)) in
+    compile right;
+    List.iter (fun (name,definition) -> match compile definition with
+      | () -> failwith (Printf.sprintf "%s with %s was accepted" what name)
+      | exception Invalid_argument reason ->
+        require (String.starts_with ~prefix:"independent checker rejected scone13 evidence: inconsistent" reason) reason) wrong in
+  (* A square matrix fits with and without its transpose. *)
+  let model = [|"x",[|3;3|];"y",[|3;1|];"w",[|3;1|]|] in
+  let linear = [%verified fun x y w -> let e = matmul x w - y in let loss = sum (e*e) in w - 0.05*grad loss w] in
+  judge "the linear model" model linear
+    ~right:[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*e + g*e)] [
+    "one contribution",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*e)];
+    "twice one contribution",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (2.*(g*e))];
+    "no transpose",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in let _ = transpose x in w - 0.05*matmul x (g*e + g*e)];
+    "the identity as a transpose",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose ~axes:[|0;1|] x) (g*e + g*e)];
+    "another seed",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 2. in w - 0.05*matmul (transpose x) (g*e + g*e)];
+    "a step upwards",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w + 0.05*matmul (transpose x) (g*e + g*e)];
+    "the error for the input",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*y + g*y)];
+    "the gradient for the other matrix",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;1|] 1. in let _ = transpose x in w - sum (matmul (g*e + g*e) (transpose w))]];
+  let scalars = Array.map (fun (x,_) -> x,[||]) numbers in
+  let shared = [%verified fun w c s t -> let a = w*c in grad (a*s + a*t) w]
+  and repeated = [%verified fun w c s t -> grad ((w*c)*s + (w*c)*t) w] in
+  judge "the shared value" scalars shared
+    ~right:[%scone fun w c s t -> let a = w*c in let _ = a*s + a*t in let g = 1. in (g*t + g*s)*c] [
+    "another order",[%scone fun w c s t -> let a = w*c in let _ = a*s + a*t in let g = 1. in (g*s + g*t)*c];
+    "the gradient of the other program",[%scone fun w c s t -> let a = w*c in let _ = a*s + a*t in let g = 1. in (g*t)*c + (g*s)*c];
+    "the other program",[%scone fun w c s t -> grad ((w*c)*s + (w*c)*t) w];
+    "only the last use",[%scone fun w c s t -> let a = w*c in let _ = a*s + a*t in let g = 1. in (g*t)*c]];
+  judge "the repeated value" scalars repeated
+    ~right:[%scone fun w c s t -> let _ = (w*c)*s + (w*c)*t in let g = 1. in (g*t)*c + (g*s)*c] [
+    "another order",[%scone fun w c s t -> let _ = (w*c)*s + (w*c)*t in let g = 1. in (g*s)*c + (g*t)*c];
+    "the other program",[%scone fun w c s t -> let a = w*c in grad (a*s + a*t) w]];
+  judge "a difference" scalars [%verified fun w c s t -> let _ = s+t in grad (c - w) w]
+    ~right:[%scone fun w c s t -> let _ = s+t in let _ = c-w in let g = 1. in g*(-1.)] [
+    "the sign of the left operand",[%scone fun w c s t -> let _ = s+t in let _ = c-w in let g = 1. in let _ = g*(-1.) in g]];
+  judge "an input without influence" scalars [%verified fun w c s t -> let _ = s+t in grad (c*c) w]
+    ~right:[%scone fun w c s t -> let _ = w+s+t in let _ = s+t in let _ = c*c in let _ = 1. in 0.] [
+    "a negative zero",[%scone fun w c s t -> let _ = w in let _ = s+t in let _ = c*c in let _ = 1. in -0.]];
+  (* A gradient that is there in the builder, and has no definition in Lean. *)
+  let message = "a verified program has no such gradient: " in
+  List.iter (fun source -> match V.compile_source ~checker F32 model source with
+    | exception Invalid_argument text when String.starts_with ~prefix:message text -> ()
+    | exception e -> failwith (Printexc.to_string e)
+    | _ -> failwith "a gradient without a definition") [
+    [%verified fun x y w -> let _ = y in grad (sum (max 0. (matmul x w))) w];
+    [%verified fun x y w -> let _ = y in grad (sum (transpose (matmul x w))) w];
+    [%verified fun x y w -> grad (sum (sum ~axis:0 (matmul x w - y))) w];
+    [%verified fun x y w -> let e = matmul x w - y in grad (sum (e*e)) e];
+    [%verified fun x y w -> let _ = y in grad (sum (x*w)) w];
+    [%verified fun x y w -> let _ = y in let g = grad (sum (x*x)) x in matmul (grad (sum (g*max g 0.)) x) w]];
+  (* Every number of the evidence counts, also in the backward pass. These two programs have
+     no node twice, since either of two such nodes would do. *)
+  List.iter (fun (signature,source) ->
+    let plan = V.compile_source ~checker F32 signature source in
+    let args = Array.of_list (V.evidence plan) in
+    let stages = (Array.length args - 5)/3 in
+    (* Another free slot can be as good, as in `evidence`. *)
+    replay_mutations plan ~exempt:(fun i changed -> i >= 5 && i < 5+stages &&
+      match String.split_on_char ':' args.(i),String.split_on_char ':' changed with
+      | _::_::_::before::_,_::_::_::after::_ -> before <> after
+      | _ -> false);
+    V.close plan)
+    [model,[%verified fun x y w -> let e = matmul x w - y in w - 0.05*grad (sum (e*y)) w];scalars,shared]
 
 (* Random programs that were written as OCaml text, see source_generator.ml. *)
 let generated () =
@@ -824,7 +923,7 @@ let rejections () =
   let old = Filename.temp_file "scone-compile-only" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove old) (fun () ->
     Out_channel.with_open_text old (fun out ->
-      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone12 accepted\"\n");
+      output_string out "#!/bin/sh\nread id sizes\necho \"$id scone13 accepted\"\n");
     Unix.chmod old 0o700;
     let c = V.compile ~checker:old p in
     Fun.protect ~finally:(fun () -> V.close c) (fun () ->
@@ -887,7 +986,7 @@ let () =
   if Array.mem "--require-metal" Sys.argv then require metal "Metal unavailable";
   let parts = ["sizes",sizes; "programs-1",programs 0; "programs-2",programs 1;
     "random",(fun () -> random_programs words 160);
-    "generated",generated; "gradients",gradient_graphs;
+    "generated",generated; "gradients",(fun () -> gradient_programs (); gradient_graphs ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in

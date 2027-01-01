@@ -79,6 +79,34 @@ private def limit := Term.binary (.each .maximum)
   nodes ⟨["w"], .grad (mul (v "w") (v "w")) "w"⟩ [[]]
 #guard !accepted (.bind [("w", mul (v "w") (v "w"))] (.grad (v "w") "w")) [[]]
 
+-- The check finds each node of the definition in a given graph. A graph with one more node
+-- is fine. One contribution, both in another order or those of the other program are not.
+private def drawn (p : Program) (inputs : List Shape) (change : List Node → List Node := id) : Graph :=
+  match p.graph 32 .f32 inputs with
+  | some g => { g with nodes := change g.nodes }
+  | none => ⟨.f32, inputs, 0, []⟩
+private def replaced (i : Nat) (n : Node) (ns : List Node) := ns.set i n
+#guard checkSource (drawn shared four) shared && checkSource (drawn repeated four) repeated
+#guard checkSource (drawn shared four (· ++ [.constant 7])) shared
+#guard !checkSource (drawn shared four) repeated && !checkSource (drawn repeated four) shared
+#guard (drawn shared four).nodes[11]? == some (.binary (.each .add) 9 10)
+#guard !checkSource (drawn shared four (replaced 11 (.binary (.each .add) 10 9))) shared
+#guard !checkSource (drawn shared four (replaced 12 (.binary (.each .mul) 9 1))) shared
+#guard !checkSource (drawn shared four (replaced 8 (.constant 0x40000000))) shared
+-- A product written twice can be one node, in the loss and in its gradient.
+#guard checkSource ⟨.f32, four, 13, [.input 0, .input 1, .input 2, .input 3, .binary (.each .mul) 0 1,
+  .binary (.each .mul) 4 2, .binary (.each .mul) 4 3, .binary (.each .add) 5 6, .constant one,
+  .binary (.each .mul) 8 3, .binary (.each .mul) 9 1, .binary (.each .mul) 8 2, .binary (.each .mul) 11 1,
+  .binary (.each .add) 10 12]⟩ repeated
+-- A transpose of a square matrix has to be there.
+private def product : Program := ⟨["x", "w"], .grad (sum (.binary .matmul (v "x") (v "w"))) "w"⟩
+private def matrices : List Shape := [[2, 2], [2, 2]]
+#guard (drawn product matrices).nodes.drop 6 == [.unary (.transpose [1, 0]) 0, .binary .matmul 6 5]
+#guard checkSource (drawn product matrices) product
+#guard !checkSource (drawn product matrices (replaced 7 (.binary .matmul 0 5))) product
+#guard !checkSource (drawn product matrices (replaced 6 (.unary (.transpose [0, 1]) 0))) product
+#guard !checkSource (drawn product matrices (replaced 7 (.binary .matmul 5 6))) product
+
 -- The text has the loss and the name.
 #guard Program.text shared == "(program (w c s t) (let ((a (mul (var w) (var c)))) " ++
   "(grad (add (mul (var a) (var s)) (mul (var a) (var t))) w)))"

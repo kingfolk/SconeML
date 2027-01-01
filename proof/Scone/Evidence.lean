@@ -1,4 +1,4 @@
-import Scone.Forward
+import Scone.Meaning
 import Scone.Text
 import Scone.Rounding
 
@@ -257,6 +257,8 @@ stages may fail.
 The value is that of the definition in Semantics.lean and Float.lean, for i32 and f32
 numbers. So for f32 the result has these bits, on the host and on the device and in a
 plan that uses both. Only the bits of a NaN are open: all of them are one number here.
+If the program has a gradient, its value is that of the nodes in Gradient.lean, of which
+Derivative.lean proves that they compute the derivatives without rounding.
 
 The hypothesis `Rounds` is about the device: a single `+`, `-` or `*` of float gives what
 the definition says. For i32 it says nothing. The host needs no such hypothesis, since
