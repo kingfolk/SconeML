@@ -27,6 +27,11 @@ struct QueueTrace;
 // destruction, then collect the event stream.
 // No thread-local state: OCaml may resume the run on a different thread.
 std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const>);
+// Host reads and writes of a run wait for all of its launches. If overlap is
+// allowed, a read waits only until the last launch that stores to the buffer
+// has completed, and a write until the last one that uses it has. Launches
+// before that one complete first, and later ones can run meanwhile.
+void allowOverlap(QueueTrace &, bool);
 void finishQueue(QueueTrace &);
 // Takes buffers out of a run, so that they stay when it ends. After a finished
 // run, the contents of each have a number, which no other contents ever get.

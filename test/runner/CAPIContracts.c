@@ -23,10 +23,14 @@ static void queue_trace(void) {
   assert(!trace);
   ok(sconeml_queue_trace_create(&b, 1, &trace, &e));
   uint32_t x = 7, out = 0;
+  bad(sconeml_queue_trace_overlap(NULL, 1, &e));
+  ok(sconeml_queue_trace_overlap(trace, 1, &e));
   ok(sconeml_buffer_write(b, 0, &x, 1, &e));
+  ok(sconeml_queue_trace_overlap(trace, 0, &e));
   ok(sconeml_buffer_read(b, 0, &out, 1, &e));
   assert(out == x);
   ok(sconeml_queue_trace_finish(trace, &e));
+  assert(sconeml_queue_trace_overlap(trace, 1, &e) == SCONEML_EXECUTION_ERROR);
   const char *events = NULL;
   assert(sconeml_queue_trace_events(trace, &events, &e) ==
              SCONEML_EXECUTION_ERROR &&

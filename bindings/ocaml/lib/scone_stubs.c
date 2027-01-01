@@ -685,6 +685,14 @@ CAMLprim value scone_trace_finish(value v) {
   check(s, &e);
   CAMLreturn(Val_unit);
 }
+CAMLprim value scone_trace_overlap(value v, value enabled) {
+  CAMLparam2(v, enabled);
+  sconeml_error e;
+  check(sconeml_queue_trace_overlap(owner(v, &trace_ops), Bool_val(enabled),
+                                    &e),
+        &e);
+  CAMLreturn(Val_unit);
+}
 CAMLprim value scone_trace_keep(value v, value buffers) {
   CAMLparam2(v, buffers);
   sconeml_queue_trace *trace = owner(v, &trace_ops);

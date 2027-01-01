@@ -1051,6 +1051,7 @@ module Verified = struct
   external trace_new : unit -> trace = "scone_trace_new"
   external trace_start : trace -> B.owner array -> unit = "scone_trace_start"
   external trace_finish : trace -> unit = "scone_trace_finish"
+  external trace_overlap : trace -> bool -> unit = "scone_trace_overlap"
   external trace_keep : trace -> B.owner array -> unit = "scone_trace_keep"
   external trace_events : trace -> string = "scone_trace_events"
   external snapshot : program_owner -> bool -> string = "scone_graph"
@@ -1574,17 +1575,20 @@ module Verified = struct
       | Some memory -> { B.memory;count=memory.B.size/C.element_size element;code=B.code element }
       | None -> B.create element size) sizes
 
-  (* One run: copy the inputs, run the stages, read the results in order. Each has a slot. *)
-  let run_stages numbers code slots inputs results =
+  (* One run: copy the inputs, run the stages, read the results in order. Each has a slot.
+     A read or write of the host waits for the launches that it conflicts with, and other
+     stages of the GPU can run while the host computes. [overlap] says so to the recorder.
+     All of them have completed before the results are read. *)
+  let run_stages ?(overlap=ignore) numbers code slots inputs results =
     List.iter (fun (slot,data) -> B.copy_in slots.(slot) 0 data) inputs;
+    overlap true;
     List.iter (fun (s,k) ->
-      (* Reads and writes of the host drain this plan. Consecutive GPU stages
-         can stay in flight together on the ordered device queue. *)
       let sources = List.map (fun (slot,_) -> slots.(slot)) s.sources and output = slots.(s.dst) in
       match k with
       | Host_loop -> host numbers s sources output
       | Empty_grid -> assert (s.groups=0)
       | Metal_grid grid -> launch grid s sources output) code;
+    overlap false;
     List.map (fun (slot,result) -> B.copy_out slots.(slot) 0 result) results
 
   (* The proofs say which bits a program returns, if a single operation of the device follows
@@ -1785,7 +1789,7 @@ module Verified = struct
       let results = List.map (fun result ->
         p.slots.(result),Array1.create char c_layout (C.element_size element * elements (shape result))) reads in
       trace_start run (handles (all slots));
-      let results = run_stages numbers p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
+      let results = run_stages ~overlap:(trace_overlap run) numbers p.code slots (List.map (fun (slot,(x : 'p tensor)) -> slot,x.data) inputs) results in
       trace_finish run;
       let stay = keeps @ List.filter (fun slot -> not (List.mem slot keeps)) given in
       if stay <> [] then trace_keep run (handles stay);

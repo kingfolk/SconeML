@@ -429,6 +429,14 @@ sconeml_status sconeml_queue_trace_create(sconeml_buffer *const *buffers,
                                           sconeml_error *) SCONEML_NOEXCEPT;
 sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *,
                                           sconeml_error *) SCONEML_NOEXCEPT;
+/* Host reads and writes of the buffers wait for all launches of the run. With
+   enabled != 0, a read waits only for the launches up to the last one that
+   stores to the buffer, and a write for those up to the last one that uses it.
+   The host can then compute one stage while the device runs another. Set it
+   back to 0 before the results are read, which requires that all work of the
+   run has completed. */
+sconeml_status sconeml_queue_trace_overlap(sconeml_queue_trace *, int enabled,
+                                           sconeml_error *) SCONEML_NOEXCEPT;
 /* Takes buffers out of the trace, so that they can stay and enter a later one.
    After successful finish, the contents of each have a number in the events,
    which every later write takes away. A run that did not finish gives its

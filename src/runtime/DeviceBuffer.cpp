@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -203,11 +204,19 @@ void waitForReaders(Memory &m, Lock &lock) {
 // room for 128 stages with up to 8 sources, 64 inputs and 65 buffers, which can
 // all be kept before and after the run.
 struct QueueTrace {
-  static constexpr size_t MaxStages = 128, MaxSources = 8, MaxWords = 8192;
+  static constexpr size_t MaxStages = 128, MaxSources = 8, MaxWords = 8192,
+                          MaxSlots = 65;
+  struct Launch {
+    std::shared_ptr<Submission> submission;
+    std::bitset<MaxSlots> uses;
+    size_t output;
+  };
   std::vector<uint64_t> log; // kind, number of fields, fields
   size_t live = 0;
   bool invalid = false, sealed = false;
-  Submissions pending;
+  // Whether a host access waits only for the launches that it conflicts with.
+  bool overlap = false;
+  std::vector<Launch> pending; // in order, without the recorded completions
 
   QueueTrace() {
     log.reserve(MaxWords);
@@ -241,13 +250,16 @@ struct QueueTrace {
         submission->order + 1, uses.back().buffer->slot, grid.groups[0],
         grid.groups[1],        grid.groups[2],           grid.threads[0],
         grid.threads[1],       grid.threads[2]};
+    Launch launch{submission, {}, uses.back().buffer->slot};
+    for (const auto &use : uses)
+      launch.uses.set(use.buffer->slot);
     size_t count = 8;
     for (const auto &use : uses.first(uses.size() - 1)) {
       fields[count++] = use.buffer->slot;
       fields[count++] = ticket(use.buffer->memory->writer);
     }
     record('g', std::span(fields).first(count));
-    pending.push_back(submission);
+    pending.push_back(std::move(launch));
   }
   // Sources of one run, then one other slot of the same run.
   static bool expects(std::span<const BufferUse> uses) {
@@ -260,23 +272,52 @@ struct QueueTrace {
            });
   }
 
-  // Only receipts from this run. Preserve the first failing submission even
-  // if its destination was subsequently reused.
-  void complete(Lock &lock) {
-    finishAll(pending, lock);
-    for (const auto &s : pending) {
-      if (!s->error.empty()) {
+  // Waits for the first launches, and for nothing outside of this run.
+  void wait(size_t count, Lock &lock) {
+    if (count)
+      finish(pending[count - 1].submission, lock);
+    for (size_t i = 0; i < count; ++i)
+      finish(pending[i].submission, lock);
+  }
+  // Records that the first launches completed. Preserve the first failing
+  // submission even if its destination was subsequently reused.
+  void complete(size_t count, Lock &lock) {
+    wait(count, lock);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &s = *pending[i].submission;
+      if (!s.error.empty()) {
         invalid = true;
-        throw std::runtime_error(s->error);
+        throw std::runtime_error(s.error);
       }
-      record('c', {s->order + 1});
+      record('c', {s.order + 1});
     }
-    pending.clear();
+    pending.erase(pending.begin(), pending.begin() + count);
+  }
+  void complete(Lock &lock) { complete(pending.size(), lock); }
+  // Before the host reads the slot, or writes it. Completions are recorded in
+  // the order of the launches, so this also waits for those before the last one
+  // that it conflicts with. The device gets all launches before the host goes
+  // on, since others can still wait in a command that is not committed.
+  void access(size_t slot, bool write, Lock &lock) {
+    if (!overlap)
+      return complete(lock);
+    if (pending.empty())
+      return;
+    if (const auto work = pending.back().submission->work) {
+      lock.unlock();
+      work->flush();
+      lock.lock();
+    }
+    const auto last = std::find_if(
+        pending.rbegin(), pending.rend(), [&](const Launch &launch) {
+          return launch.output == slot || (write && launch.uses.test(slot));
+        });
+    complete(size_t(pending.rend() - last), lock);
   }
 };
 
 std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const> buffers) {
-  if (buffers.empty() || buffers.size() > 65)
+  if (buffers.empty() || buffers.size() > QueueTrace::MaxSlots)
     throw std::invalid_argument("expected 1 to 65 private queue slots");
   auto trace = std::make_shared<QueueTrace>();
   Lock lock(runtime().mutex);
@@ -296,6 +337,13 @@ std::shared_ptr<QueueTrace> traceQueue(std::span<DeviceBuffer *const> buffers) {
     }
   }
   return trace;
+}
+
+void allowOverlap(QueueTrace &trace, bool allowed) {
+  Lock lock(runtime().mutex);
+  if (trace.sealed)
+    throw std::runtime_error("verified queue already finished");
+  trace.overlap = allowed;
 }
 
 void finishQueue(QueueTrace &trace) {
@@ -320,7 +368,7 @@ void keepBuffers(QueueTrace &trace, std::span<DeviceBuffer *const> buffers) {
       throw std::invalid_argument("expected distinct slots of the queue");
   }
   // A run that failed may still read them.
-  finishAll(trace.pending, lock);
+  trace.wait(trace.pending.size(), lock);
   const bool finished = trace.sealed && !trace.invalid;
   trace.invalid = !finished;
   for (auto *b : buffers)
@@ -391,7 +439,7 @@ void DeviceBuffer::read(size_t offset, std::span<std::byte> out) const {
   if (trace) {
     if (offset || trace->sealed)
       throw std::runtime_error("unexpected verified queue read");
-    trace->complete(lock);
+    trace->access(slot, false, lock);
     trace->record('r', {slot, out.size(),
                         memory ? QueueTrace::ticket(memory->writer) : 0});
   }
@@ -415,8 +463,9 @@ void DeviceBuffer::write(size_t offset, std::span<const std::byte> in) {
       trace->invalid = true;
       throw std::runtime_error("unexpected verified queue write");
     }
-    // A host stage without sources has no read that waits for the device.
-    trace->complete(lock);
+    // Also for the launches that read the slot. So its memory is idle below,
+    // and stays the same for the whole run.
+    trace->access(slot, true, lock);
   }
   if (!in.empty() && in.size() == bytes) {
     auto &r = runtime();

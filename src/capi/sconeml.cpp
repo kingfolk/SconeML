@@ -965,6 +965,14 @@ sconeml_status sconeml_queue_trace_finish(sconeml_queue_trace *trace,
     sconeml::runtime::finishQueue(*trace->value);
   });
 }
+sconeml_status sconeml_queue_trace_overlap(sconeml_queue_trace *trace,
+                                           int enabled,
+                                           sconeml_error *e) noexcept {
+  return call(e, [&] {
+    require(trace, "queue trace is required");
+    sconeml::runtime::allowOverlap(*trace->value, enabled != 0);
+  });
+}
 sconeml_status sconeml_queue_trace_keep(sconeml_queue_trace *trace,
                                         sconeml_buffer *const *buffers,
                                         size_t count,
