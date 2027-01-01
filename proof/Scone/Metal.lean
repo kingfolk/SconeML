@@ -397,10 +397,9 @@ def Shader.thread (s : Shader) (sources : Nat → Range) (output : Range) (rows 
         finish s.sources sources output out r (sums.zip (vs.map fun v => convert out (compute .add v zero)))
   else .done
 
--- All threads of a grid at the same time, see `Threads.step`.
-def Shader.run (s : Shader) (sources : Nat → Range) (output : Range) (grid : Grid)
-    (turns : List Nat) (m : Flat (Cell t.Number)) : Option (Flat (Cell t.Number)) :=
-  Threads.run ⟨m, grid.gx * grid.tx, s.thread sources output grid.gy⟩ turns
+-- All threads of a grid.
+def Shader.work (s : Shader) (sources : Nat → Range) (output : Range) (grid : Grid) : Work (Cell t.Number) :=
+  ⟨grid.gx * grid.tx, s.thread sources output grid.gy⟩
 
 -- The addresses that an expression reads, at most two for each number.
 def Expr.loads : {y : Ty} → Expr y → Nat
@@ -1242,39 +1241,38 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
     rw [← place]
     rw [result l member holds]
 
--- For every order of all loads and stores, no two threads race, and the output has
--- the values of the stage. All other memory stays as it is.
-theorem run_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : Range) (turns : List Nat)
+def area (s : Stage) (sources : Nat → Range) (output : Range) : Area := ⟨Loads s sources, Stores s output⟩
+
+-- Each thread of the stage has a meaning and stays in its own addresses, and together they
+-- leave the values of the stage in the output. All other memory stays as it is.
+theorem work_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : Range)
     (m : Flat (Cell t.Number)) (data : Nat → Nat → t.Number) (stored : Stored s sources m data)
     (bounded : s.Bounded) (room : Room s sources) (space : s.step.guard * s.out.cells ≤ output.length)
     (apart : ∀ k p i j, s.types[k]? = some p → i < s.limit k * p.cells → j < output.length →
-      (sources k).start + i ≠ output.start + j)
-    (enough : ∀ id < s.step.groups * width s.step.gpu, (shader t s).accesses ≤ turns.count id) :
-    ∃ m', (shader t s).run sources output s.step.grid turns m = some m' ∧
+      (sources k).start + i ≠ output.start + j) :
+    let work := (shader t s).work sources output s.step.grid
+    (area s sources output).Apart work.count ∧
+    (∀ i < work.count, (work.thread i).Within (Loads s sources i) (Stores s output i) m) ∧
+    ∀ m', work.Leaves (area s sources output) m m' →
       (∀ i < s.step.guard, m'.element s.out (output.start + i * s.out.cells) = some (s.out.round (s.value data i))) ∧
       ∀ a, a < output.start ∨ output.start + s.step.guard * s.out.cells ≤ a → m' a = m a := by
   have sound := thread_sound s sources output m data stored bounded room space
-  obtain ⟨m', run, own, rest⟩ := race_free (R := Loads s sources) (W := Stores s output)
-    ⟨m, s.step.groups * width s.step.gpu, (shader t s).thread sources output 1⟩
-    (by
-      rintro i j a hi hj ne ⟨e, inside, own, low, high⟩
-      have part := s.out.inside inside
-      constructor
-      · rintro ⟨k, l, p, type, below, low', high'⟩
-        have part' := p.inside below
-        exact apart k p (a - (sources k).start) (a - output.start) type (by omega) (by omega) (by omega)
-      · rintro ⟨e', _, own', low', high'⟩
-        by_cases same : e = e'
-        · exact ne (own.symm.trans (same ▸ own'))
-        · have := s.out.disjoint output.start same low high
-          omega)
-    (fun i hi => (sound i hi).1) turns
-    fun i hi => (thread_ends _ _ _ _ _).more (enough i hi)
-  refine ⟨m', run, fun e inside => ?_, fun a outside => ?_⟩
+  refine ⟨?_, fun i hi => (sound i hi).1, fun m' leaves => ⟨fun e inside => ?_, fun a outside => ?_⟩⟩
+  · rintro i j a hi hj ne ⟨e, inside, own, low, high⟩
+    have part := s.out.inside inside
+    constructor
+    · rintro ⟨k, l, p, type, below, low', high'⟩
+      have part' := p.inside below
+      exact apart k p (a - (sources k).start) (a - output.start) type (by omega) (by omega) (by omega)
+    · rintro ⟨e', _, own', low', high'⟩
+      by_cases same : e = e'
+      · exact ne (own.symm.trans (same ▸ own'))
+      · have := s.out.disjoint output.start same low high
+        omega
   · have launched := Nat.lt_of_lt_of_le (lane_covered s bounded e inside).1 bounded.launched
-    rw [Flat.element_congr _ _ _ _ fun a low high => own _ launched a ⟨e, inside, rfl, low, high⟩]
+    rw [Flat.element_congr _ _ _ _ fun a low high => leaves.own _ launched a ⟨e, inside, rfl, low, high⟩]
     exact (sound _ launched).2 e inside rfl
-  · refine rest a fun i _ ⟨e, inside, _, low, high⟩ => ?_
+  · refine leaves.rest a fun i _ ⟨e, inside, _, low, high⟩ => ?_
     have part := s.out.inside inside
     omega
 

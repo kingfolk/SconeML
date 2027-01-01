@@ -288,7 +288,8 @@ with its code, and the events of a run, and gives their text to the checker. If
 the checker accepts it, the program has its values for all inputs of the declared
 shapes, and the results that such a run returns are these values, in the order of the
 text: for every order of the loads and stores of all threads, whatever the memory held
-before, and also if some stages may fail.
+before, and also if some stages may fail. The host is one of these threads. It goes on
+while the device works, and waits only for what the trace says (`observed`).
 
 The values are those of the definition in Semantics.lean and Float.lean, for i32 and f32
 numbers. So for f32 the result has these bits, on the host and on the device and in a
@@ -306,9 +307,10 @@ and the comparison of `k_to_half` give what the definition says. For i32 it says
 The host needs no such hypothesis, since its sequence of binary64 operations and its
 conversions are proven to give these bits.
 
-The hypotheses `Printed` and `Complete` say that the binding holds the trees that
-it printed and that the device runs each thread of a grid to its end. What else is
-assumed is not visible here: see docs/trusted-base.md. -/
+The hypothesis `Printed` says that the binding holds the trees that it printed. A run that
+has not ended has no result. `Fair` says that the host and the device go on with each thread,
+and then every run without a failed stage ends. What else is assumed is not visible here: see
+docs/trusted-base.md. -/
 theorem verified (program : Program) (e : Evidence) (events : List Event)
     [Metal.Device] [Metal.Rounds e.graph.element]
     (source : e.program = some program) (plain : e.plain = true)
@@ -317,13 +319,13 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
       ∀ inputs : List (Datum (e.graph.element.Number)),
         inputs.map Datum.shape = e.graph.inputs →
         ∃ values, program.Means inputs values ∧ values.map Datum.shape = e.plan.results.map Prod.snd ∧
-          ∀ (held : Nat → Held) (turns : Nat → List Nat) (success : Nat → Bool)
-            (memory : Flat (Cell e.graph.element.Number)),
-            Printed e.graph.element held stages 1 → Complete e.graph.element turns stages 1 →
-            let result := process e.plan stages held turns (layout (blocks events)) success
-              inputs memory
-            (∀ vs, result = some vs → vs = values.map Datum.elements) ∧
-            (succeeds success stages 1 = true → result = some (values.map Datum.elements)) := by
+          ∀ (held : Nat → Held) (success : Nat → Bool) (memory : Flat (Cell e.graph.element.Number)),
+            Printed e.graph.element held stages 1 →
+            let run (turns : List (Nat × Nat)) := process e.plan stages held turns (layout (blocks events))
+              (observed stages inputs.length (accesses events)) success inputs memory
+            (∀ turns vs, run turns = some vs → vs = values.map Datum.elements) ∧
+            (succeeds success stages 1 = true → ∀ turns, Fair stages turns →
+              ∃ n, run ((List.range n).map turns) = some (values.map Datum.elements)) := by
   obtain ⟨f, events', plain', text, trace, valid⟩ := accepted_text _ _ accepted
   obtain rfl := Evidence.unique f e plain' plain text
   obtain rfl := trace_unique events' events trace
@@ -338,7 +340,8 @@ theorem verified (program : Program) (e : Evidence) (events : List Event)
     program_sound program f.graph f.plan f.code f.sources events' valid inputs
       ⟨shapes, element_of f.graph.element⟩
   obtain rfl := Option.some.inj (compiled.symm.trans compiled')
-  exact ⟨d, means, shape, sound⟩
+  have count : inputs.length = f.graph.inputs.length := by rw [← shapes, List.length_map]
+  exact ⟨d, means, shape, by rw [count]; exact sound⟩
 
 theorem accepted_sequence (args : List String) (accepted : judge ("steps" :: args) = .accepted) :
     ∃ (feed : Feed) (before : List Nat) (runs : List (List Event)) (e : Evidence), runs ≠ [] ∧ e.plain = true ∧

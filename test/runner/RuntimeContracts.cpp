@@ -999,6 +999,56 @@ void commands() {
     thread.join();
   require(!wrong, "launches from several threads");
 }
+// The host and the device use memory at the same time. Both read x. The device
+// stores to y, and the host to z. Neither sees anything of the other.
+void overlap() {
+  constexpr uint32_t n = 1024, groups = 8;
+  const kernel::KernelMetal mix(kernel::parseKernel(
+      "(kernel mix (group 32 1 1) (input x u32) (output y u32) (parameter n u32)"
+      " (var s (global_id 0)) (for i (u32 1) n (set s (add (mul s (u32 1664525))"
+      " (load x (rem i (length x)))))) (store y (global_id 0) s))"));
+  DeviceBuffer x(n * 4), y(32 * groups * 4), z(n * 4);
+  std::vector<uint32_t> values(n), own(n), expected(32 * groups);
+  for (uint32_t i = 0; i < n; ++i)
+    values[i] = i * 2654435761u + 1;
+  write(x, values);
+  auto run = [&](uint32_t length) {
+    DeviceBuffer *bound[] = {&x, &y};
+    const uint32_t parameters[] = {length};
+    mix.launch({bound, parameters, {groups, 1, 1}});
+  };
+  auto timed = [&](uint32_t length) {
+    runtime::DeviceTimer timer;
+    run(length);
+    return timer.finish().value();
+  };
+  uint32_t length = 1 << 12;
+  while (timed(length) < 20 && length < 1u << 28)
+    length *= 2;
+  for (uint32_t t = 0; t < expected.size(); ++t) {
+    expected[t] = t;
+    for (uint32_t i = 1; i <= length; ++i)
+      expected[t] = expected[t] * 1664525 + values[i % n];
+  }
+  int together = 0;
+  for (uint32_t round = 0; round < 20; ++round) {
+    y.clear();
+    const volatile auto *last =
+        reinterpret_cast<const uint32_t *>(y.contents().data()) + 32 * groups - 1;
+    run(length);
+    for (uint32_t k = 0; k < 20; ++k) {
+      for (uint32_t i = 0; i < n; ++i)
+        own[i] = values[i] ^ (round * 64 + k);
+      write(z, own);
+      require(read<uint32_t>(x) == values, "the host read other numbers");
+      require(read<uint32_t>(z) == own, "the host lost its own numbers");
+    }
+    together += *last == 0;
+    require(read<uint32_t>(y) == expected, "the device read other numbers");
+    require(read<uint32_t>(z) == own, "the device changed another buffer");
+  }
+  require(together > 10, "the host and the device took turns");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -1021,9 +1071,10 @@ int main(int argc, char **argv) {
     if (metal) {
       device();
       commands();
+      overlap();
     }
     std::cout << "Runtime: contents, waiting, failures, pooling, tuning, "
-                 "device chains and shared commands passed; Metal="
+                 "device chains, shared commands and overlap passed; Metal="
               << metal << '\n';
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

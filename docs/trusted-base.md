@@ -13,10 +13,12 @@ plan with its instructions and Metal sources, and the events of one run, as the 
 them. If the checker accepts their text, then
 
 - the program has a value for each of its results, for all inputs of the declared type and shapes, by the
-  [definition of the language](verified-plans.md#what-a-program-means), and
+  [definition of the language](verified-plans.md#what-a-program-means),
 - a run of this plan in the [memory](verified-plans.md#memory-of-a-run) of these events
-  returns these values in the order of the program, or nothing. This holds for every order in which the threads load and store,
-  and whatever the memory held before.
+  returns these values in the order of the program, or nothing. This holds for every order in which the host and the threads
+  of the device load and store, if each waits [for what it has to](verified-plans.md#parallel-execution), and whatever the
+  memory held before.
+- If no stage fails, and the host and the device go on with each thread, then the run ends with these values.
 
 Each value has a definition for each bit, also for f32: [Float.lean](../proof/Scone/Float.lean) says what a
 single `+`, `-`, `*`, `min`, `max`, `to_f16` and `to_f32` gives, and [Semantics.lean](../proof/Scone/Semantics.lean) in which order
@@ -67,15 +69,16 @@ checker requires.
 | A5 | The OCaml compiler keeps the few forms of `host_stage.ml` as `Host.lean` and `Double.lean` read them, also those of `int` and of arrays with 16 bits for each element. It joins no two operations on floats and leaves none out | `host_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A6 | The Metal compiler and the device run the few forms of the shaders as `Metal.lean` says. They join no two operations on `float`, move none, also not into a loop or out of it, and leave none out, which includes the conversions. A load or store of a `float` or `half` keeps the number, and stores of two neighbours of type `half` by two threads do not disturb each other | `metal_forms` in `bindings/ocaml/test/trust_contracts.ml`, `views` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml`, `tiles` in `bindings/ocaml/test/verified_contracts.ml` |
 | A7 | A launch gets the buffers that it names, in this order | `sources` in `bindings/ocaml/test/trust_contracts.ml` |
-| A8 | The device runs each thread of a grid to its end. If the threads do not race, their loads and stores have the effect of some order of them. Stages that share a buffer run one after the other in the order of their submission | `order` in `bindings/ocaml/test/trust_contracts.ml` |
+| A8 | The device runs each thread of a grid to its end. If the threads do not race, their loads and stores have the effect of some order of them. Two stages run one after the other, in the order of their submission, if one of them stores to a buffer that the other one uses | `order` in `bindings/ocaml/test/trust_contracts.ml` |
 | A9 | Copies between OCaml arrays and device memory keep every bit, for all three types of elements | `copies` in `bindings/ocaml/test/trust_contracts.ml` |
-| A10 | The trace reports the grids, the submissions, their completion and the memory that were really used | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
+| A10 | The trace reports the grids, the submissions, their completion and the memory that were really used, in the order in which the host saw them. A copy of the host from a slot begins after the events before its own, and a copy to a slot has ended when its event is written | `queueTraces` in `test/runner/RuntimeContracts.cpp` |
 | A11 | Nothing else writes to the memory of a run before the run ends | `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 | A12 | The operating system, the driver and the hardware work | all of these with `--require-metal` in `tools/validate-ocaml.sh` |
 | A13 | In OCaml, a single `+.`, `-.` or `*.` gives the float of 64 bits that is closest to the exact result, and the even one of two. `Float.min`, `Float.max`, `Float.abs`, `Float.copy_sign` and `<` are as `Double.lean` says, and `Float.of_int` of a number below 1024 is exact. The rounding mode is the one to nearest, which the binding tests before each run with such a stage, and does not change while a plan runs | `doubles` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rounding` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A14 | `Int32.float_of_bits` gives the number with these bits, and `Int32.bits_of_float` the bits of the closest f32 number. If the processor takes small numbers as zeros, both may give a zero of the same sign for a number below 2<sup>-126</sup>, which `flush` makes of it anyway | `conversions` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A15 | A single `+`, `-` or `*` of `float` on the device gives the bits of the [definition](f32-execution.md#the-definition-in-lean), with zeros for small operands and results. So does `half(x)`, except for finite numbers from 65520 on, for which nothing is assumed. `float(x)` of a `half` gives the same number, and `fabs(x) >= 65520.0f` compares as it says. In the theorem this is `Rounds`. Each process compares the device with the definition before the [first plan](verified-plans.md#f32) that needs it | `definition` in `bindings/ocaml/test/trust_contracts.ml`, `agreement` in `bindings/ocaml/test/trust_contracts.ml`, `f32_rules` in `bindings/ocaml/test/trust_contracts.ml`, `half_rules` in `bindings/ocaml/test/trust_contracts.ml` |
 | A16 | The contents of a buffer that stays after a run have a number of their own in the trace. While the buffer has this number, its contents are the same | `keptBuffers` in `test/runner/RuntimeContracts.cpp` |
+| A17 | The host and the device can use memory at the same time. If they do not race, their loads and stores have the effect of some order of them, as for A8: both can read the same buffer, and neither sees or disturbs what the other one stores to another buffer. After the host has seen that a stage completed, it loads what this stage stored, and a stage that is submitted later loads what the host stored before | `overlap` in `test/runner/RuntimeContracts.cpp`, `isolation` in `bindings/ocaml/test/trust_contracts.ml` |
 
 `tools/validate-ocaml.sh` runs the OCaml tests, and fails if this table names a test that
 does not exist or leaves out one of `trust_contracts.ml`.

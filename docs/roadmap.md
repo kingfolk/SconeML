@@ -24,7 +24,7 @@ let branches = [%verified fun x w y ->
    The passes of one sum can be on both devices: on an M1 the sum of 2<sup>20</sup> numbers takes
    1.1 ms instead of 1.6 ms if the host adds the last 1024. Let callers give the [device of each
    stage](verified-plans.md#a-device-for-each-stage), and read the placement of a plan to use it again.
-2. [ ] **M107** Prove in Lean that every allowed interleaving of host stages and one ordered
+2. [x] **M107** Prove in Lean that every allowed interleaving of host stages and one ordered
    GPU queue gives the same bits as [serial execution](verified-plans.md#memory-of-a-run).
    A host read waits for the last GPU writer. A host write, including reuse of a slot, waits
    for all unfinished GPU readers and writers of the bytes it changes. Cover slots that hold

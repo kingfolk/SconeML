@@ -6,6 +6,11 @@
   `Verified.compile_placed` takes a function that gets all stages and returns their devices, and `Verified.stages` returns
   the stages of a plan, so that the same choice can be used again. So a matrix product can run on the GPU and a sum of few
   numbers on the host, and the passes of one sum can be on both.
+- It is proven that the host can compute a stage [while the GPU works](docs/verified-plans.md#parallel-execution) on
+  another one. The checker accepts such a run if the trace shows that the host waited for each stage whose result it reads or
+  whose slots it overwrites, and the results then have the same bits as if all stages ran one after another. `Verified`
+  itself still waits for the GPU before each host stage. The list of [assumptions](docs/trusted-base.md#the-assumptions) has a new one, A17, about the
+  host and the GPU using memory at the same time, with a test.
 
 ## 1.4.0 (2027-01-01)
 

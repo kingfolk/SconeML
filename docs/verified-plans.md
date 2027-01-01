@@ -758,8 +758,8 @@ proof that a shader has a result also shows that there is none.
 - `thread_sound` shows that a thread alone loads only from the checked parts of its sources, and
   stores exactly its own elements of the stage, but nothing past the edge of the output. Indices do
   not wrap for all lengths that the checker accepts.
-- `run_sound` runs [all threads at the same time](#parallel-execution), for all buffers that are at
-  least as long as the checked lengths, and gets the output of the stage. The
+- `work_sound` says what [all threads](#parallel-execution) store together, for all buffers that are at
+  least as long as the checked lengths: the output of the stage, and nothing else. The
   [memory of a run](#memory-of-a-run) meets this condition.
 
 The Metal compiler, its reading of these forms and the hardware remain assumptions.
@@ -928,7 +928,7 @@ records the memory of each slot, and the checker requires that
 memory. An address stands for 2 bytes. They hold an f16 number, or the first or second half of another one, and a load of
 anything but a whole number of the right type has no meaning. So the proof also shows that no thread loads a number that
 was stored with the other type, or the half of one that is overwritten ([Memory.lean](../proof/Scone/Memory.lean)).
-`process` copies the inputs into it, runs each stage on it and reads the results in their order. A
+`process` copies the inputs into it, runs [all stages](#parallel-execution) on it and reads the results in their order. A
 store changes what is at an address, whichever slot they belong to, so slots that overlap
 would destroy each other's data. `execution_sound` proves that this does not happen in an
 accepted run. It holds **for any contents of the memory at the start**: no result depends on
@@ -962,8 +962,9 @@ accepted instruction texts are those of the reference emitter for exactly these 
 [The queue proof](../proof/Scone/Queue.lean) covers decoded runtime events.
 The checker reconstructs the expected slot accesses, byte counts and producer
 tickets from the plan and the observed submission IDs. `audit_sound` proves
-that each launch and each host read sees the last producer of its source, and that no
-submission is pending at a host access. `Safe.accounted` proves
+that each launch and each host read sees the last producer of its source. At a host read, no submission that
+stores to the slot is pending, and at a host write none that uses it. Others may be: the trace then says
+that the host did not wait for them. All are finished before the host reads the results. `Safe.accounted` proves
 that completion tickets match submissions in order before any retirement,
 then each private slot retires once or stays with its number.
 
@@ -977,20 +978,38 @@ use only the three standard axioms of Lean.
 
 ## Parallel execution
 
-The threads of a stage use one memory at the same time. In
-[the model](../proof/Scone/Threads.lean) a thread does one load or store after another, and the
-device chooses for each access which thread does it. So between two loads of a sum, other
-threads can store their results. A data race has no meaning: two threads are about to access the
-same address, and at least one of them stores.
+The threads of a stage use one memory at the same time, and the host can use it while the device works. In
+[the model](../proof/Scone/Threads.lean) a thread does one load or store after another. A stage of the device has
+many threads, and one of the host has one, which loads its sources, computes and stores the result. For each access
+anyone may be next, of any stage. So between two loads of a sum, other
+threads can store their results, and the host can compute another stage. A data race has no meaning: two threads
+are about to access the same address, and at least one of them stores.
 
-- `race_free` is the theorem about such threads, whatever they compute. If no thread stores to an
-  address that another one uses, then no race occurs for any order of the accesses, and all
-  orders lead to the same memory: each address has what its own thread stores there without
-  the others. A thread can store many elements, and can read its own results.
+An access has to wait for some of the stages before its own:
+
+- Every stage waits until the stages of the host before it have ended.
+- A stage of the device waits for an earlier one if one of them stores to a slot that the other one uses. If they
+  only read the same slot, they can overlap.
+- The host waits for a stage of the device if it has seen its completion at this point of the
+  [trace](#queue-evidence). The checker requires this before the host loads what the device stored, and before it
+  stores to a slot that the device uses, such as one that is used again for other data.
+
+`Verified` asks for more than that today: each access of the host waits for everything that was submitted before. The proof
+and the checker accept both.
+
+- `race_free` is the theorem about such stages, whatever they compute. No thread stores to an
+  address that another one of its stage uses, and a stage that can overlap with an earlier one stores to nothing that this one
+  uses, and the other way round. Then no race occurs for any order of the accesses, and all
+  orders lead to the same memory: the one that the stages leave if they run one after another. A thread can store
+  many elements, and can read its own results.
+- `run_ends` says that every run ends in which the host and the device go on with each thread (`Fair`), since a
+  stage waits only for earlier ones. Until then there is no result.
+- `rule_guards` shows that the waits of an accepted trace are enough for `race_free`, also for slots that hold f16 and f32
+  numbers in turn.
 - `step_bounded` shows that a stage reads only the checked parts of its sources, which are other
   slots than its output, and `layout_apart` that slots do not overlap. Each thread
-  stores only its own elements. So `run_sound` can use `race_free` for all shaders of a plan.
-- `thread_ends` gives a number of accesses after which each thread has ended. The result does not
+  stores only its own elements. `work_sound` and `stage_work` use this for all stages of a plan.
+- `thread_ends` and `work_ends` give a number of accesses after which each thread has ended. The result does not
   depend on turns after that.
 - `audit_sound` matches all submitted grids in order to the nonempty GPU stages.
 - `total_tree` relates the passes of a sum to a fixed binary tree and the
@@ -998,9 +1017,9 @@ same address, and at least one of them stores.
   needs only that zero and zero are zero.
 
 The proof is for all grids at once. The checker does not count threads or accesses, and it needs no
-log of their timing. A device can also delay or combine loads and stores in its caches. Without
-a race no thread can see this, which is part of assumption
-[A8](trusted-base.md#the-assumptions).
+log of their timing. The device and the host can also delay or combine loads and stores in their caches. Without
+a race no thread can see this, which is part of the assumptions
+[A8 and A17](trusted-base.md#the-assumptions).
 
 ## Trust boundary
 
