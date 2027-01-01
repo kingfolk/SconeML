@@ -613,7 +613,8 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
                            (node.op == TensorOp::Cast ||
                             node.op == TensorOp::Transpose ||
                             node.op == TensorOp::Reshape ||
-                            node.op == TensorOp::Broadcast);
+                            node.op == TensorOp::Broadcast ||
+                            node.op == TensorOp::Matmul);
       require(node.dtype == dtype || between,
               dtype == TensorDType::I32 ? "expected only i32 nodes"
                                         : "expected only f32 nodes");
@@ -641,6 +642,9 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
       case TensorOp::Matmul:
         for (auto id : node.operands)
           graph += ":" + std::to_string(id);
+        // A product of f16 operands rounds each of its sums to f16.
+        if (between)
+          graph += ":" + std::to_string(uint32_t(node.dtype));
         break;
       case TensorOp::Transpose:
         graph += ":" + std::to_string(node.operands[0]);

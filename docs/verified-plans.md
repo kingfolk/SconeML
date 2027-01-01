@@ -51,11 +51,11 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. In programs of f32 also [`to_f16` and `to_f32`](#conversions-to-f16). [`grad`](#gradients) of an f32 number for one or more inputs |
+| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (not i32), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. In programs of f32 also [`to_f16` and `to_f32`](#conversions-to-f16). [`grad`](#gradients) of an f32 number for one or more inputs |
 | graph | up to 256 nodes and 64 results |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as inputs, results and arithmetic of f16, other gradients, `min` and
+Everything else is rejected when the plan is compiled, such as inputs and results of f16, all arithmetic of f16 but `matmul`, other gradients, `min` and
 `max` of the elements of one tensor, slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
 compared from the last axis, and extents of one are repeated, as in ordinary programs.
 
@@ -295,8 +295,9 @@ let () =
 ```
 
 f16 has no 2049, so the product has the number 2048 there. The inputs and results of a program are f32. Between
-two conversions a value can only be moved or repeated, by `transpose`, `reshape` and `broadcast`. The checker
-finds the type of each node of the graph, and rejects a sum or product with an f16 operand, and a result of f16. It
+two conversions a value can be moved or repeated, by `transpose`, `reshape` and `broadcast`, and multiplied by
+[`matmul`](#products-of-f16). The checker finds the type of each node of the graph, and rejects every other operation
+with an f16 operand, and a result of f16. It
 never adds a conversion, and no stage leaves one out: `to_f32 (to_f16 x)` is a stage that rounds, also if nothing
 is stored in between. A conversion to the type that a value already has is no operation, as in
 [ordinary programs](element-types.md).
@@ -308,6 +309,38 @@ The [comparison](#f32) before the first plan with such a stage includes 56 numbe
 
 A buffer of f16 numbers has 2 bytes for each. The stages of a plan can use one buffer for both types, one after the
 other. The proof covers this: [a stage](#memory-of-a-run) never reads what another one has stored with the other type.
+
+### Products of f16
+
+`matmul` of two f16 matrices gives an f16 matrix. Each of its elements is a sum of f32 products in f32, as in
+[ordinary programs](element-types.md#numerical-rules), and only the sum is rounded to f16. So a partial sum can be larger
+than f16 allows, or have more digits:
+
+```ocaml
+open Scone
+let product ~checker x w =
+  let plan = Verified.compile_source ~checker ~map:GPU ~reduce:GPU
+    F32 [|"x", shape x; "w", shape w|]
+    [%verified fun x w -> to_f32 (matmul (to_f16 x) (to_f16 w))] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute plan [|"x", x; "w", w|])
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_f32 ~shape:[|2;3|] [|2048.; 1.; -2048.; 65504.; 65504.; -65504.|]
+    and w = tensor_f32 ~shape:[|3;1|] [|1.; 1.; 1.|] in
+    assert (values_f32 (product ~checker x w) = [|1.; 65504.|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+If each partial sum were rounded, 2048 + 1 would be 2048 and the first element 0, and the second one would be infinite.
+In the text of the stage, the operands are `(convert f32 (load ...))` and the stored number is
+`(convert f16 (add total0 zero))`. The checker rejects a stage that rounds at another place. Large products have
+[tiles](#programs), as those of f32.
+
+The product needs no assumption of its own. It consists of conversions and of the sums and products of f32, and the
+[proof](#metal-source) starts from a single one of each. The comparison before the first plan also has sums of
+three such products, for all pairs of the 56 numbers.
 
 ## Gradients
 
@@ -408,7 +441,7 @@ computes each node once from the nodes before it. Operands whose shapes do not f
 value, and neither does a graph that uses a node before its definition. A sum adds neighbours in
 passes until one number is left, and then zero. The empty sum is zero. For i32 this is the same as
 adding the terms one after another, as `total_fold` proves. Element `[i; j]` of `matmul a b` starts
-at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
+at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero. For f16 operands, this sum is rounded to f16.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`, `to_f16`, `to_f32`,
@@ -504,7 +537,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 | --- | --- |
 | `scone15` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. A conversion has its operand and the C code of the new type, as in `27:0:2` for `to_f16` and `27:1:1` for `to_f32`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. A conversion has its operand and the C code of the new type, as in `27:0:2` for `to_f16` and `27:1:1` for `to_f32`. The code of `matmul` is 5, and that of f16 matrices has the code of the type too, as in `5:2:3:2`. Those of `min` and `max` are 8 and 9 |
 | slots | the buffer that holds each result at the end, such as `3,2` |
 | shapes | the shape of each result that the caller gets, such as `2x3,s` |
 | stages | one argument for each stage, see below |
@@ -587,7 +620,8 @@ proof that a shader has a result also shows that there is none.
   `float(half(x))` for them in some shaders.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
   counter names each term once, and that the terms are added in ascending order. A loop of a
-  product in tiles does this for eight elements at the same time.
+  product in tiles does this for eight elements at the same time. `finish_sound` adds that each store rounds
+  the sum of a [product of f16](#products-of-f16) once.
 - `tile_own` and `tile_covered` from [Tiles.lean](../proof/Scone/Tiles.lean) show that each element
   of a result in tiles belongs to exactly one thread, for all numbers of rows and columns.
 - `thread_sound` shows that a thread alone loads only from the checked parts of its sources, and
@@ -639,9 +673,10 @@ negative numbers or by zero, and a wrong type have no meaning.
 
 - `code_unique` shows that no two stages have the same text. The tree that the binding
   holds is therefore the one that was accepted, and the printer is not trusted.
-- `stage_sound` shows that the executor returns the output of the accepted stage, and that
+- `stage_sound` shows that the executor computes the output of the accepted stage, and that
   it raises no exception if the sources have the checked lengths. `bits_sound` adds that the bits of
-  this output are those of the numbers in the definition, whichever bits a NaN in the sources has.
+  this output are those of the numbers in the definition, whichever bits a NaN in the sources has. A sum
+  of f16 is rounded where it is stored, and `round_once` shows that this gives the same number.
 
 [Execution.lean](../proof/Scone/Execution.lean) puts both kinds of stages together.
 `execution_sound` replaces each stage of a plan by its shader or by the executor, in the

@@ -157,8 +157,8 @@ let floats =
     arithmetic = f32_arithmetic; added = f32_sum }
 type made = Word of int32 | Total of int | Along of int * bool * int | Pair of int * int * int
   | Matrix of int * int | Transposed of int array option * int | Reshaped of int array * int | Repeated of int array * int
-  (* To f16, where these values have numbers of their own, a transpose of one of them, and back to f32. *)
-  | Halved of int | Turned of int | Full of int
+  (* To f16, where these values have numbers of their own, a transpose or a product of them, and back to f32. *)
+  | Halved of int | Turned of int | Half_matrix of int * int | Full of int
 let random_programs numbers total =
   let { dtype;float;literal;product;constant;arithmetic;added;halve;full } = numbers in
   let state = Random.State.make [|63+Generated_sources.seed|] in
@@ -206,7 +206,7 @@ let random_programs numbers total =
       let (shape,x) as value = !pool.(a) in
       let rank = Array.length shape in
       let held = Array.length !halves in
-      match int (if float then 26 else 17) with
+      match int (if float then 28 else 17) with
       | 21 | 22 -> made := Halved a :: !made; halves := Array.append !halves [|shape,Array.map f32_half x|]
       | (23 | 24) when held > 0 -> let h = int held in append (Full h) !halves.(h)
       | 25 when held > 0 ->
@@ -214,6 +214,20 @@ let random_programs numbers total =
         let rank = Array.length (fst !halves.(h)) in
         made := Turned h :: !made;
         halves := Array.append !halves [|transposed (Array.init rank (fun i -> rank-1-i)) !halves.(h)|]
+      | (26 | 27) when Array.exists (fun (shape,_) -> Array.length shape = 2) !halves ->
+        (* With another matrix that fits, or with its own transpose. *)
+        let matrices = List.filter (fun h -> Array.length (fst !halves.(h)) = 2) (List.init held Fun.id) in
+        let h = List.nth matrices (int (List.length matrices)) in
+        let shape = fst !halves.(h) in
+        let fits b = match fst !halves.(b) with [|k;n|] -> k = shape.(1) && shape.(0)*n < 5000 | _ -> false in
+        let fitting = List.filter fits matrices in
+        let b = if fitting <> [] then List.nth fitting (int (List.length fitting)) else begin
+          made := Turned h :: !made;
+          halves := Array.append !halves [|transposed [|1;0|] !halves.(h)|];
+          held
+        end in
+        made := Half_matrix (h,b) :: !made;
+        halves := Array.append !halves [|half_product arithmetic !halves.(h) !halves.(b)|]
       | 0 -> let k = literal_word () in append (Word k) ([||],[|k|])
       | op when rank > 0 && (if float then op = 17 else op = 1 || op = 2) -> append (Total a) ([||],[|added x|])
       | op when rank > 0 && op >= (if float then 18 else 14) && op < 21 ->
@@ -271,6 +285,7 @@ let random_programs numbers total =
       let nodes,_ = List.fold_left (fun (nodes,halves) node -> match node with
         | Halved a -> nodes,Array.append halves [|halve nodes.(a)|]
         | Turned h -> nodes,Array.append halves [|transpose halves.(h)|]
+        | Half_matrix (a,b) -> nodes,Array.append halves [|matmul halves.(a) halves.(b)|]
         | _ -> Array.append nodes [|match node with
         | Word k -> constant builder k
         | Total a -> sum nodes.(a)
@@ -281,17 +296,18 @@ let random_programs numbers total =
         | Reshaped (shape,a) -> reshape ~shape nodes.(a)
         | Repeated (shape,a) -> broadcast ~shape nodes.(a)
         | Full h -> full halves.(h)
-        | Halved _ | Turned _ -> assert false|],halves)
+        | Halved _ | Turned _ | Half_matrix _ -> assert false|],halves)
         (Array.mapi (fun i _ -> input builder i) shapes,[||]) made in
       Array.map (Array.get nodes) roots in
     let names = Array.mapi (fun i _ -> name i) shapes in
     let numbers ns = "(" ^ String.concat " " (Array.to_list (Array.map string_of_int ns)) ^ ")" in
     let half i = Printf.sprintf "h%d" i in
     let _,_,text = List.fold_left (fun (i,h,text) node ->
-      let i,h,x = match node with Halved _ | Turned _ -> i,h+1,half h | _ -> i+1,h,name i in
+      let i,h,x = match node with Halved _ | Turned _ | Half_matrix _ -> i,h+1,half h | _ -> i+1,h,name i in
       i,h,fun rest -> text (Printf.sprintf "(let ((%s %s)) %s)" x (match node with
         | Halved a -> Printf.sprintf "(cast f16 (var %s))" (name a)
         | Turned h -> Printf.sprintf "(transpose (var %s))" (half h)
+        | Half_matrix (a,b) -> Printf.sprintf "(matmul (var %s) (var %s))" (half a) (half b)
         | Full h -> Printf.sprintf "(cast f32 (var %s))" (half h)
         | Word k -> literal k
         | Total a -> Printf.sprintf "(sum (var %s))" (name a)
@@ -912,6 +928,12 @@ let tiles () =
     test (Printf.sprintf "a product of %dx%d and %dx%d" m k k n)
       [%verified fun x w -> matmul x w] [%scone fun x w -> matmul x w] [|"x",matrix m k;"w",matrix k n|] [columns])
     [333,307,337,337; 2049,1000,17,17; 16,1024,2048,2048; 512,128,512,512; 512,127,512,0; 4096,1024,15,0];
+  (* The same for f16 numbers, whose sums are rounded in each of the eight stores. *)
+  List.iter (fun (m,k,n,columns) ->
+    test (Printf.sprintf "an f16 product of %dx%d and %dx%d" m k k n)
+      [%verified fun x w -> to_f32 (matmul (to_f16 x) (to_f16 w))] [%scone fun x w -> to_f32 (matmul (to_f16 x) (to_f16 w))]
+      [|"x",matrix m k;"w",matrix k n|] [columns])
+    [333,307,337,337; 2049,1000,17,17; 512,127,512,0];
   (* The operands can be computed in the same stage, with other indices. *)
   test "a layer with a transposed operand" [%verified fun x w b -> matmul (transpose x) (w*2.) + b]
     [%scone fun x w b -> matmul (transpose x) (w*2.) + b]
@@ -1611,6 +1633,37 @@ let conversions () =
   run "sums of rows of converted numbers" [%verified fun m v -> let _ = v in sum ~axis:1 (to_f32 (reshape ~shape:[|3;7|] (to_f16 m)))]
     [%scone fun m v -> let _ = v in sum ~axis:1 (to_f32 (reshape ~shape:[|3;7|] (to_f16 m)))] inputs [|3|]
     (Array.init 3 (fun i -> sum (Array.init 7 (fun j -> half m.(7*i+j)))));
+  (* Products of f16 numbers. Their sums are f32 numbers until the end: the first row has the sums
+     1, 1/3 and so on, and the partial sums of the second are too large for f16. *)
+  let m = 5 and k = 3 and n = 7 in
+  let tensors = [|
+    "x",[|m;k|],(fun i -> [|2048.;1.;-2048.;65504.;65504.;-65504.;0x1p-24;0x1p-24;0x1p-24;1e-9;-0.;65520.|].(i mod 12));
+    "w",[|k;n|],(fun i -> match i mod n with 0 -> 1. | 1 -> 1. /. 3. | 2 -> 0. | 3 -> 2. | 4 -> -1.0009765625 | _ -> Float.ldexp (float_of_int (2049+14*i)) (i-20));
+    "u",[|n;m|],(fun i -> Float.ldexp (float_of_int (i*i mod 31 - 15)) (-i mod 5))|] in
+  let inputs = Array.map (fun (name,shape,f) -> name,tensor_f32 ~shape (Array.init (count shape) f)) tensors in
+  let [@warning "-8"] [|x;w;u|] = Array.map (fun (_,t) -> shape t,Array.map f32_half (bits t)) inputs in
+  let ( @* ) = half_product floats.arithmetic and turn = transposed [|1;0|] in
+  let first = x @* w in
+  require (Int32.float_of_bits (snd first).(0) = 1. && Int32.float_of_bits (snd first).(n) = 65504. && (snd first).(n+3) = 0x7f800000l)
+    "the reference rounds a partial sum";
+  let run ?options name source definition (shape,expected) = run ?options name source definition inputs shape (Array.map Int32.float_of_bits expected) in
+  run ~options "an f16 product" [%verified fun x w u -> let _ = u in to_f32 (matmul (to_f16 x) (to_f16 w))]
+    [%scone fun x w u -> let _ = u in to_f32 (matmul (to_f16 x) (to_f16 w))] first;
+  run "f16 products of transposed operands" [%verified fun x w u -> let _ = u in to_f32 (matmul (transpose (to_f16 w)) (to_f16 (transpose x)))]
+    [%scone fun x w u -> let _ = u in to_f32 (matmul (transpose (to_f16 w)) (to_f16 (transpose x)))] (turn w @* turn x);
+  (* An f16 product as an operand, and two products that read the same numbers, one of them turned. *)
+  run "a product of f16 products" [%verified fun x w u -> let h = matmul (to_f16 x) (to_f16 w) in to_f32 (matmul (transpose h) (matmul h (to_f16 u)))]
+    [%scone fun x w u -> let h = matmul (to_f16 x) (to_f16 w) in to_f32 (matmul (transpose h) (matmul h (to_f16 u)))] (turn first @* (first @* u));
+  (* The same operands as f32 numbers in the same plan. *)
+  run "products of both types" [%verified fun x w u -> let _ = u in let h = to_f32 (matmul (to_f16 x) (to_f16 w)) in h * h - matmul (to_f32 (to_f16 x)) w]
+    [%scone fun x w u -> let _ = u in let h = to_f32 (matmul (to_f16 x) (to_f16 w)) in h * h - matmul (to_f32 (to_f16 x)) w]
+    (let full = product_of floats.arithmetic x (shape (snd inputs.(1)),bits (snd inputs.(1))) in
+     fst first,Array.map2 (fun h y -> minus (times h h) y) (snd first) (snd full));
+  let empty = [|"x",tensor_f32 ~shape:[|2;0|] [||];"w",tensor_f32 ~shape:[|0;3|] [||]|] in
+  let plan = V.compile_source ~checker F32 (Array.map (fun (name,x) -> name,shape x) empty)
+    [%verified fun x w -> to_f32 (matmul (to_f16 x) (to_f16 w))] in
+  require (bits (V.execute plan empty) = Array.make 6 0l) "an f16 product without terms differs";
+  V.close plan;
   (* A conversion can be wrong in each part of the evidence. *)
   let signature = [|"x",[|3|];"y",[|3|]|] in
   let source = [%verified fun x y -> let h = to_f16 (x*y) in to_f32 h * to_f32 h - x] in
@@ -1660,6 +1713,31 @@ let conversions () =
       trace "overlapping memory" (move slot Stdlib.(first+8) bytes);
       trace "a block of f16 numbers for f32" (move slot start 4)
     end) blocks) (if metal then V.[Host,true;GPU,true;GPU,false] else V.[Host,true;Host,false]);
+  let signature_ = [|"x",[|2;3|];"w",[|3;2|]|] in
+  let inputs_ = Array.map (fun (name,shape) -> name,tensor_f32 ~shape [|2048.;1.;-2048.;0.1;0.2;0.3|]) signature_ in
+  let source = [%verified fun x w -> to_f32 (matmul (to_f16 x) (to_f16 w))] in
+  List.iter (fun map ->
+    let plan = V.compile_source ~checker ~map ~reduce:map F32 signature_ source in
+    let _,record = V.execute_with_evidence plan inputs_ in
+    replay (Array.of_list record) true;
+    replay_mutations plan ~exempt:(fun i changed ->
+      let args = V.evidence plan in
+      let stages = Stdlib.((List.length args - 5)/3) in
+      i >= 5 && Stdlib.(i < 5+stages) && match String.split_on_char ':' (List.nth args i),String.split_on_char ':' changed with
+        | _::_::_::before::_,_::_::_::after::_ -> before <> after
+        | _ -> false);
+    let args = Array.of_list (V.evidence plan) in
+    V.close plan;
+    let found = ref 0 in
+    Array.iteri (fun i original -> List.iter (fun (old,other) ->
+      let changed = try replace_first original old other with Failure _ -> original in
+      if changed <> original then begin
+        incr found;
+        args.(i) <- changed; replay ~what:(Printf.sprintf "%s for %s in argument %d" other old i) args false; args.(i) <- original
+      end) [":2,27:4",",27:4";"(cast f16 (var x))","(var x)";"(cast f32 (matmul (cast f16 (var x)) (cast f16 (var w))))","(matmul (var x) (var w))";
+        "(convert f16 (add total0","(add (convert f16 total0)";"k_to_half((v0 +","(k_to_half(v0) +";"float v0","half v0";"half v0","float v0";
+        "host f16 4 sum","host f32 4 sum";"(mul (convert f32","(mul (convert f16";"float(a0","(a0"]) (Array.copy args);
+    require (!found > (if map = V.GPU then 8 else 4)) "no changes of the product") (if metal then V.[Host;GPU] else V.[Host]);
   (* What the types do not allow, and texts that are not those of the graph. *)
   let compile text definition = V.close (V.compile_source ~checker F32 signature (V.source text definition)) in
   let honest = [%scone fun x y -> to_f32 (to_f16 x) + y] in
@@ -1676,7 +1754,12 @@ let conversions () =
   reject "an f16 sum" (fun () ->
     V.close (V.compile_source ~checker F32 signature [%verified fun x y -> to_f32 (to_f16 x + to_f16 y)]));
   (* OCaml has no type for some of these. The definition in Lean has no graph for any of them. *)
-  let graph text = defined_graph ("(program (x y) " ^ text ^ ")") "f32;3,3" in
+  let graph ?(inputs="3,3") text = defined_graph ("(program (x y) " ^ text ^ ")") ("f32;" ^ inputs) in
+  let product = graph ~inputs:"3x3,3x3" in
+  require (product "(cast f32 (matmul (cast f16 (var x)) (cast f16 (var y))))" <> None) "no graph of an f16 product";
+  List.iter (fun text -> require (product text = None) ("a graph of " ^ text)) [
+    "(cast f32 (matmul (cast f16 (var x)) (var y)))";
+    "(matmul (var x) (cast f16 (var y)))"; "(cast f32 (add (matmul (cast f16 (var x)) (cast f16 (var y))) (cast f16 (var y))))"];
   require (graph "(add (cast f32 (cast f16 (var x))) (var y))" <> None) "no graph of a program with conversions";
   List.iter (fun text -> require (graph text = None) ("a graph of " ^ text)) [
     "(add (var x) (cast f16 (var y)))"; "(cast f32 (add (cast f16 (var x)) (cast f16 (var y))))";

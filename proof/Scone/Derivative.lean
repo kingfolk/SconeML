@@ -218,7 +218,7 @@ private theorem read_self [Arithmetic α] (x : Datum α) (i : Nat) (h : i < size
     x.at (align x.shape (coordinates x.shape i)) = readZero x.elements i := by
   rw [Datum.at, align_self _ _ h]
 
-private theorem matmul_elements [Arithmetic α] {x y d : Datum α} (h : x.binary .matmul y = some d) :
+private theorem matmul_elements [Arithmetic α] {x y d : Datum α} (h : x.binary (.matmul .full) y = some d) :
     ∃ m k n, x.shape = [m, k] ∧ y.shape = [k, n] ∧ d.shape = [m, n] ∧ ∀ i < m, ∀ j < n,
       readZero d.elements (i*n+j) = Arith.add.apply (fold k fun l =>
         Arith.mul.apply (readZero x.elements (i*k+l)) (readZero y.elements (l*n+j))) zero := by
@@ -244,7 +244,7 @@ private theorem matmul_elements [Arithmetic α] {x y d : Datum α} (h : x.binary
       have row : (i*n+j)/n = i := by
         rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt hj, Nat.add_zero]
       have column : (i*n+j)%n = j := by rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hj]
-      simp [Binary.at, Datum.at, coordinates, position, size, row, column]
+      simp [Binary.at, Precision.round, Datum.at, coordinates, position, size, row, column]
     · contradiction
   next => contradiction
 
@@ -477,10 +477,10 @@ private theorem mul_part {g y c : Datum Rat} (h : g.binary (.each .mul) y = some
   rw [(each_elements h).2 i (by rwa [shape]), shape, read_self g i hi]
   rfl
 
-private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary .matmul y = some d)
+private theorem matmul_rule {x y d : Datum Moving} {g : Datum Rat} (h : x.binary (.matmul .full) y = some d)
     (shape : g.shape = d.shape) {x' y' cx cy : Datum Rat}
-    (hy : (y.map Moving.value).unary (.transpose [1, 0]) = some y') (hcx : g.binary .matmul y' = some cx)
-    (hx : (x.map Moving.value).unary (.transpose [1, 0]) = some x') (hcy : x'.binary .matmul g = some cy) :
+    (hy : (y.map Moving.value).unary (.transpose [1, 0]) = some y') (hcx : g.binary (.matmul .full) y' = some cx)
+    (hx : (x.map Moving.value).unary (.transpose [1, 0]) = some x') (hcy : x'.binary (.matmul .full) g = some cy) :
     pair g d = pair cx x + pair cy y := by
   obtain ⟨m, k, n, sx, sy, sd, elements⟩ := matmul_elements h
   have dy : ∀ i j, readZero (y.map Moving.value).elements (i*n+j) = (readZero y.elements (i*n+j)).value :=
@@ -544,7 +544,7 @@ private theorem transpose_exists [Arithmetic α] {x : Datum α} {m n : Nat} (sha
   exact ⟨_, by rw [Datum.unary, shape, Unary.shape, if_pos axes]; rfl, rfl⟩
 
 private theorem matmul_exists {x y : Datum Rat} {m k n : Nat} (sx : x.shape = [m, k]) (sy : y.shape = [k, n]) :
-    ∃ d, x.binary .matmul y = some d ∧ d.shape = [m, n] :=
+    ∃ d, x.binary (.matmul .full) y = some d ∧ d.shape = [m, n] :=
   ⟨_, by rw [Datum.binary, sx, sy, Binary.shape, if_pos ⟨rfl, rfl⟩]; rfl, rfl⟩
 
 private theorem sum_rule {x d : Datum Moving} {g c : Datum Rat} (h : x.unary .sum = some d)

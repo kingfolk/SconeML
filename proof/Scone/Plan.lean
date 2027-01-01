@@ -123,6 +123,11 @@ def Formula.typed (sources : List Precision) : Formula → Precision → Bool
   | .padded _ _, p => p == .full && sources[0]? == some .full
   | .cast to x, p => p == to && x.typed sources to.other
 
+-- The number as an operand of arithmetic.
+def Precision.widen : Precision → Formula → Formula
+  | .full, x => x
+  | .half, x => .cast .full x
+
 -- See Index.place.
 def Formula.place (f : Formula) (row column : Index) (n : Nat) : Formula := match f with
   | .load k e => .load k (e.place row column n)
@@ -286,9 +291,12 @@ def Step.Sized (t : Step) (f : Formula) : Prop :=
 instance (t : Step) (f : Formula) : Decidable (t.Sized f) := by
   unfold Step.Sized; infer_instance
 
--- The value that a thread stores has the type of the result. No sum is rounded to f16.
-def Stage.Typed (s : Stage) : Prop :=
-  s.formula.typed s.types s.out = true ∧ (s.step.terms ≠ none → s.out = .full)
+-- The type of the formula. A loop adds full numbers, also if it rounds their sum at the end.
+def Stage.inner (s : Stage) : Precision := match s.step.terms with
+  | none => s.out
+  | some _ => .full
+
+def Stage.Typed (s : Stage) : Prop := s.formula.typed s.types s.inner = true
 
 instance (s : Stage) : Decidable s.Typed := by unfold Stage.Typed; infer_instance
 
@@ -369,7 +377,7 @@ def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
           some (f, .node t.node) else none
       | none => none
     | none => none
-  | some (.binary .matmul a b) =>
+  | some (.binary (.matmul type) a b) =>
     match shapes[a]?.join, shapes[b]?.join with
     | some [m, k], some [k', n] =>
       let fuel := g.nodes.length + 1
@@ -377,7 +385,7 @@ def checkFold (g : Graph) (shapes : List (Option Shape)) (held : List (Option Co
           lower g shapes held t.limit fuel b (rightIndex m k n .thread) with
       | some x, some y =>
         if g.element = .f32 ∧ k = k' ∧ t.guard = size [m, n] ∧ t.count = k then
-          some (.binary .mul x y, .node t.node) else none
+          some (.binary .mul (type.widen x) (type.widen y), .node t.node) else none
       | _, _ => none
     | _, _ => none
   | _ => none
@@ -492,13 +500,23 @@ def Stage.sources (s : Stage) (mem : Memory α) : Option (List (List α)) :=
 
 -- Each element is the value of the lowered expression, or the sum of
 -- its values. Adding zero to a sum changes only -0.
-def Stage.value (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
+def Stage.exact (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
   match s.step.terms with
   | none => s.formula.evalAt fetch ⟨i, 0⟩
   | some n => Arith.add.apply (fold n fun k => s.formula.evalAt fetch ⟨i, k⟩) zero
 
+-- A sum of full numbers is rounded once if the result has f16 numbers.
+def Stage.value (s : Stage) (fetch : Nat → Nat → α) (i : Nat) : α :=
+  match s.step.terms with
+  | none => s.exact fetch i
+  | some _ => s.out.round (s.exact fetch i)
+
 def Stage.output (s : Stage) (vs : List (List α)) : List α :=
   List.ofFn (fun i : Fin s.step.guard => s.value (fetchFrom vs) i.val)
+
+-- The same before a sum is rounded.
+def Stage.exacts (s : Stage) (vs : List (List α)) : List α :=
+  List.ofFn (fun i : Fin s.step.guard => s.exact (fetchFrom vs) i.val)
 
 def Memory.set (mem : Memory α) (slot : Nat) (v : Option (List α)) : Memory α :=
   fun i => if i = slot then v else mem i
@@ -734,27 +752,46 @@ private theorem terms_sound (args : List (Datum α)) (shapes : List (Option Shap
       · contradiction
     · contradiction
 
+-- Every node has the type that follows from those of its operands.
+def Precise (types : List (Option Precision)) : Prop :=
+  ∀ (r : Nat) (n : Node), g.nodes[r]? = some n →
+    ∃ p, types[r]?.join = some p ∧ n.precision g.element types = some p
+
+theorem Graph.precise (ordered : g.ordered = true) (all : g.precisions.all Option.isSome = true) :
+    Precise g g.precisions := by
+  intro r n at_
+  have inside : r < g.precisions.length := by
+    have := (List.getElem?_eq_some_iff.mp at_).1
+    simpa [Graph.precisions, scan_length] using this
+  obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp all _ (List.getElem_mem inside))
+  have type : g.precisions[r]?.join = some p := by rw [List.getElem?_eq_getElem inside, hp]; rfl
+  exact ⟨p, type, by rw [← g.precision_step ordered n r at_, type]⟩
+
+theorem widen_eval (fetch : Nat → Nat → α) (p : Point) (type : Precision) (f : Formula) :
+    (type.widen f).evalAt fetch p = f.evalAt fetch p := by cases type <;> rfl
+
 -- What a checked stage writes is what the checker says that its slot holds.
 theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α))
     (shapes : List (Option Shape)) (types : List (Option Precision))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
-    (env : Slots) (t : Step) (stage : Stage) (c : Content)
+    (precise : Precise g types) (env : Slots) (t : Step) (stage : Stage) (c : Content)
     (h : checkStep g shapes types env t = some (stage, c)) (vs : List (List α))
     (sources : ∀ (k : Nat) (c : Content), (heldBy env t)[k]? = some (some c) →
       ∃ v, vs[k]? = some v ∧ Represents vals c v)
     (count : vs.length = t.srcs.length) :
     Represents vals c (stage.output vs) := by
-  obtain ⟨_, result, _, same, _⟩ := checkStep_parts g shapes types env t stage c h
-  obtain ⟨t, f, limits, _, _⟩ := stage
+  obtain ⟨_, result, _, same, _, _, _, out_⟩ := checkStep_parts g shapes types env t stage c h
+  obtain ⟨t, f, limits, _, out⟩ := stage
   subst same
+  replace out_ : out = Content.precision types (some c) := out_
   unfold checkKind at result
   split at result
   · rename_i map
     have terms : t.terms = none := by
       have map : t.kind = .map := map
       simp [Step.terms, map]
-    simp only [Stage.output, Stage.value, terms]
+    simp only [Stage.output, Stage.value, Stage.exact, terms]
     simp only [checkMap] at result
     split at result
     · rename_i shape f' hs hf
@@ -776,7 +813,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     have terms : t.terms = none := by
       have pass : t.kind = .reduce := pass
       simp [Step.terms, pass]
-    simp only [Stage.output, Stage.value, terms]
+    simp only [Stage.output, Stage.value, Stage.exact, terms]
     simp only [checkReduce] at result
     split at result
     · rename_i shape c'' hs held
@@ -832,7 +869,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     have terms : t.terms = some t.count := by
       have folds : t.kind = .fold := folds
       simp [Step.terms, folds]
-    simp only [Stage.output, Stage.value, terms]
+    simp only [Stage.output, Stage.value, Stage.exact, terms]
     simp only [checkFold] at result
     split at result
     · rename_i axis a node
@@ -853,7 +890,14 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
             refine ⟨_, value, ?_⟩
             have same : ∀ y : α, Arith.add.apply y zero = y := fun y =>
               (Arithmetic.zeros (typeof.trans ok.1) y).1
-            simp only [same]
+            have full : out = .full := by
+              obtain ⟨p, type, sum⟩ := precise _ _ node
+              obtain ⟨q, _, sum⟩ := Option.bind_eq_some_iff.mp sum
+              simp only [Unary.precision] at sum
+              split at sum
+              · rw [out_, Content.precision, type]; exact (Option.some.inj sum).symm
+              · cases sum
+            simp only [same, full, Precision.round]
             apply ofFn_elements _ (fun i => fold t.count fun k => Formula.eval vs ⟨i, k⟩ _)
             · rw [Datum.sized, ok.2.2.1]; rfl
             · intro i hi
@@ -867,7 +911,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
           · contradiction
         · contradiction
       · contradiction
-    · rename_i a b node
+    · rename_i type a b node
       split at result
       · rename_i m k k' n ha hb
         split at result
@@ -881,23 +925,34 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
             obtain ⟨x, hx, sx⟩ := Option.map_eq_some_iff.mp ha
             obtain ⟨y, hy, sy⟩ := Option.map_eq_some_iff.mp hb
             have value : vals[t.node]?.join =
-                some (tabulate [m, n] fun cs => Binary.matmul.at x y cs) := by
+                some (tabulate [m, n] fun cs => (Binary.matmul type).at x y cs) := by
               rw [step _ _ node, Node.value, hx, hy]
               simp [Datum.binary, Binary.shape, sx, sy, typeof, f32]
+            have rounds : out = type := by
+              obtain ⟨p, sort, product⟩ := precise _ _ node
+              simp only [Node.precision] at product
+              split at product
+              · simp only [Binary.precision] at product
+                split at product
+                · rw [out_, Content.precision, sort]; exact (Option.some.inj product).symm
+                · cases product
+              · cases product
             refine ⟨_, value, ?_⟩
-            apply ofFn_elements _ (fun i => Arith.add.apply (fold t.count fun k =>
-              (Formula.binary .mul fx fy).evalAt (fetchFrom vs) ⟨i, k⟩) zero)
+            rw [rounds]
+            apply ofFn_elements _ (fun i => type.round (Arith.add.apply (fold t.count fun k =>
+              (Formula.binary .mul (type.widen fx) (type.widen fy)).evalAt (fetchFrom vs) ⟨i, k⟩) zero))
             · rw [Datum.sized, guard]; rfl
             · intro i hi
               have low : i < size [m, n] := guard ▸ hi
               rw [tabulate_read _ _ _ low, Binary.at, sy, terms_]
-              refine congrArg (Arith.add.apply · zero) (fold_congr _ _ _ fun k' hk => ?_)
+              refine congrArg (fun total => type.round (Arith.add.apply total zero)) (fold_congr _ _ _ fun k' hk => ?_)
               have active : Point.Below ⟨i, k'⟩ t.limit :=
                 ⟨hi, by simpa [Step.limit, terms, terms_] using hk⟩
               have ex := lower_sound g vals args shapes step typed _ vs sources _ _ active _ _ _ _ lx x hx
               have ey := lower_sound g vals args shapes step typed _ vs sources _ _ active _ _ _ _ ly y hy
               rw [left_sound x m k n sx .thread ⟨i, k'⟩ low] at ex
               rw [right_sound y m k n sy .thread ⟨i, k'⟩ low] at ey
+              simp only [Formula.evalAt, widen_eval]
               exact congr (congrArg Arith.mul.apply ex) ey
           · contradiction
         · contradiction
@@ -908,7 +963,7 @@ theorem stage_sound (typeof : Element.of α = g.element) (args : List (Datum α)
     have terms : t.terms = none := by
       have arranges : t.kind = .arrange := arranges
       simp [Step.terms, arranges]
-    simp only [Stage.output, Stage.value, terms]
+    simp only [Stage.output, Stage.value, Stage.exact, terms]
     simp only [checkArrange] at result
     split at result
     · rename_i axis a node
@@ -954,7 +1009,7 @@ def Agrees (env : Slots) (mem : Memory α) (ok : Bool) : Prop :=
 theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)) (shapes : List (Option Shape))
     (types : List (Option Precision))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
-    (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
+    (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape) (precise : Precise g types)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
     (version : Nat) (mem : Memory α) (ok : Bool)
     (h : checkSteps g shapes types env version ts = some (env', stages))
@@ -992,7 +1047,7 @@ theorem steps_sound (typeof : Element.of α = g.element) (args : List (Datum α)
             rw [same] at got
             have lengths : vs.length = t.srcs.length := by
               simpa using (congrArg List.length got).symm
-            apply stage_sound g vals typeof args shapes types step typed env t stage c checked vs _ lengths
+            apply stage_sound g vals typeof args shapes types step typed precise env t stage c checked vs _ lengths
             intro k c' hk
             simp only [heldBy, List.getElem?_map, Option.map_eq_some_iff] at hk
             obtain ⟨s, hs, e', he', rfl⟩ := hk
@@ -1099,7 +1154,7 @@ theorem plan_sound (g : Graph) (p : Plan) (stages : List Stage) (h : compile g p
         subst h
         have inv := steps_sound g (g.values args) accepts.2 args g.shapes g.precisions
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
-          success p.steps _ _ _ 1 mem true steps
+          (g.precise ordered well.2.1) success p.steps _ _ _ 1 mem true steps
           (initial_agrees g args mem ordered accepts loaded)
         obtain ⟨ds, value, shapes, all⟩ := results_hold g args accepts env' p.results final
         have rep : ∀ (x : Nat × Shape) (d : Datum α) (v : List α), (d.shape = x.2 ∧ ∃ e r, r ∈ g.roots ∧ env' x.1 = some e ∧

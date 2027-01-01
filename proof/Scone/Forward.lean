@@ -11,7 +11,7 @@ namespace Scone
 
 def build (e : Element) (inputs : List Shape) : Domain Build Nat where
   constant t k := if t = e then push e inputs (.constant k) else failure
-  binary op a b := push e inputs (.binary op a b)
+  binary f a b := fun t => do push e inputs (.binary (f.resolve (← t.precisions[a]?.join)) a b) t
   unary f a := fun t => do
     let ops ← f.resolve e (← t.precisions[a]?.join) (← t.shapes[a]?.join)
     ops.foldlM (fun a op => push e inputs (.unary op a)) a t
@@ -252,17 +252,11 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       refine Agree.bind (single_agrees (ih env env' t valued rel scope a direct.1)) fun u i x before valued r => ?_
       refine Agree.bind (single_agrees (ih env env' u valued (later before) scope b direct.2)) fun v j y before' valued r' => ?_
       refine list_agrees ?_
-      have step := push_agrees e args is v valued (.binary op i j)
+      have step := push_agrees e args is v valued (.binary (op.resolve x.1) i j)
       have r := holds_before before' args _ _ r
-      simp only [Node.value, Node.precision, r.1, r.2, r'.1, r'.2, Option.some.injEq] at step
-      simp only [build, data]
-      split
-      · rename_i full
-        rw [if_pos full] at step
-        cases h : x.2.binary op y.2 <;> simpa only [h] using step
-      · rename_i mixed
-        rw [if_neg mixed] at step
-        exact step
+      simp only [Node.value, Node.precision, r.1, r.2, r'.1, r'.2] at step
+      simp only [build, data, r.2, Option.bind_eq_bind, Option.bind_some]
+      exact step
     | unary f a =>
       unfold Term.eval
       dsimp only

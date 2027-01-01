@@ -65,7 +65,7 @@ private def out (id capacity : Nat) := words <|
 #guard Expr.text .i32 0 (.arith .add (.load 0 .thread) (.load 1 .thread)) == "k_int(k_uint(a0[global_id.x]) + k_uint(a1[global_id.x]))"
 
 -- A loop adds one load for each value of its counter. Without a loop there is none.
-private def row (guard terms : Word) : Shader := ⟨[.full], guard, .sums terms [⟨.load 0 .term, .thread, none⟩]⟩
+private def row (guard terms : Word) : Shader := ⟨[.full], guard, .sums .full terms [⟨.load 0 .term, .thread, none⟩]⟩
 private def sums (s : Shader) := words <|
   (s.run (t := .i32) parts ⟨12, 6⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate s.accesses 0) memory).bind
     (elements · [6, 7])
@@ -145,7 +145,7 @@ private def lanes := List.range 32
 -- Without the tests at the edge there is no result: a thread stores past the output, or
 -- into the row of another thread at the same time.
 private def changed (f : Sum → Sum) (s : Shader := tiled) : Shader :=
-  { s with body := match s.body with | .sums n xs => .sums n (xs.map f) | body => body }
+  { s with body := match s.body with | .sums p n xs => .sums p n (xs.map f) | body => body }
 #guard multiplied (changed fun x => { x with inside := none }) ((List.range 100).flatMap fun _ => lanes) == none
 #guard multiplied (changed fun x => { x with element := .remainder x.element (.number 15) })
   ((List.range 100).flatMap fun _ => lanes) == some expected
@@ -171,6 +171,19 @@ private def halves (device : Device) (length : Nat := 3) := (@Threads.run _ ⟨m
 #guard (halves lazy).bind (fun m => [12, 13, 14].mapM (m.element .half)) ==
   some [.word 0x45000000, .word 0xc5004000, .word 0x7f800000]
 #guard (halves ideal (length := 2)).isNone
+-- A loop adds the products of f16 numbers as f32 numbers, and rounds their sum when it stores it.
+-- 2048 + 1 - 2048 is 1, and 65504 + 65504 - 65504 is no overflow.
+private def sum_ : Expr (.data .full) := .arith .mul (.widen (.load 0 .term)) (.widen (.load 1 .term))
+private def summed : Shader := ⟨[.half, .half], 1, .sums .half 3 [⟨sum_, .thread, none⟩]⟩
+private def half_ (xs : List Word) : Flat (Cell F32) := fun a => .half (.word (xs.getD a 0x3f800000))
+private def total (device : Device) (xs : List Word) : Option F32 :=
+  (@Shader.run .f32 device summed parts ⟨12, 1⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate summed.accesses 0) (half_ xs)).bind
+    (·.element .half 12)
+#guard summed.body.type == Precision.half
+#guard ((summed.statements .f32).splitOn "k_to_half(").length == 2
+#guard [ideal, lazy].all fun device => total device [0x45000000, 0x3f800000, 0xc5000000] == some (.word 0x3f800000)
+#guard [ideal, lazy].all fun device => total device [0x477fe000, 0x477fe000, 0xc77fe000] == some (.word 0x477fe000)
+#guard [ideal, lazy].all fun device => total device [0x477fe000, 0x42000000, 0] == some (.word 0x7f800000)
 -- Nothing else can load them, and the other shader takes no f32 numbers.
 #guard (halves ideal).bind (·.element .full 12) == none
 private def back (m : Flat (Cell F32)) (first : Nat) := (@Threads.run _ ⟨m, 3, fun id =>

@@ -85,3 +85,8 @@ let rec f32_sum words =
     done;
     !items.(0) in
   if n <= 256 then partial 0 else f32_sum (Array.init ((n+255)/256) partial)
+
+(* The product of matrices of f16 numbers. Only the sums are rounded to f16. *)
+let half_product arithmetic a b =
+  let shape,elements = product_of arithmetic a b in
+  shape,Array.map f32_half elements

@@ -45,7 +45,7 @@ let widen bits =
   Int32.of_int (sign + a)
 
 (* The elements of a tensor, as the bits of the numbers. All f16 numbers are converted to
-   f32 when they are read, and the executor stores no others as f16. *)
+   f32 when they are read, and a number is rounded when it is stored as f16. *)
 type words = (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t
 type halves = (int, Bigarray.int16_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
 type elements = Words of words | Halves of halves

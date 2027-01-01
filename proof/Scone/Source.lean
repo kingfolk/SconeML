@@ -16,10 +16,17 @@ inductive Form where
   | cast (to : Precision)                 -- to_f32 and to_f16
   deriving DecidableEq
 
+-- An operation on two tensors as it is written. The text does not say which type a matrix
+-- product has.
+inductive BinaryForm where
+  | each (op : Arith)
+  | matmul
+  deriving DecidableEq
+
 inductive Term where
   | var (x : String)
   | number (t : Element) (bits : Word)  -- a literal
-  | binary (op : Binary) (a b : Term)
+  | binary (form : BinaryForm) (a b : Term)
   | unary (form : Form) (a : Term)
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
@@ -61,6 +68,11 @@ def Form.resolve (e : Element) (p : Precision) (s : Shape) : Form → Option (Li
   | .broadcast shape => (shape.mapM natural).map fun t => [.broadcast t]
   | .cast to => if e = .f32 then some (if p = to then [] else [.cast to]) else none
 
+-- A matrix product has the type of its left operand, and no value if the right one has another.
+def BinaryForm.resolve (p : Precision) : BinaryForm → Binary
+  | .each op => .each op
+  | .matmul => .matmul p
+
 inductive Meaning (α : Type) where
   | value (a : α)
   | function (params : List String) (body : Term)
@@ -95,7 +107,7 @@ def single [Monad m] [Alternative m] (x : m (List α)) : m α := do
 -- the same rules add nodes to a graph, which is the state of m.
 structure Domain (m : Type → Type) (α : Type) where
   constant : Element → Word → m α
-  binary : Binary → α → α → m α
+  binary : BinaryForm → α → α → m α
   unary : Form → α → m α
   gradient : α → List α → m (List α)    -- of the first value, for the elements of each other one
 
@@ -108,10 +120,10 @@ def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α →
     match t with
     | .var x => do return [← valueOf env x]
     | .number t k => do return [← D.constant t k]
-    | .binary op a b => do
+    | .binary f a b => do
       let x ← single (eval D n env a)
       let y ← single (eval D n env b)
-      return [← D.binary op x y]
+      return [← D.binary f x y]
     | .unary f a => do
       let x ← single (eval D n env a)
       return [← D.unary f x]
@@ -143,12 +155,14 @@ abbrev Typed (α : Type) := Precision × Datum α
 def Typed.unary [Arithmetic α] (x : Typed α) (op : Unary) : Option (Typed α) := do
   return (← op.precision (Element.of α) x.1, ← x.2.unary op)
 
--- A literal has the type of the inputs, and so have the operands of all arithmetic: nothing is
--- converted unless the text says so. A value does not tell how it was computed, so it has no
--- gradient.
+def Typed.binary [Arithmetic α] (x y : Typed α) (op : Binary) : Option (Typed α) := do
+  return (← op.precision x.1 y.1, ← x.2.binary op y.2)
+
+-- A literal has the type of the inputs. Nothing is converted unless the text says so. A value
+-- does not tell how it was computed, so it has no gradient.
 def data [Arithmetic α] : Domain Option (Typed α) where
   constant t k := if t = Element.of α then some (.full, scalar (Arithmetic.word k)) else none
-  binary op x y := if x.1 = .full ∧ y.1 = .full then (x.2.binary op y.2).map (.full, ·) else none
+  binary f x y := x.binary y (f.resolve x.1)
   unary f x := do (← f.resolve (Element.of α) x.1 x.2.shape).foldlM Typed.unary x
   gradient _ _ := none
 

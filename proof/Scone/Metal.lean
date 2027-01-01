@@ -297,6 +297,7 @@ def Reads.eval (b : Buffers α) : Reads α β → Option β
 
 -- One of the sums of a thread, with the number of its variable:
 --   if (inside) a2[element] = k_int(k_uint(v0) + 0);
+--   if (inside) a2[element] = k_to_half((v0 + 0));
 structure Sum where
   term : Expr (.data .full)
   element : Expr .uint
@@ -304,7 +305,8 @@ structure Sum where
 
 inductive Body where
   | value {p : Precision} (value : Expr (.data p))      -- a2[global_id.x] = value;
-  | sums (last : Word) (sums : List Sum)                -- a loop up to this end, then the stores
+  -- A loop up to this end, then the stores. They round the sums if the output has type half.
+  | sums (out : Precision) (last : Word) (sums : List Sum)
 
 structure Shader where
   sources : List Precision                              -- device const float *a0, or half
@@ -314,7 +316,7 @@ structure Shader where
 -- The output has the type of the value.
 def Body.type : Body → Precision
   | .value (p := p) _ => p
-  | .sums .. => .full
+  | .sums out .. => out
 
 -- The number with these bits, see `Element.hidden`.
 def constant : Element → Word → Expr (.data .full)
@@ -368,15 +370,20 @@ def Sum.test (s : Sum) (r : Registers) : Reads (t.Number) Bool := match s.inside
   | none => .value true
   | some c => c.reads r
 
+-- A full number as one of the output.
+def convert : Precision → Data t → Data t
+  | .full, v => v
+  | .half, v => narrow v
+
 -- The statements after the loop, with the final value of each sum.
-def finish (types : List Precision) (sources : Nat → Range) (output : Range) (r : Registers) :
+def finish (types : List Precision) (sources : Nat → Range) (output : Range) (p : Precision) (r : Registers) :
     List (Sum × Data t) → Thread (Cell t.Number)
   | [] => .done
   | (s, v) :: rest =>
     (s.test r).andThen types sources fun inside =>
       if inside then (s.element.reads r).andThen types sources fun i =>
-        output.store .full i.toNat (number v) (finish types sources output r rest)
-      else finish types sources output r rest
+        output.store p i.toNat (number v) (finish types sources output p r rest)
+      else finish types sources output p r rest
 
 -- One thread of the grid: if (global_id.x < guard) { body }
 def Shader.thread (s : Shader) (sources : Nat → Range) (output : Range) (rows id : Nat) :
@@ -385,9 +392,9 @@ def Shader.thread (s : Shader) (sources : Nat → Range) (output : Range) (rows 
   if r.thread.toNat < s.guard.toNat then match s.body with
     | .value (p := p) value => (value.reads r).andThen s.sources sources fun v =>
       output.store p r.thread.toNat (number v) .done
-    | .sums last sums => ((constant t 0).reads r).andThen s.sources sources fun zero =>
+    | .sums out last sums => ((constant t 0).reads r).andThen s.sources sources fun zero =>
       (loop r (sums.map Sum.term) last (sums.map fun _ => zero) 0).andThen s.sources sources fun vs =>
-        finish s.sources sources output r (sums.zip (vs.map (compute .add · zero)))
+        finish s.sources sources output out r (sums.zip (vs.map fun v => convert out (compute .add v zero)))
   else .done
 
 -- All threads of a grid at the same time, see `Threads.step`.
@@ -409,7 +416,7 @@ def Sum.accesses (s : Sum) : Nat := (match s.inside with | none => 0 | some c =>
 -- No thread has more accesses than this.
 def Shader.accesses (s : Shader) : Nat := match s.body with
   | .value value => value.loads + 2
-  | .sums last sums => last.toNat * (sums.map (·.term.loads)).sum + (sums.map Sum.accesses).sum
+  | .sums _ last sums => last.toNat * (sums.map (·.term.loads)).sum + (sums.map Sum.accesses).sum
 
 /-! ## The text -/
 
@@ -547,13 +554,13 @@ def helpers (t : Element) (calls : List Helper) : String :=
 
 def Shader.calls (t : Element) (s : Shader) : List Helper := match s.body with
   | .value value => value.calls t
-  | .sums _ sums => (if t = .i32 then [.convert] else []) ++ sums.flatMap fun x =>
+  | .sums out _ sums => (if out = .half then [.narrow] else []) ++ (if t = .i32 then [.convert] else []) ++ sums.flatMap fun x =>
     x.term.calls t ++ (x.element.calls t ++ (match x.inside with | none => [] | some c => c.calls t))
 
 -- The statements of an active thread.
 def Shader.statements (t : Element) (s : Shader) : String := match s.body with
   | .value value => s!"    a{s.sources.length}[global_id.x] = " ++ value.text t 0 ++ ";\n"
-  | .sums last sums =>
+  | .sums out last sums =>
     let n := sums.length
     let zero := (constant t 0).text t n
     String.join ((List.range n).map fun i => s!"    {Element.metal t} v{i} = " ++ zero ++ ";\n") ++
@@ -562,8 +569,9 @@ def Shader.statements (t : Element) (s : Shader) : String := match s.body with
     String.join (sums.zipIdx.map fun (x, i) =>
       s!"      v{i} = " ++ Element.combine .add s!"v{i}" (x.term.text t n) t ++ ";\n") ++ "    }\n" ++
     String.join (sums.zipIdx.map fun (x, i) =>
+      let total := Element.combine .add s!"v{i}" zero t
       let store := s!"a{s.sources.length}[" ++ x.element.text t n ++ "] = " ++
-        Element.combine .add s!"v{i}" zero t ++ ";\n"
+        (match out with | .full => total | .half => "k_to_half(" ++ total ++ ")") ++ ";\n"
       match x.inside with
       | none => "    " ++ store
       | some c => "    if (" ++ c.text t n ++ ") {\n      " ++ store ++ "    }\n")
@@ -618,7 +626,7 @@ def sum (t : Element) (l : Lane) : Sum := ⟨translate t .full l.formula, index 
 def shader (t : Element) (s : Stage) : Shader :=
   ⟨s.types, BitVec.ofNat 32 s.step.points.thread, match s.step.terms with
     | none => .value (translate t s.out s.formula)
-    | some n => .sums (BitVec.ofNat 32 n) ((s.step.lanes s.formula).map (sum t))⟩
+    | some n => .sums s.out (BitVec.ofNat 32 n) ((s.step.lanes s.formula).map (sum t))⟩
 
 -- Host stages have no Metal source.
 def source (t : Element) (s : Stage) : String := if s.step.gpu then (shader t s).text t else ""
@@ -955,9 +963,9 @@ theorem range_ends [Arithmetic α] (output : Range) (p : Precision) (i : Nat) (x
   · exact store_ends p _ x next n h
   · cases 2 + n <;> trivial
 
-theorem finish_ends (sources : Nat → Range) (output : Range) (r : Registers) (sums : List Sum)
+theorem finish_ends (sources : Nat → Range) (output : Range) (p : Precision) (r : Registers) (sums : List Sum)
     (vs : List (Data t)) :
-    (finish types sources output r (sums.zip vs)).Ends (sums.map Sum.accesses).sum := by
+    (finish types sources output p r (sums.zip vs)).Ends (sums.map Sum.accesses).sum := by
   induction sums generalizing vs with
   | nil => trivial
   | cons s sums ih =>
@@ -967,8 +975,8 @@ theorem finish_ends (sources : Nat → Range) (output : Range) (r : Registers) (
       simp only [List.zip_cons_cons, finish, List.map_cons, List.sum_cons, Sum.accesses, Nat.add_assoc]
       have rest : ∀ inside : Bool, Thread.Ends (s.element.loads + (2 + (sums.map Sum.accesses).sum))
           (if inside then (s.element.reads r).andThen types sources fun i =>
-            output.store .full i.toNat (number v) (finish types sources output r (sums.zip vs))
-          else finish types sources output r (sums.zip vs)) := by
+            output.store p i.toNat (number v) (finish types sources output p r (sums.zip vs))
+          else finish types sources output p r (sums.zip vs)) := by
         intro inside
         split
         · refine reads_ends types sources r s.element _ _ fun i => ?_
@@ -991,11 +999,11 @@ theorem thread_ends (s : Shader) (sources : Nat → Range) (output : Range) (row
   unfold Shader.accesses
   cases s.body with
   | value value => exact reads_ends _ sources _ value 2 _ fun v => range_ends _ _ _ _ _ 0 trivial
-  | sums last sums =>
+  | sums out last sums =>
     let r : Registers := ⟨BitVec.ofNat 32 id, BitVec.ofNat 32 rows, none⟩
     have work (zero : Data t) := loop_ends s.sources sources r (sums.map Sum.term) last _
-      (fun vs => finish s.sources sources output r (sums.zip (vs.map (compute .add · zero))))
-      (fun vs => finish_ends s.sources sources output r sums _) last.toNat (sums.map fun _ => zero) 0 rfl
+      (fun vs => finish s.sources sources output out r (sums.zip (vs.map fun v => convert out (compute .add v zero))))
+      (fun vs => finish_ends s.sources sources output out r sums _) last.toNat (sums.map fun _ => zero) 0 rfl
     have := reads_ends s.sources sources r (constant t 0) _ _ work
     rw [constant_loads, Nat.zero_add, List.map_map] at this
     exact this
@@ -1052,21 +1060,21 @@ theorem tests_sound (b : Buffers (t.Number)) (r : Registers) (limit : Point) (id
   exact whole l.inside one
 
 -- The stores of a thread, for the final values of its lanes.
-theorem finish_sound {R W : Nat → Prop} (types : List Precision) (sources : Nat → Range) (output : Range) (r : Registers)
+theorem finish_sound {R W : Nat → Prop} (types : List Precision) (sources : Nat → Range) (output : Range) (p : Precision) (r : Registers)
     (limit : Point) (id : Nat) (active : Point.Below ⟨id, 0⟩ limit) (known : r.At ⟨id, 0⟩ false)
     (value : Nat → t.Number) (final : Lane → t.Number) (ls : List Lane)
     (fits : ∀ l ∈ ls, l.element.fits limit = true ∧ ∀ x ∈ l.inside, x.1.fits limit = true ∧ x.2 < 2^32)
     (plain : ∀ l ∈ ls, l.element.counts = false ∧ ∀ x ∈ l.inside, x.1.counts = false)
-    (own : ∀ l ∈ ls, l.holds id → (l.place id + 1) * Precision.full.cells ≤ output.length ∧
-      (∀ a, output.start + l.place id * Precision.full.cells ≤ a →
-        a < output.start + l.place id * Precision.full.cells + Precision.full.cells → W a) ∧
+    (own : ∀ l ∈ ls, l.holds id → (l.place id + 1) * p.cells ≤ output.length ∧
+      (∀ a, output.start + l.place id * p.cells ≤ a →
+        a < output.start + l.place id * p.cells + p.cells → W a) ∧
       final l = value (l.place id)) (m : Flat (Cell t.Number)) :
-    let thread := finish types sources output r (ls.map fun l => (sum t l, hold (final l)))
+    let thread := finish types sources output p r (ls.map fun l => (sum t l, hold (final l)))
     thread.Within R W m ∧
-      (∀ l ∈ ls, l.holds id → (thread.alone m).element .full (output.start + l.place id * Precision.full.cells) =
-        some (value (l.place id))) ∧
-      ∀ a, (∀ l ∈ ls, l.holds id → a < output.start + l.place id * Precision.full.cells ∨
-        output.start + l.place id * Precision.full.cells + Precision.full.cells ≤ a) → thread.alone m a = m a := by
+      (∀ l ∈ ls, l.holds id → (thread.alone m).element p (output.start + l.place id * p.cells) =
+        some (p.round (value (l.place id)))) ∧
+      ∀ a, (∀ l ∈ ls, l.holds id → a < output.start + l.place id * p.cells ∨
+        output.start + l.place id * p.cells + p.cells ≤ a) → thread.alone m a = m a := by
   induction ls generalizing m with
   | nil => exact ⟨trivial, fun _ h => by simp at h, fun _ _ => rfl⟩
   | cons l ls ih =>
@@ -1085,8 +1093,8 @@ theorem finish_sound {R W : Nat → Prop} (types : List Precision) (sources : Na
       simp only [toNat_small (show l.place id < 2^32 from l.element.eval_small limit _ active fit.1),
         Range.store, if_pos room, number_hold]
       obtain ⟨within, stored, rest⟩ :=
-        ih (m.put .full (output.start + l.place id * Precision.full.cells) (final l))
-      obtain ⟨within, result⟩ := store_alone .full _ (final l) _ m mine within
+        ih (m.put p (output.start + l.place id * p.cells) (final l))
+      obtain ⟨within, result⟩ := store_alone p _ (final l) _ m mine within
       refine ⟨within, fun x hx h => ?_, fun a other => ?_⟩
       · rw [result]
         rcases List.mem_cons.mp hx with rfl | hx
@@ -1095,9 +1103,8 @@ theorem finish_sound {R W : Nat → Prop} (types : List Precision) (sources : Na
             have := stored y hy hold
             rwa [same] at this
           · rw [Flat.element_congr _ _ _ _ fun b low high => rest b fun y hy hold =>
-              Precision.disjoint .full _ (fun same => again ⟨y, hy, hold, same.symm⟩) low high,
+              Precision.disjoint p _ (fun same => again ⟨y, hy, hold, same.symm⟩) low high,
               Flat.element_put, eq]
-            rfl
         · exact stored x hx h
       · rw [result, rest a fun y hy => other y (List.mem_cons_of_mem _ hy),
           Flat.put_rest _ _ _ _ _ (other l (by simp) holds)]
@@ -1115,6 +1122,11 @@ def Stored (s : Stage) (sources : Nat → Range) (m : Flat (Cell t.Number)) (dat
 
 def Room (s : Stage) (sources : Nat → Range) : Prop :=
   ∀ k p, s.types[k]? = some p → s.limit k * p.cells ≤ (sources k).length
+
+theorem convert_hold [Rounds t] (p : Precision) (x : t.Number) : convert p (hold x) = hold (p.round x) := by
+  cases p with
+  | full => rfl
+  | half => exact narrow_hold x
 
 theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : Range) (m : Flat (Cell t.Number))
     (data : Nat → Nat → t.Number) (stored : Stored s sources m data) (bounded : s.Bounded)
@@ -1148,7 +1160,7 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
       simp [Step.terms, divided.2.1] at terms
     have active : id < s.step.guard := by simpa [Step.points, plain] using active
     have value := translate_sound b ⟨BitVec.ofNat 32 id, 1, none⟩ s.step.limit ⟨id, 0⟩ s.formula
-      s.out bounded.typed.1 ((s.step.below id active).1 terms) bounded.sized.1
+      s.out (by simpa [Stage.Typed, Stage.inner, terms] using bounded.typed) ((s.step.below id active).1 terms) bounded.sized.1
       ⟨rfl, rfl, fun counts => absurd counts (by simp [bounded.sized.2.2.1 terms])⟩
       fun k j h => bounded.inside _ k j ((s.step.below id active).1 terms) h
     have fits : (id + 1) * s.out.cells ≤ output.length :=
@@ -1163,15 +1175,16 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
     refine ⟨within, fun e _ own => ?_⟩
     obtain rfl : e = id := by simpa [Step.owner, plain] using own
     rw [result, stores, Thread.alone, Flat.element_put]
-    simp [number_hold, Stage.value, terms]
+    simp [number_hold, Stage.value, Stage.exact, terms]
   | some n =>
     have small : n < 2^31 := by simpa [terms] using bounded.sized.2.1
-    have full : s.out = .full := bounded.typed.2 (by simp [terms])
+    have full : s.formula.typed s.types .full = true := by
+      simpa [Stage.Typed, Stage.inner, terms] using bounded.typed
     have fetches : ∀ l ∈ s.step.lanes s.formula, Fetches b s.step.points l.formula := by
       intro l member
       have fits := lanes l member
       simp only [Lane.fits, Bool.and_eq_true] at fits
-      exact ⟨(lane_typed s.step s.formula l member s.types .full).trans (full ▸ bounded.typed.1),
+      exact ⟨(lane_typed s.step s.formula l member s.types .full).trans full,
         fits.1.1, lane_reads s bounded l member⟩
     have points : ∀ k < n, Point.Below ⟨id, k⟩ s.step.points := fun k hk =>
       ⟨active, by simpa [Step.points, terms] using hk⟩
@@ -1180,13 +1193,13 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
       (Nat.zero_le _) fun _ => zero
     -- The end of a lane is the element of the stage at its place.
     let final (l : Lane) : t.Number :=
-      Arith.add.apply (fold n fun k => l.formula.evalAt b.data ⟨id, k⟩) zero
+      s.out.round (Arith.add.apply (fold n fun k => l.formula.evalAt b.data ⟨id, k⟩) zero)
     have last : ((s.step.lanes s.formula).map (sum t)).zip
         (((s.step.lanes s.formula).map fun l => hold ((List.range' 0 (n - 0)).foldl
           (fun total k => Arith.add.apply total (l.formula.evalAt b.data ⟨id, k⟩)) zero)).map
-          (compute .add · (hold (zero : t.Number)))) =
+          fun v => convert s.out (compute .add v (hold (zero : t.Number)))) =
         (s.step.lanes s.formula).map fun l => (sum t l, hold (final l)) := by
-      simp only [List.map_map, List.zip_map', Function.comp_def, compute_hold, final, fold,
+      simp only [List.map_map, List.zip_map', Function.comp_def, compute_hold, convert_hold, final, fold,
         List.range_eq_range', Nat.sub_zero]
     have flat : ∀ l ∈ s.step.lanes s.formula, l.element.fits ⟨s.step.points.thread, 1⟩ = true ∧
         ∀ x ∈ l.inside, x.1.fits ⟨s.step.points.thread, 1⟩ = true ∧ x.2 < 2^32 := by
@@ -1196,16 +1209,15 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
       simp only [Lane.fits, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at fits
       exact ⟨(l.element.fits_term _ 1 _ element).2.trans fits.1.2,
         fun x hx => ⟨(x.1.fits_term _ 1 _ (tests x hx)).2.trans (fits.2 x hx).1, (fits.2 x hx).2⟩⟩
-    rw [full] at space
     obtain ⟨within, result, _⟩ := finish_sound (R := Loads s sources id) (W := Stores s output id)
-      s.types sources output ⟨BitVec.ofNat 32 id, 1, none⟩ ⟨s.step.points.thread, 1⟩ id ⟨active, Nat.one_pos⟩
+      s.types sources output s.out ⟨BitVec.ofNat 32 id, 1, none⟩ ⟨s.step.points.thread, 1⟩ id ⟨active, Nat.one_pos⟩
       ⟨rfl, rfl, fun h => by contradiction⟩ (s.value b.data) final (s.step.lanes s.formula)
       flat (lane_counts s.step s.formula)
       (fun l member holds => by
         obtain ⟨inside, own, value⟩ := lane_sound (α := t.Number) s bounded l member id active holds
         refine ⟨Nat.le_trans (Nat.mul_le_mul_right _ inside) space,
-          fun a low high => ⟨_, inside, own, by rwa [full], by rwa [full]⟩, ?_⟩
-        simp only [final, Stage.value, terms, value]) m
+          fun a low high => ⟨_, inside, own, low, high⟩, ?_⟩
+        simp only [final, Stage.value, Stage.exact, terms, value]) m
     dsimp only
     rw [andThen_value s.types sources _ _ (hold (zero : t.Number))
       (fun data => constant_sound _ ⟨BitVec.ofNat 32 id, 1, none⟩ rfl 0) ⟨zero⟩]
@@ -1215,19 +1227,20 @@ theorem thread_sound [Rounds t] (s : Stage) (sources : Nat → Range) (output : 
         (s.step.lanes s.formula).map fun _ => hold zero := List.map_map
     rw [terms_, zeros]
     obtain ⟨before, same⟩ := andThen_sound s.types (R := Loads s sources id) (W := Stores s output id)
-      sources (fun vs => finish s.types sources output ⟨BitVec.ofNat 32 id, 1, none⟩
-        (((s.step.lanes s.formula).map (sum t)).zip (vs.map (compute .add · (hold (zero : t.Number))))))
+      sources (fun vs => finish s.types sources output s.out ⟨BitVec.ofNat 32 id, 1, none⟩
+        (((s.step.lanes s.formula).map (sum t)).zip (vs.map fun v =>
+          convert s.out (compute .add v (hold (zero : t.Number))))))
       m s.limit data _ _ sums stored room
       (fun k i p type inside a low high => ⟨k, i, p, type, inside, low, high⟩)
       (by dsimp only; rw [last]; exact within)
     refine ⟨before, fun e inside own => ?_⟩
     refine (congrArg (Flat.element · s.out _) same).trans ?_
     dsimp only
-    rw [last, full]
+    rw [last]
     obtain ⟨_, l, member, holds, place⟩ := lane_covered s bounded e inside
     rw [own] at holds place
     rw [← place]
-    exact result l member holds
+    rw [result l member holds]
 
 -- For every order of all loads and stores, no two threads race, and the output has
 -- the values of the stage. All other memory stays as it is.

@@ -86,20 +86,31 @@ private def f : Graph := ⟨.f32, [[2], []], [4], [.input 0, .input 1, .constant
   some ([2], ["((a mul c) sub 3f800000)", "((b mul c) sub 3f800000)"])
 -- An element of a matrix product adds the products along a row and a column.
 private def left := names [2, 2] ["a", "b", "c", "d"]
-#guard show_ (left.binary .matmul (names [2, 1] ["x", "y"])) == some ([2, 1],
+#guard show_ (left.binary (.matmul .full) (names [2, 1] ["x", "y"])) == some ([2, 1],
   ["(((00000000 add (a mul x)) add (b mul y)) add 00000000)",
    "(((00000000 add (c mul x)) add (d mul y)) add 00000000)"])
-#guard show_ ((names [2, 1] ["a", "b"]).binary .matmul (names [1, 2] ["x", "y"])) == some ([2, 2],
+#guard show_ ((names [2, 1] ["a", "b"]).binary (.matmul .full) (names [1, 2] ["x", "y"])) == some ([2, 2],
   ["((00000000 add (a mul x)) add 00000000)", "((00000000 add (a mul y)) add 00000000)",
    "((00000000 add (b mul x)) add 00000000)", "((00000000 add (b mul y)) add 00000000)"])
-#guard show_ ((names [1, 0] []).binary .matmul (names [0, 2] [])) ==
+#guard show_ ((names [1, 0] []).binary (.matmul .full) (names [0, 2] [])) ==
   some ([1, 2], ["(00000000 add 00000000)", "(00000000 add 00000000)"])
-#guard show_ (left.binary .matmul (names [1, 2] ["x", "y"])) == none
-#guard show_ (left.binary .matmul (names [2] ["x", "y"])) == none
-#guard show_ (left.binary .matmul (names [1, 2, 1] ["x", "y"])) == none
-#guard show_ ((tensor [1, 1] [2]).binary .matmul (tensor [1, 1] [3])) == none  -- i32 has none
-#guard Graph.shapes ⟨.f32, [[2, 3], [3, 4]], [2], [.input 0, .input 1, .binary .matmul 0 1,
-  .binary .matmul 1 0]⟩ == [some [2, 3], some [3, 4], some [2, 4], none]
+-- The products of f16 numbers are added as f32 numbers, and only their sum is rounded.
+#guard show_ (left.binary (.matmul .half) (names [2, 1] ["x", "y"])) == some ([2, 1],
+  ["(half (((00000000 add (a mul x)) add (b mul y)) add 00000000))",
+   "(half (((00000000 add (c mul x)) add (d mul y)) add 00000000))"])
+#guard show_ (left.binary (.matmul .full) (names [1, 2] ["x", "y"])) == none
+#guard show_ (left.binary (.matmul .full) (names [2] ["x", "y"])) == none
+#guard show_ (left.binary (.matmul .full) (names [1, 2, 1] ["x", "y"])) == none
+#guard show_ ((tensor [1, 1] [2]).binary (.matmul .full) (tensor [1, 1] [3])) == none  -- i32 has none
+#guard Graph.shapes ⟨.f32, [[2, 3], [3, 4]], [2], [.input 0, .input 1, .binary (.matmul .full) 0 1,
+  .binary (.matmul .full) 1 0]⟩ == [some [2, 3], some [3, 4], some [2, 4], none]
+-- Both operands and the result have the type of the product. The other operations are those of f32.
+private def typed (nodes : List Node) : List (Option Precision) :=
+  (Graph.precisions ⟨.f32, [[2, 2]], [0], [.input 0, .unary (.cast .half) 0] ++ nodes⟩).drop 2
+#guard typed [.binary (.matmul .half) 1 1, .unary (.transpose [1, 0]) 2, .unary (.cast .full) 3, .binary (.matmul .full) 4 0] ==
+  [some .half, some .half, some .full, some .full]
+#guard typed [.binary (.matmul .full) 1 1, .binary (.matmul .half) 0 1, .binary (.matmul .half) 1 0, .binary (.matmul .half) 0 0,
+  .binary (.matmul .full) 0 1, .binary (.each .mul) 1 1, .unary .sum 1] == List.replicate 7 none
 -- A sum adds neighbours until one number is left, and then zero.
 private def summed (xs : List String) : Option (Shape × List String) :=
   show_ (Datum.unary (α := Symbol) .sum (names [xs.length] xs))

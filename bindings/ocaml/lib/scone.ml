@@ -1103,7 +1103,7 @@ module Verified = struct
           | [2;a;b] -> Binary (H.Plus,a,b),broadcast shapes.(a) shapes.(b)
           | [3;a;b] -> Binary (H.Minus,a,b),broadcast shapes.(a) shapes.(b)
           | [4;a;b] -> Binary (H.Times,a,b),broadcast shapes.(a) shapes.(b)
-          | [5;a;b] -> (match shapes.(a),shapes.(b) with
+          | [5;a;b] | [5;a;b;2] -> (match shapes.(a),shapes.(b) with
             | [|m;_|],[|_;n|] -> Matmul (a,b),[|m;n|]
             | _ -> invalid_arg "a verified matmul has two operands of rank 2")
           | [8;a;b] -> Binary (H.Minimum,a,b),broadcast shapes.(a) shapes.(b)
@@ -1121,7 +1121,7 @@ module Verified = struct
           | [27;a;(1 | 2)] -> Cast a,shapes.(a)
           | _ -> invalid_arg "unsupported node in a verified graph" in
         shapes.(i) <- shape;
-        half.(i) <- (match node with View (_,a) -> half.(a) | Cast a -> not half.(a) | _ -> false);
+        half.(i) <- (match node with View (_,a) | Matmul (a,_) -> half.(a) | Cast a -> not half.(a) | _ -> false);
         node) nodes in
       { inputs; roots = Array.map int_of_string (fields ',' roots); nodes; shapes; half }
     | _ -> invalid_arg "malformed graph snapshot"
@@ -1266,7 +1266,9 @@ module Verified = struct
     | Fold (_,a) | Tall (_,a) -> build a (locate g r a H.Thread)
     | Matmul (a,b) ->
       let left,right = factors g a b H.Thread in
-      let x = build a left in H.Apply (H.Times,x,build b right)
+      (* The products of f16 numbers are those of f32, and so is their sum. *)
+      let factor a e = let x = build a e in if g.half.(a) then H.Full x else x in
+      let x = factor a left in H.Apply (H.Times,x,factor b right)
     | _ -> build r H.Thread
 
   (* A product in tiles, as Tiles.lean. A thread has the elements in [r] of 4 rows
@@ -1403,7 +1405,9 @@ module Verified = struct
             each (fun i (value,_,_) -> Printf.sprintf "(set total%d (add total%d %s))\n" i i (text value));
             ")\n";
             each (fun i (_,at,inside) ->
-              let store = Printf.sprintf "(store y %s (add total%d %s))\n" (H.place at) i zero in
+              let sum = Printf.sprintf "(add total%d %s)" i zero in
+              let store = Printf.sprintf "(store y %s %s)\n" (H.place at)
+                (if s.half then "(convert f16 " ^ sum ^ ")" else sum) in
               match inside with
               | None -> store
               | Some test -> Printf.sprintf "(if %s (then\n%s))\n" test store)] in
@@ -1595,7 +1599,9 @@ module Verified = struct
     [one (Printf.sprintf "27:0:2,27:1:1,25:2:2:%d" n) 3;
      (* The numbers go through a buffer of f16 numbers in another order, and no conversion is left out after a sum. *)
      Printf.sprintf "f32;%d;5;0:0,27:0:2,14:1:2:%d,13:2:1:0,27:3:1,14:4:%d" n (n/2) n;
-     one "1:2147483648,2:0:1,27:2:2,27:3:1,4:4:4" 5]
+     one "1:2147483648,2:0:1,27:2:2,27:3:1,4:4:4" 5;
+     (* Sums of three products. They are added as f32 numbers and rounded once. *)
+     Printf.sprintf "f32;%dx3,3x%d;5;0:0,0:1,27:0:2,27:1:2,5:2:3:2,27:4:1" n n]
   (* Every row, or column, begins with another number, so that all pairs meet. *)
   let probe_input edges shape =
     let numbers = Array.append edges (Array.map (Int32.logor 0x80000000l) edges) in

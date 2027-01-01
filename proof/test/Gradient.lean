@@ -36,16 +36,16 @@ private def bits (p : Program) : Option (List Word) := do
 #guard nodes ⟨["x", "y", "w"], .bind [("e", sub (.binary .matmul (v "x") (v "w")) (v "y"))]
     (sub (v "w") (mul (.number .f32 0x3d4ccccd) (.grad (sum (mul (v "e") (v "e"))) ["w"])))⟩
     [[4, 3], [4, 1], [3, 1]] == some (16, [
-  .binary .matmul 0 2, .binary (.each .sub) 3 1, .constant 0x3d4ccccd, .binary (.each .mul) 4 4, .unary .sum 6,
+  .binary (.matmul .full) 0 2, .binary (.each .sub) 3 1, .constant 0x3d4ccccd, .binary (.each .mul) 4 4, .unary .sum 6,
   .constant one, .unary (.broadcast [4, 1]) 8, .binary (.each .mul) 9 4, .binary (.each .mul) 9 4,
-  .binary (.each .add) 10 11, .unary (.transpose [1, 0]) 0, .binary .matmul 13 12,
+  .binary (.each .add) 10 11, .unary (.transpose [1, 0]) 0, .binary (.matmul .full) 13 12,
   .binary (.each .mul) 5 14, .binary (.each .sub) 2 15])
 
 -- The left operand of a product is multiplied by the transpose of the right one, and what
 -- is subtracted gets the gradient times -1.
 #guard (nodes ⟨["w", "x"], .grad (sum (.binary .matmul (v "w") (v "x"))) ["w"]⟩ [[2, 3], [3, 4]]).map
   (fun (root, ns) => (root, ns.drop 2)) == some (7, [.constant one, .unary (.broadcast [2, 4]) 4,
-    .unary (.transpose [1, 0]) 1, .binary .matmul 5 6])
+    .unary (.transpose [1, 0]) 1, .binary (.matmul .full) 5 6])
 #guard nodes ⟨["w", "x"], .grad (sub (v "x") (v "w")) ["w"]⟩ [[], []] ==
   some (5, [.binary (.each .sub) 1 0, .constant one, .constant minusOne, .binary (.each .mul) 3 4])
 
@@ -145,11 +145,11 @@ private def replaced (i : Nat) (n : Node) (ns : List Node) := ns.set i n
 -- A transpose of a square matrix has to be there.
 private def product : Program := ⟨["x", "w"], .grad (sum (.binary .matmul (v "x") (v "w"))) ["w"]⟩
 private def matrices : List Shape := [[2, 2], [2, 2]]
-#guard (drawn product matrices).nodes.drop 6 == [.unary (.transpose [1, 0]) 0, .binary .matmul 6 5]
+#guard (drawn product matrices).nodes.drop 6 == [.unary (.transpose [1, 0]) 0, .binary (.matmul .full) 6 5]
 #guard checkSource (drawn product matrices) product
-#guard !checkSource (drawn product matrices (replaced 7 (.binary .matmul 0 5))) product
+#guard !checkSource (drawn product matrices (replaced 7 (.binary (.matmul .full) 0 5))) product
 #guard !checkSource (drawn product matrices (replaced 6 (.unary (.transpose [0, 1]) 0))) product
-#guard !checkSource (drawn product matrices (replaced 7 (.binary .matmul 5 6))) product
+#guard !checkSource (drawn product matrices (replaced 7 (.binary (.matmul .full) 5 6))) product
 
 -- The text has the loss and the name.
 #guard Program.text shared == "(program (w c s t) (let ((a (mul (var w) (var c)))) " ++
