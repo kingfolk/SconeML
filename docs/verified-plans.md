@@ -168,8 +168,18 @@ thousands, so the last passes can be faster on the host.
 
 `Verified.stages plan` returns the stages of a plan. They depend only on the program, its shapes, `fuse` and `reuse`, so
 `~place:(fun _ -> devices)` gives the same plan again if `devices` are those that `stages` had. An array of another length
-raises `Invalid_argument`. Stages start in the order of the plan, and one on the host waits until the GPU has finished all
-stages before it. So a plan that often changes between the devices can be slower than one on a single device.
+raises `Invalid_argument`.
+
+Stages start in the order of the plan. The host goes on while the GPU works, and waits only for what it needs: for the GPU stage
+that computes a source of its own stage, and for all that use the memory to which it writes. In the example nothing of `energy`
+waits for the product. If the second result is `sum product` instead, the host waits before it loads the first number. The GPU
+completes its stages in order, so a wait for one is also a wait for those before it. All of them have completed before the run
+returns anything. With `~reuse:false` no two results share memory, which needs more memory and can avoid a wait.
+
+The [events of a run](#queue-evidence) show where the host waited. They do not show how long both devices worked at the
+same time, and overlap is no promise of speed. A plan that often changes between the devices can be slower than one on a
+single device. A stage of the GPU waits for the stages of the host before it, so the host's own work after a launch is what
+can overlap with it.
 
 The evidence has the device of each stage. Only its code and its number of threads depend on it, and
 [what it computes](#translation-validation) does not. The checker accepts the stages in any order in which each one
@@ -711,8 +721,9 @@ row and a column. Past the edge they take the remainder by the number of rows or
 loads stay inside, and nothing is stored. Each pass
 halves the number of terms of each sum, rounded up. A final odd term is added to zero, the last
 pass also adds zero to its result, and the empty sum takes one pass that yields zero. Buffers have the maximum of the lengths assigned to
-them. The device queue orders dependent Metal stages. Each read and write of the host waits for all
-outstanding submissions of the plan, and a write completes before the next launch. They and the
+them. The device queue orders dependent Metal stages. A read of the host waits for the submission that stored
+to the slot, and a write for all submissions that use it. Before the results are read, all submissions of the plan have
+completed. A read or write ends before the next launch. They and the
 launches propagate errors. The binding attempts to drain outstanding work and closes the private buffers on
 exceptional exits too.
 
@@ -863,16 +874,35 @@ many runs. Keep the checker at the trusted path for the lifetime of the plan.
 | `m:slot:start:bytes:busy` | The slot takes over memory: position relative to the lowest block of the run, length as the device reports it, and the last unfinished submission that uses it or 0 |
 | `w:slot:bytes` | Host write at offset zero |
 | `g:ticket:dst:gx:gy:gz:tx:ty:tz:slot:writer...` | Device submission: output, group counts and threads per group on each axis, then each source with its last producer |
-| `c:ticket` | Successful completion observed when draining the plan |
+| `c:ticket` | Successful completion, observed when the host had to wait for this submission or a later one |
 | `r:slot:bytes:writer` | Host read at offset zero |
 | `s` | Queue finished |
 | `d:slot` | Private buffer released |
 | `t:slot:number`, `k:slot:number` | [Only for a state](#events-of-a-state): contents taken from an earlier run, and contents that stay |
 
+These are the events of the [example](#a-device-for-each-stage) without the `m` events. The inputs `x`, `w` and `y`
+have slots 0 to 2, and submission 21 computes the product in slot 3. Before the host sees that it has completed, it writes the
+squares, one pass and the energy to slots 4, 5 and 6:
+
+```text
+w:0:16,w:1:16,w:2:12,g:21:3:1:1:1:32:1:1:0:0:1:0,
+r:2:12:0,w:4:12,r:4:12:0,w:5:8,r:5:8:0,w:6:4,
+c:21,r:3:16:21,r:6:4:0,s,d:0,d:1,d:2,d:3,d:4,d:5,d:6
+```
+
+If the second result is `sum product`, its first pass reads slot 3, and the completion has to come first:
+
+```text
+w:0:16,w:1:16,w:2:12,g:22:3:1:1:1:32:1:1:0:0:1:0,
+c:22,r:3:16:22,w:4:8,r:4:8:0,w:5:4,
+r:3:16:22,r:5:4:0,s,d:0,d:1,d:2,d:3,d:4,d:5
+```
+
 Tickets increase in submission order and can have gaps from other runs.
 Writer zero means a host-produced prefix or a fresh zero buffer. Completion
 events report checks in submission order. Hardware may have finished earlier
-and multiple submissions can share one Metal command. An empty grid issues
+and multiple submissions can share one Metal command. Before the host begins with work that does not wait, the
+runtime commits this command, so that the GPU has all submissions. An empty grid issues
 no ticket. The log contains no tensor data.
 
 The runtime records both triples from the same grid it passes to Metal.
@@ -884,7 +914,9 @@ Rebuild the checker and runtime together.
 
 The C recorder attaches to 1–65 distinct fresh buffers in slot order via
 `sconeml_queue_trace_create`. A recorded launch reads up to 8 of them and updates one
-other. Serialize all operations for a trace. Call
+other. Serialize all operations for a trace. By default each host read and write waits for all launches of the
+run. `sconeml_queue_trace_overlap` with 1 lets them wait only for what they conflict with. Set it back to 0 before the
+results are read. Call
 `sconeml_queue_trace_finish` before releasing the buffers, then obtain the
 borrowed string from `sconeml_queue_trace_events` and keep the trace alive
 until done with it. Finally call `sconeml_queue_trace_release`. A failed
@@ -994,8 +1026,9 @@ An access has to wait for some of the stages before its own:
   [trace](#queue-evidence). The checker requires this before the host loads what the device stored, and before it
   stores to a slot that the device uses, such as one that is used again for other data.
 
-`Verified` asks for more than that today: each access of the host waits for everything that was submitted before. The proof
-and the checker accept both.
+The host may also wait for more than that, as in version 1.4, where each of its accesses waited for everything that was
+submitted before. The proof and the checker accept both. `Verified` waits only where the checker requires it. Completions
+come in the order of the submissions, so a wait for one includes those before it.
 
 - `race_free` is the theorem about such stages, whatever they compute. No thread stores to an
   address that another one of its stage uses, and a stage that can overlap with an earlier one stores to nothing that this one

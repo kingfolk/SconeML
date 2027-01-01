@@ -719,15 +719,54 @@ let sources stage = List.init ((Array.length stage-8)/2) (fun k -> stage.(8+2*k)
 let with_sources f stage = Array.mapi (fun i x -> if i < 8 then x else
   let slot,version = f (stage.(i - i mod 2),stage.(i - i mod 2 + 1)) in if i mod 2 = 0 then slot else version) stage
 
+let thirds signature = Array.mapi (fun i (name,shape) -> name,tensor_f32 ~shape (Array.init (count shape)
+  (fun j -> float ((j*j + 3*i + 1) mod 23 - 9) /. 3.))) signature
+let ordinary signature definition inputs =
+  let p = Kernel.compile F32 signature definition in
+  Fun.protect ~finally:(fun () -> close_program p) (fun () -> computed (execute_all p inputs))
+
+(* Where a run waited. Each launch has its ticket and its slots, with the output first. Before an
+   access of the host, the trace must have the completions up to the last launch that this access
+   conflicts with, and no others. All launches complete before the results are read. *)
+type launch = { ticket : string; slots : string list }
+let launch event = match String.split_on_char ':' event with
+  | "g" :: ticket :: output :: _ :: _ :: _ :: _ :: _ :: _ :: sources ->
+    Some { ticket;slots=output :: List.filteri (fun i _ -> i mod 2 = 0) sources }
+  | _ -> None
+let conflicts event launch = match String.split_on_char ':' event with
+  | "r" :: slot :: _ -> slot = List.hd launch.slots
+  | "w" :: slot :: _ -> List.mem slot launch.slots
+  | _ -> false
+let index f items = Array.find_index f items
+let first_result ~results events = Option.get (index ((=) "s") events) - results
+let require_waits name ~results events =
+  let final = first_result ~results events and pending = ref [] and seen = ref [] and overlapped = ref 0 in
+  let tickets = List.map (fun l -> l.ticket) in
+  Array.iteri (fun i event ->
+    match launch event,event.[0] with
+    | Some launch,_ ->
+      require (!seen = []) (name ^ " waits before a launch");
+      pending := !pending @ [launch]
+    | None,'c' -> seen := !seen @ [String.sub event 2 (String.length event-2)]
+    | None,('r' | 'w' | 's') ->
+      let rec until = function
+        | [] -> []
+        | l :: rest -> match until rest with
+          | [] when not (i >= final || conflicts event l) -> []
+          | needed -> l :: needed in
+      let needed = until !pending in
+      require (!seen = tickets needed) (Printf.sprintf "%s waits for [%s] and not for [%s] before %s" name
+        (String.concat "," !seen) (String.concat "," (tickets needed)) event);
+      pending := List.filteri (fun k _ -> k >= List.length needed) !pending;
+      seen := [];
+      if event.[0] = 'w' && !pending <> [] then incr overlapped
+    | _ -> ()) events;
+  !overlapped
+
 (* A device for each stage: the example of two results that do not need each other, every place to
    divide a sum, and plans that are wrong in their order, their slots or their devices. *)
 let placements () =
   let gpu = if metal then V.GPU else V.Host in
-  let thirds signature = Array.mapi (fun i (name,shape) -> name,tensor_f32 ~shape (Array.init (count shape)
-    (fun j -> float ((j*j + 3*i + 1) mod 23 - 9) /. 3.))) signature in
-  let ordinary signature definition inputs =
-    let p = Kernel.compile F32 signature definition in
-    Fun.protect ~finally:(fun () -> close_program p) (fun () -> computed (execute_all p inputs)) in
   let branches = [%verified fun x w y ->
     let product = matmul x w in
     let energy = sum (y * y) in
@@ -739,7 +778,9 @@ let placements () =
   let right name plan =
     let results,evidence = V.execute_all_with_evidence plan inputs in
     require (computed results = expected) (name ^ " differs");
-    String.split_on_char ',' (List.nth evidence 1) in
+    let events = String.split_on_char ',' (List.nth evidence 1) in
+    ignore (require_waits name ~results:2 (Array.of_list events));
+    events in
   List.iter (fun (fuse,reuse) ->
     let plan = compile ~fuse ~reuse (Array.map (fun (s : V.stage) -> if s.results = [0] then gpu else V.Host)) in
     let stage work elements terms result device = V.{ work;elements;terms;results=[result];device } in
@@ -849,6 +890,80 @@ let placements () =
       if version > i then version-1 else version)) p.fields) } in
   replay ~what:"a sum without its first pass" (without 2) false;
   replay ~what:"a sum without its terms" (without 1) false
+
+(* The host works while the GPU does. The trace shows what it waited for, and the checker accepts
+   the completion at every earlier place, but at no later one. *)
+let overlaps () =
+  let signature = [|"x",[|40;24|];"w",[|24;36|];"y",[|20|]|] in
+  let inputs = thirds signature in
+  let check name ?(fuse=true) ?(reuse=true) ~gpu ~overlapped source definition =
+    let plan = V.compile_placed ~checker ~fuse ~reuse F32 signature source
+      ~place:(Array.mapi (fun i _ -> if metal && i = gpu then V.GPU else V.Host)) in
+    let results,evidence = V.execute_all_with_evidence plan inputs in
+    V.close plan;
+    require (computed results = ordinary signature definition inputs) (name ^ " differs");
+    let record = Array.of_list evidence in
+    replay record true;
+    let events = Array.of_list (String.split_on_char ',' record.(1)) in
+    let found = require_waits name ~results:(Array.length results) events in
+    require (found = if metal then overlapped else 0) (Printf.sprintf "%s has %d host stages beside the GPU" name found);
+    if metal then begin
+      let at = Option.get (index (fun event -> launch event <> None) events) in
+      let product = Option.get (launch events.(at)) in
+      let completion = "c:" ^ product.ticket in
+      let others = Array.of_list (List.filter ((<>) completion) (Array.to_list events)) in
+      let final = first_result ~results:(Array.length results) others in
+      let needed = Option.get (Array.find_index Fun.id (Array.mapi (fun i event ->
+        i > at && (i = final || conflicts event product)) others)) in
+      let traced events = Array.mapi (fun i arg -> if i = 1 then String.concat "," (Array.to_list events) else arg) record in
+      replay ~what:(name ^ " without a completion") (traced others) false;
+      for place = 0 to Array.length others do
+        let moved = Array.concat [Array.sub others 0 place;[|completion|];Array.sub others place (Array.length others-place)] in
+        replay ~what:(Printf.sprintf "%s with the completion at %d" name place) (traced moved) (place > at && place <= needed)
+      done;
+      (* The host reads the product of this launch, and nothing else has its ticket. *)
+      Array.iteri (fun i event -> match String.split_on_char ':' event with
+        | ["r";slot;bytes;writer] ->
+          List.iter (fun other -> if other <> writer then begin
+            let stale = Array.copy events in
+            stale.(i) <- String.concat ":" ["r";slot;bytes;other];
+            replay ~what:(name ^ " with a stale ticket") (traced stale) false
+          end) ["0";product.ticket;string_of_int (int_of_string product.ticket-1);string_of_int (int_of_string product.ticket+1)]
+        | _ -> ()) events
+    end;
+    List.filter (fun event -> event.[0] <> 'm') (Array.to_list events) in
+  List.iter (fun (fuse,reuse) ->
+    (* The whole energy is computed beside the product. *)
+    let events = check "another result" ~fuse ~reuse ~gpu:0 ~overlapped:6
+      [%verified fun x w y -> let product = matmul x w in let energy = sum (y * y) in product, energy]
+      [%scone fun x w y -> matmul x w, sum (y * y)] in
+    if metal then begin
+      let place prefix = Option.get (List.find_index (String.starts_with ~prefix) events) in
+      let energy = List.fold_left (fun (i,last) event -> i+1,if event.[0] = 'w' then i else last) (0,0) events |> snd in
+      require (place "g:" < energy && energy < place "c:") "the energy is not written while the product is computed"
+    end;
+    (* The host reads the energy first. The product must have completed even then. *)
+    ignore (check "the other order of results" ~fuse ~reuse ~gpu:0 ~overlapped:6
+      [%verified fun x w y -> let product = matmul x w in let energy = sum (y * y) in energy, product]
+      [%scone fun x w y -> let product = matmul x w in sum (y * y), product]);
+    (* The sum of the product itself has to wait for it. *)
+    ignore (check "a sum of the product" ~fuse ~reuse ~gpu:0 ~overlapped:0
+      [%verified fun x w y -> let product = matmul x w in let energy = sum product in product, energy, y]
+      [%scone fun x w y -> let product = matmul x w in product, sum product, y]);
+    (* Both devices read x and y at the same time. *)
+    ignore (check "shared inputs" ~fuse ~reuse ~gpu:0 ~overlapped:(if fuse then 1 else 2)
+      [%verified fun x w y -> let product = matmul x w in product, x * x + x, y]
+      [%scone fun x w y -> matmul x w, x * x + x, y])) options;
+  (* y * y goes to the slot of x * 2, which the product reads. So it waits if slots are used again. *)
+  List.iter (fun reuse ->
+    ignore (check "a slot that is used again" ~fuse:false ~reuse ~gpu:2 ~overlapped:(if reuse then 0 else 1)
+      [%verified fun x w y -> let product = matmul (x + x) (w + w) in let square = y * y in product, square]
+      [%scone fun x w y -> matmul (x + x) (w + w), y * y])) [true;false];
+  (* f16 numbers in a slot that gets f32 numbers later. *)
+  List.iter (fun reuse ->
+    ignore (check "a slot of both types" ~fuse:false ~reuse ~gpu:2 ~overlapped:(if reuse then 0 else 1)
+      [%verified fun x w y -> let product = matmul (to_f16 x) (to_f16 w) in let square = y * y in to_f32 product, square]
+      [%scone fun x w y -> to_f32 (matmul (to_f16 x) (to_f16 w)), y * y])) [true;false]
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -2062,6 +2177,7 @@ let () =
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "casts",casts; "conversions",conversions;
     "placements",placements;
+    "overlaps",overlaps;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

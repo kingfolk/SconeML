@@ -30,7 +30,7 @@ let branches = [%verified fun x w y ->
    for all unfinished GPU readers and writers of the bytes it changes. Cover slots that hold
    f16 and f32 in turn, and simultaneous reads of the same input. Both devices then use memory
    at the same time. List and test what this [assumes](trusted-base.md#the-assumptions) about them.
-3. [ ] **M108** Commit the Metal command before starting independent host work. Wait only for
+3. [x] **M108** Commit the Metal command before starting independent host work. Wait only for
    conflicting accesses. In the [queue trace](verified-plans.md#queue-evidence) of M106, show
    the host write of `energy` between submission of the product and observation of its completion.
    Change the sum to `sum product` and require completion before the first host read of the

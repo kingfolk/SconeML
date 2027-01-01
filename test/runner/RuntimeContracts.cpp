@@ -359,6 +359,79 @@ void queueTraces() {
                         ",w:1:4,r:1:4:0,s,d:0,d:1",
             "wrong order of a host write and completions");
   }
+  // If overlap is allowed, the host waits only for what it conflicts with, and
+  // the device first gets all launches.
+  {
+    std::vector<std::unique_ptr<DeviceBuffer>> owners;
+    std::vector<DeviceBuffer *> run;
+    for (int i = 0; i != 6; ++i)
+      run.push_back(owners.emplace_back(new DeviceBuffer(4)).get());
+    const auto overlapped = runtime::traceQueue(run);
+    runtime::allowOverlap(*overlapped, true);
+    const runtime::DispatchGrid grid{{1, 1, 1}, {32, 1, 1}};
+    for (int i : {0, 1})
+      write(*run[i], std::vector<uint32_t>{uint32_t(i) + 5});
+    const auto stage = [&](int from, int to) {
+      return launch({{run[from], Access::Read}, {run[to], Access::ReadWrite}},
+                    "", grid);
+    };
+    const auto first = stage(0, 2), second = stage(0, 3);
+    // The device reads 0 too, and does not use 1 and 4.
+    require(read<uint32_t>(*run[0])[0] == 5 && read<uint32_t>(*run[1])[0] == 6,
+            "wrong shared input");
+    write(*run[4], std::vector<uint32_t>{9});
+    require(!first->waits && !second->waits, "independent host work waited");
+    require(second->flushes, "host work began before the device had its own");
+    // Its result needs the first launch, but not the second.
+    read<uint32_t>(*run[2]);
+    require(first->waits && !second->waits, "a read waits for its producer");
+    const auto third = stage(4, 5);
+    // The second launch does not use 4. It completes first all the same.
+    write(*run[4], std::vector<uint32_t>{10});
+    require(second->waits && third->waits, "a write waits for the readers");
+    const auto fourth = stage(1, 2), fifth = stage(1, 3);
+    write(*run[2], std::vector<uint32_t>{11});
+    require(fourth->waits && !fifth->waits, "a write waits for the writer");
+    runtime::allowOverlap(*overlapped, false);
+    read<uint32_t>(*run[4]);
+    require(fifth->waits, "results were read before the work completed");
+    runtime::finishQueue(*overlapped);
+    require(!message([&] { runtime::allowOverlap(*overlapped, true); }).empty(),
+            "changed a finished queue");
+    owners.clear();
+    const auto text = split(runtime::queueEvents(*overlapped)).second;
+    const auto base = std::stoull(text.substr(text.find("g:") + 2));
+    const auto number = [&](int i) { return std::to_string(base + i); };
+    const auto event = [&](int i, int to, int from, int writer = -1) {
+      return "g:" + number(i) + ":" + std::to_string(to) + ":1:1:1:32:1:1:" +
+             std::to_string(from) + ":" + (writer < 0 ? "0" : number(writer));
+    };
+    const std::string expected =
+        "w:0:4,w:1:4," + event(0, 2, 0) + "," + event(1, 3, 0) +
+        ",r:0:4:0,r:1:4:0,w:4:4,c:" + number(0) + ",r:2:4:" + number(0) + "," +
+        event(2, 5, 4) + ",c:" + number(1) + ",c:" + number(2) + ",w:4:4," +
+        event(3, 2, 1) + "," + event(4, 3, 1) + ",c:" + number(3) +
+        ",w:2:4,c:" + number(4) + ",r:4:4:0,s,";
+    require(text.starts_with(expected), "wrong overlapping work: " + text);
+  }
+  // Work that the host did not wait for can fail too.
+  {
+    DeviceBuffer x(4), y(4), z(4);
+    DeviceBuffer *all[] = {&x, &y, &z};
+    const auto failed = runtime::traceQueue(all);
+    runtime::allowOverlap(*failed, true);
+    const auto bad =
+        launch({{&x, Access::Read}, {&y, Access::ReadWrite}}, "lost");
+    write(z, std::vector<uint32_t>{1});
+    require(read<uint32_t>(z)[0] == 1 && !bad->waits, "waited for other work");
+    runtime::allowOverlap(*failed, false);
+    require(message([&] { read<uint32_t>(z); }) == "lost" && bad->waits &&
+                !message([&] { runtime::finishQueue(*failed); }).empty() &&
+                !message([&] { runtime::queueEvents(*failed); }).empty(),
+            "a result of a failed run");
+    require(message([] { runtime::synchronize(); }) == "lost",
+            "the failure is reported once");
+  }
   // The host also produces the empty tensor that it writes over another one.
   {
     auto reused = std::make_unique<DeviceBuffer>(4);
