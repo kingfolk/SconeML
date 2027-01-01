@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.2.0 (in development)
+## 1.2.0 (2027-01-01)
+
+A [checked program](docs/verified-plans.md#gradients) can now train: the checker follows one step of training from its
+text in OCaml, with `grad`, to the bits of the new weights. Version 1.1 could check the graph of such a step, but not
+whether it computes the gradient that the program asked for. This version adds no functions, and ordinary programs,
+sessions and kernels are those of 1.1.0.
+
+It is proven that the gradients are the derivatives if nothing is rounded, and which bits they have in f32. It is not
+proven how far the two are apart, or that training makes the loss smaller. The list of
+[assumptions](docs/trusted-base.md#the-assumptions) did not change. As before, all tests ran on an Apple M1 and on the
+machines of GitHub.
 
 - [Checked programs](docs/verified-plans.md#gradients) can have `grad loss w`, for losses with `+`, `-`, `*`, `sum` and
   `matmul`. The checker builds the gradient from the text by its own definition and compares each node, so an error in
