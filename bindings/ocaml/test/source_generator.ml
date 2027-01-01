@@ -14,6 +14,7 @@ type term =
   | Reshape of int array * term
   | Broadcast of int array * term
   | Converted of bool * term (* to f16 and back to f32, with a transpose between both or without one *)
+  | Half_product of term * term (* the product of two matrices as f16 numbers, and back to f32 *)
   | Let of (string * term) list * term
   | Function of string * string list * term * term
   | Call of string * term list
@@ -103,6 +104,11 @@ and evals env term =
     used ~passes:3 shape;
     let a = shape,Array.map f32_half elements in
     if turned then transposed (Array.init (Array.length shape) (fun i -> Array.length shape-1-i)) a else a
+  | Half_product (a,b) ->
+    let half a = let shape,elements = eval env a in used shape; shape,Array.map f32_half elements in
+    let a = half a in let b = half b in
+    used ~passes:2 [|(fst a).(0);(fst b).(1)|];
+    half_product arithmetic a b
   | Let _ | Split _ | Tuple _ | Function _ | Call _ -> assert false]
 
 (* A term with the given shape. Names in scope have a shape, or are functions. *)
@@ -179,7 +185,8 @@ let rec term scope shape fuel =
     | 3 when !float && rank = 2 && free "matmul" ->
       let k = extent () in
       let left = sub [|shape.(0);k|] (part ()) in
-      Product (left,sub [|k;shape.(1)|] (part ()))
+      let right = sub [|k;shape.(1)|] (part ()) in
+      if free "to_f16" && free "to_f32" && chance 2 then Half_product (left,right) else Product (left,right)
     | 19 | 20 when !float && free "to_f16" && free "to_f32" ->
       let turned = free "transpose" && chance 2 in
       Converted (turned,sub (if turned then Array.init rank (fun i -> shape.(rank-1-i)) else shape) (part ()))
@@ -281,6 +288,8 @@ let rec show level term =
   | Converted (turned,a) ->
     let inner = "(to_f16 " ^ show 4 a ^ ")" in
     within 3 ("to_f32 " ^ if turned then "(transpose " ^ inner ^ ")" else inner)
+  | Half_product (a,b) ->
+    within 3 (Printf.sprintf "to_f32 (matmul (to_f16 %s) (to_f16 %s))" (show 4 a) (show 4 b))
   | Let (bindings,body) ->
     within 0 (Printf.sprintf "let %s in %s" (String.concat " and " (List.map (fun (x,a) -> bound x ^ " = " ^ show 0 a) bindings))
       (show 0 body))

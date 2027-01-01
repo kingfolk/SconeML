@@ -78,7 +78,7 @@ private def taken (es : List Event) : Bool := decide (Taken [] es)
 -- plans return the bits of the definition. The factors have a subnormal number, and the
 -- result depends on the order and on the rounding of each product and sum.
 private def product : Graph :=
-  ⟨.f32, [[2, 2], [2, 2]], [3], [.input 0, .input 1, .binary .matmul 0 1, .unary .sum 2]⟩
+  ⟨.f32, [[2, 2], [2, 2]], [3], [.input 0, .input 1, .binary (.matmul .full) 0 1, .unary .sum 2]⟩
 private def plan (a b c : Bool) : Plan :=
   let on (gpu : Bool) (guard : Nat) := if gpu then 1 else guard
   ⟨[⟨.fold, 2, a, 2, 2, 4, 0, on a 4, [(0, 0), (1, 0)]⟩, ⟨.reduce, 3, b, 3, 4, 2, 0, on b 2, [(2, 1)]⟩,
@@ -110,6 +110,35 @@ private def wrong : Metal.Device := { rounds with single := fun
   | o, x, y => F32.apply o.arith x y }
 #guard places.map (computed wrong · == expected) == [true, true, true, true, false, false, false, false]
 
+-- to_f32 (matmul (to_f16 x) (to_f16 w)). The sums are 2048 + x - 2048, where
+-- the f16 number x is next to 1/3, and 65504 + 65504 - 65504. So the second partial sum must not
+-- be rounded to f16.
+private def narrow : Graph := ⟨.f32, [[2, 3], [3, 1]], [5], [.input 0, .input 1, .unary (.cast .half) 0, .unary (.cast .half) 1,
+  .binary (.matmul .half) 2 3, .unary (.cast .full) 4]⟩
+private def halves (a b c d : Bool) : Plan :=
+  let on (gpu : Bool) (guard : Nat) := if gpu then 1 else guard
+  ⟨[⟨.map, 2, a, 2, 6, 6, 0, on a 6, [(0, 0)]⟩, ⟨.map, 3, b, 3, 3, 3, 0, on b 3, [(1, 0)]⟩,
+    ⟨.fold, 4, c, 4, 3, 2, 0, on c 2, [(2, 1), (3, 2)]⟩, ⟨.map, 5, d, 5, 2, 2, 0, on d 2, [(4, 3)]⟩], [(5, [2, 1])]⟩
+private def exact : List (Datum narrow.element.Number) :=
+  [([2, 3], [0x45000000, 0x3eaaaaab, 0xc5000000, 0x477fe000, 0x477fe000, 0xc77fe000]),
+   ([3, 1], [0x3f800000, 0x3f800000, 0x3f800000])].map
+    fun (s, xs) => tabulate s fun cs => .word (xs.getD (position s cs) 0)
+private def halfRun (device : Metal.Device) (p : Plan) : Option (List (List Word)) := do
+  let stages ← compile narrow p
+  let result ← @process .f32 device p stages
+    (fun v => (stages[v-1]?.map fun s =>
+      ⟨.f32, s.out, s.step.guard, s.step.terms.map Int.ofNat, Host.embed s.formula⟩).getD ⟨.f32, .full, 0, none, .constant 0⟩)
+    (fun v => (stages[v-1]?.map fun s =>
+      (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD [])
+    (layout [⟨0, 0, 24, 0⟩, ⟨1, 24, 12, 0⟩, ⟨2, 36, 12, 0⟩, ⟨3, 48, 8, 0⟩, ⟨4, 56, 4, 0⟩, ⟨5, 60, 8, 0⟩]) (fun _ => true)
+    exact fun _ => .half (.word 0x7fc00000)
+  return result.map fun xs => xs.map fun x : F32 => x.1
+private def sums : Option (List (List Word)) :=
+  (narrow.eval exact).map fun ds => ds.map fun d => d.elements.map fun x : F32 => x.1
+#guard sums == some [[0x3eaaa000, 0x477fe000]]
+private def each (f : Bool → List Plan) : List Plan := [false, true].flatMap f
+#guard (each fun a => each fun b => each fun c => each fun d => [halves a b c d]).all (halfRun rounds · == sums)
+
 -- a = to_f16 (x * y), b = to_f32 a + y, c = to_f16 b and to_f32 c * x: f16 and f32 numbers take
 -- turns in two slots, and in each stage on the host or on the device.
 private def mixed : Graph := ⟨.f32, [[3], [3]], [8], [.input 0, .input 1, .binary (.each .mul) 0 1, .unary (.cast .half) 2,
@@ -127,7 +156,7 @@ private def mixedRun (device : Metal.Device) (p : Plan) (bs : List Block) : Opti
     (fun v => (stages[v-1]?.map fun s =>
       ⟨.f32, s.out, s.step.guard, none, Host.embed s.formula⟩).getD ⟨.f32, .full, 0, none, .constant 0⟩)
     (fun v => (stages[v-1]?.map fun s =>
-      (List.range 32).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD []) (layout bs) (fun _ => true)
+      (List.range s.step.guard).flatMap (List.replicate (Metal.shader .f32 s).accesses)).getD []) (layout bs) (fun _ => true)
     thirds fun _ => .half (.word 0x7fc00000)
   return result.map fun xs => xs.map fun x : F32 => x.1
 private def room : List Block := [⟨0, 0, 12, 0⟩, ⟨1, 12, 12, 0⟩, ⟨2, 24, 6, 0⟩, ⟨3, 32, 12, 0⟩]

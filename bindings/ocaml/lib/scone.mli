@@ -653,7 +653,8 @@ end
     of i32 or of f32 as inputs and results, and consists of constants, [+], [-],
     [*], [min] and [max] of two tensors, [sum], [matmul] of two matrices (f32),
     [transpose], [reshape] and [broadcast]. An f32 program can convert numbers to
-    f16, move or repeat them and convert them back. Tensors have at most 8 axes. *)
+    f16, move, repeat or multiply them with [matmul] and convert them back.
+    Tensors have at most 8 axes. *)
 module Verified : sig
   type device = Host | GPU
 

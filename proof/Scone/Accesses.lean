@@ -72,6 +72,9 @@ private theorem lower_reads (g : Graph) (shapes : List (Option Shape))
           · contradiction
       · contradiction
 
+private theorem widen_reads (type : Precision) (f : Formula) (p : Point) (k j : Nat)
+    (h : (type.widen f).reads p k j) : f.reads p k j := by cases type <;> exact h
+
 private theorem limit_get (held : List (Option Content)) (shapes : List (Option Shape))
     (k : Nat) (c : Option Content) (h : held[k]? = some c) :
     (held.map (fun c => (live shapes c).getD 0))[k]?.getD 0 = (live shapes c).getD 0 := by
@@ -142,7 +145,7 @@ theorem step_bounded (g : Graph) (shapes : List (Option Shape)) (types : List (O
             · simp only [Option.some.injEq, Prod.mk.injEq] at result
               rw [← result.1] at reads
               obtain ⟨_, rfl⟩ := result
-              rcases reads with reads | reads
+              rcases reads.imp (widen_reads _ _ p k j) (widen_reads _ _ p k j) with reads | reads
               · obtain ⟨q, shape, held, typed, inside⟩ := lower_reads _ _ _ _ _ _ _ _ left p k j
                   active reads
                 rw [limit_get _ _ _ _ held]
@@ -205,13 +208,15 @@ theorem value_congr (s : Stage) (a b : Nat → Storage α) (i : Nat) (active : i
     (agree : ∀ p k j, p.Below s.step.limit → p.thread = i → s.formula.reads p k j →
       a k j = b k j) : s.value a i = s.value b i := by
   have below := s.step.below i active
-  unfold Stage.value
-  split
-  · rename_i none_
-    exact fetch_congr _ _ _ _ fun k j => agree _ k j (below.1 none_) rfl
-  · rename_i n some_
-    exact congrArg (Arith.add.apply · zero) (fold_congr _ _ _ fun k hk =>
-      fetch_congr _ _ _ _ fun k' j => agree _ k' j (below.2 n some_ k hk) rfl)
+  have same : s.exact a i = s.exact b i := by
+    unfold Stage.exact
+    split
+    · rename_i none_
+      exact fetch_congr _ _ _ _ fun k j => agree _ k j (below.1 none_) rfl
+    · rename_i n some_
+      exact congrArg (Arith.add.apply · zero) (fold_congr _ _ _ fun k hk =>
+        fetch_congr _ _ _ _ fun k' j => agree _ k' j (below.2 n some_ k hk) rfl)
+  simp only [Stage.value, same]
 
 /-! ## The elements of a thread -/
 

@@ -211,6 +211,21 @@ theorem load_congr (l : Layout) (given : List Nat) (xs ys : List (Datum α)) (fi
         have : x = y := by simpa using same 0 copied
         simp only [this, rest]
 
+theorem half_half : {e : Element} → (x : e.Number) → Arithmetic.half (Arithmetic.half x) = Arithmetic.half x
+  | .i32, _ => rfl
+  | .f32, x => x.half_half
+
+-- It does not matter whether a sum is rounded before it is stored or by the store.
+theorem round_once (s : Stage) (data : Nat → Nat → t.Number) (i : Nat) :
+    s.out.round (s.exact data i) = s.out.round (s.value data i) := by
+  unfold Stage.value
+  cases s.step.terms with
+  | none => rfl
+  | some _ =>
+    cases s.out with
+    | full => rfl
+    | half => exact (half_half _).symm
+
 -- For all turns of the threads, the output has the values of the stage, and all
 -- other memory stays as it is.
 theorem device_sound [Device] [Rounds t] (s : Stage) (held : Held) (turns : List Nat) (l : Layout) (apart : l.Apart)
@@ -268,11 +283,12 @@ theorem device_sound [Device] [Rounds t] (s : Stage) (held : Held) (turns : List
         cases at_ : xss[k]? <;> simp_all) held.element held.out held.guard held.terms held.tree (text gpu))
     have out := (Host.code_unique t s gpu _ _ _ _ _ (text gpu)).2.1
     rw [back] at result
-    have count : (s.output xss).length = s.step.guard := by simp [Stage.output]
+    have count : (s.exacts xss).length = s.step.guard := by simp [Stage.exacts]
     simp only [run, Option.bind_some, result, out, Flat.write, count, if_pos room]
     refine ⟨_, rfl, fun i active => ?_, Flat.block_rest m _ l _ _ (by rw [count]; exact room) (m.fill_rest _ _ _)⟩
-    refine (m.element_fill _ _ _ i (s.value (fetchFrom xss) i) ?_).trans ?_
-    · simp [Stage.output, active]
+    refine (m.element_fill _ _ _ i (s.exact (fetchFrom xss) i) ?_).trans ?_
+    · simp [Stage.exacts, active]
+    rw [round_once]
     congr 2
     apply value_congr s _ _ i active
     intro p k j below _ reads
@@ -282,10 +298,6 @@ theorem device_sound [Device] [Rounds t] (s : Stage) (held : Held) (turns : List
 /-! ## f16 numbers stay as they are
 
 An f16 node has numbers of f16 only. So no store of a run rounds. -/
-
-theorem half_half : {e : Element} → (x : e.Number) → Arithmetic.half (Arithmetic.half x) = Arithmetic.half x
-  | .i32, _ => rfl
-  | .f32, x => x.half_half
 
 theorem half_zero_ : (e : Element) → Arithmetic.half (zero : e.Number) = zero
   | .i32 => rfl
@@ -312,7 +324,31 @@ theorem Graph.settled (g : Graph) (args : List (Datum g.element.Number)) (ordere
   rw [g.value_step args ordered n r node] at value
   cases n with
   | input | constant => simp [Node.precision] at type
-  | binary op a b => simp only [Node.precision] at type; split at type <;> simp at type
+  | binary op a b =>
+    -- Only a product has f16 numbers, and it rounds them itself.
+    simp only [Node.precision] at type
+    split at type
+    · simp only [Node.value] at value
+      split at value
+      · rename_i x y _ _
+        obtain ⟨s, _, rfl⟩ := Option.map_eq_some_iff.mp value
+        have one : ∀ cs, Arithmetic.half (op.at x y cs) = op.at x y cs := by
+          intro cs
+          cases op with
+          | each => simp only [Binary.precision] at type; split at type <;> cases type
+          | matmul q =>
+            simp only [Binary.precision] at type
+            split at type
+            · cases type; exact half_half _
+            · cases type
+        intro i
+        by_cases inside : i < size s
+        · rw [tabulate_read s _ i inside]; exact one _
+        · have : readZero (tabulate s fun cs => op.at x y cs).elements i = zero := by simp [tabulate, readZero, inside]
+          rw [this]
+          exact half_zero_ _
+      · cases value
+    · cases type
   | unary op a =>
     have before : a < r := by simpa using ordered_operands 0 g.nodes ordered r _ node a (by simp [Node.operands])
     obtain ⟨q, qa, type⟩ := Option.bind_eq_some_iff.mp type
@@ -348,6 +384,7 @@ def Stored (env : Slots) (l : Layout) (m : Flat (Cell g.element.Number)) : Prop 
 private theorem stage_stored [Rounds g.element] (args : List (Datum (g.element.Number))) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
+    (precise : Precise g types)
     (settled : ∀ (r : Nat) d p, vals[r]?.join = some d → types[r]?.join = some p → Settled p d.elements)
     (env : Slots) (t : Step) (s : Stage) (c : Content) (version : Nat)
     (h : checkStep g shapes types env t = some (s, c)) (l : Layout) (apart : l.Apart)
@@ -425,7 +462,7 @@ private theorem stage_stored [Rounds g.element] (args : List (Datum (g.element.N
     simp only [Option.some.injEq] at he
     subst he
     have rep : Represents vals c (s.output (t.srcs.map fun x => data x.1)) := by
-      apply stage_sound g vals (element_of g.element) args shapes types step typed env t s c h _ _ (by simp)
+      apply stage_sound g vals (element_of g.element) args shapes types step typed precise env t s c h _ _ (by simp)
       intro k c' hk
       simp only [heldBy, List.getElem?_map, Option.map_eq_some_iff] at hk
       obtain ⟨x, hx, e', he', rfl⟩ := hk
@@ -463,6 +500,7 @@ private theorem stage_stored [Rounds g.element] (args : List (Datum (g.element.N
 theorem launch_sound [Rounds g.element] (args : List (Datum (g.element.Number))) (shapes : List (Option Shape))
     (step : ∀ (r : Nat) (n : Node), g.nodes[r]? = some n → vals[r]?.join = n.value args vals)
     (typed : ∀ r : Nat, shapes[r]?.join = vals[r]?.join.map Datum.shape)
+    (precise : Precise g types)
     (settled : ∀ (r : Nat) d p, vals[r]?.join = some d → types[r]?.join = some p → Settled p d.elements)
     (held : Nat → Held) (turns : Nat → List Nat) (l : Layout) (apart : l.Apart)
     (success : Nat → Bool) (ts : List Step) (env env' : Slots) (stages : List Stage)
@@ -486,7 +524,7 @@ theorem launch_sound [Rounds g.element] (args : List (Datum (g.element.Number)))
     · rename_i s c checked
       simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at h
       obtain ⟨_, rest, tail, rfl, rfl⟩ := h
-      obtain ⟨m1, eq, next⟩ := stage_stored g vals types args shapes step typed settled env t s c version
+      obtain ⟨m1, eq, next⟩ := stage_stored g vals types args shapes step typed precise settled env t s c version
         checked l apart m stored (held version) (turns version) (room s (by simp))
         printed.1 complete.1
       rw [launch, succeeds]
@@ -729,7 +767,7 @@ theorem perform_sound [Device] (q : Option Program) (g : Graph) [Rounds g.elemen
           · contradiction
         obtain ⟨some_, total⟩ := launch_sound g (g.values args) g.precisions args g.shapes
           (fun r n hn => g.value_step args ordered n r hn) (g.shapes_sound args accepts)
-          (fun r d p value type => g.settled args ordered r d value p type)
+          (g.precise ordered well.2.1) (fun r d p value type => g.settled args ordered r d value p type)
           held turns l apart success p.steps _ _ _ 1 m1 steps room printed complete stored
         -- The slot of a result has its data after the last stage.
         have final : ∀ m2, launch held turns l success stages' 1 m1 = some m2 →

@@ -467,7 +467,7 @@ def program : String :=
   "let narrow word =\n  " ++ narrowBody.lines ++ "\n" ++
   "let widen bits =\n  " ++ widenBody.lines ++ "\n\n" ++
   "(* The elements of a tensor, as the bits of the numbers. All f16 numbers are converted to\n" ++
-  "   f32 when they are read, and the executor stores no others as f16. *)\n" ++
+  "   f32 when they are read, and a number is rounded when it is stored as f16. *)\n" ++
   "type words = (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t\n" ++
   "type halves = (int, Bigarray.int16_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t\n" ++
   "type elements = Words of words | Halves of halves\n" ++
@@ -935,12 +935,13 @@ theorem code_unique (e : Element) (s : Stage) (host : s.step.gpu = false) (e' : 
         (List.append_cancel_left rest)
       exact ⟨rfl, (text_unique e' t _ [] [] (by simpa using last)).1⟩
 
--- The executor returns the output of the stage whose text was accepted.
+-- The executor computes the output of the stage whose text was accepted. It rounds sums where it
+-- stores them as f16 numbers.
 theorem stage_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded)
     (sources : List (List α)) (enough : ∀ k, s.limit k ≤ (sources[k]?.getD []).length)
     (e : Element) (out : Precision) (guard : Int) (terms : Option Int) (t : Tree)
     (text : code e out guard terms t = some (emit (Element.of α) s)) :
-    stage e sources guard terms t = some (s.output sources) := by
+    stage e sources guard terms t = some (s.exacts sources) := by
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := code_unique _ s host e out guard terms t text
   have value : ∀ p : Point, p.Below s.step.limit →
       element sources (embed s.formula) p.thread p.term = some (s.formula.eval sources p) := by
@@ -953,12 +954,12 @@ theorem stage_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded
       | none => simp [source] at inside
       | some xs => exact ⟨xs, rfl, by simpa [source] using inside⟩
   have valid : ¬(Element.of α ≠ Element.of α ∨ (s.step.guard : Int) < 0) := by simp
-  rw [stage, if_neg valid, Int.toNat_natCast, mapM_some (s.value (fetchFrom sources))]
+  rw [stage, if_neg valid, Int.toNat_natCast, mapM_some (s.exact (fetchFrom sources))]
   · congr 1
-    apply List.ext_getElem <;> simp [Stage.output]
+    apply List.ext_getElem <;> simp [Stage.exacts]
   · intro i member
     have below := s.step.below i (List.mem_range.mp member)
-    unfold Stage.value
+    unfold Stage.exact
     cases terms : s.step.terms with
     | none => exact value ⟨i, 0⟩ (below.1 terms)
     | some n => exact sum_some n _ _ fun k hk => value ⟨i, k⟩ (below.2 n terms k hk)
@@ -1510,20 +1511,20 @@ theorem number_fold (n : Nat) (f : Nat → Number t) : number (fold n f) = fold 
     | cons k ks ih => intro total; simp only [List.foldl_cons, ih, number_apply]
   exact (this _ _).trans (by rw [zero, number_word]; rfl)
 
-theorem number_value (s : Stage) (data : Nat → Nat → Number t) (i : Nat) :
-    number (s.value data i) = s.value (fun k i => number (data k i)) i := by
-  unfold Stage.value
+theorem number_exact (s : Stage) (data : Nat → Nat → Number t) (i : Nat) :
+    number (s.exact data i) = s.exact (fun k i => number (data k i)) i := by
+  unfold Stage.exact
   cases s.step.terms with
   | none => exact number_formula data _ _
   | some n =>
     simp only [number_apply, number_fold, number_formula]
     rw [zero, number_word]; rfl
 
-theorem number_output (s : Stage) (sources : List (List (Number t))) :
-    (s.output sources).map number = s.output (sources.map (·.map number)) := by
-  apply List.ext_getElem (by simp [Stage.output])
+theorem number_exacts (s : Stage) (sources : List (List (Number t))) :
+    (s.exacts sources).map number = s.exacts (sources.map (·.map number)) := by
+  apply List.ext_getElem (by simp [Stage.exacts])
   intro i _ _
-  simp only [Stage.output, List.getElem_map, List.getElem_ofFn, number_value]
+  simp only [Stage.exacts, List.getElem_map, List.getElem_ofFn, number_exact]
   congr 1
   funext k j
   simp only [fetchFrom, readZero, List.getElem?_map]
@@ -1535,14 +1536,14 @@ theorem number_output (s : Stage) (sources : List (List (Number t))) :
     | none => exact number_word 0
     | some x => rfl
 
--- For all bits of the sources, also for every form of a NaN, the output has the bits of the
--- numbers that the stage means.
+-- For all bits of the sources, also for every form of a NaN, the executor computes the bits of
+-- the numbers that the stage means.
 theorem bits_sound (s : Stage) (host : s.step.gpu = false) (bounded : s.Bounded)
     (sources : List (List (Number t))) (enough : ∀ k, s.limit k ≤ (sources[k]?.getD []).length)
     (e : Element) (out : Precision) (guard : Int) (terms : Option Int) (tree : Tree)
     (text : code e out guard terms tree = some (emit t s)) :
-    (stage e sources guard terms tree).map (·.map number) = some (s.output (sources.map (·.map number))) := by
+    (stage e sources guard terms tree).map (·.map number) = some (s.exacts (sources.map (·.map number))) := by
   rw [stage_sound s host bounded sources enough e out guard terms tree (by rw [number_element]; exact text),
-    Option.map_some, number_output]
+    Option.map_some, number_exacts]
 
 end Scone.Host

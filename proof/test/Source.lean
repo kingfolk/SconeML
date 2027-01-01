@@ -157,13 +157,20 @@ private def literal (t : Element) (k : Word) : Program := ⟨["x"], add x (.numb
 -- The zeros of f32 are different numbers.
 #guard !checkSource (plus .f32 0) (literal .f32 0x80000000)
 -- The operands of a matrix product have an order.
-private def product (a b : Nat) : Graph :=
-  ⟨.f32, [[2, 2], [2, 2]], [2], [.input 0, .input 1, .binary .matmul a b]⟩
+private def product (a b : Nat) (p : Precision := .full) : Graph :=
+  ⟨.f32, [[2, 2], [2, 2]], [2], [.input 0, .input 1, .binary (.matmul p) a b]⟩
 #guard checkSource (product 0 1) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 #guard !checkSource (product 1 0) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 #guard !checkSource (product 0 1) ⟨["x", "y"], .binary (.each .mul) (.var "x") (.var "y")⟩
 #guard !checkSource { product 0 1 with element := .i32 }
   ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
+-- The type of the operands decides which product it is.
+private def halves (p : Precision) (op : Binary) : Graph :=
+  ⟨.f32, [[2, 2]], [3], [.input 0, .unary (.cast .half) 0, .binary op 1 1, .unary (.cast p) 2]⟩
+private def converted : Program := ⟨["x"], .unary (.cast .full)
+  (.binary .matmul (.unary (.cast .half) (.var "x")) (.unary (.cast .half) (.var "x")))⟩
+#guard !checkSource (halves .full (.matmul .full)) converted && !checkSource (halves .half (.matmul .half)) converted
+#guard !checkSource (product 0 1 .half) ⟨["x", "y"], .binary .matmul (.var "x") (.var "y")⟩
 #guard checkSource { view .sum with element := .f32 } (written (.sum none false))
 #guard checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 1) false))
 #guard !checkSource { view (.sumAxis 1) with element := .f32 } (written (.sum (some 0) false))

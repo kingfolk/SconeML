@@ -28,7 +28,7 @@ let step = [%verified fun x target w b vw vb ->
    [buffer layout](verified-plans.md#memory-of-a-run). Preserve explicit casts through fusion.
    Reject a missing cast, a slot of the wrong width or overlapping live buffers. Test odd element
    counts and reuse of storage between stages of different types.
-3. [ ] **M103** Prove the bits of a two-dimensional f16 [matrix product](verified-plans.md#f32)
+3. [x] **M103** Prove the bits of a two-dimensional f16 [matrix product](verified-plans.md#products-of-f16)
    on the host and Metal, including tiled products and transposed operands. With a column of
    ones, the row `[2048, 1, -2048]` must give 1. Rounding each partial sum to f16 would give 0.
    List and test any new [assumptions](trusted-base.md#the-assumptions) about device instructions.

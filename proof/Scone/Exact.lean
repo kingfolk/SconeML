@@ -254,7 +254,7 @@ theorem Preserves.binary (op : Binary) (x y : Datum α) :
     have zero_ : (zero : β) = φ zero := (h.word 0).symm
     cases op with
     | each op => simp only [Binary.at, Datum.at, Datum.map, h.read, h.apply]
-    | matmul => simp only [Binary.at, Datum.at, Datum.map, h.read, h.apply, h.fold, zero_]
+    | matmul => simp only [Binary.at, Datum.at, Datum.map, h.read, h.apply, h.fold, h.round, zero_]
   have shapes : (x.map φ).shape = x.shape ∧ (y.map φ).shape = y.shape := ⟨rfl, rfl⟩
   simp only [Datum.binary, ← h.element, shapes, at_, Option.map_map, Function.comp_def, Datum.map_tabulate]
 

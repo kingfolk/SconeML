@@ -374,6 +374,22 @@ static void checked_graph(void) {
   assert(graph[0] == 0);
   sconeml_program_release(p);
   sconeml_builder_release(b);
+  /* A product of f16 operands is f16, and its text has the code of the type. */
+  ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
+  ok(sconeml_builder_input(b, 0, &m, &e));
+  ok(sconeml_builder_cast(b, m, SCONEML_F16, &half, &e));
+  ok(sconeml_builder_transpose(b, half, axes, 2, &moved, &e));
+  ok(sconeml_builder_binary(b, SCONEML_MATMUL, half, moved, &sum, &e));
+  ok(sconeml_builder_cast(b, sum, SCONEML_F32, &back, &e));
+  ok(sconeml_builder_finish(b, back, &p, &e));
+  ok(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(strcmp(graph, "2x3;4;0:0,27:0:2,13:1:1:0,5:1:2:2,27:3:1") == 0);
+  sconeml_program_release(p);
+  ok(sconeml_builder_finish(b, sum, &p, &e));
+  bad(sconeml_program_f32_graph(p, graph, sizeof graph, &e));
+  assert(graph[0] == 0);
+  sconeml_program_release(p);
+  sconeml_builder_release(b);
   /* The operands of a product have an order. */
   ok(sconeml_builder_create(SCONEML_F32, args, 1, &b, &e));
   ok(sconeml_builder_input(b, 0, &m, &e));

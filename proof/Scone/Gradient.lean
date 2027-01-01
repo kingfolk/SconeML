@@ -30,9 +30,9 @@ def contributions (shapes : List (Option Shape)) (g : Nat) : Node → Option (Li
       push e inputs (.binary (.each .mul) g (← push e inputs (.constant minusOne))))]
   | .binary (.each .mul) a b => some [(a, push e inputs (.binary (.each .mul) g b)),
       (b, push e inputs (.binary (.each .mul) g a))]
-  | .binary .matmul a b => some [
-      (a, do push e inputs (.binary .matmul g (← push e inputs (.unary (.transpose [1, 0]) b)))),
-      (b, do push e inputs (.binary .matmul (← push e inputs (.unary (.transpose [1, 0]) a)) g))]
+  | .binary (.matmul .full) a b => some [
+      (a, do push e inputs (.binary (.matmul .full) g (← push e inputs (.unary (.transpose [1, 0]) b)))),
+      (b, do push e inputs (.binary (.matmul .full) (← push e inputs (.unary (.transpose [1, 0]) a)) g))]
   | .unary .sum a => shapes[a]?.join.map fun s => [(a, push e inputs (.unary (.broadcast s) g))]
   | _ => none
 

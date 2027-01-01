@@ -420,6 +420,9 @@ let half_rules () =
     "the rounding of a sum",[%verified fun x -> to_f32 (to_f16 (x + 2049.)) - 2049.],[%scone fun x -> to_f32 (to_f16 (x + 2049.)) - 2049.];
     "converted literals",[%verified fun x -> min x (to_f32 (to_f16 65520.)) + to_f32 (to_f16 2049.)],
       [%scone fun x -> min x (to_f32 (to_f16 65520.)) + to_f32 (to_f16 2049.)];
+    (* Each number with 1 and with three others, as a sum of f32 numbers that is rounded once. *)
+    "f16 products of one term",[%verified fun x -> reshape ~shape:[|-1|] (to_f32 (matmul (to_f16 (reshape ~shape:[|-1;1|] x)) (to_f16 (reshape ~shape:[|1;1|] 1.))))],
+      [%scone fun x -> reshape ~shape:[|-1|] (to_f32 (matmul (to_f16 (reshape ~shape:[|-1;1|] x)) (to_f16 (reshape ~shape:[|1;1|] 1.))))];
     "the extrema of converted numbers",[%verified fun x -> max (to_f32 (to_f16 x)) (min x (to_f32 (to_f16 (x * 2.))))],
       [%scone fun x -> max (to_f32 (to_f16 x)) (min x (to_f32 (to_f16 (x * 2.))))]]
 
@@ -454,6 +457,7 @@ let definition () =
     "the maxima",[%verified fun x y -> max x y],column,row;
     "a view",[%verified fun x y -> let _ = y in reshape ~shape:[|1;-1|] x],column,row;
     "products between conversions",[%verified fun x y -> to_f32 (to_f16 (to_f32 (to_f16 x) * y))],column,row;
+    "f16 products",[%verified fun x y -> to_f32 (matmul (to_f16 (x * 0x1p15)) (to_f16 y))],matrix n 3,matrix 3 n;
     "a sum of matrix products",[%verified fun x y -> sum ~axis:1 (matmul x y * 2. - 1.)],matrix n 5,matrix 5 n;
     "a sum of all elements",[%verified fun x y -> sum (max x (-1.)) + min 1. (sum (y * y))],matrix n 3,matrix 3 n]
 
@@ -485,6 +489,9 @@ let agreement () =
   first 1 "this processor does not follow the f32 rules of verified plans";
   first 2 "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host";
   first 3 "this processor does not follow the f32 rules of verified plans";
+  (* The products of f16 numbers for all pairs of 56 numbers. *)
+  first ~source:[%verified fun x -> to_f32 (to_f16 x)] ~words:(56*56) 2
+    "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host";
   let first = first ~source:[%verified fun x -> to_f32 (to_f16 x)] ~words:112 in
   first 0 "accepted";
   first 1 "this processor does not follow the f32 rules of verified plans";

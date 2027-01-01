@@ -67,6 +67,9 @@ def kernel(limits, guard, body, terms=None, element='i32', columns=0, types=None
     needs = ''.join(f'(requires (le (u32 {n}) (length x{k})))\n' for k, n in enumerate(limits))
     zero = hidden(0) if element == 'f32' else '(i32 0)'
     active = guard
+
+    def end(k):  # a sum is rounded when it is stored as an f16 number
+        return f'(convert f16 (add total{k} {zero}))' if output == 'f16' else f'(add total{k} {zero})'
     if columns:
         rows, across = guard // columns, tiles(columns)
         active = 32 * tiles(rows) * across
@@ -76,10 +79,10 @@ def kernel(limits, guard, body, terms=None, element='i32', columns=0, types=None
                   f'(mul (rem {i} (u32 8)) (u32 2))) (u32 {column}))') for row in range(4) for column in range(2)]
         bodies = [body(f'(rem {row} (u32 {rows}))', f'(rem {column} (u32 {columns}))') for row, column in lanes]
         stores = [f"""(if (and (lt {row} (u32 {rows})) (lt {column} (u32 {columns}))) (then
-(store y (add (mul {row} (u32 {columns})) {column}) (add total{k} {zero}))
+(store y (add (mul {row} (u32 {columns})) {column}) {end(k)})
 ))""" for k, (row, column) in enumerate(lanes)]
     else:
-        bodies, stores = [body], [f'(store y {i} (add total0 {zero}))']
+        bodies, stores = [body], [f'(store y {i} {end(0)})']
     lines = [f'(store y {i} {body})'] if terms is None else [
         *(f'(var total{k} {zero})' for k in range(len(bodies))),
         f'(for term (u32 0) (sub (u32 {terms}) (u32 1))',
@@ -191,7 +194,7 @@ def metal(code):
         if e == 'term':
             return 'uint', f'v{sums}'
         if isinstance(e, str):
-            return number, f'v{e.removeprefix("total")}'
+            return sum_type, f'v{e.removeprefix("total")}'
         if e == ['global_id', '0']:
             return 'uint', 'global_id.x'
         if e == ['group_count', '1']:
@@ -227,6 +230,7 @@ def metal(code):
     items = tree(0)[0]
     types = [names[item[2]] for item in items if item[0] == 'input']
     number, = [names[item[2]] for item in items if item[0] == 'output']
+    sum_type = 'float' if number == 'half' else number
     sources = len(types)
     _, condition, (_, *statements) = items[-1]
     sums = sum(statement[0] == 'var' for statement in statements)
@@ -234,7 +238,7 @@ def metal(code):
     def lines(statement, indent):
         kind, *of = statement
         if kind == 'var':
-            text = [f'{number} {value(of[0])[1]} = {value(of[1])[1]};']
+            text = [f'{sum_type} {value(of[0])[1]} = {value(of[1])[1]};']
         elif kind == 'for':
             term, first, (sub, end, one), *body = of
             assert (term, sub, one) == ('term', 'sub', ['u32', '1']), statement
@@ -800,6 +804,43 @@ for index, old, new in [
         (9, '] = (v0 + as_type<float>((0u + (group_count.y - 1u))))', '] = v0'), (9, 'uint v1 = 0u', 'uint v1 = 1u'), (9, 'v1 < v1_end', 'v1 <= v1_end'),
         (9, 'FP_CONTRACT OFF', 'FP_CONTRACT ON'), (9, ' * a1', ' + a1'), (9, 'v0 = (v0 + (', 'v0 = ((')]:
     mutate(layers[1], index, old, new)
+# The product of f16 operands: to_f32 (matmul (to_f16 x) (to_f16 w)). Its loop adds f32 numbers, and
+# only the sum is an f16 number.
+form = '2x3,3x4;5;0:0,0:1,27:0:2,27:1:2,5:2:3:2,27:4:1'
+source = '(program (x w) (cast f32 (matmul (cast f16 (var x)) (cast f16 (var w)))))'
+wide = body.replace('(load x0', '(convert f32 (load x0').replace('(load x1', '(convert f32 (load x1').replace(
+    at_row + ')', at_row + '))').replace(at_column + ')', at_column + '))')
+to_half, to_full = f'(convert f16 {load()})', f'(convert f32 {load()})'
+halves = []
+for gpu in [0, 1]:
+    texts = ([kernel([6], 6, to_half, element='f32', output='f16'), kernel([12], 12, to_half, element='f32', output='f16'),
+              kernel([6, 12], 8, wide, 3, 'f32', types=['f16', 'f16'], output='f16'), kernel([8], 8, to_full, element='f32', types=['f16'])] if gpu else
+             [f'host f16 6 {to_half}', f'host f16 12 {to_half}', f'host f16 8 sum 3 {wide}', f'host f32 8 {to_full}'])
+    groups = (lambda n: 1) if gpu else (lambda n: n)
+    halves.append(plan(form, 5, '2x4', [
+        (f'0:2:{gpu}:2:6:6:0:{groups(6)}:0:0', texts[0]), (f'0:3:{gpu}:3:12:12:0:{groups(12)}:1:0', texts[1]),
+        (f'2:4:{gpu}:4:3:8:0:{groups(8)}:2:1:3:2', texts[2]), (f'0:5:{gpu}:5:8:8:0:{groups(8)}:4:3', texts[3])], source, 'f32'))
+    check(halves[gpu])
+    for index, old, new in [
+            (1, '(cast f16 (var x))', '(var x)'), (1, '(cast f32 (matmul (cast f16 (var x)) (cast f16 (var w))))', '(matmul (var x) (var w))'),
+            (1, '(matmul (cast f16 (var x)) (cast f16 (var w)))', '(cast f16 (matmul (var x) (var w)))'), (1, 'matmul', 'mul'),
+            (2, '5:2:3:2', '5:2:3'), (2, '5:2:3:2', '5:2:3:1'), (2, '5:2:3:2', '5:2:3:0'), (2, '5:2:3:2', '5:2:3:02'), (2, '5:2:3:2', '5:3:2:2'),
+            (2, '5:2:3:2', '5:2:1:2'), (2, '5:2:3:2', '5:0:1:2'), (2, '5:2:3:2', '5:0:3:2'), (2, '5:2:3:2', '5:0:1'), (2, '5:2:3:2', '4:2:3:2'),
+            (2, 'f32;', 'i32;'), (11, 'f16', 'f32'), (11, '(convert f32 (load x0', '((load x0'), (11, 'convert f32', 'convert f16'),
+            (11, wide, body), (11, wide, f'(convert f32 (convert f16 {wide}))'), (11, 'load x1', 'load x0')]:
+        mutate(halves[gpu], index, old, new)
+assert 'float v0 = as_type<float>' in halves[1][15] and '] = k_to_half((v0 + as_type<float>' in halves[1][15]
+for index, old, new in [
+        (11, f'(convert f16 (add total0 {hidden(0)}))', f'(add total0 {hidden(0)})'), (11, f'(convert f16 (add total0 {hidden(0)}))', '(convert f16 total0)'),
+        (11, '(set total0 (add total0', '(set total0 (add (convert f32 (convert f16 total0))'), (11, '(input x1 f16)', '(input x1 f32)'),
+        (11, '(output y f16)', '(output y f32)'), (15, 'float v0', 'half v0'), (15, 'k_to_half((v0', 'half((v0'), (15, 'k_to_half((v0', '((v0'),
+        (15, 'v0 = (v0 + (', 'v0 = float(k_to_half(v0 + ('), (15, '(float(a0', '((a0'), (15, 'half *a1', 'float *a1'), (15, 'half *a2', 'float *a2')]:
+    mutate(halves[1], index, old, new)
+# No result is an f16 number. The stage of the product can also compute its f16 operands.
+inside = f'(mul (convert f32 (convert f16 (load x0 {at_row}))) (convert f32 (convert f16 (load x1 {at_column}))))'
+for rest, root, last, accept in [('', 4, [], False), (',27:4:1', 5, [('0:5:0:3:8:8:0:8:2:1', f'host f32 8 {to_full}')], True)]:
+    stages = [('2:4:0:2:3:8:0:8:0:0:1:0', f'host f16 8 sum 3 {inside}'), *last]
+    check(plan(f'2x3,3x4;{root};0:0,0:1,27:0:2,27:1:2,5:2:3:2{rest}', 3 if last else 2, '2x4', stages, element='f32'), accept)
 # An operand can be computed in the same stage, but not the product in that of its user.
 form = '2x2,2x2;3;0:0,0:1,2:0:0,5:2:1'
 at_row, at_column = f'(add (mul (div {i} (u32 2)) (u32 2)) term)', f'(add (rem {i} (u32 2)) (mul term (u32 2)))'
@@ -831,21 +872,33 @@ for shapes, shape, terms, guard, left, right, accept in [
 
 # A product in tiles. Each thread has 4 rows of 2 elements, or fewer at the edge, and a
 # group of 32 threads has 16 rows of 16. The planner uses this for large results only.
-def product(m, k, n, columns=None):
+def product(m, k, n, columns=None, half=False):
     columns = n if columns is None else columns
     def left(row):  # what term reads of x, whose rows have k numbers
         return 'term' if m == 1 or k == 0 else f'(add {row} term)' if k == 1 else f'(add (mul {row} (u32 {k})) term)'
 
     def right(column):
         return 'term' if n == 1 else f'(add {column} (mul term (u32 {n})))'
+
+    def times(x, y):
+        x, y = f'(load x0 {x})', f'(load x1 {y})'
+        return f'(mul (convert f32 {x}) (convert f32 {y}))' if half else f'(mul {x} {y})'
     if columns:
         def body(row, column):
             element = f'(add (mul {row} (u32 {n})) {column})'
-            return f'(mul (load x0 {left(row if n > 1 else element)}) (load x1 {right(column if m > 1 else element)}))'
+            return times(left(row if n > 1 else element), right(column if m > 1 else element))
         groups = tiles(m*n // columns) * tiles(columns)
     else:
-        body = f'(mul (load x0 {left(f"(div {i} (u32 {n}))")}) (load x1 {right(f"(rem {i} (u32 {n}))")}))'
+        body = times(left(f'(div {i} (u32 {n}))'), right(f'(rem {i} (u32 {n}))'))
         groups = (m*n + 31) // 32
+    if half:  # between conversions on the host
+        text = kernel([m*k, k*n], m*n, body, k, 'f32', columns, ['f16', 'f16'], 'f16')
+        return plan(f'{m}x{k},{k}x{n};5;0:0,0:1,27:0:2,27:1:2,5:2:3:2,27:4:1', 5, f'{m}x{n}',
+                    [(f'0:2:0:2:{m*k}:{m*k}:0:{m*k}:0:0', f'host f16 {m*k} (convert f16 {load()})'),
+                     (f'0:3:0:3:{k*n}:{k*n}:0:{k*n}:1:0', f'host f16 {k*n} (convert f16 {load()})'),
+                     (f'2:4:1:4:{k}:{m*n}:{columns}:{groups}:2:1:3:2', text),
+                     (f'0:5:0:5:{m*n}:{m*n}:0:{m*n}:4:3', f'host f32 {m*n} (convert f32 {load()})')],
+                    '(program (x w) (cast f32 (matmul (cast f16 (var x)) (cast f16 (var w)))))', 'f32')
     return plan(f'{m}x{k},{k}x{n};2;0:0,0:1,5:0:1', 2, f'{m}x{n}',
                 [(f'2:2:1:2:{k}:{m*n}:{columns}:{groups}:0:0:1:0', kernel([m*k, k*n], m*n, body, k, 'f32', columns))],
                 '(program (x w) (matmul (var x) (var w)))', 'f32')
@@ -854,6 +907,15 @@ def product(m, k, n, columns=None):
 for size in [(16, 2, 16), (17, 3, 33), (5, 1, 3), (64, 64, 64), (1, 2, 40), (40, 2, 1), (3, 0, 20)]:
     check(product(*size))
 check(product(17, 3, 33, columns=0))
+for size in [(16, 2, 16), (17, 3, 33), (5, 1, 3), (1, 2, 40), (40, 2, 1), (3, 0, 20)]:
+    check(product(*size, half=True))
+check(product(17, 3, 33, columns=0, half=True))
+check(product(4, 3, 32, columns=64, half=True), False)
+tiled = product(17, 3, 33, half=True)
+for index, old, new in [(11, f'(convert f16 (add total{k} {hidden(0)}))', new) for k in [0, 5, 7]
+                        for new in [f'(add total{k} {hidden(0)})', f'(convert f16 (add total{k ^ 1} {hidden(0)}))']] + [
+        (11, '(input x0 f16)', '(input x0 f32)'), (15, 'float v4', 'half v4'), (15, 'k_to_half((v5', 'half((v5'), (15, 'k_to_half((v5', 'k_to_half((v4')]:
+    mutate(tiled, index, old, new)
 # Another number of columns with a product as large. The indices do not follow.
 check(product(16, 3, 32, columns=16), False)
 check(product(4, 3, 32, columns=64), False)

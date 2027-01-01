@@ -79,6 +79,11 @@ def Lane.guarded (l : Lane) (store : String) : String :=
   | test :: rest => "(if " ++ rest.foldl (fun a b => "(and " ++ a ++ " " ++ b ++ ")") test ++
       " (then\n" ++ store ++ "))\n"
 
+-- A sum of f32 numbers is rounded once, when it is stored in a buffer of f16 numbers.
+def Precision.stored (total : String) : Precision → String
+  | .full => total
+  | .half => s!"(convert {Precision.half.name} {total})"
+
 -- The statements of an active thread. The last term has the number n-1. For no
 -- terms this is -1, since the bounds of a loop are signed, and nothing runs.
 def store (t : Element) (s : Stage) : String := match s.step.terms with
@@ -90,7 +95,7 @@ def store (t : Element) (s : Stage) : String := match s.step.terms with
     String.join (lanes.map fun (l, i) =>
       s!"(set total{i} (add total{i} " ++ l.formula.text t true ++ "))\n") ++ ")\n" ++
     String.join (lanes.map fun (l, i) => l.guarded
-      ("(store y " ++ l.element.text ++ s!" (add total{i} " ++ t.hidden 0 ++ "))\n"))
+      ("(store y " ++ l.element.text ++ " " ++ s.out.stored (s!"(add total{i} " ++ t.hidden 0 ++ ")") ++ ")\n"))
 
 private def lines (parts : List String) : String := String.join (parts.map (· ++ "\n"))
 

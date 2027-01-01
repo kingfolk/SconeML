@@ -186,22 +186,23 @@ decreasing_by unfold half; omega
 
 inductive Binary where
   | each (op : Arith)           -- of the elements in the same place
-  | matmul                      -- of two matrices
+  | matmul (type : Precision)   -- of two matrices of this type
   deriving DecidableEq, Repr
 
 -- Scone has no matrix product of integers.
 def Binary.shape (e : Element) : Binary → Shape → Shape → Option Shape
   | .each _, s, t => Scone.broadcast s t
-  | .matmul, [m, k], [k', n] => if e = .f32 ∧ k = k' then some [m, n] else none
-  | .matmul, _, _ => none
+  | .matmul _, [m, k], [k', n] => if e = .f32 ∧ k = k' then some [m, n] else none
+  | .matmul _, _, _ => none
 
 -- The element at cs of the result. That of a matrix product is the sum of the
 -- products along a row and a column. A sum of f32 numbers can be -0, and
--- adding +0 to it gives +0, which is what Scone defines.
+-- adding +0 to it gives +0, which is what Scone defines. The product of f16 matrices adds
+-- f32 numbers too, and rounds only the result.
 def Binary.at (x y : Datum α) (cs : List Nat) : Binary → α
   | .each op => op.apply (x.at (align x.shape cs)) (y.at (align y.shape cs))
-  | .matmul => Arith.add.apply (fold (y.shape.getD 0 0) fun k =>
-      Arith.mul.apply (x.at [cs.getD 0 0, k]) (y.at [k, cs.getD 1 0])) zero
+  | .matmul type => type.round (Arith.add.apply (fold (y.shape.getD 0 0) fun k =>
+      Arith.mul.apply (x.at [cs.getD 0 0, k]) (y.at [k, cs.getD 1 0])) zero)
 
 def Datum.binary (op : Binary) (x y : Datum α) : Option (Datum α) :=
   (op.shape (Element.of α) x.shape y.shape).map fun s => tabulate s fun cs => op.at x y cs
@@ -278,8 +279,12 @@ def Node.shape (e : Element) (inputs : List Shape) (env : List (Option Shape)) :
     | _, _ => none
   | .unary op a => env[a]?.join.bind op.shape
 
--- The type of a result, from that of the operand. Nothing is converted without a
--- conversion, and nothing is computed with f16 numbers yet.
+-- The type of a result, from those of the operands. Nothing is converted without a
+-- conversion. Of all arithmetic, only a matrix product can have f16 numbers.
+def Binary.precision : Binary → Precision → Precision → Option Precision
+  | .each _, p, q => if p = .full ∧ q = .full then some .full else none
+  | .matmul type, p, q => if p = type ∧ q = type then some type else none
+
 def Unary.precision (e : Element) : Unary → Precision → Option Precision
   | .cast to, p => if e = .f32 ∧ p ≠ to then some to else none
   | .transpose _, p | .reshape _, p | .broadcast _, p => some p
@@ -287,7 +292,10 @@ def Unary.precision (e : Element) : Unary → Precision → Option Precision
 
 def Node.precision (e : Element) (env : List (Option Precision)) : Node → Option Precision
   | .input _ | .constant _ => some .full
-  | .binary _ a b => if env[a]?.join = some .full ∧ env[b]?.join = some .full then some .full else none
+  | .binary op a b =>
+    match env[a]?.join, env[b]?.join with
+    | some p, some q => op.precision p q
+    | _, _ => none
   | .unary op a => env[a]?.join.bind (op.precision e)
 
 -- One pass over the nodes, in order.

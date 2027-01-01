@@ -94,7 +94,7 @@ NaN is always `0x7e00` in f16 and `0x7fc00000` in f32 there, since the rules do 
 the same numbers with ordinary programs on the CPU and all Metal backends.
 
 A [checked plan](verified-plans.md#conversions-to-f16) can have both conversions, with the bits of this definition.
-Arithmetic of f16 in checked plans is a later [item of version 1.4](roadmap.md#version-140-in-development).
+Its only arithmetic of f16 is [`matmul`](verified-plans.md#products-of-f16).
 
 ## Execution
 
