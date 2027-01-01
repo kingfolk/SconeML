@@ -2,6 +2,7 @@ import Scone.Semantics
 import Scone.Float
 import Scone.Rounding
 import Scone.Source
+import Scone.Forward
 import Scone.Plan
 import Scone.Translation
 import Scone.Queue

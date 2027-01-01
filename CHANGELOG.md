@@ -2,7 +2,9 @@
 
 ## 1.2.0 (in development)
 
-Nothing yet.
+- Lean defines the [graph of a program](docs/verified-plans.md#the-graph-of-a-program), not only its value: which
+  results are shared and in which order the operations come. A gradient depends on both. It is proven that the graph
+  has the value of the program, and `sconeml-proof graph` prints it.
 
 ## 1.1.0 (2026-12-31)
 

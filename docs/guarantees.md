@@ -10,7 +10,7 @@ tested. The other two are proven, and rely on different tools.
 | Promise | the [defined bits](tensor-programs.md), on the CPU and on Metal | nothing undefined happens; with a specification, also the bits of a tensor program | the value of the text of the program, or no result |
 | Shown by | tests against independent references | the prover of SconeML with z3 | proofs in Lean about the plan that runs |
 | For | the programs that were tested | all launches that meet the requirements; results at the given sizes, or at all sizes for some kernels | all inputs of the declared shapes |
-| Takes for granted | the compiler, the device | the prover, z3, the compiler from the kernel to Metal, the device | [13 assumptions](trusted-base.md#the-assumptions), each with a test |
+| Takes for granted | the compiler, the device | the prover, z3, the compiler from the kernel to Metal, the device | [the assumptions of the proof](trusted-base.md#the-assumptions), each with a test |
 | Accepts | everything | everything in the kernel language, but not everything can be proven | [a small language](verified-plans.md#programs) of i32 or f32 |
 
 ## Ordinary programs
@@ -41,7 +41,8 @@ A separate program, built from Lean, accepts or rejects each plan before it runs
 each run before its result is returned. If it accepts both, the result is the value of
 the program text. The [statement](trusted-base.md#the-statement) and the
 [assumptions](trusted-base.md#the-assumptions) are written down in one place. For f32 the proof says which
-bits the result has. An assumption covers what a single `+`, `-` or `*` of the GPU gives, and a float of 64 bits on the host.
+bits the result has. The host proof assumes the rules of 64-bit arithmetic and conversions.
+On the GPU the proof assumes the f32 rules for a single `+`, `-` or `*`.
 
 If something goes wrong, there is an exception and no result. A plan can be slower than a session, and it
 is rejected if the program needs something that the small language does not have.

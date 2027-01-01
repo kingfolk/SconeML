@@ -1,3 +1,4 @@
+import Scone.Forward
 import Scone.Text
 import Scone.Rounding
 
@@ -157,6 +158,19 @@ def readTrace (arg : String) : Option (List Event) := do
   let events := arg.splitOn ","
   guard (events.length ≤ 2048)
   events.mapM readEvent
+
+/-! ## Graphs
+
+The graph of a program by the definition in Forward.lean. The binding builds one too, and
+its tests compare both, node by node. -/
+
+def graphText (args : List String) : Option String := do
+  let [source, signature] := args | none
+  let p ← (← readProgram source)
+  guard (p.plain ∧ p.text = source)
+  let [element, inputs] := signature.splitOn ";" | none
+  let g ← p.graph depth (← readElement element) (← (fields "," inputs).mapM readShape)
+  return g.text
 
 /-! ## Values
 

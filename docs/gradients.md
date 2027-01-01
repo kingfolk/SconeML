@@ -31,6 +31,37 @@ let step = [%scone fun x target w b ->
 
 The text form of programs (`.scone`) has no gradients.
 
+## Sharing and rounding
+
+Two expressions can give the same loss and different gradients. With `let a = w * c`, the
+backward pass adds the two contributions to `a` before multiplying by `c`. Writing `w * c`
+twice makes two nodes, so each contribution is multiplied by `c` before the addition.
+
+```ocaml
+open Scone
+let shared = [%scone fun w c s t ->
+  let a = w * c in grad (a * s + a * t) w]
+let repeated = [%scone fun w c s t ->
+  grad ((w * c) * s + (w * c) * t) w]
+
+let show step =
+  let scalar x = tensor_f32 ~shape:[||] [|x|] in
+  let inputs = [|"w", scalar 1.; "c", scalar 1.5; "s", scalar 1.; "t", scalar 0x1p-24|] in
+  let program = Kernel.compile F32 (Array.map (fun (name, x) -> name, shape x) inputs) step in
+  Fun.protect ~finally:(fun () -> close_program program) (fun () ->
+    Printf.printf "0x%08lx\n" (bits (execute program inputs)).(0))
+
+let () = show shared; show repeated
+```
+
+```text
+0x3fc00000
+0x3fc00001
+```
+
+In f32, `1 + 2^-24` rounds to 1. Multiplying first gives `1.5 + 1.5 * 2^-24`, which rounds
+to the next number above 1.5.
+
 ## Derivatives where there is a choice
 
 | Operation | Derivative |

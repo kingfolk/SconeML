@@ -65,8 +65,22 @@ let replay_mutations plan ~exempt =
       end) (mutations original);
     args.(i) <- original) (Array.copy args)
 
+(* The graph of a text by the definition in Forward.lean is the one that the binding built:
+   the same nodes in the same order, whatever is shared or repeated. *)
+let same_graph plan = match V.evidence plan with
+  | _ :: text :: graph :: _ ->
+    let signature = match String.split_on_char ';' graph with
+      | element :: inputs :: _ -> element ^ ";" ^ inputs
+      | _ -> failwith "malformed graph" in
+    let channel = Unix.open_process_args_in checker [|checker;"graph";text;signature|] in
+    let answer = In_channel.input_all channel in
+    require (Unix.close_process_in channel = Unix.WEXITED 0 && answer = "graph " ^ graph ^ "\n")
+      (Printf.sprintf "the graph of %s is %s, not %s" text answer graph)
+  | _ -> failwith "malformed evidence"
+
 (* Runs all placements and all ways to share stages and buffers. *)
 let check ?(configs=configs) ?(options=options) ?source dtype name program inputs expected_shape expected =
+  let first = ref (source <> None) in
   List.iter (fun (map,reduce) ->
     List.iter (fun (fuse,reuse) ->
       let plan = match source with
@@ -74,6 +88,7 @@ let check ?(configs=configs) ?(options=options) ?source dtype name program input
         | Some source ->
           V.compile_source ~checker ~map ~reduce ~fuse ~reuse dtype (Array.map (fun (n,x) -> n,shape x) inputs) source in
       Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        if !first then (first := false; same_graph plan);
         let result = V.execute plan inputs in
         require (shape result = expected_shape && agree dtype (bits result) expected)
           (name ^ " differs: " ^ String.concat " " (V.evidence plan)))) options) configs
