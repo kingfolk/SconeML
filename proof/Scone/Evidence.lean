@@ -125,6 +125,7 @@ private def readTerm : Nat → Sexp → Option Term
     | .list [.atom "fun", .atom f, .list params, body, rest] =>
       return .define f (← params.mapM readName) (← readTerm n body) (← readTerm n rest)
     | .list (.atom "call" :: .atom f :: args) => return .call f (← args.mapM (readTerm n))
+    | .list [.atom "grad", loss, .atom x] => return .grad (← readTerm n loss) x
     | _ => none
 
 private def readProgram (arg : String) : Option (Option Program) := do

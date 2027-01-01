@@ -62,6 +62,32 @@ let () = show shared; show repeated
 In f32, `1 + 2^-24` rounds to 1. Multiplying first gives `1.5 + 1.5 * 2^-24`, which rounds
 to the next number above 1.5.
 
+## The definition in Lean
+
+[Gradient.lean](../proof/Scone/Gradient.lean) says which nodes `grad loss w` adds for a part of the operations.
+The checker of [checked plans](verified-plans.md#the-graph-of-a-program) uses this definition, and not the builder.
+
+- The loss is an f32 number without axes, and `w` is the name of an input.
+- Only operations between `w` and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and
+  `matmul` of two matrices. Everything else can use any operation, such as `max x 0.` for an input `x`.
+- An operand that needs a gradient is not repeated to fit the other one. So `matmul x w + b` with a vector
+  `b` has a gradient for `w`, but not for `b`.
+
+The loss begins with the gradient `1.`. Then it is the turn of each node from the loss back to the first. All users
+of a node have had their turn before it, so its gradient `g` is complete, and it adds a contribution to the gradient
+of each operand that depends on `w`, the left one first:
+
+| Node | Contribution to `a` | Contribution to `b` |
+| --- | --- | --- |
+| `a + b` | `g` | `g` |
+| `a - b` | `g` | `g * (-1.)` |
+| `a * b` | `g * b` | `g * a` |
+| `matmul a b` | `matmul g (transpose b)` | `matmul (transpose a) g` |
+| `sum a` | `g` for each element | |
+
+The first contribution is the gradient so far, and each later one is added to it on the right. If the loss does not
+use `w`, the gradient is zeros. Tests compare these nodes with those of the builder, one by one, for random programs.
+
 ## Derivatives where there is a choice
 
 | Operation | Derivative |

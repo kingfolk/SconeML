@@ -5,6 +5,9 @@
 - Lean defines the [graph of a program](docs/verified-plans.md#the-graph-of-a-program), not only its value: which
   results are shared and in which order the operations come. A gradient depends on both. It is proven that the graph
   has the value of the program, and `sconeml-proof graph` prints it.
+- Lean also defines the [nodes of a gradient](docs/gradients.md#the-definition-in-lean) for losses with `+`, `-`, `*`,
+  `sum` and `matmul`: each contribution, and the order in which they are added. Random programs get the same nodes as
+  with the builder in C++.
 
 ## 1.1.0 (2026-12-31)
 

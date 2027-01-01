@@ -1,0 +1,85 @@
+import Scone
+open Scone
+
+private def v (x : String) := Term.var x
+private def add := Term.binary (.each .add)
+private def sub := Term.binary (.each .sub)
+private def mul := Term.binary (.each .mul)
+private def sum := Term.unary (.sum none false)
+private def nodes (p : Program) (inputs : List Shape) (e : Element := .f32) : Option (Nat × List Node) :=
+  (p.graph 32 e inputs).map fun g => (g.root, g.nodes.drop inputs.length)
+private def accepted (body : Term) (inputs : List Shape) (e : Element := .f32) : Bool :=
+  (nodes ⟨["w", "x", "y"].take inputs.length, body⟩ inputs e).isSome
+
+-- The gradients of a * s + a * t for a = w * c, and of the same with w * c written twice.
+-- The last node that uses a adds its contribution first: g * t + g * s, and then times c.
+private def shared : Program := ⟨["w", "c", "s", "t"], .bind [("a", mul (v "w") (v "c"))]
+  (.grad (add (mul (v "a") (v "s")) (mul (v "a") (v "t"))) "w")⟩
+private def repeated : Program := ⟨["w", "c", "s", "t"],
+  .grad (add (mul (mul (v "w") (v "c")) (v "s")) (mul (mul (v "w") (v "c")) (v "t"))) "w"⟩
+private def four : List Shape := [[], [], [], []]
+#guard (nodes shared four).map (fun (root, ns) => (root, ns.drop 4)) == some (12, [.constant one,
+  .binary (.each .mul) 8 3, .binary (.each .mul) 8 2, .binary (.each .add) 9 10, .binary (.each .mul) 11 1])
+#guard (nodes repeated four).map (fun (root, ns) => (root, ns.drop 5)) == some (14, [.constant one,
+  .binary (.each .mul) 9 3, .binary (.each .mul) 10 1, .binary (.each .mul) 9 2, .binary (.each .mul) 12 1,
+  .binary (.each .add) 11 13])
+
+-- With w = 1, c = 1.5, s = 1 and t = 2^-24 both are 1.5 * (1 + 2^-24), but rounded at other places.
+private def bits (p : Program) : Option (List Word) := do
+  let g ← p.graph 32 .f32 four
+  return (← g.eval ([0x3f800000, 0x3fc00000, 0x3f800000, 0x33800000].map fun k =>
+    Scone.scalar (F32.word k))).elements.map (·.1)
+#guard bits shared == some [0x3fc00000]
+#guard bits repeated == some [0x3fc00001]
+
+-- The step of the linear model: w - 0.05 * grad (sum (e * e)) w with e = matmul x w - y.
+#guard nodes ⟨["x", "y", "w"], .bind [("e", sub (.binary .matmul (v "x") (v "w")) (v "y"))]
+    (sub (v "w") (mul (.number .f32 0x3d4ccccd) (.grad (sum (mul (v "e") (v "e"))) "w")))⟩
+    [[4, 3], [4, 1], [3, 1]] == some (16, [
+  .binary .matmul 0 2, .binary (.each .sub) 3 1, .constant 0x3d4ccccd, .binary (.each .mul) 4 4, .unary .sum 6,
+  .constant one, .unary (.broadcast [4, 1]) 8, .binary (.each .mul) 9 4, .binary (.each .mul) 9 4,
+  .binary (.each .add) 10 11, .unary (.transpose [1, 0]) 0, .binary .matmul 13 12,
+  .binary (.each .mul) 5 14, .binary (.each .sub) 2 15])
+
+-- The left operand of a product is multiplied by the transpose of the right one, and what
+-- is subtracted gets the gradient times -1.
+#guard (nodes ⟨["w", "x"], .grad (sum (.binary .matmul (v "w") (v "x"))) "w"⟩ [[2, 3], [3, 4]]).map
+  (fun (root, ns) => (root, ns.drop 2)) == some (7, [.constant one, .unary (.broadcast [2, 4]) 4,
+    .unary (.transpose [1, 0]) 1, .binary .matmul 5 6])
+#guard nodes ⟨["w", "x"], .grad (sub (v "x") (v "w")) "w"⟩ [[], []] ==
+  some (5, [.binary (.each .sub) 1 0, .constant one, .constant minusOne, .binary (.each .mul) 3 4])
+
+-- An input that the loss does not use, and a loss that is the input.
+#guard nodes ⟨["w", "x"], .grad (sum (v "x")) "w"⟩ [[2, 3], [5]] ==
+  some (5, [.unary .sum 1, .constant one, .constant 0, .unary (.broadcast [2, 3]) 4])
+#guard nodes ⟨["w", "x"], .grad (v "x") "w"⟩ [[], []] == some (3, [.constant one, .constant 0])
+#guard nodes ⟨["w", "x"], .grad (v "w") "w"⟩ [[], []] == some (2, [.constant one])
+
+-- The other operand can have any shape that is repeated, but not one that needs a gradient.
+private def squares (a : Term) := Term.bind [("a", a)] (.grad (sum (mul (v "a") (v "a"))) "w")
+#guard accepted (squares (add (.binary .matmul (v "x") (v "w")) (v "y"))) [[3, 1], [2, 3], [1]]
+#guard !accepted (squares (add (v "x") (v "w"))) [[3], [2, 3]]
+#guard !accepted (squares (mul (v "w") (.number .f32 one))) [[2, 3], [2, 3]] .i32
+#guard accepted (squares (mul (v "w") (.number .f32 one))) [[2, 3], [2, 3]]
+-- Operations without a rule are allowed where the input does not go through.
+private def limit := Term.binary (.each .maximum)
+#guard accepted (squares (mul (v "w") (limit (v "x") (.number .f32 0)))) [[2], [2]]
+#guard !accepted (squares (limit (v "w") (v "x"))) [[2], [2]]
+#guard !accepted (squares (.unary (.transpose none) (v "w"))) [[2, 3]]
+#guard !accepted (squares (.unary (.sum (some 0) false) (v "w"))) [[2, 3]]
+-- The sum along the only axis of a vector is that of all its elements.
+#guard accepted (.grad (.unary (.sum (some 0) false) (v "w")) "w") [[2]]
+
+-- The loss is a scalar, and the name is that of an input, also through another name.
+#guard !accepted (.grad (v "w") "w") [[1]]
+#guard !accepted (.grad (v "w") "z") [[]]
+#guard !accepted (.bind [("a", mul (v "w") (v "w"))] (.grad (v "a") "a")) [[]]
+#guard !accepted (.define "f" [] (v "w") (.grad (v "w") "f")) [[]]
+#guard nodes ⟨["w"], .bind [("a", v "w")] (.grad (mul (v "a") (v "a")) "a")⟩ [[]] ==
+  nodes ⟨["w"], .grad (mul (v "w") (v "w")) "w"⟩ [[]]
+#guard !accepted (.bind [("w", mul (v "w") (v "w"))] (.grad (v "w") "w")) [[]]
+
+-- The text has the loss and the name.
+#guard Program.text shared == "(program (w c s t) (let ((a (mul (var w) (var c)))) " ++
+  "(grad (add (mul (var a) (var s)) (mul (var a) (var t))) w)))"
+#guard graphText [Program.text shared, "f32;s,s,s,s"] == (shared.graph 32 .f32 four).map Graph.text

@@ -22,9 +22,9 @@ let step = [%verified fun x target w ->
    source, keeping the identity of each `let` binding and the order of operations. Distinguish
    [sharing from repetition](gradients.md#sharing-and-rounding) before taking a gradient.
    Keep the existing rules for programs without `grad`.
-2. [ ] **M92** Define the reverse pass for a scalar loss and one named f32 input. Start with
-   `1.`, add contributions in the order of the [ordinary builder](../src/tensor/TensorProgramGradients.cpp)
-   and give an unused input zeros. Cover `+`, `-` and `*` on equal shapes, `sum` of all elements
+2. [x] **M92** Define the [reverse pass](gradients.md#the-definition-in-lean) for a scalar loss and one named
+   f32 input. Start with `1.`, add contributions in the order of the
+   [ordinary builder](../src/tensor/TensorProgramGradients.cpp) and give an unused input zeros. Cover `+`, `-` and `*` on equal shapes, `sum` of all elements
    and `matmul` of two matrices.
 3. [ ] **M93** Prove the chain rule for this fragment in exact arithmetic by comparing the
    dot product of the gradient and any input direction with the forward derivative in that

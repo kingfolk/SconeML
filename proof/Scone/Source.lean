@@ -22,6 +22,7 @@ inductive Term where
   | bind (bindings : List (String × Term)) (body : Term)  -- let x = a and y = b in body
   | define (f : String) (params : List String) (body rest : Term)  -- let f x y = body in rest
   | call (f : String) (args : List Term)
+  | grad (loss : Term) (x : String)     -- the derivatives of a scalar for each element of x
 
 structure Program where
   params : List String
@@ -79,6 +80,7 @@ structure Domain (m : Type → Type) (α : Type) where
   constant : Element → Word → m α
   binary : Binary → α → α → m α
   unary : Form → α → m α
+  gradient : α → α → m α                -- of the first value, for the elements of the second
 
 -- A program has no recursion. The number bounds the depth of the evaluation,
 -- and a program has the same value for all numbers that suffice. Operands and values
@@ -111,12 +113,19 @@ def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α →
           eval D n (values params vs ++ scope) body
         else failure
       | _ => failure
+    | .grad loss x => do
+      let y ← eval D n env loss
+      match find x env with
+      | some (.value w, _) => D.gradient y w
+      | _ => failure
 
--- A literal has the type of the tensors.
+-- A literal has the type of the tensors. A value does not tell how it was computed, so it
+-- has no gradient.
 def data [Arithmetic α] : Domain Option (Datum α) where
   constant t k := if t = Element.of α then some (scalar (Arithmetic.word k)) else none
   binary op x y := x.binary op y
   unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
+  gradient _ _ := none
 
 def Program.eval [Arithmetic α] (p : Program) (depth : Nat) (args : List (Datum α)) : Option (Datum α) :=
   if p.params.length = args.length ∧ distinct p.params then
@@ -174,6 +183,10 @@ theorem eval_mono (D : Domain Option α) (n : Nat) (env : Scope α) (t : Term) (
           exact ⟨vs, mapM_mono (fun b y => ih env b y) _ _ hv, ih _ _ _ h⟩
         · contradiction
       · contradiction
+    | grad loss x =>
+      simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+      obtain ⟨y, hy, h⟩ := h
+      exact ⟨y, ih _ _ _ hy, h⟩
 
 theorem Program.eval_mono [Arithmetic α] (p : Program) (m n : Nat) (le : m ≤ n) (args : List (Datum α)) (d : Datum α)
     (h : p.eval m args = some d) : p.eval n args = some d := by
@@ -203,6 +216,8 @@ structure Domain.Refines (D : Domain Option α) (E : Domain Option β) (R : α �
   binary : ∀ op a a' b b', R a b → R a' b' → ∀ c, D.binary op a a' = some c →
     ∃ d, E.binary op b b' = some d ∧ R c d
   unary : ∀ f a b, R a b → ∀ c, D.unary f a = some c → ∃ d, E.unary f b = some d ∧ R c d
+  gradient : ∀ a a' b b', R a b → R a' b' → ∀ c, D.gradient a a' = some c →
+    ∃ d, E.gradient b b' = some d ∧ R c d
 
 inductive Related (R : α → β → Prop) : Scope α → Scope β → Prop where
   | nil : Related R [] []
@@ -351,6 +366,16 @@ theorem eval_refines {D : Domain Option α} {E : Domain Option β} {R : α → �
           simp only [if_pos same, Option.bind_eq_bind, hv', Option.bind_some, hb]
         · contradiction
       · contradiction
+    | grad loss x =>
+      simp only [Term.eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+      obtain ⟨y, hy, h⟩ := h
+      obtain ⟨y', hy', ry⟩ := ih _ _ rel _ _ hy
+      split at h
+      · rename_i w rest found
+        obtain ⟨w', rest', found', rw_⟩ := find_value rel x w rest found
+        obtain ⟨c, hc, rc⟩ := ref.gradient y w y' w' ry rw_ a h
+        exact ⟨c, ⟨y', hy', by rw [found']; exact hc⟩, rc⟩
+      · contradiction
 
 /-! ## The check of a graph -/
 
@@ -376,6 +401,7 @@ def nodes (e : Element) (names : List Node) (shapes : List (Option Shape)) : Dom
   unary f a := do
     let ops ← f.resolve (← shapes[a]?.join)
     ops.foldlM (fun a op => names.findIdx? (· == .unary op a)) a
+  gradient _ _ := none
 
 -- Far more than a program of 256 nodes needs.
 def depth : Nat := 4096
@@ -466,12 +492,6 @@ private theorem named_value [Arithmetic α] (g : Graph) (args : List (Datum α))
   rw [g.value_step args ordered m r hm, rename_value args _ (first names) m]
   exact fun a _ => first_value g args names ordered named a
 
-theorem scan_length (f : List α → Node → α) (env : List α) (ns : List Node) :
-    (scan f env ns).length = env.length + ns.length := by
-  induction ns generalizing env with
-  | nil => rfl
-  | cons n ns ih => rw [scan, ih]; simp; omega
-
 private theorem range_get (xs : List α) :
     (List.range xs.length).mapM (fun i => xs[i]?) = some xs := by
   suffices h : ∀ n ≤ xs.length, (List.range n).mapM (fun i => xs[i]?) = some (xs.take n) by
@@ -506,7 +526,8 @@ theorem source_sound [Arithmetic α] (g : Graph) (p : Program) (h : checkSource 
     obtain ⟨d, hd⟩ := defined r inside
     exact ⟨d, value ▸ hd, hd⟩
   have ref : (nodes g.element names g.shapes).Refines data (fun r d => (g.values args)[r]?.join = some d) := by
-    refine ⟨fun t k r found => ?_, fun op a b x y hx hy r found => ?_, fun f a x hx r found => ?_⟩
+    refine ⟨fun t k r found => ?_, fun op a b x y hx hy r found => ?_, fun f a x hx r found => ?_,
+      fun _ _ _ _ _ _ _ found => nomatch found⟩
     · simp only [nodes] at found
       split at found
       · rename_i same

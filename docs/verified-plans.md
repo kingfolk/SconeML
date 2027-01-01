@@ -237,9 +237,10 @@ counts for a gradient is which results are shared, and the order of the operatio
 - A name stands for the node of its value, so `let a = w * c in a * s + a * t` has one node for `w * c`.
   Writing `w * c` twice gives two.
 - Each call of a local function adds the nodes of its body again.
+- `grad loss w` adds the nodes of the [reverse pass](gradients.md#the-definition-in-lean) after those of the loss.
 
 The rules for names are those above, by the same definition. `Program.graph_eval` proves for all inputs that
-the graph has the value of the program, and that there is a graph whenever there is a value. The checker prints
+the graph of a program without `grad` has the value of the program, and that there is a graph whenever there is a value. The checker prints
 it for a [source](#translation-validation), a type and the shapes of the inputs:
 
 ```sh
