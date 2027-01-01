@@ -25,6 +25,17 @@ def Element.hidden : Element → Word → String
   | .i32, k => Element.i32.literal k
   | .f32, k => "(bits f32 (add " ++ u32 k.toNat ++ " (sub (group_count 1) (u32 1))))"
 
+-- Only f32 graphs have conversions.
+def Precision.name : Precision → String
+  | .full => "f32"
+  | .half => "f16"
+
+-- The type of the elements of a buffer. No accepted plan has one of i16.
+def Element.buffer : Element → Precision → String
+  | t, .full => t.name
+  | .i32, .half => "i16"
+  | .f32, .half => "f16"
+
 def Element.constant (t : Element) (gpu : Bool) : Word → String :=
   if gpu then t.hidden else t.literal
 
@@ -53,6 +64,7 @@ def Formula.text (t : Element) (gpu : Bool) : Formula → String
   | .binary op x y => s!"({op.name} " ++ text t gpu x ++ " " ++ text t gpu y ++ ")"
   | .padded e n =>
     "(select (lt " ++ e.text ++ " " ++ u32 n ++ ") (load x0 " ++ e.text ++ ") " ++ t.constant gpu 0 ++ ")"
+  | .cast to x => "(convert " ++ to.name ++ " " ++ text t gpu x ++ ")"
 
 -- A host stage names the number of terms before the formula of one term.
 def terms : Option Nat → String
@@ -87,10 +99,10 @@ def emit (t : Element) (s : Stage) : String :=
   let active := u32 s.step.points.thread
   let sources := s.limits.zipIdx
   if !s.step.gpu then
-    s!"host {t.name} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t false else
+    s!"host {t.buffer s.out} {s.step.guard} " ++ terms s.step.terms ++ s.formula.text t false else
     "(kernel stage (group 32 1 1)\n" ++
-    lines (sources.map fun (_, k) => s!"(input x{k} {t.name})") ++
-    s!"(output y {t.name})\n" ++
+    lines (s.types.zipIdx.map fun (p, k) => s!"(input x{k} {t.buffer p})") ++
+    s!"(output y {t.buffer s.out})\n" ++
     "(requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))\n" ++
     lines (sources.map fun (n, k) => "(requires (le " ++ u32 n ++ s!" (length x{k})))") ++
     "(requires (le " ++ guard ++ " (length y)))\n" ++

@@ -180,9 +180,29 @@ private theorem push_value [Arithmetic α] {args : List (Datum α)} {u z : Tape}
     u.Before z ∧ z.Valued args ∧ ∃ d, n.value args (u.values args) = some d ∧ (z.values args)[c]?.join = some d := by
   have := push_agrees e args is u valued n
   rw [h] at this
-  cases value : n.value args (u.values args) with
-  | none => rw [value] at this; exact this.elim
-  | some d => rw [value] at this; exact ⟨this.1, this.2.1, d, rfl, this.2.2⟩
+  cases type : n.precision e u.precisions with
+  | none => rw [type] at this; exact this.elim
+  | some p =>
+    cases value : n.value args (u.values args) with
+    | none => rw [type, value] at this; exact this.elim
+    | some d => rw [type, value] at this; exact ⟨this.1, this.2.1, d, rfl, this.2.2.1⟩
+
+-- Every node of a tape has a type, which does not matter for its value.
+private theorem holds_value [Arithmetic α] {t : Tape} {args : List (Datum α)} {j : Nat} {d : Datum α}
+    (value : (t.values args)[j]?.join = some d) : ∃ p, Holds args t j (p, d) := by
+  have inside := value_inside value
+  exact ⟨t[j].2.2, value, by simp [Tape.precisions, inside]⟩
+
+private theorem typed_unary [Arithmetic α] (ops : List Unary) {x y : Typed α}
+    (h : ops.foldlM Typed.unary x = some y) : ops.foldlM (fun x op => x.unary op) x.2 = some y.2 := by
+  induction ops generalizing x with
+  | nil => obtain rfl := Option.some.inj h; rfl
+  | cons op ops ih =>
+    rw [List.foldlM_cons] at h ⊢
+    obtain ⟨z, first, rest⟩ := Option.bind_eq_some_iff.mp h
+    simp only [Typed.unary, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at first
+    obtain ⟨_, _, d, value, rfl⟩ := first
+    exact Option.bind_eq_some_iff.mpr ⟨d, value, ih rest⟩
 
 /-! ## Elements of the results -/
 
@@ -811,15 +831,15 @@ private theorem contribute_step {ws : List Nat} {v : Nat → Datum Rat} {active 
     | some ops =>
     rw [columns] at run
     dsimp only at run
-    have agree := unary_agrees .f32 xs rfl ops u1 v0 c W hW
+    obtain ⟨p, hW⟩ := holds_value hW
+    have agree := unary_agrees .f32 xs rfl ops u1 v0 c (p, W) hW
     obtain ⟨c, u2, middle, run⟩ := run_bind run
     rw [middle] at agree
     obtain ⟨C, adds, b0', v1, hC⟩ : ∃ C, ops.foldlM (fun x op => x.unary op) W = some C ∧ u1.Before u2 ∧
         u2.Valued xs ∧ (u2.values xs)[c]?.join = some C := by
-      generalize ops.foldlM (fun x op => x.unary op) W = y at agree
-      cases y with
-      | none => exact agree.elim
-      | some C => exact ⟨C, rfl, agree⟩
+      cases run : ops.foldlM Typed.unary (p, W) with
+      | none => rw [run] at agree; exact agree.elim
+      | some C => rw [run] at agree; exact ⟨C.2, typed_unary ops run, agree.1, agree.2.1, agree.2.2.1⟩
     obtain ⟨shape, same⟩ := reduced_pair columns le adds
     rw [whole] at same
     have b1 := b0.trans b0'

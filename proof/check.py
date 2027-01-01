@@ -61,9 +61,9 @@ def tiles(n):
     return -(-n // 16)
 
 
-def kernel(limits, guard, body, terms=None, element='i32', columns=0):
-    """In tiles, the body is a function of a row and a column."""
-    names = ''.join(f'(input x{k} {element})\n' for k in range(len(limits)))
+def kernel(limits, guard, body, terms=None, element='i32', columns=0, types=None, output=None):
+    """In tiles, the body is a function of a row and a column. Some buffers can have f16 numbers."""
+    names = ''.join(f'(input x{k} {t})\n' for k, t in enumerate(types or [element] * len(limits)))
     needs = ''.join(f'(requires (le (u32 {n}) (length x{k})))\n' for k, n in enumerate(limits))
     zero = hidden(0) if element == 'f32' else '(i32 0)'
     active = guard
@@ -86,7 +86,7 @@ def kernel(limits, guard, body, terms=None, element='i32', columns=0):
         *(f'(set total{k} (add total{k} {value}))' for k, value in enumerate(bodies)), ')', *stores]
     store = re.sub(r'\(f32 0x([0-9a-f]{8})\)', lambda match: hidden(int(match[1], 16)), '\n'.join(lines))
     return f"""(kernel stage (group 32 1 1)
-{names}(output y {element})
+{names}(output y {output or element})
 (requires (and (eq (group_count 1) (u32 1)) (eq (group_count 2) (u32 1))))
 {needs}(requires (le (u32 {guard}) (length y)))
 (if (lt {i} (u32 {active})) (then
@@ -136,6 +136,14 @@ inline int k_div(int a, int b) {
     (lambda text, divided, taken: taken, """\
 inline int k_rem(int a, int b) { return a % k_divisor(b); }
 """),
+    (lambda text, divided, taken: 'k_to_half(' in text, """\
+// Values beyond the half range become infinite in the conversion too, but the
+// Metal compiler drops a conversion to half and back where an integer parameter
+// was converted to float before. The comparison keeps it.
+inline half k_to_half(float x) {
+  return fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x);
+}
+"""),
     (lambda text, divided, taken: 'k_min(' in text, """\
 template <typename T> inline T k_min(T a, T b) { return b < a ? b : a; }
 """),
@@ -168,7 +176,7 @@ def metal(code):
         return ''
     tokens = re.findall(r'[()]|[^\s()]+', code)
     symbols = dict(add='+', sub='-', mul='*')
-    number = 'float' if '(output y f32)' in code else 'int'
+    names = dict(i32='int', f32='float', f16='half')
 
     def tree(position):
         if tokens[position] != '(':
@@ -196,14 +204,18 @@ def metal(code):
         if op == 'bits' and of[0] == 'f32':
             return 'float', f'as_type<float>({value(of[1])[1]})'
         if op == 'load':
-            return number, f'a{of[0][1:]}[{value(of[1])[1]}]'
+            return types[int(of[0][1:])], f'a{of[0][1:]}[{value(of[1])[1]}]'
+        if op == 'convert':
+            kind, x = value(of[1])
+            assert (of[0], kind) in (('f16', 'float'), ('f32', 'half')), e
+            return names[of[0]], f'k_to_half({x})' if of[0] == 'f16' else f'float({x})'
         (kind, x), (_, y), *more = map(value, of)
         if op == 'lt':
             return 'bool', f'({x} < {y})'
         if op == 'and':
             return 'bool', f'({x} && {y})'
         if op == 'select':
-            return number, f'({x} ? {y} : {more[0][1]})'
+            return more[0][0], f'({x} ? {y} : {more[0][1]})'
         assert not more, e
         if op in ('div', 'rem'):
             return 'uint', f'k_{op}({x}, {y})'
@@ -213,7 +225,9 @@ def metal(code):
                 else f'({x} {symbols[op]} {y})')
 
     items = tree(0)[0]
-    sources = sum(item[0] == 'input' for item in items)
+    types = [names[item[2]] for item in items if item[0] == 'input']
+    number, = [names[item[2]] for item in items if item[0] == 'output']
+    sources = len(types)
     _, condition, (_, *statements) = items[-1]
     sums = sum(statement[0] == 'var' for statement in statements)
 
@@ -242,7 +256,7 @@ def metal(code):
     stored = '\n'.join(line for statement in statements for line in lines(statement, '    '))
     divided, taken = 'k_div(' in stored, 'k_rem(' in stored
     helpers = ''.join(text for needed, text in helper_texts if needed(stored, divided, taken))
-    inputs = ''.join(f'    device const {number} *a{k} [[buffer({k})]],\n' for k in range(sources))
+    inputs = ''.join(f'    device const {t} *a{k} [[buffer({k})]],\n' for k, t in enumerate(types))
     return f"""#include <metal_stdlib>
 using namespace metal;
 #pragma STDC FP_CONTRACT OFF
@@ -273,7 +287,7 @@ def pair(n, width=1, element='i32'):
 
 
 def plan(graph, slot, shape, stages, source='', element='i32'):
-    return ['scone14', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
+    return ['scone15', source, f'{element};{graph}', str(slot), shape, *(s for s, _ in stages), *(c for _, c in stages),
             *(metal(c) for _, c in stages)]
 
 
@@ -583,6 +597,84 @@ for old, new in [('const float *a0', 'const int *a0'), ('device float *a2', 'dev
                  (half, '0.5f'), (half, 'as_type<float>(1056964608u)'), ('group_count.y', 'group_count.x'), (' * ', ' + '), ('FP_CONTRACT OFF', 'FP_CONTRACT ON'),
                  (f'((a0[global_id.x] * {half}) - a1[global_id.x])', f'fma(a0[global_id.x], {half}, -a1[global_id.x])')]:
     mutate(floats[1], 7, old, new)
+# Conversions: to_f32 (to_f16 (x * y)) + x, in one stage and with the f16 numbers in slot 2.
+form = '3,3;5;0:0,0:1,4:0:1,27:2:2,27:3:1,2:4:0'
+source = '(program (x y) (add (cast f32 (cast f16 (mul (var x) (var y)))) (var x)))'
+narrowed = f'(convert f16 (mul {load()} {load(1)}))'
+fused, last = f'(add (convert f32 {narrowed}) {load()})', f'(add (convert f32 {load()}) {load(1)})'
+whole = [plan(form, 2, '3', [('0:5:0:2:3:3:0:3:0:0:1:0', f'host f32 3 {fused}')], source, 'f32'),
+         plan(form, 2, '3', [('0:5:1:2:3:3:0:1:0:0:1:0', kernel([3, 3], 3, fused, element='f32'))], source, 'f32')]
+for args in whole:
+    check(args)
+    for index, old, new in [
+            (1, 'cast f32 (cast f16', 'cast f16 (cast f32'), (1, '(cast f16 (mul (var x) (var y)))', '(mul (var x) (var y))'), (1, 'cast f16', 'cast i32'),
+            (1, 'cast f16', 'cast'), (1, '(mul (var x) (var y))', '(mul (cast f16 (var x)) (cast f16 (var y)))'), (1, 'f16', 'f8'),
+            (2, '27:2:2', '27:2:1'), (2, '27:2:2', '27:2:0'), (2, '27:2:2', '27:2'), (2, '27:2:2', '27:2:02'), (2, '27:3:1', '27:3:2'),
+            (2, '27:2:2', '27:1:2'), (2, '2:4:0', '2:3:0'), (2, '2:4:0', '2:2:0'), (2, '27:3:1', '14:3:3'), (2, 'f32;', 'i32;'),
+            (6, 'convert f16', 'convert f32'), (6, 'convert f32', 'convert f16'), (6, narrowed, narrowed[len('(convert f16 '):-1]),
+            (6, f'(convert f32 {narrowed})', narrowed[len('(convert f16 '):-1]), (6, 'f32', 'f16')]:
+        mutate(args, index, old, new)
+helper = 'return fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x);'
+for old, new in [('float(k_to_half((a0[global_id.x] * a1[global_id.x])))', '(a0[global_id.x] * a1[global_id.x])'), (' = (float(', ' = (half('),
+                 ('(float(k_to_half(', '(float(half('), ('65520.0f', '65519.0f'), ('>= 65520', '> 65520'), ('fabs(x)', 'x'),
+                 ('copysign(INFINITY, x)', 'INFINITY'), (helper, 'return half(x);'), ('float *a2', 'half *a2'), ('const float *a0', 'const half *a0')]:
+    mutate(whole[1], 7, old, new)
+split = []
+for gpu in [0, 1]:
+    texts = ([kernel([3, 3], 3, narrowed, element='f32', output='f16'), kernel([3, 3], 3, last, element='f32', types=['f16', 'f32'])]
+             if gpu else [f'host f16 3 {narrowed}', f'host f32 3 {last}'])
+    groups = 1 if gpu else 3
+    split.append(plan(form, 3, '3', [(f'0:3:{gpu}:2:3:3:0:{groups}:0:0:1:0', texts[0]), (f'0:5:{gpu}:3:3:3:0:{groups}:2:1:0:0', texts[1])], source, 'f32'))
+    check(split[gpu])
+    for index, old, new in [(7, 'f16', 'f32'), (7, 'f16', 'i32'), (7, '(convert f16 ', '('), (8, '(convert f32 (load x0 (global_id 0)))', load()),
+                            (8, 'convert f32', 'convert f16'), (8, 'x0', 'x1'), (5, '0:3:', '0:2:'), (2, '27:3:1,2:4:0', '27:3:1,2:3:0')]:
+        mutate(split[gpu], index, old, new)
+for index, old, new in [(7, '(output y f16)', '(output y f32)'), (8, '(input x0 f16)', '(input x0 f32)'), (8, '(input x1 f32)', '(input x1 f16)'),
+                        (9, 'half *a2', 'float *a2'), (9, 'k_to_half(', 'half('), (10, 'const half *a0', 'const float *a0'), (10, 'float(a0', '(a0')]:
+    mutate(split[1], index, old, new)
+# The f16 numbers have 6 bytes, and their place ends where the next can begin.
+blocks = 'm:0:0:12:0,m:1:12:12:0,m:2:24:6:0,m:3:32:12:0,'
+turns = ['w:0:12,w:1:12,r:0:12:0,r:1:12:0,w:2:6,r:2:6:0,r:0:12:0,w:3:12,r:3:12:0,s,d:0,d:1,d:2,d:3',
+         'w:0:12,w:1:12,g:4:2:1:1:1:32:1:1:0:0:1:0,g:5:3:1:1:1:32:1:1:2:4:0:0,c:4,c:5,r:3:12:5,s,d:0,d:1,d:2,d:3']
+for args, turn in zip(split, turns):
+    run = ['queue', blocks + turn] + args
+    check(run)
+    for old, new in [('m:2:24:6', 'm:2:24:4'), ('m:2:24:6', 'm:2:20:6'), ('m:2:24:6', 'm:2:28:6'), ('m:2:24:6', 'm:2:26:6'), ('m:2:24:6', 'm:2:32:6'),
+                     ('m:3:32:12', 'm:3:28:12'), ('m:3:32:12', 'm:3:32:6'), ('m:0:0:12', 'm:0:0:6'), ('m:1:12:12', 'm:1:6:12')]:
+        mutate(run, 1, old, new)
+for old, new in [('w:2:6', 'w:2:12'), ('r:2:6:0', 'r:2:12:0'), ('w:2:6', 'w:2:3'), ('r:0:12:0,w:3', 'r:0:6:0,w:3'), ('w:3:12', 'w:3:6')]:
+    mutate(['queue', blocks + turns[0]] + split[0], 1, old, new)
+# Two slots for four stages, each with f16 and then f32 numbers, or the other way.
+form = '3,3;7;0:0,0:1,27:0:2,27:2:1,4:3:1,27:4:2,27:5:1,2:6:1'
+source = '(program (x y) (add (cast f32 (cast f16 (mul (cast f32 (cast f16 (var x))) (var y)))) (var y)))'
+chain = [('0:2:0:2:3:3:0:3:0:0', f'host f16 3 (convert f16 {load()})'),
+         ('0:4:0:3:3:3:0:3:2:1:1:0', f'host f32 3 (mul (convert f32 {load()}) {load(1)})'),
+         ('0:5:0:2:3:3:0:3:3:2', f'host f16 3 (convert f16 {load()})'),
+         ('0:7:0:3:3:3:0:3:2:3:1:0', f'host f32 3 (add (convert f32 {load()}) {load(1)})')]
+reused = plan(form, 3, '3', chain, source, 'f32')
+check(reused)
+turn = ('m:0:0:12:0,m:1:12:12:0,m:2:24:8:0,m:3:32:12:0,w:0:12,w:1:12,r:0:12:0,w:2:6,r:2:6:0,r:1:12:0,w:3:12,r:3:12:0,w:2:6,r:2:6:0,r:1:12:0,'
+        'w:3:12,r:3:12:0,s,d:0,d:1,d:2,d:3')
+check(['queue', turn] + reused)
+for old, new in [('m:3:32:12', 'm:3:32:8'), ('m:3:32:12', 'm:3:28:12'), ('r:3:12:0,w:2', 'r:3:6:0,w:2')]:
+    mutate(['queue', turn] + reused, 1, old, new)
+mixed = [(f'0:{node}:0:{slot}:3:3:0:3:{at}', code) for node, slot, at, code in [
+    (2, 2, '0:0', chain[0][1]), (4, 2, '2:1:1:0', chain[1][1]), (5, 3, '2:2', chain[2][1]), (7, 2, '3:3:1:0', chain[3][1])]]
+check(plan(form, 2, '3', mixed, source, 'f32'), False)  # f32 numbers over the f16 numbers that the same stage reads
+# What the types do not allow, with the code that it would have: an f16 result, an f16 sum, f16 terms, and a
+# conversion to the type that the numbers have.
+for form, code, slot in [
+        ('3;1;0:0,27:0:2', f'host f16 3 (convert f16 {load()})', 1), ('3;1;0:0,27:0:1', f'host f32 3 {load()}', 1),
+        ('3;3;0:0,27:0:2,2:1:1,27:2:1', f'host f32 3 (convert f32 (add (convert f16 {load()}) (convert f16 {load()})))', 1),
+        ('3;2;0:0,27:0:2,2:1:0', f'host f32 3 (add (convert f16 {load()}) {load()})', 1)]:
+    stage = f'0:{form.count(",")}:0:{slot}:3:3:0:3:0:0'
+    check(plan(form, slot, '3', [(stage, code)], element='f32'), False)
+check(plan('3;2;0:0,27:0:2,27:1:1', 1, '3', [('0:2:0:1:3:3:0:3:0:0', f'host f32 3 (convert f32 (convert f16 {load()}))')], element='f32'))
+# Only what moves numbers can be between two conversions.
+turned = '(add (div (global_id 0) (u32 2)) (mul (rem (global_id 0) (u32 2)) (u32 3)))'
+for node, code, accept in [('13:1:1:0', f'host f32 6 (convert f32 (convert f16 (load x0 {turned})))', True),
+                           ('13:1:1:0', f'host f32 6 (load x0 {turned})', False), ('14:1:3:2', f'host f32 6 (convert f32 (convert f16 {load()}))', True)]:
+    check(plan(f'2x3;3;0:0,27:0:2,{node},27:2:1', 1, '3x2', [('0:3:0:1:6:6:0:6:0:0', code)], element='f32'), accept)
 # The extrema are the same operations for both types, but not in a shader.
 for element, literal, zero, six in [('i32', 'int', 0, 6), ('f32', 'f32', '00000000', '40c00000')]:
     bits = 6 if element == 'i32' else 0x40c00000
@@ -814,7 +906,7 @@ def memory(slots, room=4096):
 canonical = plan(graph, 2, 's', stages, total)
 for index, old, new in [(1, ' ', '  '), (1, '(int 7)', '(int 07)'), (1, '(int 7)', '(int +7)'), (1, '(int 7)', '( int 7)'),
                         (1, '(program', ' (program'), (2, '1:7', '1:07'), (2, '3;5', '03;5'), (2, '0:0,', '0:00,'),
-                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone14', 'scone10'),
+                        (3, '2', '02'), (5, '0:', '00:'), (5, ':3', ':03'), (0, 'scone15', 'scone10'),
                         (2, 'i32;', 'i32; '), (2, 'i32;', 'I32;')]:
     mutate(canonical, index, old, new)
 
@@ -1078,6 +1170,9 @@ for _ in range(20000):  # all sizes, and then only those near the numbers of f16
             ties.append((bits, half))
 for (bits, expected), answer in zip(ties, cast('f16', [bits for bits, _ in ties])):
     assert answer == expected, f'to_f16 of {bits:08x}: {answer:04x}, not {expected:04x}'
+# A graph with both conversions has the numbers of one after the other.
+for part in [ties[:2000], ties[-2000:]]:
+    assert value(f'f32;{len(part)};2;0:0,27:0:2,27:1:1', [bits for bits, _ in part]) == [converted[half] for _, half in part]
 for bad in [['f32', '3c0'], ['f16', '3f80000'], ['f16', '3F800000'], ['i32', '0000'], ['f32'], ['f32', '', '']]:
     run = subprocess.run([binary, 'cast', *bad], text=True, capture_output=True, timeout=10)
     assert (run.returncode, run.stdout) == (3, ''), (bad, run)
@@ -1099,7 +1194,7 @@ assert (run.returncode, run.stderr) == (0, b''), run.stderr
 answers = run.stdout.decode().splitlines(keepends=True)
 assert answers == [f'{k} {words}' for k, (_, words) in enumerate(seen)]
 # After an answer to a good request, a bad one ends the process without another answer.
-good, words = next((args, words) for args, words in seen if words == 'scone14 accepted\n')
+good, words = next((args, words) for args, words in seen if words == 'scone15 accepted\n')
 for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff', b'2  1\na']:
     run = serve(request(1, good) + bad)
     if bad == b'2':  # the last line needs no end, and this one has no arguments

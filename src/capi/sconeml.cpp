@@ -599,13 +599,24 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
         graph += (i ? "x" : "") + std::to_string(input.shape[i]);
     }
     graph += ";";
-    for (auto id : g.results())
+    for (auto id : g.results()) {
+      require(g.values()[id].dtype == dtype,
+              "expected results of the type of the graph");
       graph += std::to_string(id) + ",";
+    }
     graph.back() = ';';
     for (const auto &node : g.values()) {
-      require(node.dtype == dtype, dtype == TensorDType::I32
-                                       ? "expected only i32 nodes"
-                                       : "expected only f32 nodes");
+      // An f32 graph can have f16 nodes between two conversions. The checker
+      // derives their types from the conversions alone.
+      const bool between = dtype == TensorDType::F32 &&
+                           node.dtype == TensorDType::F16 &&
+                           (node.op == TensorOp::Cast ||
+                            node.op == TensorOp::Transpose ||
+                            node.op == TensorOp::Reshape ||
+                            node.op == TensorOp::Broadcast);
+      require(node.dtype == dtype || between,
+              dtype == TensorDType::I32 ? "expected only i32 nodes"
+                                        : "expected only f32 nodes");
       if (&node != &g.values().front())
         graph += ",";
       graph += std::to_string(uint32_t(node.op));
@@ -640,6 +651,10 @@ static sconeml_status graphText(TensorDType dtype, const sconeml_program *p,
       case TensorOp::Broadcast:
         graph += ":" + std::to_string(node.operands[0]);
         extents(node.shape);
+        break;
+      case TensorOp::Cast:
+        graph += ":" + std::to_string(node.operands[0]) + ":" +
+                 std::to_string(uint32_t(node.dtype));
         break;
       default:
         throw std::invalid_argument("unsupported operation in checked graph");

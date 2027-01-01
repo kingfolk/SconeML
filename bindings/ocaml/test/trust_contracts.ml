@@ -21,8 +21,8 @@ let run ?fuse ?reuse ?(device=V.Host) source inputs =
 let floats values = tensor_f32 ~shape:[|Array.length values|] (Array.map Int32.float_of_bits values)
 let same a b =
   a = b || (Float.is_nan (Int32.float_of_bits a) && Float.is_nan (Int32.float_of_bits b))
-let f32_run ~device source inputs =
-  let plan = V.compile_source ~checker ~map:device ~reduce:device F32 (signature inputs) source in
+let f32_run ?fuse ~device source inputs =
+  let plan = V.compile_source ~checker ~map:device ~reduce:device ?fuse F32 (signature inputs) source in
   Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (V.execute plan inputs))
 
 (* What the checker reads is what was written, for each form of the language. *)
@@ -68,6 +68,10 @@ let text () =
       "(program (x) (sub (add (mul (var x) (f32 3dcccccd)) (f32 447a0000)) (f32 80000000)))";
     [%verified fun x -> matmul (reshape ~shape:[|2;1|] x) (reshape ~shape:[|1;2|] (x - 1.))],
       "(program (x) (matmul (reshape (2 1) (var x)) (reshape (1 2) (sub (var x) (f32 3f800000)))))";
+    [%verified fun x -> to_f32 (to_f16 (x * 2.)) - x],
+      "(program (x) (sub (cast f32 (cast f16 (mul (var x) (f32 40000000)))) (var x)))";
+    [%verified fun x -> let to_f16 a = a - x in to_f32 (to_f16 x)],
+      "(program (x) (fun to_f16 (a) (sub (var a) (var x)) (cast f32 (call to_f16 (var x)))))";
     [%verified fun x -> max 0. (min x 6.)],
       "(program (x) (maximum (f32 00000000) (minimum (var x) (f32 40c00000))))";
     [%verified fun x -> let f a = sum (a*x) in x - grad (f x) x],
@@ -90,7 +94,7 @@ let checkers () =
   V.close (compile checker);
   reject "a missing checker" (fun () -> compile "/nonexistent/sconeml-proof");
   reject "a program that reads nothing" (fun () -> compile "/usr/bin/true");
-  let words = "read id sizes; echo \"$id scone14 accepted\"" in
+  let words = "read id sizes; echo \"$id scone15 accepted\"" in
   with_script (words ^ "; cat >/dev/null") (fun path -> V.close (compile path));
   (* It accepts the plan, and is gone when the run needs it. The next one accepts no run. *)
   with_script words (fun path ->
@@ -98,10 +102,10 @@ let checkers () =
     for _ = 1 to 3 do reject "a run without a verdict" (fun () -> V.execute plan x) done;
     V.close plan);
   List.iter (fun script -> with_script script (fun path -> reject script (fun () -> compile path)))
-    ["exit 0"; "read id sizes"; "read id sizes; echo scone14 accepted"; "read id sizes; echo \"$id queue accepted\"";
-     "read id sizes; echo \"$id scone14 accepted.\""; "read id sizes; echo \" $id scone14 accepted\"";
-     "read id sizes; echo \"$id scone14 accepted\" >&2"; "read id sizes; printf \"$id scone14 accepted\"";
-     "read id sizes; echo \"$((id+1)) scone14 accepted\"";
+    ["exit 0"; "read id sizes"; "read id sizes; echo scone15 accepted"; "read id sizes; echo \"$id queue accepted\"";
+     "read id sizes; echo \"$id scone15 accepted.\""; "read id sizes; echo \" $id scone15 accepted\"";
+     "read id sizes; echo \"$id scone15 accepted\" >&2"; "read id sizes; printf \"$id scone15 accepted\"";
+     "read id sizes; echo \"$((id+1)) scone15 accepted\"";
      "read id sizes; kill -9 $$"];
   (* One checker answers many runs, also after it rejected something. After a
      fork the new process starts its own. *)
@@ -281,7 +285,7 @@ let f32_rules () =
   let in_other_mode source inputs =
     let plan = V.compile_source ~checker F32 (signature inputs) source in
     Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (flushing (fun () -> V.execute plan inputs))) in
-  let runs = in_other_mode :: List.map (fun device -> f32_run ~device) devices in
+  let runs = in_other_mode :: List.map (fun device source -> f32_run ~device source) devices in
   let edges = Array.append f32_edges (Array.map (Int32.logor 0x80000000l) f32_edges) in
   let n = Array.length edges and more = 20_000 and state = Random.State.make [|72|] in
   let int = Random.State.int state in
@@ -357,6 +361,68 @@ let f32_rules () =
   List.iter (fun device ->
     require (f32_run ~device [%verified fun x y -> matmul x y] inputs = [|0l|]) "a product has the element -0") devices
 
+(* The bits of the f16 number that is closest to an f32 number, and back, with integers. *)
+let to_half x =
+  let b = Int32.to_int x land 0xffffffff in
+  let e = b lsr 23 land 255 and m = b land 0x7fffff in
+  (b lsr 31) lsl 15 lor
+    if e = 255 then if m = 0 then 0x7c00 else 0x7e00
+    else if e = 0 then 0
+    else
+      (* The last digit of the result counts 2^unit. *)
+      let unit = max (-24) (e-137) in
+      let s = unit - (e-150) in
+      min 0x7c00 ((unit+24) lsl 10 + if s > 25 then 0 else rounded (m lor 0x800000) s)
+let of_half h =
+  let e = h lsr 10 land 31 and m = h land 1023 in
+  let positive =
+    if e = 31 then if m = 0 then infinity else nan
+    else Float.ldexp (float_of_int (if e = 0 then m else m+1024)) (max e 1 - 25) in
+  Int32.bits_of_float (if h lsr 15 = 1 then -.positive else positive)
+let through_half x = of_half (to_half x)
+
+(* Every f16 number, and the f32 numbers in the middle of two of them and next to it. They go
+   through both conversions in one stage and through a buffer, where two threads store
+   neighbours. Other conversions are between operations that a compiler could exchange. *)
+let half_rules () =
+  let state = Random.State.make [|160|] in
+  let halves = Array.init 0x7c01 Fun.id in
+  let singles = Array.map of_half halves in
+  let ties = Array.concat (List.init 0x7c00 (fun h ->
+    (* No middle needs more than one digit more than an f16 number. *)
+    let next = if h = 0x7bff then 65536. else Int32.float_of_bits singles.(h+1) in
+    let middle = Int32.bits_of_float ((Int32.float_of_bits singles.(h) +. next) /. 2.) in
+    [|Int32.pred middle;middle;Int32.succ middle|])) in
+  let positive = Array.concat [singles;ties;f32_edges] in
+  let xs = Array.concat [positive;Array.map (Int32.logor 0x80000000l) positive;
+    Array.init 20_001 (fun _ -> Random.State.bits32 state)] in
+  require (through_half 0x477fefffl = 0x477fe000l && through_half 0x477ff000l = 0x7f800000l && through_half 0x45003000l = 0x45004000l)
+    "known conversions differ";
+  let inputs = [|"x",floats xs|] in
+  let agrees what expected found = Array.iteri (fun i found ->
+    if not (same found expected.(i)) then
+      failwith (Printf.sprintf "%s of %08lx is %08lx, not %08lx" what xs.(i) found expected.(i))) found in
+  let in_other_mode ~fuse source inputs =
+    let plan = V.compile_source ~checker ~fuse F32 (signature inputs) source in
+    Fun.protect ~finally:(fun () -> V.close plan) (fun () -> bits (flushing (fun () -> V.execute plan inputs))) in
+  let runs = (fun fuse source -> in_other_mode ~fuse source) :: List.map (fun device fuse source -> f32_run ~fuse ~device source) devices in
+  let both = Array.map through_half xs in
+  List.iter (fun run -> List.iter (fun fuse ->
+    agrees "the conversion" both (run fuse [%verified fun x -> to_f32 (to_f16 x)] inputs)) [true;false]) runs;
+  List.iter (fun (what,source,definition) ->
+    let p = Kernel.compile F32 (signature inputs) definition in
+    let expected = bits (execute p inputs) in
+    close_program p;
+    List.iter (fun run -> List.iter (fun fuse -> agrees what expected (run fuse source inputs)) [true;false]) runs) [
+    "the conversion of a product",[%verified fun x -> to_f32 (to_f16 (x * 3.)) - x],[%scone fun x -> to_f32 (to_f16 (x * 3.)) - x];
+    "a factor after a conversion",[%verified fun x -> to_f32 (to_f16 (to_f32 (to_f16 x) * 0.5)) * 2.],
+      [%scone fun x -> to_f32 (to_f16 (to_f32 (to_f16 x) * 0.5)) * 2.];
+    "the rounding of a sum",[%verified fun x -> to_f32 (to_f16 (x + 2049.)) - 2049.],[%scone fun x -> to_f32 (to_f16 (x + 2049.)) - 2049.];
+    "converted literals",[%verified fun x -> min x (to_f32 (to_f16 65520.)) + to_f32 (to_f16 2049.)],
+      [%scone fun x -> min x (to_f32 (to_f16 65520.)) + to_f32 (to_f16 2049.)];
+    "the extrema of converted numbers",[%verified fun x -> max (to_f32 (to_f16 x)) (min x (to_f32 (to_f16 (x * 2.))))],
+      [%scone fun x -> max (to_f32 (to_f16 x)) (min x (to_f32 (to_f16 (x * 2.))))]]
+
 (* The bits of the results of plans are those that the checker computes by the definition,
    for the graph in the evidence of the plan. *)
 let definition () =
@@ -387,6 +453,7 @@ let definition () =
     "the minima",[%verified fun x y -> min x y],column,row;
     "the maxima",[%verified fun x y -> max x y],column,row;
     "a view",[%verified fun x y -> let _ = y in reshape ~shape:[|1;-1|] x],column,row;
+    "products between conversions",[%verified fun x y -> to_f32 (to_f16 (to_f32 (to_f16 x) * y))],column,row;
     "a sum of matrix products",[%verified fun x y -> sum ~axis:1 (matmul x y * 2. - 1.)],matrix n 5,matrix 5 n;
     "a sum of all elements",[%verified fun x y -> sum (max x (-1.)) + min 1. (sum (y * y))],matrix n 3,matrix 3 n]
 
@@ -396,9 +463,9 @@ let definition () =
 external change_answers : int -> int -> unit = "trust_change_answers"
 external answers : unit -> int = "trust_answers"
 let agreement () =
-  let inputs = [|"x",[|2|]|] and source = [%verified fun x -> x * 2.] in
+  let inputs = [|"x",[|2|]|] in
   let contents = In_channel.with_open_bin checker In_channel.input_all in
-  let first devices expected =
+  let first ?(source=[%verified fun x -> x * 2.]) ?(words=44*44) devices expected =
     let path = Filename.temp_file "scone-checker" "" in
     Fun.protect ~finally:(fun () -> change_answers 0 0; Sys.remove path) (fun () ->
       Out_channel.with_open_bin path (fun out -> output_string out contents);
@@ -407,8 +474,8 @@ let agreement () =
       let message () = match compile () with
         | () -> "accepted"
         | exception Invalid_argument message -> message in
-      (* The answers for all pairs of 44 numbers. *)
-      change_answers (44*44) devices;
+      (* The answers for all pairs of 44 numbers, or for the conversions of 56 numbers, twice each. *)
+      change_answers words devices;
       let found = message () and count = answers () in
       require (count >= 2 && count mod 2 = 0) "the host and the device differ without a change";
       require (found = expected) (Printf.sprintf "changed answers %d: %s" devices found);
@@ -417,7 +484,11 @@ let agreement () =
   first 0 "accepted";
   first 1 "this processor does not follow the f32 rules of verified plans";
   first 2 "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host";
-  first 3 "this processor does not follow the f32 rules of verified plans"
+  first 3 "this processor does not follow the f32 rules of verified plans";
+  let first = first ~source:[%verified fun x -> to_f32 (to_f16 x)] ~words:112 in
+  first 0 "accepted";
+  first 1 "this processor does not follow the f32 rules of verified plans";
+  first 2 "this GPU does not follow the f32 rules of verified plans; use ~map:Host ~reduce:Host"
 
 (* Every index is a sum of quotients, remainders and products. Here they are for
    all orders of four axes, for repeated axes, and for more elements than fit in
@@ -579,6 +650,10 @@ let copies () =
       (* No operation, so subnormal f32 numbers stay. *)
       require (Array.for_all2 same (f32_run ~device [%verified fun x -> reshape ~shape:[|1;-1|] x] [|"x",floats xs|]) xs)
         (Printf.sprintf "a copy of %d f32 elements" n);
+      (* The f16 numbers in the middle have a buffer, whose last bytes can be half of a word. *)
+      require (Array.for_all2 same (f32_run ~fuse:false ~device [%verified fun x -> to_f32 (to_f16 x)] [|"x",floats xs|])
+          (Array.map through_half xs))
+        (Printf.sprintf "a copy of %d f16 elements" n);
       require (run ~device [%verified fun x -> x + 0] [|"x",vector xs|] = xs)
         (Printf.sprintf "a copy of %d elements" n)) devices) [0;1;3;64;1023;65_537]
 
@@ -674,7 +749,7 @@ let () =
   List.iter (fun (name,test) -> test (); Printf.printf "%s passed\n%!" name) ([
     "text",text; "checkers",checkers; "host_forms",forms V.Host]
     @ (if metal then ["metal_forms",forms V.GPU] else [])
-    @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "definition",definition]
+    @ ["doubles",doubles; "conversions",conversions; "f32_rounding",f32_rounding; "f32_rules",f32_rules; "half_rules",half_rules; "definition",definition]
     @ (if metal then ["agreement",agreement] else [])
     @ ["views",views;
       "sources",sources; "order",order; "copies",copies; "isolation",isolation; "only_proofs",only_proofs]);

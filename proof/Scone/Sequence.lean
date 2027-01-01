@@ -43,22 +43,22 @@ structure Run (t : Element) where
   turns : Nat → List Nat
   success : Nat → Bool
   host : List (Datum t.Number)       -- for all inputs, but those of the state are not used
-  memory : Flat t.Number             -- before the run
-  after : Flat t.Number
+  memory : Flat (Cell t.Number)      -- before the run
+  after : Flat (Cell t.Number)
   results : List (List t.Number)     -- what the host reads
 
-variable {α : Type} [Arithmetic α]
+variable {α : Type} [Arithmetic α] [DecidableEq α]
 
 -- What the recorder says about a slot: its contents are the data with this number.
-def Marked (contents : Nat → Storage α) (l : Layout) (m : Flat α) (marks : List (Nat × Nat)) : Prop :=
-  ∀ x ∈ marks, ∀ i < l.capacity x.1, m.view l x.1 i = contents x.2 i
+def Marked (contents : Nat → Flat (Cell α)) (l : Layout) (m : Flat (Cell α)) (marks : List (Nat × Nat)) : Prop :=
+  ∀ x ∈ marks, ∀ i < l.capacity x.1, m (l.start x.1 + i) = contents x.2 i
 
 def Run.layout (r : Run t) : Layout := Scone.layout (blocks r.events)
 
 -- The run took place as the plan says, and the numbers in its events are true. Between two
 -- runs nothing is said about the memory, except that a number stands for the same data.
 structure Run.Happened [Device] (r : Run t) (p : Plan) (stages : List Stage) (feed : Feed)
-    (contents : Nat → Storage t.Number) : Prop where
+    (contents : Nat → Flat (Cell t.Number)) : Prop where
   printed : Printed t r.held stages 1
   complete : Complete t r.turns stages 1
   finished : perform stages r.held r.turns r.layout r.success ((r.events.filterMap Event.taken).map Prod.fst)
@@ -66,9 +66,21 @@ structure Run.Happened [Device] (r : Run t) (p : Plan) (stages : List Stage) (fe
   taken : Marked contents r.layout r.memory (r.events.filterMap Event.taken)
   kept : Marked contents r.layout r.after (r.events.filterMap Event.kept)
 
--- The data with a number begin with the elements of a tensor.
-def Kept (contents : Nat → Storage α) (number : Nat) (d : Datum α) : Prop :=
-  ∀ i < d.elements.length, contents number i = readZero d.elements i
+-- The data with a number begin with the elements of a tensor. A state has full numbers.
+def Kept (contents : Nat → Flat (Cell α)) (number : Nat) (d : Datum α) : Prop :=
+  ∀ i < d.elements.length,
+    (contents number).element .full (i * Precision.full.cells) = some (readZero d.elements i)
+
+-- So they are in a block that has these data, and the other way round.
+omit [Arithmetic α] in
+private theorem marked_element (contents : Flat (Cell α)) (l : Layout) (m : Flat (Cell α)) (slot n i : Nat)
+    (same : ∀ i < l.capacity slot, m (l.start slot + i) = contents i)
+    (room : n * Precision.full.cells ≤ l.capacity slot) (inside : i < n) :
+    m.element .full (l.start slot + i * Precision.full.cells) = contents.element .full (i * Precision.full.cells) := by
+  have part := Precision.full.inside inside
+  refine Flat.element_moved _ _ _ _ _ fun j hj => ?_
+  rw [Nat.add_assoc]
+  exact same _ (by omega)
 
 private theorem accesses_marks (v : Event → Option β) (quiet : ∀ a b c d, v (.block a b c d) = none)
     (events : List Event) : (accesses events).filterMap v = events.filterMap v := by
@@ -118,8 +130,8 @@ private theorem lookup_state {R : Nat → β → Prop} (h : All R before state) 
         exact ih inputs order mem
 
 private theorem picks (feed : Feed) (p : Plan) (numbers : List Nat) (count : numbers.length = feed.length)
-    (ds : List (Datum α)) (contents : Nat → Storage α) (l : Layout) (m : Flat α)
-    (present : ∀ x ∈ feed, ∃ r d, p.results[x.2]? = some r ∧ ds[x.2]? = some d ∧ m.Has l r.1 d.elements)
+    (ds : List (Datum α)) (contents : Nat → Flat (Cell α)) (l : Layout) (m : Flat (Cell α))
+    (present : ∀ x ∈ feed, ∃ r d, p.results[x.2]? = some r ∧ ds[x.2]? = some d ∧ m.Has l .full r.1 d.elements)
     (marked : Marked contents l m ((feed.slots p).zip numbers)) : All (Kept contents) numbers (feed.pick ds) := by
   induction feed generalizing numbers with
   | nil => rw [List.length_eq_zero_iff.mp count]; exact .nil
@@ -132,14 +144,14 @@ private theorem picks (feed : Feed) (p : Plan) (numbers : List Nat) (count : num
       simp only [Feed.pick, List.filterMap_cons, hd]
       refine .cons (fun i hi => ?_) (ih numbers (Nat.succ.inj count)
         (fun y hy => present y (List.mem_cons_of_mem _ hy)) fun y hy => marked y (List.mem_cons_of_mem _ hy))
-      rw [← marked (r.1, n) List.mem_cons_self i (Nat.lt_of_lt_of_le hi has.1)]
+      rw [← marked_element _ l m r.1 _ i (marked (r.1, n) List.mem_cons_self) has.1 hi]
       exact has.2 i hi
 
 -- A state has the shapes of its inputs.
 def Feed.Shaped (feed : Feed) (g : Graph) (state : List (Datum α)) : Prop :=
   ∀ x ∈ feed.inputs.zip state, g.inputs[x.1]? = some x.2.shape
 
-omit [Arithmetic α] in
+omit [Arithmetic α] [DecidableEq α] in
 private theorem pick_shaped (feed : Feed) (g : Graph) (ds : List (Datum α))
     (present : ∀ x ∈ feed, ∃ d, ds[x.2]? = some d ∧ g.inputs[x.1]? = some d.shape) : feed.Shaped g (feed.pick ds) := by
   unfold Feed.Shaped Feed.inputs Feed.pick
@@ -175,7 +187,7 @@ private theorem place_accepts (feed : Feed) (g : Graph) (state host : List (Datu
 -- One step takes the state with the numbers before it, and leaves the next one.
 theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
     (feed : Feed) (stages : List Stage) (compiled : compile g p = some stages)
-    (contents : Nat → Storage g.element.Number) (before : List Nat) (r : Run g.element)
+    (contents : Nat → Flat (Cell g.element.Number)) (before : List Nat) (r : Run g.element)
     (h : checkRun (some q) g p code sources r.events feed before = true)
     (happened : r.Happened p stages feed contents) (shapes : r.host.map Datum.shape = g.inputs)
     (state : List (Datum (g.element.Number))) (old : All (Kept contents) before state) (shaped : feed.Shaped g state) :
@@ -217,7 +229,7 @@ theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Pl
     obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp hd
     simp only [Option.getD_some] at hi room ⊢
     rw [← same i hi]
-    exact happened.taken x (by rw [taken]; exact hx) i (Nat.lt_of_lt_of_le hi room))).1 _ run
+    exact marked_element _ _ _ _ _ i (happened.taken x (by rw [taken]; exact hx)) room hi)).1 _ run
   have count : ds.length = p.results.length := by simpa using congrArg List.length results
   have present : ∀ x ∈ feed, ∃ r d, p.results[x.2]? = some r ∧ ds[x.2]? = some d ∧
       g.inputs[x.1]? = some d.shape := by
@@ -244,7 +256,7 @@ state that the accepted run before it computed, and nothing else: whatever else 
 process did between the two, as failed and rejected runs of the same plan. -/
 theorem sequence_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Plan) (code sources : List String)
     (feed : Feed) (stages : List Stage) (compiled : compile g p = some stages)
-    (contents : Nat → Storage g.element.Number) (before : List Nat) (runs : List (Run g.element))
+    (contents : Nat → Flat (Cell g.element.Number)) (before : List Nat) (runs : List (Run g.element))
     (h : checkSequence (some q) g p code sources feed before (runs.map Run.events) = true)
     (happened : ∀ r ∈ runs, r.Happened p stages feed contents)
     (shapes : ∀ r ∈ runs, r.host.map Datum.shape = g.inputs)

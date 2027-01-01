@@ -1,6 +1,7 @@
 # Checked OCaml plans
 
-`Scone.Verified` runs programs of i32 or f32 whose stages were checked one by one. A program is
+`Scone.Verified` runs programs of i32 or f32 whose stages were checked one by one. Programs of f32 can
+[round numbers to f16](#conversions-to-f16) on the way. A program is
 written as `[%verified ...]`. A separate Lean executable compares its graph with this text,
 derives every stage again from the graph and compares the instructions before they can run.
 After a run it checks the queue trace before the result is returned. Build it with
@@ -50,11 +51,11 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. [`grad`](#gradients) of an f32 number for one or more inputs |
+| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. In programs of f32 also [`to_f16` and `to_f32`](#conversions-to-f16). [`grad`](#gradients) of an f32 number for one or more inputs |
 | graph | up to 256 nodes and 64 results |
 | plan | up to 128 stages and 65 buffers |
 
-Everything else is rejected when the plan is compiled, such as f16, other gradients, a mix of types, `min` and
+Everything else is rejected when the plan is compiled, such as inputs, results and arithmetic of f16, other gradients, `min` and
 `max` of the elements of one tensor, slices and `matmul` of tensors with more than two axes. Shapes that meet in an operation are
 compared from the last axis, and extents of one are repeated, as in ordinary programs.
 
@@ -273,6 +274,41 @@ longer. The host stages are for tests and small inputs. Compiling the plan for t
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.
 
+## Conversions to f16
+
+`to_f16 a` rounds each number to the closest one of f16, and `to_f32 a` gives the same numbers as f32:
+
+```ocaml
+open Scone
+let rounded ~checker x w =
+  let plan = Verified.compile_source ~checker ~map:GPU ~reduce:GPU
+    F32 [|"x", shape x; "w", shape w|]
+    [%verified fun x w -> matmul x (to_f32 (to_f16 w))] in
+  Fun.protect ~finally:(fun () -> Verified.close plan) (fun () ->
+    Verified.execute plan [|"x", x; "w", w|])
+
+let () =
+  Option.iter (fun checker ->
+    let x = tensor_f32 ~shape:[|1;2|] [|1.; 1.|] and w = tensor_f32 ~shape:[|2;1|] [|2049.; 0.5|] in
+    assert (values_f32 (rounded ~checker x w) = [|2048.5|]))
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+f16 has no 2049, so the product has the number 2048 there. The inputs and results of a program are f32. Between
+two conversions a value can only be moved or repeated, by `transpose`, `reshape` and `broadcast`. The checker
+finds the type of each node of the graph, and rejects a sum or product with an f16 operand, and a result of f16. It
+never adds a conversion, and no stage leaves one out: `to_f32 (to_f16 x)` is a stage that rounds, also if nothing
+is stored in between. A conversion to the type that a value already has is no operation, as in
+[ordinary programs](element-types.md).
+
+The bits are those of the [definition](element-types.md#the-conversions-in-lean). This is proven for the
+[integer arithmetic](#host-stages) on the host. That the GPU converts a single number like this is an
+[assumption](trusted-base.md#the-assumptions), except for the numbers that become infinite.
+The [comparison](#f32) before the first plan with such a stage includes 56 numbers, at the places where the result changes.
+
+A buffer of f16 numbers has 2 bytes for each. The stages of a plan can use one buffer for both types, one after the
+other. The proof covers this: [a stage](#memory-of-a-run) never reads what another one has stored with the other type.
+
 ## Gradients
 
 A checked program can have `grad loss w`. Then the checker knows from the text which gradient was
@@ -364,7 +400,8 @@ directly, by the rules for names in [Source.lean](../proof/Scone/Source.lean) an
 tensors, as `means_eval` proves. None of this mentions
 devices, buffers or plans, and all theorems refer to it. A value is a shape with its
 elements in row-major order, which are 32-bit words with wrapping arithmetic and the order of
-signed numbers, or [f32 numbers](#f32). Each operation says
+signed numbers, or [f32 numbers](#f32). An f16 tensor has f32 numbers too, and `to_f16` is the operation that rounds
+each of them. Each operation says
 which element of its operands the element at some coordinates needs: axis `i` of a transpose
 is axis `axes.(i)` of the operand, and an axis with extent one is read at zero. `Graph.eval`
 computes each node once from the nodes before it. Operands whose shapes do not fit have no
@@ -374,7 +411,7 @@ adding the terms one after another, as `total_fold` proves. Element `[i; j]` of 
 at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
-`+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
+`+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`, `to_f16`, `to_f32`,
 `let ... and ... in` with single names, [tuples](#several-results) and `let a, b = ... in`, local functions of
 unlabelled parameters, and [`grad loss w`](#gradients) for one name or `grad loss (w, b)` for several. Axes and
 shapes are part of the text, so they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
@@ -465,16 +502,16 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 | Argument | Meaning |
 | --- | --- |
-| `scone14` | the protocol |
+| `scone15` | the protocol |
 | source | `(program (x s) (add (mul (var x) (var s)) (int 5)))` for `fun x s -> x * s + 5`, or empty for a plan that was made from a graph |
-| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
+| graph | `i32;2x3,s;4;0:0,0:1,4:0:1,1:5,2:2:3` for `x * s + 5`: the type of all elements, the shape of each input or `s` for a scalar, the node of each result, and the nodes in storage order. Several results are separated by commas, as in `3,4`. Each node has its C operation code, then its input, constant bits or operand IDs. Views have their operand and then the axes or the new shape, as in `13:0:1:0` for a transpose, and a sum along an axis has this axis, as in `6:0:1`. A conversion has its operand and the C code of the new type, as in `27:0:2` for `to_f16` and `27:1:1` for `to_f32`. The code of `matmul` is 5, and those of `min` and `max` are 8 and 9 |
 | slots | the buffer that holds each result at the end, such as `3,2` |
 | shapes | the shape of each result that the caller gets, such as `2x3,s` |
 | stages | one argument for each stage, see below |
 | code | one text for each stage, for the host or for the kernel parser |
 | sources | the Metal source of each stage, empty for a host stage |
 
-Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
+Other forms of the source are `(f32 3f000000)` for `0.5`, `(cast f16 a)`, `(cast f32 a)`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
 `(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
 `(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)`, `(grad loss x)`, `(grad loss w b)`, `(tuple a b)` and `(split (x y) a body)` for `let x, y = a in body`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
@@ -499,7 +536,7 @@ holds another node, and the expression cannot be built. At the end, the slot of 
 must hold its node. So no stage may write a result's slot again, and no two results can change places.
 
 From the expression Lean writes the instructions itself and requires equal bytes. A host text is
-`host`, the type, the loop length, `sum` with the number of terms if there is a loop, and the
+`host`, the type of the output, the loop length, `sum` with the number of terms if there is a loop, and the
 expression of the element or of one term. A Metal text is the exact kernel passed to the C API.
 The checker can validate a GPU plan on a machine without a GPU.
 
@@ -544,6 +581,10 @@ proof that a shader has a result also shows that there is none.
   replaces `x*1.` by `x`, and then a subnormal `x` does not become zero.
 - `compute_hold` shows that each operation of the text gives the number of the definition. For `+`, `-` and `*`
   of `float` it uses the hypothesis `Rounds`: a single one of the device follows the rules of f32.
+- `kHalf_sound` shows this for the conversion `k_to_half(x)`, which is
+  `fabs(x) >= 65520.0f ? half(copysign(INFINITY, x)) : half(x)`. `Rounds` says what `half(x)` gives for the other
+  numbers. It says nothing about finite numbers from 65520 on, because the Metal compiler leaves out
+  `float(half(x))` for them in some shaders.
 - `loop_sound` shows that the loop of a sum along an axis or of a matrix product ends, that its
   counter names each term once, and that the terms are added in ascending order. A loop of a
   product in tiles does this for eight elements at the same time.
@@ -561,10 +602,11 @@ The Metal compiler, its reading of these forms and the hardware remain assumptio
 ## Host stages
 
 Host stages run in OCaml. Lean writes the source of this executor,
-[host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. It has seven
-short functions: `place`, `text` and `code` print the instructions of a stage for the checker, and
-`index`, `eval`, `sum` and `stage` execute them. The elements are copied from the memory of the plan as `int32`
-numbers with the same bits, for either type, so a view cannot change them. The operations of the type are a
+[host_stage.ml](../bindings/ocaml/lib/host_stage.ml), and a test compares the bytes. Its
+functions are short: `place`, `text` and `code` print the instructions of a stage for the checker,
+`index`, `eval`, `sum` and `stage` execute them, and `narrow` and `widen` convert the bits of a number between f32 and f16.
+The elements are copied from the memory of the plan as `int32`
+numbers with the same bits, or as integers of 16 bits for f16, so a view cannot change them. The operations of the type are a
 record: the functions of `Int32`, or `apply` for f32. CPU programs
 outside of `Verified` use LLVM and are not part of these proofs.
 
@@ -586,6 +628,10 @@ rounding. So for all bits of both operands, the sequence gives the bits of the
 for granted that `+.`, `-.` and `*.` round the exact result to the nearest float, and that the two
 [conversions](trusted-base.md#the-assumptions) do what their names say. C code can also set the processor to
 take all small numbers as zeros. Then `float_of_bits` does what the `flush` after it does, and the result is the same.
+
+The conversions use integers. `narrow` divides the 24 digits of a number by a power of two and rounds the quotient, and
+`narrow_sound` and `widen_sound` in [Host.lean](../proof/Scone/Host.lean) prove that the bits are those of the definition for
+every f32 and every f16 number. Only for subnormal f16 numbers `widen` takes a float, which is exact.
 
 [Host.lean](../proof/Scone/Host.lean) says what the forms of OCaml in this file mean. An
 index outside of an array, an overflow of a native integer, a quotient or remainder of
@@ -623,7 +669,7 @@ from one request to the next.
 
 ## Versions of the evidence
 
-The first argument names the protocol, such as `scone14`. It says how the rest is written and
+The first argument names the protocol, such as `scone15`. It says how the rest is written and
 what an acceptance means, and a checker knows only its own.
 
 - The binding and the checker come from the same release. The package has the sources of its
@@ -709,11 +755,15 @@ records the memory of each slot, and the checker requires that
   (the memory of a [state](#state-on-the-device) has data already),
 - no unfinished submission still uses this memory,
 - the blocks of different slots do not overlap, and start at a multiple of 4 bytes,
-- each block has room for the longest data that the plan stores in its slot.
+- each block has room for the longest data that the plan stores in its slot, with 2 bytes for each f16 number
+  and 4 for any other.
 
 [Execution.lean](../proof/Scone/Execution.lean) models all blocks as parts of one flat
-memory. `process` copies the inputs into it, runs each stage on it and reads the results in their order. A
-store changes the words at an address, whichever slot they belong to, so slots that overlap
+memory. An address stands for 2 bytes. They hold an f16 number, or the first or second half of another one, and a load of
+anything but a whole number of the right type has no meaning. So the proof also shows that no thread loads a number that
+was stored with the other type, or the half of one that is overwritten ([Memory.lean](../proof/Scone/Memory.lean)).
+`process` copies the inputs into it, runs each stage on it and reads the results in their order. A
+store changes what is at an address, whichever slot they belong to, so slots that overlap
 would destroy each other's data. `execution_sound` proves that this does not happen in an
 accepted run. It holds **for any contents of the memory at the start**: no result depends on
 data that the run did not write, and clearing the memory is not needed for a correct result.
@@ -732,7 +782,7 @@ declared shapes, arbitrary old contents of the other slots, and any stages that 
   names the element of the operand that the definition of the view takes. `along_sound` says
   this for each term of a sum along an axis, `arranged_sound` for the stage that puts these terms
   in the order of a pass, `left_sound` and `right_sound` for a matrix product.
-- `stage_sound` and `steps_sound` follow the slots through the plan. After each pass, the sums of the
+- `stage_sound` and `steps_sound` follow the slots through the plan, with the type of the numbers in each. After each pass, the sums of the
   terms that are left are still those of the program, with the same order of additions.
 - `results_hold` shows that after the last stage the slot of each result has its value, in the order of the program.
 - `plan_sound` concludes that **results that can be read are the values of the graph, and have

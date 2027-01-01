@@ -170,10 +170,10 @@ def places (names : List Node) : List Nat → List Node → Option (List Nat)
 -- Far more than a program of 256 nodes needs.
 def depth : Nat := 4096
 
--- Nodes that the program does not use must have a shape too.
+-- Nodes that the program does not use must have a shape and a type too.
 def checkSource (g : Graph) (p : Program) : Bool :=
   let names := g.names
-  g.ordered && g.shapes.all Option.isSome && decide (names = g.nodes.map (Node.rename (first names))) &&
+  g.ordered && (g.shapes.all Option.isSome && g.precisions.all Option.isSome) && decide (names = g.nodes.map (Node.rename (first names))) &&
     match p.graph depth g.element g.inputs with
     | some q => q.roots.all (fun r => q.shapes[r]?.join.isSome) &&
         (places names [] q.nodes).any fun found =>
@@ -191,7 +191,7 @@ private theorem rename_value (args : List (Datum α)) (env env' : List (Option (
   | unary op a => simp only [Node.rename, Node.value, same a (by simp [Node.operands])]
   | _ => rfl
 
-private theorem ordered_operands (i : Nat) (ns : List Node) (h : orderedFrom i ns = true)
+theorem ordered_operands (i : Nat) (ns : List Node) (h : orderedFrom i ns = true)
     (r : Nat) (n : Node) (at_ : ns[r]? = some n) : ∀ a ∈ n.operands, a < i + r := by
   induction ns generalizing i r with
   | nil => simp at at_

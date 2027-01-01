@@ -352,7 +352,8 @@ def calculation : String :=
   "let f32 =\n" ++
   "  { float = true; add = apply " ++ doubleName .add ++ "; sub = apply " ++ doubleName .sub ++
   "; mul = apply " ++ doubleName .mul ++ ";\n" ++
-  "    minimum = apply " ++ doubleName .minimum ++ "; maximum = apply " ++ doubleName .maximum ++ " }\n"
+  "    minimum = apply " ++ doubleName .minimum ++ "; maximum = apply " ++ doubleName .maximum ++ ";\n" ++
+  "    half = fun word -> widen (narrow word) }\n"
 
 /-! ## Their result -/
 

@@ -104,6 +104,8 @@ let rec term scope e =
      | "matmul",[a;b] -> list ["matmul";term scope a;term scope b]
      | "sum",[a] -> list ["sum";term scope a]
      | "transpose",[a] -> list ["transpose";term scope a]
+     | "to_f16",[a] -> list ["cast";"f16";term scope a]
+     | "to_f32",[a] -> list ["cast";"f32";term scope a]
      | "grad",[loss;inputs] ->
        let input e = match e.pexp_desc with
          | Pexp_ident {txt=Lident x;_} when List.mem x scope -> x
@@ -111,7 +113,7 @@ let rec term scope e =
        list ("grad" :: term scope loss :: List.map input (match inputs.pexp_desc with
          | Pexp_tuple inputs -> inputs
          | _ -> [inputs]))
-     | _ -> fail ~loc ("a verified program has +, -, *, min and max of two tensors, matmul, sum, transpose, reshape, broadcast, grad and its own functions, not " ^ f))
+     | _ -> fail ~loc ("a verified program has +, -, *, min and max of two tensors, matmul, sum, transpose, reshape, broadcast, to_f16, to_f32, grad and its own functions, not " ^ f))
   | _ -> fail ~loc "a verified program consists of names, i32 or f32 literals, +, -, *, operations on tensors, let, tuples and local functions"
 
 let program e = match e.pexp_desc with

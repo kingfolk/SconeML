@@ -11,7 +11,7 @@ tested. The other two are proven, and rely on different tools.
 | Shown by | tests against independent references | the prover of SconeML with z3 | proofs in Lean about the plan that runs |
 | For | the programs that were tested | all launches that meet the requirements; results at the given sizes, or at all sizes for some kernels | all inputs of the declared shapes |
 | Takes for granted | the compiler, the device | the prover, z3, the compiler from the kernel to Metal, the device | [the assumptions of the proof](trusted-base.md#the-assumptions), each with a test |
-| Accepts | everything | everything in the kernel language, but not everything can be proven | [a small language](verified-plans.md#programs) of i32 or f32 |
+| Accepts | everything | everything in the kernel language, but not everything can be proven | [a small language](verified-plans.md#programs) of i32 or f32, with [conversions to f16](verified-plans.md#conversions-to-f16) |
 
 ## Ordinary programs
 

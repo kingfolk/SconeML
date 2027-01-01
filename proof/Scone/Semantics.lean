@@ -1,8 +1,9 @@
 import Std
 
-/- The source language: graphs over tensors of i32 or f32 numbers. This file is
-the definition that all other statements refer to, together with that of f32 numbers
-in Float.lean. It has no notion of a device, a buffer or a plan. -/
+/- The source language: graphs over tensors of i32 or f32 numbers. The values between the
+inputs and the results of an f32 graph can also be f16. This file is the definition that
+all other statements refer to, together with that of f32 and f16 numbers in Float.lean. It
+has no notion of a device, a buffer or a plan. -/
 namespace Scone
 abbrev Word := BitVec 32
 
@@ -27,6 +28,7 @@ class Arithmetic (α : Type) where
   element : Element
   word : Word → α                    -- the number with these bits
   apply : Arith → α → α → α
+  half : α → α                       -- the closest f16 number, see `Precision`
   assoc : element = .i32 → ∀ x y z,
     apply .add (apply .add x y) z = apply .add x (apply .add y z)
   zeros : element = .i32 → ∀ x, apply .add x (word 0) = x ∧ apply .add (word 0) x = x
@@ -47,8 +49,21 @@ instance : Arithmetic Word where
     | .mul, x, y => x * y
     | .minimum, x, y => if y.toInt < x.toInt then y else x
     | .maximum, x, y => if x.toInt < y.toInt then y else x
+  half x := x                        -- no i32 graph uses it
   assoc _ := BitVec.add_assoc
   zeros _ x := ⟨BitVec.add_zero x, BitVec.zero_add x⟩
+
+-- A tensor has numbers of the type of the graph, or f16 numbers. Each f16 number is also
+-- one of f32, and stands here for this number. So all values of a graph are numbers of one
+-- type, and a tensor of f16 is one whose elements were rounded to f16.
+inductive Precision where
+  | full
+  | half
+  deriving DecidableEq, Repr
+
+def Precision.round [Arithmetic α] : Precision → α → α
+  | .full, x => x
+  | .half, x => Arithmetic.half x
 
 /-! ## Tensors -/
 
@@ -197,6 +212,7 @@ inductive Unary where
   | transpose (axes : List Nat) -- axis i of the result is this axis of the operand
   | reshape (shape : Shape)     -- the same elements in the same order
   | broadcast (shape : Shape)
+  | cast (to : Precision)       -- a conversion between f32 and f16
   deriving DecidableEq, Repr
 
 def Unary.shape : Unary → Shape → Option Shape
@@ -206,14 +222,17 @@ def Unary.shape : Unary → Shape → Option Shape
     if axes.Perm (List.range s.length) then some (axes.map fun a => s.getD a 0) else none
   | .reshape t, s => if size t = size s then some t else none
   | .broadcast t, s => if Scone.broadcast s t = some t then some t else none
+  | .cast _, s => some s
 
--- The element at cs of the result, which has shape s.
+-- The element at cs of the result, which has shape s. A conversion rounds each element once,
+-- and that to f32 changes none.
 def Unary.at (x : Datum α) (s : Shape) (cs : List Nat) : Unary → α
   | .sum => total (size x.shape) (readZero x.elements)
   | .sumAxis axis => total (x.shape.getD axis 0) fun k => x.at (cs.insertIdx axis k)
   | .transpose axes => x.at ((List.range axes.length).map fun a => cs.getD (axes.idxOf a) 0)
   | .reshape _ => readZero x.elements (position s cs)
   | .broadcast _ => x.at (align x.shape cs)
+  | .cast to => to.round (readZero x.elements (position s cs))
 
 def Datum.unary (op : Unary) (x : Datum α) : Option (Datum α) :=
   (op.shape x.shape).map fun s => tabulate s fun cs => op.at x s cs
@@ -259,6 +278,18 @@ def Node.shape (e : Element) (inputs : List Shape) (env : List (Option Shape)) :
     | _, _ => none
   | .unary op a => env[a]?.join.bind op.shape
 
+-- The type of a result, from that of the operand. Nothing is converted without a
+-- conversion, and nothing is computed with f16 numbers yet.
+def Unary.precision (e : Element) : Unary → Precision → Option Precision
+  | .cast to, p => if e = .f32 ∧ p ≠ to then some to else none
+  | .transpose _, p | .reshape _, p | .broadcast _, p => some p
+  | .sum, p | .sumAxis _, p => if p = .full then some .full else none
+
+def Node.precision (e : Element) (env : List (Option Precision)) : Node → Option Precision
+  | .input _ | .constant _ => some .full
+  | .binary _ a b => if env[a]?.join = some .full ∧ env[b]?.join = some .full then some .full else none
+  | .unary op a => env[a]?.join.bind (op.precision e)
+
 -- One pass over the nodes, in order.
 def scan {α : Type} (f : List α → Node → α) : List α → List Node → List α
   | env, [] => env
@@ -269,6 +300,11 @@ def Graph.values (g : Graph) (args : List (Datum α)) : List (Option (Datum α))
 
 def Graph.shapes (g : Graph) : List (Option Shape) :=
   scan (Node.shape g.element g.inputs) [] g.nodes
+
+-- A graph has values also where the types of its nodes do not fit together. No plan of such a
+-- graph is accepted.
+def Graph.precisions (g : Graph) : List (Option Precision) :=
+  scan (Node.precision g.element) [] g.nodes
 
 -- The meaning of a program: the values of all results.
 def Graph.eval (g : Graph) (args : List (Datum α)) : Option (List (Datum α)) :=
@@ -313,6 +349,10 @@ theorem shape_local (e : Element) (inputs : List Shape) : Local (Node.shape e in
   intro n env env' h
   cases n <;> simp_all [Node.shape, Node.operands]
 
+theorem precision_local (e : Element) : Local (Node.precision e) := by
+  intro n env env' h
+  cases n <;> simp_all [Node.precision, Node.operands]
+
 theorem scan_step {α : Type} (f : List α → Node → α) (loc : Local f) (env : List α) (ns : List Node)
     (ordered : orderedFrom env.length ns = true) (k : Nat) (n : Node) (h : ns[k]? = some n) :
     (scan f env ns)[env.length + k]? = some (f (scan f env ns) n) := by
@@ -342,6 +382,13 @@ theorem Graph.value_step (g : Graph) (args : List (Datum α)) (h : g.ordered = t
   have := scan_step (Node.value args) (value_local args) [] g.nodes h r n at_
   simp only [List.length_nil, Nat.zero_add] at this
   rw [Graph.values, this]
+  rfl
+
+theorem Graph.precision_step (g : Graph) (h : g.ordered = true) (n : Node) (r : Nat)
+    (at_ : g.nodes[r]? = some n) : g.precisions[r]?.join = n.precision g.element g.precisions := by
+  have := scan_step (Node.precision g.element) (precision_local g.element) [] g.nodes h r n at_
+  simp only [List.length_nil, Nat.zero_add] at this
+  rw [Graph.precisions, this]
   rfl
 
 theorem binary_shape (op : Binary) (x y : Datum α) :

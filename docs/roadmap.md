@@ -24,7 +24,7 @@ let step = [%verified fun x target w b vw vb ->
    `to_f32` on all 65,536 f16 bit patterns with an [independent reference](element-types.md#verification).
    Test `to_f16` at each rounding tie and its two f32 neighbours. Cover signed zeros, f16
    subnormals, overflow at 65520, infinities and NaNs.
-2. [ ] **M102** Check the type of each intermediate from the source through the graph and
+2. [x] **M102** Check the type of each intermediate from the source through the graph and
    [buffer layout](verified-plans.md#memory-of-a-run). Preserve explicit casts through fusion.
    Reject a missing cast, a slot of the wrong width or overlapping live buffers. Test odd element
    counts and reuse of storage between stages of different types.

@@ -13,12 +13,12 @@ def build (e : Element) (inputs : List Shape) : Domain Build Nat where
   constant t k := if t = e then push e inputs (.constant k) else failure
   binary op a b := push e inputs (.binary op a b)
   unary f a := fun t => do
-    let ops ← f.resolve (← t.shapes[a]?.join)
+    let ops ← f.resolve e (← t.precisions[a]?.join) (← t.shapes[a]?.join)
     ops.foldlM (fun a op => push e inputs (.unary op a)) a t
   gradient := Scone.gradient e inputs
 
--- The inputs are the first nodes.
-def start (inputs : List Shape) : Tape := inputs.zipIdx.map fun (s, i) => (.input i, s)
+-- The inputs are the first nodes. They have the type of the graph.
+def start (inputs : List Shape) : Tape := inputs.zipIdx.map fun (s, i) => (.input i, s, .full)
 
 def Program.build (p : Program) (depth : Nat) (e : Element) (inputs : List Shape) : Option (List Nat × Tape) :=
   if p.params.length = inputs.length ∧ distinct p.params then
@@ -100,24 +100,29 @@ def Agree (args : List (Datum α)) (R : Tape → β → γ → Prop) (t : Tape) 
   | some (b, u), some c => t.Before u ∧ u.Valued args ∧ R u b c
   | _, _ => False
 
-def Holds (args : List (Datum α)) (t : Tape) (i : Nat) (d : Datum α) : Prop :=
-  (t.values args)[i]?.join = some d
+def Holds (args : List (Datum α)) (t : Tape) (i : Nat) (d : Typed α) : Prop :=
+  (t.values args)[i]?.join = some d.2 ∧ t.precisions[i]?.join = some d.1
 
 theorem push_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (t : Tape)
     (valued : t.Valued args) (n : Node) :
-    Agree args (Holds args) t (push e (args.map Datum.shape) n t) (n.value args (t.values args)) := by
+    Agree args (Holds args) t (push e (args.map Datum.shape) n t)
+      (do return (← n.precision e t.precisions, ← n.value args (t.values args))) := by
   have shape := shape_agrees args (t.values args) n
   rw [valued, is] at shape
   unfold push
   rw [← shape]
-  cases h : n.value args (t.values args) with
+  cases n.precision e t.precisions with
   | none => trivial
-  | some d =>
-    refine ⟨⟨_, rfl⟩, ?_, ?_⟩
-    · rw [Tape.Valued, Tape.values_push, List.map_append, valued, h]
-      simp [Tape.shapes]
-    · rw [Holds, Tape.values_push, List.getElem?_append_right (by simp [Tape.values_length]), h]
-      simp [Tape.values_length]
+  | some p =>
+    cases h : n.value args (t.values args) with
+    | none => trivial
+    | some d =>
+      refine ⟨⟨_, rfl⟩, ?_, ?_, ?_⟩
+      · rw [Tape.Valued, Tape.values_push, List.map_append, valued, h]
+        simp [Tape.shapes]
+      · rw [Tape.values_push, List.getElem?_append_right (by simp [Tape.values_length]), h]
+        simp [Tape.values_length]
+      · simp [Tape.precisions]
 
 theorem Agree.bind {args : List (Datum α)} {R : Tape → β → γ → Prop} {S : Tape → β' → γ' → Prop} {t : Tape}
     {x : Build β} {y : Option γ} {f : β → Build β'} {g : γ → Option γ'} (h : Agree args R t (x t) y)
@@ -135,8 +140,9 @@ theorem Agree.bind {args : List (Datum α)} {R : Tape → β → γ → Prop} {S
     cases f b u <;> cases g c <;> simp only [Agree, imp_self]
     exact fun ⟨b, rest⟩ => ⟨before.trans b, rest⟩
 
-private theorem holds_before {t u : Tape} (h : t.Before u) (args : List (Datum α)) (i : Nat) (d : Datum α) :
-    Holds args t i d → Holds args u i d := Tape.values_before h args i d
+private theorem holds_before {t u : Tape} (h : t.Before u) (args : List (Datum α)) (i : Nat) (d : Typed α) :
+    Holds args t i d → Holds args u i d :=
+  fun ⟨value, type⟩ => ⟨Tape.values_before h args i d.2 value, Tape.precisions_before h i d.1 type⟩
 
 theorem Related.mono {R S : β → γ → Prop} (h : ∀ b c, R b c → S b c) : Related R env env' → Related S env env' := by
   intro rel
@@ -168,7 +174,7 @@ private theorem find_related {R : β → γ → Prop} (rel : Related R env env')
     · exact ⟨rfl, rfl, rel⟩
     · exact ih
 
-private theorem mapM_agrees {args : List (Datum α)} {f : δ → Build Nat} {g : δ → Option (Datum α)} (t : Tape)
+private theorem mapM_agrees {args : List (Datum α)} {f : δ → Build Nat} {g : δ → Option (Typed α)} (t : Tape)
     (valued : t.Valued args)
     (xs : List δ)
     (h : ∀ x ∈ xs, ∀ u, t.Before u → u.Valued args → Agree args (Holds args) u (f x u) (g x)) :
@@ -182,21 +188,21 @@ private theorem mapM_agrees {args : List (Datum α)} {f : δ → Build Nat} {g :
     exact ⟨.refl v, valued, .cons (holds_before later args _ _ r) rs⟩
 
 theorem unary_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (ops : List Unary)
-    (t : Tape) (valued : t.Valued args) (a : Nat) (x : Datum α) (h : Holds args t a x) :
+    (t : Tape) (valued : t.Valued args) (a : Nat) (x : Typed α) (h : Holds args t a x) :
     Agree args (Holds args) t (ops.foldlM (fun a op => push e (args.map Datum.shape) (.unary op a)) a t)
-      (ops.foldlM (fun x op => x.unary op) x) := by
+      (ops.foldlM Typed.unary x) := by
   induction ops generalizing t a x with
   | nil => exact ⟨.refl t, valued, h⟩
   | cons op ops ih =>
     rw [List.foldlM_cons, List.foldlM_cons]
     have step := push_agrees e args is t valued (.unary op a)
-    have value : Node.value args (t.values args) (.unary op a) = x.unary op := by
-      simp only [Holds] at h
-      simp only [Node.value, h, Option.bind_some]
+    have value : (do return (← Node.precision e t.precisions (.unary op a),
+        ← Node.value args (t.values args) (.unary op a)) : Option (Typed α)) = x.unary op := by
+      simp only [Node.value, Node.precision, h.1, h.2, Option.bind_some, Typed.unary, is]
     exact Agree.bind (value ▸ step) fun u b c _ valued r => ih u valued b c r
 
 -- One value of both, and a list with this one value.
-theorem single_agrees {args : List (Datum α)} {t : Tape} {x : Build (List Nat)} {y : Option (List (Datum α))}
+theorem single_agrees {args : List (Datum α)} {t : Tape} {x : Build (List Nat)} {y : Option (List (Typed α))}
     (h : Agree args (fun u => All (Holds args u)) t (x t) y) : Agree args (Holds args) t (single x t) (single y) := by
   refine Agree.bind h fun u is ds before valued all => ?_
   cases all with
@@ -206,13 +212,13 @@ theorem single_agrees {args : List (Datum α)} {t : Tape} {x : Build (List Nat)}
     | nil => exact ⟨.refl u, valued, r⟩
     | cons _ _ => trivial
 
-theorem list_agrees {args : List (Datum α)} {t : Tape} {x : Build Nat} {y : Option (Datum α)}
+theorem list_agrees {args : List (Datum α)} {t : Tape} {x : Build Nat} {y : Option (Typed α)}
     (h : Agree args (Holds args) t (x t) y) :
     Agree args (fun u => All (Holds args u)) t ((do return [← x] : Build (List Nat)) t) (do return [← y]) :=
   Agree.bind h fun u _ _ _ valued r => ⟨.refl u, valued, .cons r .nil⟩
 
 theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (n : Nat) (env : Scope Nat)
-    (env' : Scope (Datum α)) (t : Tape) (valued : t.Valued args) (rel : Related (Holds args t) env env')
+    (env' : Scope (Typed α)) (t : Tape) (valued : t.Valued args) (rel : Related (Holds args t) env env')
     (scope : Direct env) (p : Term) (direct : p.direct = true) :
     Agree args (fun u => All (Holds args u)) t (p.eval (build e (args.map Datum.shape)) n env t) (p.eval data n env') := by
   induction n generalizing env env' t p with
@@ -248,21 +254,28 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       refine list_agrees ?_
       have step := push_agrees e args is v valued (.binary op i j)
       have r := holds_before before' args _ _ r
-      simp only [Holds] at r r'
-      simpa only [Node.value, r, r'] using step
+      simp only [Node.value, Node.precision, r.1, r.2, r'.1, r'.2, Option.some.injEq] at step
+      simp only [build, data]
+      split
+      · rename_i full
+        rw [if_pos full] at step
+        cases h : x.2.binary op y.2 <;> simpa only [h] using step
+      · rename_i mixed
+        rw [if_neg mixed] at step
+        exact step
     | unary f a =>
       unfold Term.eval
       dsimp only
       refine Agree.bind (single_agrees (ih env env' t valued rel scope a direct)) fun u i x _ valued r => ?_
       refine list_agrees ?_
-      have shape : u.shapes[i]?.join = some x.shape := by
+      have shape : u.shapes[i]?.join = some x.2.shape := by
         rw [← valued, List.getElem?_map]
-        simp only [Holds] at r
+        have r := r.1
         cases h : (u.values args)[i]? with
         | none => simp [h] at r
         | some d => simp only [h, Option.join_some] at r; simp [r]
-      simp only [build, data, shape, Option.bind_eq_bind, Option.bind_some]
-      cases f.resolve x.shape with
+      simp only [build, data, shape, r.2, is, Option.bind_eq_bind, Option.bind_some]
+      cases f.resolve e x.1 x.2.shape with
       | none => trivial
       | some ops => exact unary_agrees e args is ops u valued i x r
     | bind bs body =>
@@ -350,17 +363,20 @@ theorem Program.graph_eval (p : Program) (direct : p.body.direct = true) (depth 
       intro i
       simp only [List.getElem?_map, Tape.shapes, start]
       cases h : args[i]? <;> simp [h]
-    have inputs : All (Holds args (start (args.map Datum.shape))) (List.range args.length) args := by
-      have h : ∀ i, Holds args (start (args.map Datum.shape)) i = fun d => args[i]? = some d := by
-        intro i; funext d; rw [Holds, start_values, List.getElem?_map]; cases args[i]? <;> simp
+    have inputs : All (Holds args (start (args.map Datum.shape))) (List.range args.length)
+        (args.map (.full, ·)) := by
+      have h : ∀ i d, args[i]? = some d → Holds args (start (args.map Datum.shape)) i (.full, d) := by
+        intro i d at_
+        refine ⟨by rw [start_values, List.getElem?_map, at_]; rfl, ?_⟩
+        simp [Tape.precisions, start, at_]
       have go : ∀ (k : Nat) (xs : List (Datum α)), (∀ i, args[k+i]? = xs[i]?) →
-          All (Holds args (start (args.map Datum.shape))) (List.range' k xs.length) xs := by
+          All (Holds args (start (args.map Datum.shape))) (List.range' k xs.length) (xs.map (.full, ·)) := by
         intro k xs
         induction xs generalizing k with
         | nil => intro _; exact .nil
         | cons x xs ih =>
           intro same
-          refine .cons (by rw [h]; simpa using same 0) (ih (k+1) fun i => ?_)
+          refine .cons (h _ _ (by simpa using same 0)) (ih (k+1) fun i => ?_)
           simpa [Nat.add_assoc, Nat.add_comm 1 i] using same (i+1)
       rw [List.range_eq_range']
       exact go 0 args (by simp)
@@ -368,11 +384,11 @@ theorem Program.graph_eval (p : Program) (direct : p.body.direct = true) (depth 
       (by simpa using related_values p.params inputs .nil)
       (by simpa using direct_values p.params (List.range args.length) (env := []) (by intro _ _ _ h; cases h)) p.body direct
     revert agree
-    generalize p.body.eval data depth (Scone.values p.params args) = y
+    generalize p.body.eval data depth (Scone.values p.params (args.map (.full, ·))) = y
     generalize p.body.eval (Scone.build (Element.of α) (args.map Datum.shape)) depth _ _ = x
     match x, y with
     | none, none => exact fun _ => rfl
-    | some (is, t), some ds => exact fun ⟨_, _, r⟩ => (r.mapM (g := id) fun _ _ h => h).trans (by rw [List.map_id])
+    | some (is, t), some ds => exact fun ⟨_, _, r⟩ => r.mapM (g := Prod.snd) fun _ _ h => h.1
     | none, some _ | some _, none => exact False.elim
   · rfl
 

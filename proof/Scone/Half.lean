@@ -217,6 +217,15 @@ theorem F32.toF16_ofF16 (bits : BitVec 16) (number : decode16 bits ≠ .nan) :
     (F32.ofF16 bits).toF16 = bits := by
   rw [F32.toF16, ofF16_real, (decode16_half bits).same, encode16_decode16 bits number]
 
+-- A number of f16 stays as it is when it is converted again.
+theorem F32.half_half (x : F32) : Arithmetic.half (Arithmetic.half x) = Arithmetic.half x := by
+  have same : x.real.half.half = x.real.half := by
+    rw [← F32.toF16_real]
+    exact (decode16_half _).same
+  show F32.ofF16 (encode16 (F32.ofF16 x.toF16).real.half) = F32.ofF16 x.toF16
+  rw [F32.ofF16_real, F32.toF16_real, same]
+  rfl
+
 /-- Of all finite f16 numbers, none is closer to an f32 number than the one that it is
 rounded to. If two are equally close, `nearest_spec` says that the result is even. -/
 theorem F32.toF16_closest (x : F32) (y : BitVec 16) (a b c : Bool) (n r m : Nat) (from_ : x.real = .finite a n)
