@@ -3,6 +3,47 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.2.0 (in development)
+
+The aim is to check one training step from its OCaml text to the new weights. Take the linear
+model in the [Readme](../Readme.md) and return only the updated weights. In 1.1
+[`Verified.compile`](verified-plans.md#source-programs) can check the resulting graph **after**
+[`grad`](gradients.md) has built it. It cannot tell whether that graph computes the gradient
+the program asked for. In 1.2 the checker should accept this source and check that step too.
+
+```ocaml
+let step = [%verified fun x target w ->
+  let error = matmul x w - target in
+  let loss = sum (error * error) in
+  w - 0.05 * grad loss w]
+```
+
+1. [x] **M91** Define the [forward graph](verified-plans.md#the-graph-of-a-program) in Lean from the
+   source, keeping the identity of each `let` binding and the order of operations. Distinguish
+   [sharing from repetition](gradients.md#sharing-and-rounding) before taking a gradient.
+   Keep the existing rules for programs without `grad`.
+2. [ ] **M92** Define the reverse pass for a scalar loss and one named f32 input. Start with
+   `1.`, add contributions in the order of the [ordinary builder](../src/tensor/TensorProgramGradients.cpp)
+   and give an unused input zeros. Cover `+`, `-` and `*` on equal shapes, `sum` of all elements
+   and `matmul` of two matrices.
+3. [ ] **M93** Prove the chain rule for this fragment in exact arithmetic by comparing the
+   dot product of the gradient and any input direction with the forward derivative in that
+   direction. Separately specify the f32 bits of the reverse pass with the
+   [rounding rules of 1.1](verified-plans.md#f32).
+4. [ ] **M94** Keep `grad` in the [source evidence](verified-plans.md#translation-validation).
+   Have Lean check the generated graph against the reverse pass and include it in the
+   [whole-run theorem](trusted-base.md#the-statement). Reject a missing contribution, a wrong
+   transpose or a changed order of additions. Replay the evidence with the matching checker.
+5. [ ] **M95** Run the example for 200 steps with `Verified.require_proofs ()`. Compare every
+   update bit for bit with the ordinary program run in a separate process. Test all four
+   placements of maps and reductions with fusion and buffer reuse independently on and off.
+   Check that the two rounding examples give their distinct results and that swapping their
+   backward graphs fails. Keep the [1.x compatibility tests](compatibility.md).
+
+The proof covers one update for the supplied inputs. It says nothing about convergence or the
+derivative of rounding itself. Higher derivatives, multiple results, gradients through `min`
+and `max`, and checked f16 programs can follow separately.
+
 ## Version 1.1.0
 
 This version finishes M72 for [checked plans](verified-plans.md#f32). In 1.0 Lean proved the

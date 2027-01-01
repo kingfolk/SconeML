@@ -149,7 +149,9 @@ With `max x 0.` between them, two layers are a small network:
 
 The plan of the layer has two stages, the product and the sum with `b`. Lean proves for all inputs of these
 shapes that each element of the result is `((0 + x[i;0]*w[0;j]) + x[i;1]*w[1;j] + ...) + 0 + b[j]`
-in this order, and [A13](trusted-base.md#the-assumptions) says what each `+` and `*` gives.
+in this order. For each `+` and `*`, the [host proof](#host-stages) uses assumptions A13 and A14
+about 64-bit arithmetic and conversions. On the GPU, [A15](trusted-base.md#the-assumptions) gives
+the result of each instruction.
 
 The proof costs speed. These are medians of whole runs on an Apple M1, with all inputs and the
 result copied, against an ordinary [session](metal-sessions.md) that gives the same bits:
@@ -223,6 +225,31 @@ element where the sum was. Names follow the rules of OCaml:
 
 Values of the surrounding OCaml code and `[%comptime]` are rejected, since the text would
 not say what they are. Write an input instead.
+
+## The graph of a program
+
+Two programs can have the same value and different [gradients](gradients.md#sharing-and-rounding). What
+counts for a gradient is which results are shared, and the order of the operations. So
+[Forward.lean](../proof/Scone/Forward.lean) also defines the graph of a program:
+
+- The inputs are the first nodes. Then each literal and each operation in the text adds one node, operands
+  before the operation and the left one before the right one.
+- A name stands for the node of its value, so `let a = w * c in a * s + a * t` has one node for `w * c`.
+  Writing `w * c` twice gives two.
+- Each call of a local function adds the nodes of its body again.
+
+The rules for names are those above, by the same definition. `Program.graph_eval` proves for all inputs that
+the graph has the value of the program, and that there is a graph whenever there is a value. The checker prints
+it for a [source](#translation-validation), a type and the shapes of the inputs:
+
+```sh
+proof/.lake/build/bin/sconeml-proof graph '(program (w c) (let ((a (mul (var w) (var c)))) (add (var a) (var a))))' 'f32;s,s'
+```
+
+It prints `graph f32;s,s;3;0:0,0:1,4:0:1,2:2:2`, in the form that the [evidence](#translation-validation) has. Tests
+compare it with the graph that the binding builds, node by node, also for random programs. The checker of
+plans needs no equal graphs: [it accepts](#source-programs) a graph that shares what the text repeats, since the
+value is the same.
 
 ## Values by the definition
 

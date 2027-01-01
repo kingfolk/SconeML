@@ -72,31 +72,36 @@ def distinct (names : List String) : Bool := decide (names.filter (· != "_")).N
 def values (names : List String) (vs : List α) : Scope α :=
   (names.zip vs).map fun (x, v) => (x, .value v)
 
--- What the operations of the language compute. Programs have one meaning over
--- data. The checker follows the same rules over the nodes of a graph.
-structure Domain (α : Type) where
-  constant : Element → Word → Option α
-  binary : Binary → α → α → Option α
-  unary : Form → α → Option α
+-- What the operations of the language do. Programs have one meaning over data. Other
+-- domains follow the same rules over the nodes of a graph: the checker finds them in a
+-- finished one, and Forward.lean adds them to a new one, which is the state of m.
+structure Domain (m : Type → Type) (α : Type) where
+  constant : Element → Word → m α
+  binary : Binary → α → α → m α
+  unary : Form → α → m α
 
 -- A program has no recursion. The number bounds the depth of the evaluation,
--- and a program has the same value for all numbers that suffice.
-def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
-  | 0, _, _ => none
+-- and a program has the same value for all numbers that suffice. Operands and values
+-- that are bound together are computed in the order of the text.
+def Term.eval [Monad m] [Alternative m] (D : Domain m α) : Nat → Scope α → Term → m α
+  | 0, _, _ => failure
   | n+1, env, t =>
     match t with
     | .var x =>
       match find x env with
-      | some (.value a, _) => some a
-      | _ => none
+      | some (.value a, _) => pure a
+      | _ => failure
     | .number t k => D.constant t k
-    | .binary op a b => do D.binary op (← eval D n env a) (← eval D n env b)
+    | .binary op a b => do
+      let x ← eval D n env a
+      let y ← eval D n env b
+      D.binary op x y
     | .unary f a => do D.unary f (← eval D n env a)
     | .bind bs body =>
       if distinct (bs.map Prod.fst) then do
         let vs ← bs.mapM fun b => eval D n env b.2
         eval D n (values (bs.map Prod.fst) vs ++ env) body
-      else none
+      else failure
     | .define f params body rest => eval D n ((f, .function params body) :: env) rest
     | .call f args =>
       match find f env with
@@ -104,11 +109,11 @@ def Term.eval (D : Domain α) : Nat → Scope α → Term → Option α
         if params.length = args.length ∧ distinct params then do
           let vs ← args.mapM (eval D n env)
           eval D n (values params vs ++ scope) body
-        else none
-      | _ => none
+        else failure
+      | _ => failure
 
 -- A literal has the type of the tensors.
-def data [Arithmetic α] : Domain (Datum α) where
+def data [Arithmetic α] : Domain Option (Datum α) where
   constant t k := if t = Element.of α then some (scalar (Arithmetic.word k)) else none
   binary op x y := x.binary op y
   unary f x := do (← f.resolve x.shape).foldlM (fun x op => x.unary op) x
@@ -131,7 +136,7 @@ private theorem mapM_mono {f g : α → Option β} (h : ∀ x y, f x = some y �
     obtain ⟨y, hy, zs, hz, rfl⟩ := e
     exact ⟨y, h x y hy, zs, ih zs hz, rfl⟩
 
-theorem eval_mono (D : Domain α) (n : Nat) (env : Scope α) (t : Term) (a : α)
+theorem eval_mono (D : Domain Option α) (n : Nat) (env : Scope α) (t : Term) (a : α)
     (h : t.eval D n env = some a) : t.eval D (n+1) env = some a := by
   induction n generalizing env t a with
   | zero => simp [Term.eval] at h
@@ -193,7 +198,7 @@ theorem Program.means_unique [Arithmetic α] (p : Program) (args : List (Datum �
 /-! ## Programs and graphs -/
 
 -- If the operations of two domains keep a relation, so does every program.
-structure Domain.Refines (D : Domain α) (E : Domain β) (R : α → β → Prop) : Prop where
+structure Domain.Refines (D : Domain Option α) (E : Domain Option β) (R : α → β → Prop) : Prop where
   constant : ∀ t k a, D.constant t k = some a → ∃ b, E.constant t k = some b ∧ R a b
   binary : ∀ op a a' b b', R a b → R a' b' → ∀ c, D.binary op a a' = some c →
     ∃ d, E.binary op b b' = some d ∧ R c d
@@ -287,7 +292,7 @@ private theorem mapM_all {R : α → β → Prop} {f : γ → Option α} {g : γ
     obtain ⟨bs, hbs, rs⟩ := ih as hs
     exact ⟨_, ⟨b, hb, bs, hbs, rfl⟩, .cons r rs⟩
 
-theorem eval_refines {D : Domain α} {E : Domain β} {R : α → β → Prop} (ref : D.Refines E R)
+theorem eval_refines {D : Domain Option α} {E : Domain Option β} {R : α → β → Prop} (ref : D.Refines E R)
     (n : Nat) (env : Scope α) (env' : Scope β) (rel : Related R env env') (t : Term) (a : α)
     (h : t.eval D n env = some a) : ∃ b, t.eval E n env' = some b ∧ R a b := by
   induction n generalizing env env' t a with
@@ -300,7 +305,7 @@ theorem eval_refines {D : Domain α} {E : Domain β} {R : α → β → Prop} (r
       · rename_i v rest found
         obtain ⟨b, rest', found', r⟩ := find_value rel x v rest found
         obtain rfl := Option.some.inj h
-        exact ⟨b, by rw [found'], r⟩
+        exact ⟨b, by rw [found']; rfl, r⟩
       · contradiction
     | number t k => exact ref.constant t k a (by simpa only [Term.eval] using h)
     | binary op x y =>
@@ -365,7 +370,7 @@ def first (names : List Node) (i : Nat) : Nat :=
 def Graph.names (g : Graph) : List Node :=
   scan (fun env n => n.rename (first env)) [] g.nodes
 
-def nodes (e : Element) (names : List Node) (shapes : List (Option Shape)) : Domain Nat where
+def nodes (e : Element) (names : List Node) (shapes : List (Option Shape)) : Domain Option Nat where
   constant t k := if t = e then names.findIdx? (· == .constant k) else none
   binary op a b := names.findIdx? (· == .binary op a b)
   unary f a := do
@@ -461,7 +466,7 @@ private theorem named_value [Arithmetic α] (g : Graph) (args : List (Datum α))
   rw [g.value_step args ordered m r hm, rename_value args _ (first names) m]
   exact fun a _ => first_value g args names ordered named a
 
-private theorem scan_length (f : List α → Node → α) (env : List α) (ns : List Node) :
+theorem scan_length (f : List α → Node → α) (env : List α) (ns : List Node) :
     (scan f env ns).length = env.length + ns.length := by
   induction ns generalizing env with
   | nil => rfl
