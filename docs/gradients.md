@@ -71,8 +71,8 @@ in `[%verified ...]` can have these gradients.
 - The loss is an f32 number without axes, and `w` is the name of an input.
 - Only operations between `w` and the loss need a rule. These are `+`, `-`, `*`, the `sum` of all elements and
   `matmul` of two matrices. Everything else can use any operation, such as `max x 0.` for an input `x`.
-- An operand that needs a gradient is not repeated to fit the other one. So `matmul x w + b` with a vector
-  `b` has a gradient for `w`, but not for `b`.
+- An operand that needs a gradient can be repeated along the first axes, like a bias `b` in `matmul x w + b` that
+  all rows share, or a number. Other axes cannot be repeated, such as the one column of `s` in `x * s`.
 
 The loss begins with the gradient `1.`. Then it is the turn of each node from the loss back to the first. All users
 of a node have had their turn before it, so its gradient `g` is complete, and it adds a contribution to the gradient
@@ -88,6 +88,25 @@ of each operand that depends on `w`, the left one first:
 
 The first contribution is the gradient so far, and each later one is added to it on the right. If the loss does not
 use `w`, the gradient is zeros. Tests compare these nodes with those of the builder, one by one, for random programs.
+
+### An operand that was repeated
+
+A contribution has the shape of the result. If the operand `b` is smaller, each of its elements was used once for each
+row, and its contributions stand in a column. So they are added along the first axis before they count as a contribution
+to `b`, and the gradient of `b` in `matmul x w + b` is `sum ~axis:0 g`:
+
+| Shape of `g` and of `b` | What is added |
+| --- | --- |
+| `4,3` and `3` | `sum ~axis:0 g` |
+| `1,3` and `3` | `reshape ~shape:[\|3\|] g`, without an addition |
+| `0,3` and `3` | `sum ~axis:0 g`, which is zeros |
+| `5,4,3` and `3` | `sum ~axis:0 (reshape ~shape:[\|20;3\|] g)` |
+| `4,3` and `1,3` | `reshape ~shape:[\|1;3\|] (sum ~axis:0 g)` |
+| `4,3` and a number | `sum (reshape ~shape:[\|12\|] g)` |
+
+The sum of a column has the [order of every other sum](verified-plans.md#f32). It adds neighbours first. If a row has
+no neighbour, a zero is added to it, and at the end one more zero is added. With f32 numbers this can give other bits
+than adding the rows from the first to the last.
 
 ### What is proven about it
 
@@ -111,7 +130,8 @@ no other moves: the rate of the loss is this element of the gradient. For exampl
 
 **With rounding, each bit is fixed.** The gradient is the value of its nodes, and the
 [rules for f32](f32-execution.md#the-definition-in-lean) give the bits of each of them. `gradient_value` proves that
-there always is such a value, with the shape of `w`. In the example [above](#sharing-and-rounding) both programs have
+there always is such a value, with the shape of `w`. For an operand that was repeated, `reduced_elements` says which
+numbers are added for each of its elements, and in which order. In the example [above](#sharing-and-rounding) both programs have
 the gradient `1.5 * (1 + 2^-24)` without rounding, and two different ones in f32.
 
 Nothing is proven about the distance between the two. Rounding can add up, and a function that rounds has no

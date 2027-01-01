@@ -3,6 +3,48 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.3.0 (in development)
+
+The aim is to train a linear model with a bias and momentum in one checked plan. In
+[1.2](verified-plans.md#gradients) a step returns one tensor. For `matmul x w + b` it can
+differentiate with respect to `w`, but not the vector `b` that every row shares. In 1.3 the
+step should return the loss and the next values of both parameters and their velocities.
+On Metal the four state tensors should stay on the device between steps.
+
+```ocaml
+let step = [%verified fun x target w b vw vb ->
+  let error = matmul x w + b - target in
+  let loss = sum (error * error) in
+  let dw, db = grad loss (w, b) in
+  let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
+  loss, w + vw, b + vb, vw, vb]
+```
+
+1. [x] **M96** Prove that the [gradient](gradients.md#an-operand-that-was-repeated) of each bias
+   element collects the contributions from its column. Match the [ordinary builder](../src/tensor/TensorProgramGradients.cpp)
+   bit for bit, including an empty batch, a single row with no addition and the
+   [order of sums](verified-plans.md#f32) for an odd number of rows.
+2. [ ] **M97** Check `grad loss (w, b)` in one reverse pass. Prove the
+   [chain rule](gradients.md#what-is-proven-about-it) for both inputs together in exact arithmetic.
+   Check the order of contributions to each f32 gradient, including shared terms and unused inputs.
+3. [ ] **M98** Check [several results](movement-and-results.md#several-results) from source to
+   output slots. Prove their order, shapes and values, keeping each live through the last stage.
+   Reject swapped results of equal shape and premature buffer reuse. Keep the single-result
+   [interfaces](compatibility.md) unchanged.
+4. [ ] **M99** Keep the state in private [device buffers](device-tensors.md) across successive
+   runs of the same plan. Prove that each step reads the last accepted state. Check the
+   [queue](verified-plans.md#queue-evidence) and [memory](verified-plans.md#memory-of-a-run)
+   evidence before advancing all four tensors together. A failed step must never supply state
+   to the next one.
+5. [ ] **M100** With [proofs required](trusted-base.md#running-nothing-else), compare all five
+   results after each of 200 steps against an ordinary program in a separate process. Cover all
+   four placements with fusion and reuse independently on and off. In a separate Metal run,
+   read the state only at the end, verify the same final bits and check the trace for zero
+   intermediate state transfers to or from the host. Replay the evidence and reject a stale state.
+
+This version targets sequential updates of one f32 model. Overlapping updates, general
+asynchronous sessions, Adam and mixed precision can follow separately.
+
 ## Version 1.2.0
 
 This version checks one training step from its OCaml text to the new weights. Take the linear

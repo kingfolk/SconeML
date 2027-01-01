@@ -98,7 +98,7 @@ def Agree (args : List (Datum α)) (R : Tape → β → γ → Prop) (t : Tape) 
   | some (b, u), some c => t.Before u ∧ u.Valued args ∧ R u b c
   | _, _ => False
 
-private def Holds (args : List (Datum α)) (t : Tape) (i : Nat) (d : Datum α) : Prop :=
+def Holds (args : List (Datum α)) (t : Tape) (i : Nat) (d : Datum α) : Prop :=
   (t.values args)[i]?.join = some d
 
 theorem push_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (t : Tape)
@@ -185,7 +185,7 @@ private theorem mapM_agrees {args : List (Datum α)} {f : δ → Build Nat} {g :
     refine Agree.bind (ih u valued fun x mem v later => h x (by simp [mem]) v (before.trans later)) fun v bs cs later valued rs => ?_
     exact ⟨.refl v, valued, .cons (holds_before later args _ _ r) rs⟩
 
-private theorem unary_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (ops : List Unary)
+theorem unary_agrees (e : Element) (args : List (Datum α)) (is : Element.of α = e) (ops : List Unary)
     (t : Tape) (valued : t.Valued args) (a : Nat) (x : Datum α) (h : Holds args t a x) :
     Agree args (Holds args) t (ops.foldlM (fun a op => push e (args.map Datum.shape) (.unary op a)) a t)
       (ops.foldlM (fun x op => x.unary op) x) := by

@@ -208,9 +208,9 @@ What is accepted:
 
 - The loss is an f32 number without axes. The name is that of an input, also through `let w' = w` or
   the parameter of a function.
-- Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`, and no
-  operand with the input in it is repeated to fit another one. What does not depend on the input can have any
-  operation of checked programs.
+- Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`. An operand with the
+  input in it can be [repeated](gradients.md#an-operand-that-was-repeated) for all rows, such as the bias in
+  `matmul x w + b`. What does not depend on the input can have any operation of checked programs.
 - `grad` can occur several times and in any place. In the loss of another `grad` the nodes of the first one count
   too, and some of them are a `transpose` or `broadcast`, which have no rule.
 

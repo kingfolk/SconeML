@@ -28,6 +28,16 @@ private def args := [datum [3, 2] [1, 2, 3, 4, 5, 6], datum [3, 1] [1, 0, -1], d
 #guard (do return ((← value loss (args.set 2 (datum [2, 1] [1/2 + 1/1000, -1/3]))).getD 0 0 -
   (← value loss args).getD 0 0) * 1000 - 41/3) == some (35/1000)
 
+-- A bias for all rows: each of its elements gets the sum of a column of 2 e.
+private def biased := sub (add (.binary .matmul (v "x") (v "w")) (v "b")) (v "y")
+private def lossOf (body : Term → Term) : Program := ⟨["x", "y", "w", "b"], .bind [("e", biased)] (body (sum (mul (v "e") (v "e"))))⟩
+private def batch := [datum [3, 2] [1, 2, 3, 4, 5, 6], datum [3, 2] [1, 0, -1, 2, 0, 1], datum [2, 2] [1/2, -1/3, 1, 2], datum [2] [1/4, -1]]
+#guard value (lossOf (.grad · "b")) batch == some ((List.range 2).map fun k =>
+  (rate (lossOf id) batch 3 (alone [2] k)).getD 0)
+#guard rate (lossOf id) batch 3 (datum [2] [3, -6]) == (value (lossOf (.grad · "b")) batch).map fun g => 3 * g.getD 0 0 - 6 * g.getD 1 0
+-- The errors of the first column are 7/4, 27/4 and 35/4.
+#guard (value (lossOf (.grad · "b")) batch).map (·.getD 0 0) == some (69/2)
+
 -- Without rounding it does not matter whether w * c is shared or written twice.
 private def shared : Program := ⟨["w", "c", "s", "t"], .bind [("a", mul (v "w") (v "c"))]
   (.grad (add (mul (v "a") (v "s")) (mul (v "a") (v "t"))) "w")⟩

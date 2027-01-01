@@ -675,7 +675,7 @@ module Verified : sig
       [transpose ?axes], [reshape ~shape], [broadcast ~shape], literals, [let]
       and local functions. Axes and shapes are literals. An f32 program can have
       [grad loss x] for an input [x], if only [+], [-], [*], [sum] of all elements
-      and [matmul] are between them. *)
+      and [matmul] are between them. The input can be repeated for all rows. *)
   type 'p source
 
   (** Compiles a program for inputs of the given type and shapes. The checker also

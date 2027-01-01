@@ -1,4 +1,4 @@
-import Scone.Exact
+import Scone.Columns
 
 /- The nodes of Gradient.lean compute the derivatives of the loss if nothing is rounded.
 Let the elements of an input move, each at a rate of its own. Then the loss changes at a
@@ -27,64 +27,51 @@ private theorem meet_self (s : List Nat) : meet s s = some s := by
   | nil => rfl
   | cons n s ih => simp [meet, ih]
 
-private theorem meet_left (s t u : List Nat) (h : meet s t = some u) (back : meet u t = some s) : s = u := by
+-- What fits with one operand fits with the result.
+private theorem meet_left (s t u : List Nat) (h : meet s t = some u) : meet u s = some u ∧ s.length ≤ u.length := by
   induction s generalizing t u with
-  | nil =>
-    cases t with
-    | nil => simpa [meet] using h
-    | cons n t =>
-      obtain rfl : n :: t = u := by simpa [meet] using h
-      rw [meet_self] at back
-      cases back
+  | nil => exact ⟨by cases u <;> rfl, by simp⟩
   | cons m s ih =>
     cases t with
-    | nil => simpa [meet] using h
+    | nil =>
+      obtain rfl : m :: s = u := by simpa [meet] using h
+      exact ⟨meet_self _, Nat.le_refl _⟩
+    | cons n t =>
+      rw [meet] at h
+      split at h
+      · simp only [Option.map_eq_some_iff] at h
+        obtain ⟨r, hr, rfl⟩ := h
+        obtain ⟨fits, le⟩ := ih t r hr
+        exact ⟨by rw [meet, if_pos (.inl rfl), fits]; rfl, by simpa using le⟩
+      · split at h
+        · simp only [Option.map_eq_some_iff] at h
+          obtain ⟨r, hr, rfl⟩ := h
+          rename_i _ one
+          obtain ⟨fits, le⟩ := ih t r hr
+          exact ⟨by rw [meet, if_pos (.inr one), fits]; rfl, by simpa using le⟩
+        · contradiction
+
+private theorem meet_right (s t u : List Nat) (h : meet s t = some u) : meet u t = some u ∧ t.length ≤ u.length := by
+  induction s generalizing t u with
+  | nil =>
+    obtain rfl : t = u := by simpa [meet] using h
+    exact ⟨meet_self _, Nat.le_refl _⟩
+  | cons m s ih =>
+    cases t with
+    | nil => exact ⟨by cases u <;> rfl, by simp⟩
     | cons n t =>
       rw [meet] at h
       split at h
       · simp only [Option.map_eq_some_iff] at h
         obtain ⟨r, hr, rfl⟩ := h
         rename_i c
-        rw [meet, if_pos c] at back
-        simp only [Option.map_eq_some_iff, List.cons.injEq] at back
-        obtain ⟨r', hr', _, rfl⟩ := back
-        rw [ih t r hr hr']
+        obtain ⟨fits, le⟩ := ih t r hr
+        exact ⟨by rw [meet, if_pos c, fits]; rfl, by simpa using le⟩
       · split at h
         · simp only [Option.map_eq_some_iff] at h
           obtain ⟨r, hr, rfl⟩ := h
-          rename_i c one
-          rw [meet, if_pos (.inl rfl)] at back
-          simp only [Option.map_eq_some_iff, List.cons.injEq] at back
-          obtain ⟨_, _, same, _⟩ := back
-          exact absurd (.inl same.symm) c
-        · contradiction
-
-private theorem meet_right (s t u : List Nat) (h : meet s t = some u) (back : meet u s = some t) : t = u := by
-  induction s generalizing t u with
-  | nil => simpa [meet] using h
-  | cons m s ih =>
-    cases t with
-    | nil =>
-      obtain rfl : m :: s = u := by simpa [meet] using h
-      rw [meet_self] at back
-      cases back
-    | cons n t =>
-      rw [meet] at h
-      split at h
-      · simp only [Option.map_eq_some_iff] at h
-        obtain ⟨r, hr, rfl⟩ := h
-        rw [meet, if_pos (.inl rfl)] at back
-        simp only [Option.map_eq_some_iff, List.cons.injEq] at back
-        obtain ⟨r', hr', rfl, rfl⟩ := back
-        rw [ih _ r hr hr']
-      · split at h
-        · simp only [Option.map_eq_some_iff] at h
-          obtain ⟨r, hr, rfl⟩ := h
-          rename_i _ one
-          rw [meet, if_pos (.inr one)] at back
-          simp only [Option.map_eq_some_iff, List.cons.injEq, true_and] at back
-          obtain ⟨r', hr', rfl⟩ := back
-          rw [ih _ r hr hr']
+          obtain ⟨fits, le⟩ := ih t r hr
+          exact ⟨by rw [meet, if_pos (.inl rfl), fits]; rfl, by simpa using le⟩
         · contradiction
 
 private theorem broadcast_self (s : Shape) : broadcast s s = some s := by simp [broadcast, meet_self]
@@ -93,35 +80,19 @@ private theorem broadcast_scalar (s : Shape) : broadcast s [] = some s := by
   have all : ∀ r : List Nat, meet r [] = some r := fun r => by cases r <;> rfl
   simp [broadcast, all]
 
-private theorem broadcast_left {s t u : Shape} (h : broadcast s t = some u) (back : broadcast u t = some s) : s = u := by
-  simp only [broadcast, Option.map_eq_some_iff] at h back
+private theorem broadcast_left {s t u : Shape} (h : broadcast s t = some u) :
+    broadcast u s = some u ∧ s.length ≤ u.length := by
+  simp only [broadcast, Option.map_eq_some_iff] at h
   obtain ⟨r, hr, rfl⟩ := h
-  obtain ⟨q, hq, rfl⟩ := back
-  rw [List.reverse_reverse] at hr hq
-  rw [meet_left _ _ _ hr hq]
+  obtain ⟨fits, le⟩ := meet_left _ _ _ hr
+  exact ⟨by simp [broadcast, fits], by simpa using le⟩
 
-private theorem broadcast_right {s t u : Shape} (h : broadcast s t = some u) (back : broadcast u s = some t) : t = u := by
-  simp only [broadcast, Option.map_eq_some_iff] at h back
+private theorem broadcast_right {s t u : Shape} (h : broadcast s t = some u) :
+    broadcast u t = some u ∧ t.length ≤ u.length := by
+  simp only [broadcast, Option.map_eq_some_iff] at h
   obtain ⟨r, hr, rfl⟩ := h
-  obtain ⟨q, hq, rfl⟩ := back
-  rw [List.reverse_reverse] at hr hq
-  rw [meet_right _ _ _ hr hq]
-
--- A tensor that already has the shape is read where it is.
-private theorem align_self (s : Shape) (i : Nat) (h : i < size s) :
-    position s (align s (coordinates s i)) = i := by
-  rw [align, coordinates_length, Nat.sub_self, List.drop_zero]
-  induction s generalizing i with
-  | nil => simp [size] at h; simp [position, h]
-  | cons n s ih =>
-    have some_ : 0 < size s := Nat.pos_of_mul_pos_left (Nat.zero_lt_of_lt h)
-    rw [coordinates, List.zipWith_cons_cons, position, ih _ (Nat.mod_lt _ some_)]
-    split
-    · rename_i one
-      subst one
-      have small : i < size s := by simpa [size] using h
-      rw [Nat.zero_mul, Nat.zero_add, Nat.mod_eq_of_lt small]
-    · rw [Nat.mul_comm, Nat.div_add_mod]
+  obtain ⟨fits, le⟩ := meet_right _ _ _ hr
+  exact ⟨by simp [broadcast, fits], by simpa using le⟩
 
 /-! ## Values of nodes -/
 
@@ -283,15 +254,6 @@ private theorem transpose_elements [Arithmetic α] {x d : Datum α} {m n : Nat} 
       List.findIdx.go]
   · contradiction
 
-private theorem sum_elements [Arithmetic α] {x d : Datum α} (h : x.unary .sum = some d) :
-    d.shape = [] ∧ readZero d.elements 0 = total (size x.shape) (readZero x.elements) := by
-  simp only [Datum.unary, Unary.shape, Option.map_eq_some_iff] at h
-  obtain ⟨r, hr, rfl⟩ := h
-  split at hr
-  · obtain rfl := Option.some.inj hr
-    exact ⟨rfl, tabulate_read [] _ 0 (by decide)⟩
-  · contradiction
-
 private theorem repeat_elements [Arithmetic α] {x d : Datum α} {s : Shape} (shape : x.shape = [])
     (h : x.unary (.broadcast s) = some d) :
     d.shape = s ∧ ∀ i < size s, readZero d.elements i = readZero x.elements 0 := by
@@ -424,6 +386,39 @@ private theorem share_same {s : Shape} {f : Nat → Rat} {x : Datum Moving} (c :
   subst shape
   exact upTo_congr fun i hi => by rw [read_self x i hi, h i hi]
 
+private theorem share_congr (s : Shape) (x : Datum Moving) {f g : Nat → Rat} (h : ∀ i < size s, f i = g i) :
+    share s f x = share s g x := upTo_congr fun i hi => by rw [h i hi]
+
+private theorem whole_pair {c : Datum Rat} {x : Datum Moving} (same : c.shape = x.shape) :
+    x.shape.length ≤ c.shape.length ∧ share c.shape (readZero c.elements) x = pair c x :=
+  ⟨by rw [same]; exact Nat.le_refl _, share_same c same.symm fun _ _ => rfl⟩
+
+-- Adding the columns of a contribution does not change what it gives: each element of x
+-- has one rate, whichever row it was used in.
+private theorem reduced_pair {c d : Datum Rat} {x : Datum Moving} {ops : List Unary}
+    (h : reduced c.shape x.shape = some ops) (le : x.shape.length ≤ c.shape.length)
+    (run : ops.foldlM (fun x op => x.unary op) c = some d) :
+    d.shape = x.shape ∧ pair d x = share c.shape (readZero c.elements) x := by
+  obtain ⟨shape, rows, whole, elements⟩ := reduced_elements h run
+  refine ⟨shape, ?_⟩
+  have read : share c.shape (readZero c.elements) x = upTo rows fun p => upTo (size x.shape) fun q =>
+      readZero c.elements (p * size x.shape + q) * (readZero x.elements q).rate := by
+    rw [share, upTo_congr (g := fun i => readZero c.elements i * (readZero x.elements (i % size x.shape)).rate)
+      fun i hi => by rw [Datum.at, reduced_align h le i hi], whole, upTo_rows]
+    refine upTo_congr fun p _ => upTo_congr fun q hq => ?_
+    rw [Nat.mul_comm p, Nat.mul_add_mod, Nat.mod_eq_of_lt hq]
+  rw [read, upTo_swap, pair]
+  refine upTo_congr fun q hq => ?_
+  have column : readZero d.elements q = upTo rows fun p => readZero c.elements (p * size x.shape + q) := by
+    rw [elements q hq]
+    split
+    · rename_i one
+      rw [one, upTo, upTo, Nat.zero_mul, Nat.zero_add]
+      grind
+    · exact additive_id.total ..
+  rw [column, Rat.mul_comm, ← upTo_mul]
+  exact upTo_congr fun p _ => Rat.mul_comm ..
+
 private theorem value_at (x : Datum Moving) (cs : List Nat) : (x.map Moving.value).at cs = (x.at cs).value := by
   rw [Datum.at, Datum.map, preserves_value.read]
   rfl
@@ -530,8 +525,8 @@ private theorem transpose_exists [Arithmetic α] {x : Datum α} {m n : Nat} (sha
   exact ⟨_, by rw [Datum.unary, shape, Unary.shape, if_pos axes]; rfl, rfl⟩
 
 private theorem matmul_exists {x y : Datum Rat} {m k n : Nat} (sx : x.shape = [m, k]) (sy : y.shape = [k, n]) :
-    ∃ d, x.binary .matmul y = some d :=
-  ⟨_, by rw [Datum.binary, sx, sy, Binary.shape, if_pos ⟨rfl, rfl⟩]; rfl⟩
+    ∃ d, x.binary .matmul y = some d ∧ d.shape = [m, n] :=
+  ⟨_, by rw [Datum.binary, sx, sy, Binary.shape, if_pos ⟨rfl, rfl⟩]; rfl, rfl⟩
 
 private theorem sum_rule {x d : Datum Moving} {g c : Datum Rat} (h : x.unary .sum = some d)
     (shape : g.shape = d.shape) (hc : g.unary (.broadcast x.shape) = some c) : pair g d = pair c x := by
@@ -559,11 +554,12 @@ private theorem run_get {f : Tape → Build γ} {t : Tape} : ((get : Build Tape)
 section
 variable (xs : List (Datum Rat))
 
--- On any later tape the part is a node. If it has the shape of x, then it times the
--- rates of x is S.
+-- On any later tape the part is a node, and its elements times the rates of those of x
+-- that they belong to are S. If x was repeated, several belong to the same one.
 private def Gives (t : Tape) (part : Build Nat) (x : Datum Moving) (S : Rat) : Prop :=
   ∀ u c z, t.Before u → u.Valued xs → part u = some (c, z) →
-    u.Before z ∧ z.Valued xs ∧ ∃ C, (z.values xs)[c]?.join = some C ∧ (C.shape = x.shape → pair C x = S)
+    u.Before z ∧ z.Valued xs ∧ ∃ C, (z.values xs)[c]?.join = some C ∧ x.shape.length ≤ C.shape.length ∧
+      share C.shape (readZero C.elements) x = S
 
 variable {xs}
 
@@ -577,15 +573,17 @@ private theorem push_step {u z : Tape} {c : Nat} {n : Node} (valued : u.Valued x
   push_value (α := Rat) rfl valued h
 
 private theorem gives_pure {t : Tape} {g : Nat} {G : Datum Rat} {x : Datum Moving} {S : Rat}
-    (at_ : (t.values xs)[g]?.join = some G) (same : G.shape = x.shape → pair G x = S) :
+    (at_ : (t.values xs)[g]?.join = some G) (le : x.shape.length ≤ G.shape.length)
+    (same : share G.shape (readZero G.elements) x = S) :
     Gives xs t (pure g) x S := by
   intro u c z before valued h
   obtain ⟨rfl, rfl⟩ := run_pure h
-  exact ⟨.refl u, valued, G, Tape.values_before before xs _ _ at_, same⟩
+  exact ⟨.refl u, valued, G, Tape.values_before before xs _ _ at_, le, same⟩
 
 private theorem gives_binary {t : Tape} {op : Binary} {a b : Nat} {A B : Datum Rat} {x : Datum Moving} {S : Rat}
     (ha : (t.values xs)[a]?.join = some A) (hb : (t.values xs)[b]?.join = some B)
-    (same : ∀ C, A.binary op B = some C → C.shape = x.shape → pair C x = S) :
+    (same : ∀ C, A.binary op B = some C → x.shape.length ≤ C.shape.length ∧
+      share C.shape (readZero C.elements) x = S) :
     Gives xs t (push .f32 (xs.map Datum.shape) (.binary op a b)) x S := by
   intro u c z before valued h
   obtain ⟨more, valued, C, value, at_⟩ := push_step valued h
@@ -638,51 +636,61 @@ private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool}
     cases k <;> rfl
   · obtain rfl := Option.some.inj rule
     obtain ⟨x, y, la, lb, hx, hy, op⟩ := binary_node at_ value
-    refine fits_two la lb hx hy (gives_pure grad fun same => ?_) (gives_pure grad fun same => ?_)
+    have fits := (each_elements op).1
+    exact fits_two la lb hx hy (gives_pure grad (shape ▸ (broadcast_left fits).2) (shape ▸ rfl))
+      (gives_pure grad (shape ▸ (broadcast_right fits).2) (shape ▸ rfl))
       (share_still _ _) (share_still _ _) still (add_rule op G)
-    · exact (share_same G (same ▸ shape) fun _ _ => rfl).symm
-    · exact (share_same G (same ▸ shape) fun _ _ => rfl).symm
   · obtain rfl := Option.some.inj rule
     obtain ⟨x, y, la, lb, hx, hy, op⟩ := binary_node at_ value
-    refine fits_two la lb hx hy (gives_pure grad fun same => ?_) ?_
+    have fits := (each_elements op).1
+    refine fits_two la lb hx hy (gives_pure grad (shape ▸ (broadcast_left fits).2) (shape ▸ rfl)) ?_
       (share_still _ _) (share_still _ _) still (sub_rule op G)
-    · exact (share_same G (same ▸ shape) fun _ _ => rfl).symm
     · intro z c z' later valued h
       obtain ⟨k, z1, first, second⟩ := run_bind h
       obtain ⟨b1, valued, K, hk, hk'⟩ := push_step valued first
       obtain rfl := Option.some.inj hk
       obtain ⟨b2, valued, C, hc, hc'⟩ := push_step valued second
       simp only [Node.value, Tape.values_before (later.trans b1) xs _ _ grad, hk'] at hc
-      refine ⟨b1.trans b2, valued, C, hc', fun same => ?_⟩
       have wide : C.shape = G.shape := by
         have := (each_elements hc).1
         rw [show (scalar (Arithmetic.word minusOne : Rat)).shape = [] from rfl, broadcast_scalar] at this
         exact (Option.some.inj this).symm
-      refine (share_same C (same ▸ wide ▸ shape) fun j hj => ?_).symm
+      refine ⟨b1.trans b2, valued, C, hc', by rw [wide, shape]; exact (broadcast_right fits).2, ?_⟩
+      rw [wide, shape]
+      refine share_congr _ _ fun j hj => ?_
       rw [mul_part hc wide j (by rwa [shape])]
       exact congrArg _ exact_minusOne
   · obtain rfl := Option.some.inj rule
     obtain ⟨x, y, la, lb, hx, hy, op⟩ := binary_node at_ value
-    refine fits_two la lb hx hy (gives_binary grad (number hy) fun C hc same => ?_)
-      (gives_binary grad (number hx) fun C hc same => ?_)
+    have fits := (each_elements op).1
+    refine fits_two la lb hx hy (gives_binary grad (number hy) fun C hc => ?_)
+      (gives_binary grad (number hx) fun C hc => ?_)
       (share_still _ _) (share_still _ _) still (mul_rule op G)
-    · have back := (each_elements hc).1
-      have wide : x.shape = d.shape := broadcast_left (each_elements op).1 (by rw [← shape, ← same]; exact back)
-      refine (share_same C wide fun j hj => ?_).symm
-      rw [mul_part hc (by rw [same, wide, shape]) j (by rwa [shape]), shape]
+    · have wide : C.shape = d.shape := by
+        have := (each_elements hc).1
+        rw [shape, show (y.map Moving.value).shape = y.shape from rfl, (broadcast_right fits).1] at this
+        exact (Option.some.inj this).symm
+      refine ⟨by rw [wide]; exact (broadcast_left fits).2, ?_⟩
+      rw [wide]
+      refine share_congr _ _ fun j hj => ?_
+      rw [mul_part hc (by rw [wide, shape]) j (by rwa [shape]), shape]
       rfl
-    · have back := (each_elements hc).1
-      have wide : y.shape = d.shape := broadcast_right (each_elements op).1 (by rw [← shape, ← same]; exact back)
-      refine (share_same C wide fun j hj => ?_).symm
-      rw [mul_part hc (by rw [same, wide, shape]) j (by rwa [shape]), shape]
+    · have wide : C.shape = d.shape := by
+        have := (each_elements hc).1
+        rw [shape, show (x.map Moving.value).shape = x.shape from rfl, (broadcast_left fits).1] at this
+        exact (Option.some.inj this).symm
+      refine ⟨by rw [wide]; exact (broadcast_right fits).2, ?_⟩
+      rw [wide]
+      refine share_congr _ _ fun j hj => ?_
+      rw [mul_part hc (by rw [wide, shape]) j (by rwa [shape]), shape]
       rfl
   · obtain rfl := Option.some.inj rule
     obtain ⟨x, y, la, lb, hx, hy, op⟩ := binary_node at_ value
     obtain ⟨m, k, n, sx, sy, sd, _⟩ := matmul_elements op
     obtain ⟨y', hy', sy'⟩ := transpose_exists (x := y.map Moving.value) sy
     obtain ⟨x', hx', sx'⟩ := transpose_exists (x := x.map Moving.value) sx
-    obtain ⟨cx, hcx⟩ := matmul_exists (shape.trans sd) sy'
-    obtain ⟨cy, hcy⟩ := matmul_exists sx' (shape.trans sd)
+    obtain ⟨cx, hcx, scx⟩ := matmul_exists (shape.trans sd) sy'
+    obtain ⟨cy, hcy, scy⟩ := matmul_exists sx' (shape.trans sd)
     refine fits_two la lb hx hy ?_ ?_ (pair_still _) (pair_still _) still
       (matmul_rule op shape hy' hcx hx' hcy)
     · intro z c z' later valued h
@@ -694,7 +702,7 @@ private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool}
       obtain ⟨b2, valued, C, hc, hc'⟩ := push_step valued second
       simp only [Node.value, Tape.values_before (later.trans b1) xs _ _ grad, hk', hcx, Option.some.injEq] at hc
       subst hc
-      exact ⟨b1.trans b2, valued, _, hc', fun _ => rfl⟩
+      exact ⟨b1.trans b2, valued, _, hc', whole_pair (scx.trans sx.symm)⟩
     · intro z c z' later valued h
       obtain ⟨j, z1, first, second⟩ := run_bind h
       obtain ⟨b1, valued, K, hk, hk'⟩ := push_step valued first
@@ -704,7 +712,7 @@ private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool}
       obtain ⟨b2, valued, C, hc, hc'⟩ := push_step valued second
       simp only [Node.value, Tape.values_before (later.trans b1) xs _ _ grad, hk', hcy, Option.some.injEq] at hc
       subst hc
-      exact ⟨b1.trans b2, valued, _, hc', fun _ => rfl⟩
+      exact ⟨b1.trans b2, valued, _, hc', whole_pair (scy.trans sy.symm)⟩
   · rename_i a
     obtain ⟨x, la, hx, op⟩ := unary_node at_ value
     have inside : a < t.length := value_inside hx
@@ -717,7 +725,8 @@ private theorem contributions_fit {w : Nat} {v : Datum Rat} {active : List Bool}
     · intro z c z' later valued h
       obtain ⟨more, valued, C, hc, hc'⟩ := push_step valued h
       simp only [Node.value, Tape.values_before later xs _ _ grad, Option.bind_some] at hc
-      exact ⟨more, valued, C, hc', fun _ => (sum_rule op shape hc).symm⟩
+      have same : C.shape = x.shape := (repeat_elements (shape.trans (sum_elements op).1) hc).1
+      exact ⟨more, valued, C, hc', sum_rule op shape hc ▸ whole_pair same⟩
     · have rest := still a la x hx h
       obtain ⟨sd, element⟩ := sum_elements op
       rw [pair, sd, size, upTo, upTo, element, additive_rate.total,
@@ -789,18 +798,35 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
   unfold contribute at run
   split at run
   · obtain ⟨c, u1, first, run⟩ := run_bind run
-    obtain ⟨b1, v1, C, hC, same⟩ := gives u c u1 (.refl u) valued' first
+    obtain ⟨b0, v0, W, hW, le, whole⟩ := gives u c u1 (.refl u) valued' first
     rw [run_get] at run
-    split at run
-    case isFalse => contradiction
-    rename_i shape
-    have shape : C.shape = x.shape := by
-      rw [valued_get v1, hC, before_shapes (before.trans b1) (value_inside hx), valued_get valued,
-        towards_read xs w v hx] at shape
-      exact Option.some.inj shape
+    have sW : u1.shapes[c]?.join = some W.shape := by rw [valued_get v0, hW]; rfl
+    have sx : u1.shapes[a]?.join = some x.shape := by
+      rw [before_shapes (before.trans b0) (value_inside hx), valued_get valued, towards_read xs w v hx]
+      rfl
+    dsimp only at run
+    rw [sW, sx] at run
+    dsimp only at run
+    cases columns : reduced W.shape x.shape with
+    | none => rw [columns] at run; contradiction
+    | some ops =>
+    rw [columns] at run
+    dsimp only at run
+    have agree := unary_agrees .f32 xs rfl ops u1 v0 c W hW
+    obtain ⟨c, u2, middle, run⟩ := run_bind run
+    rw [middle] at agree
+    obtain ⟨C, adds, b0', v1, hC⟩ : ∃ C, ops.foldlM (fun x op => x.unary op) W = some C ∧ u1.Before u2 ∧
+        u2.Valued xs ∧ (u2.values xs)[c]?.join = some C := by
+      generalize ops.foldlM (fun x op => x.unary op) W = y at agree
+      cases y with
+      | none => exact agree.elim
+      | some C => exact ⟨C, rfl, agree⟩
+    obtain ⟨shape, same⟩ := reduced_pair columns le adds
+    rw [whole] at same
+    have b1 := b0.trans b0'
     have good1 := good.later b1
     -- The new gradient of a, whether there was one before or not.
-    have new : ∃ s, known' = (fun i => if i = a then some s else known i) ∧ u1.Before z ∧ z.Valued xs ∧
+    have new : ∃ s, known' = (fun i => if i = a then some s else known i) ∧ u2.Before z ∧ z.Valued xs ∧
         ∃ N, (z.values xs)[s]?.join = some N ∧ N.shape = x.shape ∧
         pair N x = amount (u.values xs) (t.values (towards xs w v)) known a + S := by
       cases k : known a with
@@ -809,7 +835,7 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
         obtain ⟨s, u2, second, run⟩ := run_bind run
         obtain ⟨rfl, rfl⟩ := run_pure second
         obtain ⟨rfl, rfl⟩ := run_pure run
-        exact ⟨c, rfl, .refl _, v1, C, hC, shape, by rw [amount_none k, same shape]; grind⟩
+        exact ⟨c, rfl, .refl _, v1, C, hC, shape, by rw [amount_none k, same]; grind⟩
       | some g =>
         rw [k] at run
         obtain ⟨s, u2, second, run⟩ := run_bind run
@@ -820,7 +846,7 @@ private theorem contribute_step {w : Nat} {v : Datum Rat} {active : List Bool} {
         obtain rfl := Option.some.inj hx'
         simp only [Node.value, Tape.values_before b1 xs _ _ hG, hC] at value
         obtain ⟨sN, sum⟩ := pair_add sG shape value
-        exact ⟨s, rfl, b2, v2, N, hN, sN, by rw [amount_known k hG hx, sum, same shape]⟩
+        exact ⟨s, rfl, b2, v2, N, hN, sN, by rw [amount_known k hG hx, sum, same]⟩
     obtain ⟨s, rfl, b2, v2, N, hN, sN, sum⟩ := new
     refine ⟨b1.trans b2, v2, ?_, fun k lt => ?_⟩
     · intro j g h

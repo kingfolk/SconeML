@@ -302,7 +302,7 @@ let numbers = [|"w",1.;"c",1.5;"s",1.;"t",0x1p-24|]
 let gradient_programs () =
   let text_of signature body = Printf.sprintf "(program (%s) %s)"
     (String.concat " " (Array.to_list (Array.map fst signature))) body in
-  let used = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
+  let used = ref 0 and repeated = ref 0 and state = Random.State.make [|91+Generated_sources.seed|] in
   let int = Random.State.int state in
   let same ?(places=V.[Host,Host]) ?options name signature source definition =
     let p = Kernel.compile F32 signature definition in
@@ -338,10 +338,21 @@ let gradient_programs () =
       [%verified fun w c s t -> let a = w*c in grad (a*s + a*t) w],[%scone fun w c s t -> let a = w*c in grad (a*s + a*t) w];
     "a value written twice",scalars,
       [%verified fun w c s t -> grad ((w*c)*s + (w*c)*t) w],[%scone fun w c s t -> grad ((w*c)*s + (w*c)*t) w]];
+  (* A bias that all rows share. Its gradient is the sum of each column, in passes as any other
+     sum, so the number of rows matters: none, one without an addition, and odd ones. *)
+  List.iter (fun rows -> List.iter (fun bias ->
+    let signature = [|"x",[|rows;3|];"target",[|rows;2|];"w",[|3;2|];"b",bias|] in
+    same ~places:configs "the gradient of a bias" signature
+      [%verified fun x target w b -> let e = matmul x w + b - target in b - 0.05*grad (sum (e*e)) b]
+      [%scone fun x target w b -> let e = matmul x w + b - target in b - 0.05*grad (sum (e*e)) b];
+    same ~places:configs "a bias on the left, used twice" signature
+      [%verified fun x target w b -> let y = matmul x w in grad (sum ((b - y)*(b*target))) b]
+      [%scone fun x target w b -> let y = matmul x w in grad (sum ((b - y)*(b*target))) b])
+    [[|2|];[|1;2|];[||];[|1|]]) [0;1;2;3;5;8];
   for index = 1 to 150 do
     let m = 1 + int 4 and n = 1 + int 4 in
-    let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|]|] in
-    let signature = Array.init (2 + int 4) (fun i -> Printf.sprintf "v%d" i,if i = 0 then shapes.(0) else shapes.(int 6)) in
+    let shapes = [|[|m;n|];[|n;m|];[|m;n|];[||];[|n;n|];[|m|];[|n|];[|1;n|]|] in
+    let signature = Array.init (2 + int 4) (fun i -> Printf.sprintf "v%d" i,if i = 0 then shapes.(0) else shapes.(int 8)) in
     (* Each value with its shape and the inputs that it uses. *)
     let pool = ref (Array.mapi (fun i (_,shape) -> shape,[i]) signature) and made = ref [] in
     let shape a = fst !pool.(a) and name a = Printf.sprintf "(var v%d)" a in
@@ -364,8 +375,16 @@ let gradient_programs () =
           (pick (fun b -> match shape b with [|k;_|] -> k = (shape a).(1) | _ -> false))
       | _ ->
         let text,f = [|"add",add;"sub",sub;"mul",mul|].(int 3) in
-        Option.iter (fun b -> append (Printf.sprintf "(%s %s %s)" text (name a) (name b)) (shape a) [a;b]
-          (fun _ nodes -> f nodes.(a) nodes.(b))) (pick (fun b -> shape b = shape a))
+        (* The other operand can be repeated, like a bias or a number. *)
+        let fits b = let s = shape a and t = shape b in
+          let more = Array.length s - Array.length t in
+          more >= 0 && (let rest = List.filteri (fun i _ -> i >= more) (Array.to_list s) in
+            let rec ones = function 1::t,_::s -> ones (t,s) | t,s -> t = s in ones (Array.to_list t,rest)) in
+        Option.iter (fun b ->
+          if shape b <> shape a then incr repeated;
+          let x,y = if int 2 = 0 then a,b else b,a in
+          append (Printf.sprintf "(%s %s %s)" text (name x) (name y)) (shape a) [a;b]
+            (fun _ nodes -> f nodes.(x) nodes.(y))) (pick fits)
     done;
     let last = Array.length !pool - 1 in
     if shape last <> [||] then total last;
@@ -390,7 +409,8 @@ let gradient_programs () =
       (V.source (text_of signature body) definition) definition
     with exn -> failwith (Printf.sprintf "random gradient %d of seed %d: %s" index Generated_sources.seed (Printexc.to_string exn))
   done;
-  require (!used > 75) (Printf.sprintf "only %d losses use the input" !used)
+  require (!used > 75) (Printf.sprintf "only %d losses use the input" !used);
+  require (!repeated > 75) (Printf.sprintf "only %d operands are repeated" !repeated)
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -428,6 +448,27 @@ let gradient_graphs () =
       let g = broadcast ~shape:[|3;1|] 1. in w - 0.05*matmul (transpose x) (g*y + g*y)];
     "the gradient for the other matrix",[%scone fun x y w -> let e = matmul x w - y in let _ = sum (e*e) in
       let g = broadcast ~shape:[|3;1|] 1. in let _ = transpose x in w - sum (matmul (g*e + g*e) (transpose w))]];
+  (* Of a bias, each way to add its columns that gives the same number without rounding, and some
+     that do not. *)
+  judge "a bias" [|"y",[|3;3|];"b",[|3|]|] [%verified fun y b -> let e = y + b in grad (sum (e*e)) b]
+    ~right:[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in sum ~axis:0 (g*e + g*e)] [
+    "the sums of the rows",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in sum ~axis:1 (g*e + g*e)];
+    "a sum for each contribution",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in sum ~axis:0 (g*e) + sum ~axis:0 (g*e)];
+    "the rows added by a product",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in
+      reshape ~shape:[|3|] (matmul (broadcast ~shape:[|1;3|] 1.) (g*e + g*e))];
+    "the sum of all elements",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in broadcast ~shape:[|3|] (sum (g*e + g*e))];
+    "the error of all rows",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|3;3|] 1. in sum ~axis:0 (g*y + g*y)]];
+  judge "a bias of one row" [|"y",[|1;3|];"b",[|3|]|] [%verified fun y b -> let e = y + b in grad (sum (e*e)) b]
+    ~right:[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|1;3|] 1. in reshape ~shape:[|3|] (g*e + g*e)] [
+    "a sum with a zero",[%scone fun y b -> let e = y + b in let _ = sum (e*e) in
+      let g = broadcast ~shape:[|1;3|] 1. in sum ~axis:0 (g*e + g*e)]];
   let scalars = Array.map (fun (x,_) -> x,[||]) numbers in
   let shared = [%verified fun w c s t -> let a = w*c in grad (a*s + a*t) w]
   and repeated = [%verified fun w c s t -> grad ((w*c)*s + (w*c)*t) w] in
@@ -458,6 +499,7 @@ let gradient_graphs () =
     [%verified fun x y w -> grad (sum (sum ~axis:0 (matmul x w - y))) w];
     [%verified fun x y w -> let e = matmul x w - y in grad (sum (e*e)) e];
     [%verified fun x y w -> let _ = y in grad (sum (x*w)) w];
+    [%verified fun x y w -> let _ = y in grad (sum (sum ~axis:1 (matmul x w) * w)) w];
     [%verified fun x y w -> let _ = y in let g = grad (sum (x*x)) x in matmul (grad (sum (g*max g 0.)) x) w]];
   (* Every number of the evidence counts, also in the backward pass. These two programs have
      no node twice, since either of two such nodes would do. *)

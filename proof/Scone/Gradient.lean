@@ -36,21 +36,39 @@ def contributions (shapes : List (Option Shape)) (g : Nat) : Node → Option (Li
   | .unary .sum a => shapes[a]?.join.map fun s => [(a, push e inputs (.unary (.broadcast s) g))]
   | _ => none
 
+-- An operand of shape t was repeated to fit an operation of shape s, like a bias that all
+-- rows share. Then the contributions to one of its elements stand in a column, and these
+-- operations add each column. The extents of t behind leading ones have to be the last ones
+-- of s. With one row there is nothing to add.
+def reduced (s t : Shape) : Option (List Unary) :=
+  let row := t.dropWhile (· == 1)
+  let rows := size (s.take (s.length - row.length))
+  let matrix := if row = [] then [rows] else [rows, size row]
+  if s = t then some []
+  else if s.drop (s.length - row.length) ≠ row then none
+  else if rows = 1 then some [.reshape t]
+  else some ((if s = matrix then [] else [.reshape matrix]) ++
+    (if row = [] then .sum else .sumAxis 0) :: (if matrix.tail = t then [] else [.reshape t]))
+
 -- The gradients that are known so far, as nodes.
 abbrev Gradients := Nat → Option Nat
 
--- Adds a contribution to the gradient of the operand a. It needs the shape of a, so an
--- operand that was repeated to fit another one has no gradient.
+-- Adds a contribution to the gradient of the operand a, in the shape of a.
 def contribute (active : List Bool) (known : Gradients) (a : Nat) (part : Build Nat) : Build Gradients :=
   if active.getD a false then do
-    let c ← part
+    let whole ← part
     let shapes := (← get).shapes
-    if shapes[c]?.join = shapes[a]?.join then do
-      let sum ← match known a with
-        | none => pure c
-        | some g => push e inputs (.binary (.each .add) g c)
-      pure fun i => if i = a then some sum else known i
-    else failure
+    match shapes[whole]?.join, shapes[a]?.join with
+    | some s, some t =>
+      match reduced s t with
+      | some ops => do
+        let c ← ops.foldlM (fun c op => push e inputs (.unary op c)) whole
+        let sum ← match known a with
+          | none => pure c
+          | some g => push e inputs (.binary (.each .add) g c)
+        pure fun i => if i = a then some sum else known i
+      | none => failure
+    | _, _ => failure
   else pure known
 
 -- The turn of node i. Without a gradient the loss does not use it.

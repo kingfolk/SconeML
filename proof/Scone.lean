@@ -7,6 +7,7 @@ import Scone.Gradient
 import Scone.Forward
 import Scone.Meaning
 import Scone.Exact
+import Scone.Columns
 import Scone.Derivative
 import Scone.Plan
 import Scone.Translation
