@@ -138,6 +138,12 @@
  (preprocess (pps ppx_scone)))
 
 (executable
+ (name state_contracts)
+ (modules state_contracts)
+ (libraries scone unix)
+ (preprocess (pps ppx_scone)))
+
+(executable
  (name digits_contracts)
  (modules digits_contracts)
  (libraries scone digits)

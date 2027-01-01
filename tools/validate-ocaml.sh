@@ -68,6 +68,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
   finish_checks
   run_check digits "$task_tests/test/digits_contracts.exe" "$SCONEML_METAL_CHECKER" ${task_mode:+"$task_mode"} &
   run_check step "$task_tests/test/step_contracts.exe" "$SCONEML_METAL_CHECKER" ${task_mode:+"$task_mode"} &
+  run_check state "$task_tests/test/state_contracts.exe" "$SCONEML_METAL_CHECKER" ${task_mode:+"$task_mode"} &
   run_check trust python3 "$task_root/bindings/ocaml/test/check_trust.py" \
     --tests "$task_tests/test/trust_contracts.exe" "$SCONEML_METAL_CHECKER" \
     ${task_mode:+"$task_mode"}

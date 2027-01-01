@@ -179,6 +179,14 @@ values of the program for the inputs of the host and for the state that the acce
 or are rejected can be between them. [What the proofs assume](trusted-base.md#steps-with-a-state) says what this needs
 from the runtime.
 
+The test `state_contracts` trains three models with the program above for 200 steps. It runs only programs with a
+proof, and another process runs the ordinary program. The loss, the weights, the bias and both velocities have the same
+bits after each step, with maps and sums on the host and on Metal in all four combinations, and with and without `~fuse` and
+`~reuse`. In another run on Metal the host reads the state only after the last step. The events show that it wrote the state
+once, before the first step, and that after this each step copied only its batch and its loss. The checker accepts the
+evidence of all 200 steps as one list, and rejects it without one of the steps, with two of them swapped, or with a step that
+takes an older state.
+
 Steps of one state run one after another. Two states of one plan do not share memory, and `execute_all` still takes all
 inputs from the host.
 

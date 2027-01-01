@@ -20,6 +20,8 @@
   proven that each step uses the state that the last accepted step computed. All parts of the state move on together
   after the verdict of the checker. After a failed step the state is as it was before. The list of assumptions has a new one, about
   [the numbers of such buffers](docs/trusted-base.md#the-assumptions).
+  In the tests, 200 steps with a bias and momentum have the bits of the ordinary program in all five results, for all
+  ways to place the work on the CPU and the GPU.
 - In C, `sconeml_queue_trace_keep` takes buffers out of a finished trace, so that a later one can use their contents.
 - The evidence has a new protocol, `scone14`, since it names the slot and the shape of each result. The checker belongs to
   one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.3.0.
