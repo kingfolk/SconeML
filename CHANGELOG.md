@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0 (in development)
+
+Nothing yet.
+
 ## 1.3.0 (2027-01-01)
 
 A [checked program](docs/verified-plans.md#state-on-the-device) can now train a linear model with a bias and momentum. One
