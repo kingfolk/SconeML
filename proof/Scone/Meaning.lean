@@ -88,6 +88,20 @@ private theorem eval_mono (D : Domain Build β) (n : Nat) (env : Scope β) (p : 
       rw [run_bind] at h ⊢
       obtain ⟨y, u, hy, h⟩ := h
       exact ⟨y, u, ih _ _ _ _ hy, h⟩
+    | grads ys loss xs body =>
+      unfold Term.eval at h ⊢
+      dsimp only at h ⊢
+      split at h
+      · rename_i fits
+        rw [if_pos fits, run_bind]
+        rw [run_bind] at h
+        obtain ⟨y, u, hy, h⟩ := h
+        rw [run_bind] at h
+        obtain ⟨ws, u', hw, h⟩ := h
+        rw [run_bind] at h
+        obtain ⟨gs, u'', hg, h⟩ := h
+        exact ⟨y, u, ih _ _ _ _ hy, run_bind.mpr ⟨ws, u', hw, run_bind.mpr ⟨gs, u'', hg, ih _ _ _ _ h⟩⟩⟩
+      · contradiction
 
 -- A larger number gives the same graph.
 theorem Program.graph_mono (p : Program) (m n : Nat) (le : m ≤ n) (e : Element) (inputs : List Shape) (g : Graph)

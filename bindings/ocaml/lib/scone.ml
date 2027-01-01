@@ -1616,7 +1616,8 @@ module Verified = struct
 
   (* The builder has gradients of all operations, and the definition in Lean those of a few. *)
   let explain checker text signature =
-    let gradient = List.exists (String.starts_with ~prefix:"grad ") (String.split_on_char '(' text) in
+    let gradient = List.exists (fun part -> List.exists (fun prefix -> String.starts_with ~prefix part)
+      ["grad ";"grads "]) (String.split_on_char '(' text) in
     let inputs = String.concat "," (Array.to_list (Array.map (fun (_,shape) -> shape_text shape) signature)) in
     if gradient then match answer (Unix.realpath checker) "graph" ["graph";text;"f32;" ^ inputs] with
       | "no graph" -> invalid_arg

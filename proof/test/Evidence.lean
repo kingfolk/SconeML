@@ -14,6 +14,8 @@ private def q : Program := ⟨["x", "s"],
 #guard Program.text ⟨["x"], .unary (.sum (some (-1)) true) (.unary (.sum none true)
     (.unary (.sum (some 2) false) (.var "x")))⟩ ==
   "(program (x) (sum (-1) keep (sum keep (sum (2) (var x)))))"
+#guard Program.text ⟨["w", "b"], .grads ["dw", "_"] (.grad (.var "w") "b") ["w", "b"] (.var "dw")⟩ ==
+  "(program (w b) (grads (dw _) (grad (var w) b) (w b) (var dw)))"
 #guard Graph.text ⟨.i32, [[2, 3]], 1, [.input 0, .unary (.sumAxis 1) 0]⟩ == "i32;2x3;1;0:0,6:0:1"
 #guard Graph.text ⟨.i32, [[2, 3], [1]], 3, [.input 0, .unary (.transpose [1, 0]) 0,
   .unary (.reshape [6]) 1, .unary (.broadcast [4, 6]) 2, .unary (.reshape []) 9]⟩ ==

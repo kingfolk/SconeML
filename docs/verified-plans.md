@@ -49,7 +49,7 @@ evaluates the path or the plan. `Verified.run plan x` is short for a program wit
 | Part | Accepted |
 | --- | --- |
 | inputs | up to 64 tensors with up to 8 axes, given by name, all of i32 or all of f32 |
-| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. [`grad`](#gradients) of an f32 number for one input |
+| operations | constants, `+`, `-`, `*`, `min` and `max` of two tensors, `matmul` of two matrices (f32 only), `sum` of all elements or along one axis, `transpose`, `reshape` and `broadcast`, in any combination. [`grad`](#gradients) of an f32 number for one or more inputs |
 | graph | up to 256 nodes with one result |
 | plan | up to 128 stages and 65 buffers |
 
@@ -208,6 +208,8 @@ What is accepted:
 
 - The loss is an f32 number without axes. The name is that of an input, also through `let w' = w` or
   the parameter of a function.
+- Several gradients of a loss come from one pass, and each gets a name: `let dw, db = grad loss (w, b) in`. Other
+  tuples have no meaning in a checked program.
 - Between the input and the loss are only `+`, `-`, `*`, `sum` of all elements and `matmul`. An operand with the
   input in it can be [repeated](gradients.md#an-operand-that-was-repeated) for all rows, such as the bias in
   `matmul x w + b`. What does not depend on the input can have any operation of checked programs.
@@ -220,7 +222,8 @@ For other gradients `compile_source` raises `Invalid_argument` with this list. T
 The [definition](gradients.md#the-definition-in-lean) says which nodes the gradient has and in which order the
 contributions are added. The checker builds these nodes itself and looks for each of them in the graph. So
 it rejects a graph without one of the contributions, with a matrix in the place of its transpose, or with two
-contributions in another order, which can change the last bit. It is [proven](gradients.md#what-is-proven-about-it)
+contributions in another order, which can change the last bit. It also rejects one that gives the gradients of two
+inputs of equal shape in the wrong order. It is [proven](gradients.md#what-is-proven-about-it)
 that these nodes compute the derivatives if nothing is rounded.
 
 Each run is checked by itself: for the weights that it gets, it returns the bits that the text means. The
@@ -272,7 +275,7 @@ at zero, adds `a[i; k] * b[k; j]` for ascending `k`, and then zero.
 `[%verified fun x y -> ...]` accepts a part of [`[%scone]`](ocaml-ppx.md): literals,
 `+`, `-`, `*`, `min a b`, `max a b`, `matmul`, `sum`, `transpose`, `reshape`, `broadcast`,
 `let ... and ... in` with single names, local functions of unlabelled parameters, and
-[`grad loss w`](#gradients) for one name. Axes and
+[`grad loss w`](#gradients) for one name, or `let dw, db = grad loss (w, b) in` for several. Axes and
 shapes are part of the text, so they are literals: `sum ~axis:1 ~keep:true x`, `transpose ~axes:[|1;0|] x`,
 `reshape ~shape:[|2;-1|] x`. As in `[%scone]`, axes can count from the end, one extent of a new
 shape can be `-1`, `transpose x` reverses all axes, and `~keep:true` leaves an axis with one
@@ -298,6 +301,7 @@ counts for a gradient is which results are shared, and the order of the operatio
   Writing `w * c` twice gives two.
 - Each call of a local function adds the nodes of its body again.
 - `grad loss w` adds the nodes of the [reverse pass](gradients.md#the-definition-in-lean) after those of the loss.
+  For several inputs it is still one pass.
 
 The rules for names are those above, by the same definition. `Program.graph_eval` proves for all inputs that
 the graph of a program without `grad` has the value of the text, and that there is a graph whenever there is a value. The checker prints
@@ -344,7 +348,7 @@ them leads to a rejection. The binding also requires that the inputs of the plan
 names of the text in the same order, since `Verified.execute` finds inputs by name.
 
 What remains trusted is the OCaml parser and
-[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 110 lines that write each form
+[ppx_source.ml](../bindings/ocaml/ppx/ppx_source.ml), about 130 lines that write each form
 of the syntax tree down. They change nothing but the spelling of literals: an f32 literal becomes
 the bits of its number. `Verified.compile` takes a graph that was built
 in another way. Its evidence has an empty source, and its results are those of the graph.
@@ -371,7 +375,7 @@ a leading zero, are rejected. Use the matching checker for each binding: the pro
 
 Other forms of the source are `(f32 3f000000)` for `0.5`, `(sub a b)`, `(minimum a b)`, `(maximum a b)`, `(matmul a b)`, `(sum a)`,
 `(sum (1) a)`, `(sum (1) keep a)`, `(transpose a)`, `(transpose (1 0) a)`, `(reshape (2 -1) a)`,
-`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)` and `(grad loss x)`.
+`(broadcast (2 3) a)`, `(let ((x a) (y b)) body)`, `(fun f (x y) body rest)`, `(call f a b)`, `(grad loss x)` and `(grads (dw db) loss (w b) body)`.
 After the type, the graph comes from `sconeml_program_i32_graph` or `sconeml_program_f32_graph`
 and fits in `SCONEML_I32_GRAPH_CAPACITY` bytes. The fields of a stage are decimal numbers
 separated by colons.

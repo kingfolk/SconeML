@@ -41,7 +41,7 @@ def Term.direct : Term → Bool
   | .bind bs body => bindingsDirect bs && body.direct
   | .define _ _ body rest => body.direct && rest.direct
   | .call _ args => argumentsDirect args
-  | .grad .. => false
+  | .grad .. | .grads .. => false
 def bindingsDirect : List (String × Term) → Bool
   | [] => true
   | (_, a) :: bs => a.direct && bindingsDirect bs
@@ -213,6 +213,7 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
       have found := find_related rel x
       unfold Term.eval
       dsimp only
+      unfold valueOf
       generalize find x env = a at found
       generalize find x env' = b at found
       match a, b, found with
@@ -286,6 +287,7 @@ theorem eval_agrees (e : Element) (args : List (Datum α)) (is : Element.of α =
             (direct_values _ _ outside) _ simple
         · trivial
     | grad loss x => simp [Term.direct] at direct
+    | grads ys loss xs body => simp [Term.direct] at direct
 
 private theorem start_length (inputs : List Shape) : (start inputs).length = inputs.length := by simp [start]
 

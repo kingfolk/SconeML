@@ -1,7 +1,7 @@
 import Scone.Tape
 
-/- What `grad loss w` means: the nodes that are added to the graph to compute the
-derivatives of one number with respect to each element of an input. This is a part of the
+/- What `grad loss (w, b)` means: the nodes that are added to the graph to compute the
+derivatives of one number with respect to each element of some inputs. This is a part of the
 definition of the language. Derivative.lean proves that these nodes compute the derivatives
 if nothing is rounded. With f32 numbers each of them rounds, so their bits depend on which
 nodes there are and on the order of the additions, and both are fixed here.
@@ -14,9 +14,9 @@ namespace Scone
 def one : Word := 0x3f800000       -- 1.
 def minusOne : Word := 0xbf800000  -- -1.
 
--- Which nodes use the input w, directly or not. No others get a gradient.
-def depends (w : Nat) (nodes : List Node) : List Bool :=
-  scan (fun before n => n == .input w || n.operands.any fun a => before.getD a false) [] nodes
+-- Which nodes use one of the inputs ws, directly or not. No others get a gradient.
+def depends (ws : List Nat) (nodes : List Node) : List Bool :=
+  scan (fun before n => ws.any (n == .input ·) || n.operands.any fun a => before.getD a false) [] nodes
 
 section
 variable (e : Element) (inputs : List Shape)
@@ -80,25 +80,31 @@ def visit (active : List Bool) (known : Gradients) (i : Nat) : Build Gradients :
     | none => failure
   | _, _, _ => pure known
 
--- The gradient of a scalar with respect to input w, as a node of the shape of w. If the
--- loss does not use w, all of its elements are zero. The inputs are the first nodes, and
--- give nothing to others.
-def gradient (loss w : Nat) : Build Nat := do
+-- The gradient of input w after the pass. If the loss does not use w, all of its elements
+-- are the node z, a zero.
+def answer (known : Gradients) (z w : Nat) : Build Nat := do
   let shapes := (← get).shapes
-  match shapes[w]?.join with
-  | none => failure
-  | some s =>
-    if e = .f32 ∧ w < inputs.length ∧ shapes[loss]?.join = some [] then do
-      let active := depends w ((← get).nodes.take (loss+1))
-      let first ← push e inputs (.constant one)
-      let turns := ((List.range (loss+1)).drop inputs.length).reverse
-      let known ← turns.foldlM (visit e inputs active) fun i => if i = loss then some first else none
-      match known w with
-      | some g => pure g
-      | none =>
-        let zeros ← push e inputs (.constant 0)
-        if s = [] then pure zeros else push e inputs (.unary (.broadcast s) zeros)
-    else failure
+  match known w, shapes[w]?.join with
+  | some g, _ => pure g
+  | none, none => failure
+  | none, some s => if s = [] then pure z else push e inputs (.unary (.broadcast s) z)
+
+-- The zero that all inputs without influence share, if there is such an input.
+def zeroFor (known : Gradients) (ws : List Nat) : Build Nat :=
+  if ws.all fun w => (known w).isSome then pure 0 else push e inputs (.constant 0)
+
+-- The gradients of a scalar with respect to the inputs ws, as nodes of their shapes. One pass
+-- gives all of them. The inputs are the first nodes, and give nothing to others.
+def gradient (loss : Nat) (ws : List Nat) : Build (List Nat) := do
+  let shapes := (← get).shapes
+  if e = .f32 ∧ (∀ w ∈ ws, w < inputs.length) ∧ shapes[loss]?.join = some [] then do
+    let active := depends ws ((← get).nodes.take (loss+1))
+    let first ← push e inputs (.constant one)
+    let turns := ((List.range (loss+1)).drop inputs.length).reverse
+    let known ← turns.foldlM (visit e inputs active) fun i => if i = loss then some first else none
+    let z ← zeroFor e inputs known ws
+    ws.mapM (answer e inputs known z)
+  else failure
 end
 
 end Scone

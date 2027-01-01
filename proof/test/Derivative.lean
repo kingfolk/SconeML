@@ -12,7 +12,7 @@ private def datum (s : Shape) (xs : List Rat) : Datum Rat := tabulate s fun cs =
 private def value (p : Program) (args : List (Datum Rat)) : Option (List Rat) := do
   return (← (← p.graph 32 .f32 (args.map Datum.shape)).eval args).elements
 private def rate (p : Program) (args : List (Datum Rat)) (w : Nat) (r : Datum Rat) : Option Rat := do
-  return (readZero (← p.eval 32 (towards args w r)).elements 0).rate
+  return (readZero (← p.eval 32 (towards args [w] fun _ => r)).elements 0).rate
 
 -- With e = x w - y, the loss sum (e * e) has the gradient 2 (transpose x) e. Here e is
 -- (-7/6, 1/6, 3/2).
@@ -37,6 +37,20 @@ private def batch := [datum [3, 2] [1, 2, 3, 4, 5, 6], datum [3, 2] [1, 0, -1, 2
 #guard rate (lossOf id) batch 3 (datum [2] [3, -6]) == (value (lossOf (.grad · "b")) batch).map fun g => 3 * g.getD 0 0 - 6 * g.getD 1 0
 -- The errors of the first column are 7/4, 27/4 and 35/4.
 #guard (value (lossOf (.grad · "b")) batch).map (·.getD 0 0) == some (69/2)
+
+-- Both gradients of one pass are those of two passes. If w and b move together, each element
+-- at a rate of its own, the loss changes at the sum of what both gradients say.
+private def both (result : Term) := lossOf fun l => .grads ["dw", "db"] l ["w", "b"] result
+#guard value (both (v "dw")) batch == value (lossOf (.grad · "w")) batch
+#guard value (both (v "db")) batch == value (lossOf (.grad · "b")) batch
+private def rates : Nat → Datum Rat := fun i => if i = 2 then datum [2, 2] [1, -2, 1/3, 4] else datum [2] [3, -6]
+private def together (ws : List Nat) : Option Rat := do
+  return (readZero (← (lossOf id).eval 32 (towards batch ws rates)).elements 0).rate
+#guard together [2, 3] == (do
+  let dw ← value (both (v "dw")) batch
+  let db ← value (both (v "db")) batch
+  return dw.getD 0 0 - 2 * dw.getD 1 0 + dw.getD 2 0 / 3 + 4 * dw.getD 3 0 + 3 * db.getD 0 0 - 6 * db.getD 1 0)
+#guard together [2, 3] == (do return (← together [2]) + (← together [3])) && together [2, 3] != together [2]
 
 -- Without rounding it does not matter whether w * c is shared or written twice.
 private def shared : Program := ⟨["w", "c", "s", "t"], .bind [("a", mul (v "w") (v "c"))]
