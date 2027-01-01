@@ -1025,6 +1025,44 @@ for old, new in [('3:1:4:2:2:0', '3:2:4:1:2:0'), ('3:1:4:2:2:0', '4:2:3:1:2:0'),
                  ('w:1:8,w:2:4', 'w:2:4,w:1:8'), ('w:2:4', 'w:2:8'), ('w:2:4,', '')]:
     mutate(run, 1, old, new)
 
+# The host goes on while the device works. The device computes x * y and x + y, and the host s - 1. Then the
+# host adds 1 to x * y. It waits only for what it uses, and for all work before it reads the results.
+beside = plan('3,3,3;4,6,8;0:0,0:1,0:2,4:0:1,2:0:1,1:4294967295,2:2:5,1:1,2:3:7', '4,5,6', '3,3,3', [
+    ('0:3:1:3:3:3:0:1:0:0:1:0', kernel([3, 3], 3, f'(mul {load()} {load(1)})')),
+    ('0:4:1:4:3:3:0:1:0:0:1:0', kernel([3, 3], 3, f'(add {load()} {load(1)})')),
+    ('0:6:0:5:3:3:0:3:2:0', f'host i32 3 (add {load()} (i32 -1))'),
+    ('0:8:0:6:3:3:0:3:3:1', f'host i32 3 (add {load()} (i32 1))')])
+events = (memory(7) + 'w:0:12,w:1:12,w:2:12,g:4:3:1:1:1:32:1:1:0:0:1:0,g:8:4:1:1:1:32:1:1:0:0:1:0,'
+          'r:2:12:0,w:5:12,c:4,r:3:12:4,w:6:12,c:8,r:4:12:8,r:5:12:0,r:6:12:0,s,' + ','.join(f'd:{k}' for k in range(7)))
+run = ['queue', events] + beside
+check(run)
+for old, new in [  # it can also wait longer, as in version 1.4
+        ('r:2:12:0,w:5:12,c:4,', 'c:4,r:2:12:0,w:5:12,'), ('r:2:12:0,w:5:12,c:4,', 'r:2:12:0,c:4,w:5:12,'),
+        ('r:3:12:4,w:6:12,c:8,', 'c:8,r:3:12:4,w:6:12,'), ('r:3:12:4,w:6:12,c:8,', 'r:3:12:4,c:8,w:6:12,')]:
+    assert old in events
+    check(['queue', events.replace(old, new)] + beside)
+for old, new in [
+        ('c:4,', ''), ('c:8,', ''), ('c:4,r:3:12:4', 'r:3:12:4,c:4'), ('c:8,r:4:12:8', 'r:4:12:8,c:8'),
+        ('c:4', 'c:8'), ('c:4,r:3:12:4,w:6:12,c:8', 'c:8,r:3:12:4,w:6:12,c:4'), ('c:8', 'c:4'), ('c:8', 'c:8,c:8'),
+        ('r:3:12:4', 'r:3:12:8'), ('r:3:12:4', 'r:3:12:0'), ('r:4:12:8', 'r:4:12:4'), ('r:2:12:0', 'r:2:12:4'),
+        ('c:8,r:4:12:8,r:5:12:0,r:6:12:0', 'r:5:12:0,c:8,r:4:12:8,r:6:12:0'), ('g:8', 'g:4'), ('g:8', 'g:3'),
+        ('r:2:12:0,w:5:12', 'w:5:12,r:2:12:0'), ('w:5:12', 'w:3:12'), ('w:5:12', 'w:0:12'),
+        ('c:4', 'd:2,c:4'), ('s,d:0', 'd:0,s')]:
+    mutate(run, 1, old, new)
+# The stages x + 1 on the host, its product with y on the device, and y + 1 on the host, in the slot of x + 1. The
+# device must have read that slot before.
+reused = plan('3,3;4,5;0:0,0:1,1:1,2:0:2,4:3:1,2:1:2', '3,2', '3,3', [
+    ('0:3:0:2:3:3:0:3:0:0', f'host i32 3 (add {load()} (i32 1))'),
+    ('0:4:1:3:3:3:0:1:2:1:1:0', kernel([3, 3], 3, f'(mul {load()} {load(1)})')),
+    ('0:5:0:2:3:3:0:3:1:0', f'host i32 3 (add {load()} (i32 1))')])
+events = (memory(4) + 'w:0:12,w:1:12,r:0:12:0,w:2:12,g:4:3:1:1:1:32:1:1:2:0:1:0,r:1:12:0,c:4,w:2:12,'
+          'r:3:12:4,r:2:12:0,s,d:0,d:1,d:2,d:3')
+run = ['queue', events] + reused
+check(run)
+check(['queue', events.replace('r:1:12:0,c:4,', 'c:4,r:1:12:0,')] + reused)
+for old, new in [('c:4,w:2:12', 'w:2:12,c:4'), ('c:4,', ''), ('r:1:12:0,c:4,w:2:12,r:3:12:4', 'r:1:12:0,w:2:12,r:3:12:4,c:4')]:
+    mutate(run, 1, old, new)
+
 # The longest plan with the most slots: x + 1 + ... + 1. The check of a long trace
 # must not take long (see the time limit in check).
 length = 128

@@ -55,10 +55,18 @@ private def parts (k : Nat) : Range := ⟨6*k, 6⟩
 private def both : List Precision := [.full, .full]
 private def elements (m : Flat (Cell α)) [DecidableEq α] (places : List Nat) : Option (List α) :=
   places.mapM fun i => m.element .full (2*i)
+-- One stage alone, where the turns say which thread goes on. After each turn all threads are in a table,
+-- so that the interpreter does not go through all earlier turns to find one.
+private def alone (m : Flat α) (count : Nat) (thread : Nat → Thread α) (turns : List Nat) : Option (Flat α) := do
+  let last ← turns.foldlM (fun (s : Shared α) i => do
+    let s ← s.step (fun _ _ _ _ => true) (0, i)
+    return { s with stages := s.stages.map fun w =>
+      let all := ((List.range w.count).map w.thread).toArray
+      { w with thread := fun j => all.getD j .undefined } }) ⟨m, [⟨count, thread⟩]⟩
+  if last.ended 0 then some last.memory else none
 private def add : Shader := ⟨both, 2, .value (.arith .add (.load 0 .thread) (.load 1 .thread))⟩
 private def out (id capacity : Nat) := words <|
-  (Threads.run ⟨memory, 1, fun _ => add.thread (t := .i32) parts ⟨12, capacity⟩ 1 id⟩
-    (List.replicate 6 0)).bind (elements · [6, 7, 8])
+  (alone memory 1 (fun _ => add.thread (t := .i32) parts ⟨12, capacity⟩ 1 id) (List.replicate 6 0)).bind (elements · [6, 7, 8])
 #guard out 1 4 == some [99, 12, 99]
 #guard out 2 4 == some [99, 99, 99]
 #guard out 1 3 == none
@@ -67,7 +75,8 @@ private def out (id capacity : Nat) := words <|
 -- A loop adds one load for each value of its counter. Without a loop there is none.
 private def row (guard terms : Word) : Shader := ⟨[.full], guard, .sums .full terms [⟨.load 0 .term, .thread, none⟩]⟩
 private def sums (s : Shader) := words <|
-  (s.run (t := .i32) parts ⟨12, 6⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate s.accesses 0) memory).bind
+  let work := s.work (t := .i32) parts ⟨12, 6⟩ ⟨1, 1, 1, 1, 1, 1⟩
+  (alone memory work.count work.thread (List.replicate s.accesses 0)).bind
     (elements · [6, 7])
 #guard sums (row 1 3) == some [3, 99]
 #guard sums (row 1 0) == some [0, 99]
@@ -90,7 +99,7 @@ private def scaled : Shader :=
 #guard scaled.statements .f32 ==
   "    a2[global_id.x] = ((a0[global_id.x] * as_type<float>((1056964608u + (group_count.y - 1u)))) + a1[global_id.x]);\n"
 private def one (s : Shader) (rows id : Nat) :=
-  (Threads.run ⟨names, 1, fun _ => s.thread (t := .f32) parts ⟨12, 6⟩ rows id⟩ (List.replicate 6 0)).bind (elements · [6, 7, 8])
+  (alone names 1 (fun _ => s.thread (t := .f32) parts ⟨12, 6⟩ rows id) (List.replicate 6 0)).bind (elements · [6, 7, 8])
 #guard one scaled 1 1 == some [old, add_ (mul_ (a_ 1) (.word 0x3f000000)) (b_ 1), old]
 #guard one (row 1 2) 1 0 == some [add_ (add_ (add_ zero (a_ 0)) (a_ 1)) zero, old, old]
 
@@ -118,19 +127,10 @@ private def product (columns groups : Nat) : Stage :=
 #guard (List.range 15).map (tileOwner 3) == [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 8, 8, 9]
 #guard ((product 3 1).step.lanes (product 3 1).formula).length == 8
 
--- `Threads.run`, with all threads in a table after each turn. So the interpreter does not go
--- through all earlier turns to find a thread.
-private def quick (s : Threads α) (turns : List Nat) : Option (Flat α) := do
-  let last ← turns.foldlM (fun s i => do
-    let s ← s.step i
-    let all := ((List.range s.count).map s.thread).toArray
-    return { s with thread := fun j => all.getD j .undefined }) s
-  Threads.run last []
-
 private def factor (i : Nat) : Word := if i < 16 then BitVec.ofNat 32 (i*i + 1) else 77
 private def factors : Flat (Cell Word) := fun a => .word (a % 2 == 1) (factor (a/2))
 private def multiplied (s : Shader) (order : List Nat) := words <|
-  (quick ⟨factors, 32, s.thread (t := .i32) (fun k => ⟨20*k, 20 - 8*k⟩) ⟨32, 30⟩ 1⟩ order).bind
+  (alone factors 32 (s.thread (t := .i32) (fun k => ⟨20*k, 20 - 8*k⟩) ⟨32, 30⟩ 1) order).bind
     (elements · ((List.range 16).map (16 + ·)))
 private def tiled := shader .i32 (product 3 1)
 private def expected : List Word :=
@@ -164,8 +164,8 @@ private def widened : Shader := ⟨[.half, .full], 3, .value (.arith .add (.wide
 -- 2049 and 2051 are ties, and 65520 becomes infinite, also if the compiler leaves out the conversion of it.
 private def mixed : Flat (Cell F32) := fun a => .word (a % 2 == 1)
   (.word ([0x45001000, 0x45003000, 0x477ff000, 0x3f800000, 0xbf800000, 0x3f800000].getD (a/2) 0))
-private def halves (device : Device) (length : Nat := 3) := (@Threads.run _ ⟨mixed, 3, fun id =>
-  @Shader.thread .f32 device narrowed parts ⟨12, length⟩ 1 id⟩ ((List.replicate 6 [2, 0, 1]).flatten))
+private def halves (device : Device) (length : Nat := 3) := (alone mixed 3 (fun id =>
+  @Shader.thread .f32 device narrowed parts ⟨12, length⟩ 1 id) ((List.replicate 6 [2, 0, 1]).flatten))
 #guard (halves ideal).bind (fun m => [12, 13, 14].mapM (m.element .half)) ==
   some [.word 0x45000000, .word 0xc5004000, .word 0x7f800000]
 #guard (halves lazy).bind (fun m => [12, 13, 14].mapM (m.element .half)) ==
@@ -177,7 +177,7 @@ private def sum_ : Expr (.data .full) := .arith .mul (.widen (.load 0 .term)) (.
 private def summed : Shader := ⟨[.half, .half], 1, .sums .half 3 [⟨sum_, .thread, none⟩]⟩
 private def half_ (xs : List Word) : Flat (Cell F32) := fun a => .half (.word (xs.getD a 0x3f800000))
 private def total (device : Device) (xs : List Word) : Option F32 :=
-  (@Shader.run .f32 device summed parts ⟨12, 1⟩ ⟨1, 1, 1, 1, 1, 1⟩ (List.replicate summed.accesses 0) (half_ xs)).bind
+  (alone (half_ xs) 1 (@Shader.thread .f32 device summed parts ⟨12, 1⟩ 1) (List.replicate summed.accesses 0)).bind
     (·.element .half 12)
 #guard summed.body.type == Precision.half
 #guard ((summed.statements .f32).splitOn "k_to_half(").length == 2
@@ -186,12 +186,12 @@ private def total (device : Device) (xs : List Word) : Option F32 :=
 #guard [ideal, lazy].all fun device => total device [0x477fe000, 0x42000000, 0] == some (.word 0x7f800000)
 -- Nothing else can load them, and the other shader takes no f32 numbers.
 #guard (halves ideal).bind (·.element .full 12) == none
-private def back (m : Flat (Cell F32)) (first : Nat) := (@Threads.run _ ⟨m, 3, fun id =>
-  @Shader.thread .f32 ideal widened (fun k => if k = 0 then ⟨first, 3⟩ else ⟨0, 6⟩) ⟨16, 6⟩ 1 id⟩
+private def back (m : Flat (Cell F32)) (first : Nat) := (alone m 3 (fun id =>
+  @Shader.thread .f32 ideal widened (fun k => if k = 0 then ⟨first, 3⟩ else ⟨0, 6⟩) ⟨16, 6⟩ 1 id)
     ((List.replicate 6 [0, 1, 2]).flatten)).bind (elements · [8, 9, 10])
 #guard ((halves ideal).bind (back · 12)) == some [.word 0x45800800, .word 0xbf800000, .word 0x7f800000]
 #guard ((halves ideal).bind (back · 6)) == none
 #guard back mixed 12 == none
 
-/-- info: 'Scone.Metal.run_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_sound
+/-- info: 'Scone.Metal.work_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms work_sound

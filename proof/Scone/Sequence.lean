@@ -40,7 +40,7 @@ def checkSequence (q : Option Program) (g : Graph) (p : Plan) (code sources : Li
 structure Run (t : Element) where
   events : List Event
   held : Nat → Held
-  turns : Nat → List Nat
+  turns : List (Nat × Nat)           -- which thread of which stage goes on next
   success : Nat → Bool
   host : List (Datum t.Number)       -- for all inputs, but those of the state are not used
   memory : Flat (Cell t.Number)      -- before the run
@@ -55,13 +55,16 @@ def Marked (contents : Nat → Flat (Cell α)) (l : Layout) (m : Flat (Cell α))
 
 def Run.layout (r : Run t) : Layout := Scone.layout (blocks r.events)
 
+-- What the host waited for.
+def Run.seen (r : Run t) (stages : List Stage) : List (List Nat) :=
+  observed stages r.host.length (accesses r.events)
+
 -- The run took place as the plan says, and the numbers in its events are true. Between two
 -- runs nothing is said about the memory, except that a number stands for the same data.
 structure Run.Happened [Device] (r : Run t) (p : Plan) (stages : List Stage) (feed : Feed)
     (contents : Nat → Flat (Cell t.Number)) : Prop where
   printed : Printed t r.held stages 1
-  complete : Complete t r.turns stages 1
-  finished : perform stages r.held r.turns r.layout r.success ((r.events.filterMap Event.taken).map Prod.fst)
+  finished : perform stages r.held r.turns r.layout (r.seen stages) r.success ((r.events.filterMap Event.taken).map Prod.fst)
     (feed.others p.results) r.host r.memory = some (r.after, r.results)
   taken : Marked contents r.layout r.memory (r.events.filterMap Event.taken)
   kept : Marked contents r.layout r.after (r.events.filterMap Event.kept)
@@ -201,7 +204,7 @@ theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Pl
   obtain ⟨e, means, same⟩ := source_sound g q h.1.1.1 _ accepts
   obtain rfl := Option.some.inj (value.symm.trans same)
   obtain ⟨_, _, _, trace⟩ := validated_run g p code feed before _ h.1.1.2
-  obtain ⟨fits, _, new, _, _, taken, kept⟩ := audit_sound trace
+  obtain ⟨fits, _, new, _, _, _, taken, kept⟩ := audit_sound trace
   have numbers : feed.numbers (accesses r.events) = feed.numbers r.events := by
     rw [Feed.numbers, accesses_marks Event.kept (by intros; rfl), Feed.numbers]
   rw [accesses_marks _ (by intros; rfl)] at taken kept
@@ -210,7 +213,7 @@ theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Pl
     zip_fst _ _ _ old.length
   have start := happened.finished
   rw [taken] at start
-  have run : perform stages r.held r.turns r.layout r.success ((feed.given before).map Prod.fst)
+  have run : perform stages r.held r.turns r.layout (r.seen stages) r.success ((feed.given before).map Prod.fst)
       (feed.others p.results) (feed.place state r.host) r.memory = some (r.after, r.results) := by
     rw [← start]
     unfold perform
@@ -221,7 +224,7 @@ theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Pl
     cases found : (feed.inputs.zip state).lookup i with
     | none => simp
     | some e => exact absurd (List.mem_map_of_mem (lookup_mem _ _ _ found)) other
-  have right := (sound r.held r.turns r.success r.memory happened.printed happened.complete (by
+  have right := (sound r.held r.success r.memory happened.printed (by
     intro x hx d hd room
     refine ⟨room, fun i hi => ?_⟩
     obtain ⟨e, found, same⟩ := lookup_state old feed.inputs fits.1 x hx
@@ -229,7 +232,9 @@ theorem next_sound [Device] (q : Program) (g : Graph) [Rounds g.element] (p : Pl
     obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp hd
     simp only [Option.getD_some] at hi room ⊢
     rw [← same i hi]
-    exact marked_element _ _ _ _ _ i (happened.taken x (by rw [taken]; exact hx)) room hi)).1 _ run
+    exact marked_element _ _ _ _ _ i (happened.taken x (by rw [taken]; exact hx)) room hi)).1 r.turns _ (by
+      have count : r.host.length = g.inputs.length := by rw [← shapes, List.length_map]
+      rwa [Run.seen, count] at run)
   have count : ds.length = p.results.length := by simpa using congrArg List.length results
   have present : ∀ x ∈ feed, ∃ r d, p.results[x.2]? = some r ∧ ds[x.2]? = some d ∧
       g.inputs[x.1]? = some d.shape := by
