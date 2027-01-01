@@ -3,13 +3,13 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.2.0 (in development)
+## Version 1.2.0
 
-The aim is to check one training step from its OCaml text to the new weights. Take the linear
+This version checks one training step from its OCaml text to the new weights. Take the linear
 model in the [Readme](../Readme.md) and return only the updated weights. In 1.1
 [`Verified.compile`](verified-plans.md#source-programs) can check the resulting graph **after**
 [`grad`](gradients.md) has built it. It cannot tell whether that graph computes the gradient
-the program asked for. In 1.2 the checker should accept this source and check that step too.
+the program asked for. In 1.2 the checker accepts this source and checks that step too.
 
 ```ocaml
 let step = [%verified fun x target w ->

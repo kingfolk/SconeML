@@ -12,7 +12,7 @@ where programs and kernels run on the CPU only.
 With opam and a switch with OCaml 5.4 or later:
 
 ```sh
-opam pin add --no-action https://github.com/kingfolk/SconeML/releases/download/v1.1.0/sconeml-1.1.0-macos-arm64.tar.xz
+opam pin add --no-action https://github.com/kingfolk/SconeML/releases/download/v1.2.0/sconeml-1.2.0-macos-arm64.tar.xz
 opam install sconeml
 ```
 
@@ -65,9 +65,9 @@ Compiling programs needs a C compiler, such as the Command Line Tools of Xcode
 (`xcode-select --install`), and so does OCaml.
 
 ```sh
-curl -LO https://github.com/kingfolk/SconeML/releases/download/v1.1.0/sconeml-1.1.0-macos-arm64.tar.xz
-tar -xf sconeml-1.1.0-macos-arm64.tar.xz
-cd sconeml-1.1.0-macos-arm64
+curl -LO https://github.com/kingfolk/SconeML/releases/download/v1.2.0/sconeml-1.2.0-macos-arm64.tar.xz
+tar -xf sconeml-1.2.0-macos-arm64.tar.xz
+cd sconeml-1.2.0-macos-arm64
 bin/sconeml --capabilities
 cc -Iinclude share/doc/sconeml/examples/c/main.c -Llib -lsconeml -Wl,-rpath,"$PWD/lib" -o example
 ./example
