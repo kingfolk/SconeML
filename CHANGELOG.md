@@ -8,6 +8,8 @@
 - Lean also defines the [nodes of a gradient](docs/gradients.md#the-definition-in-lean) for losses with `+`, `-`, `*`,
   `sum` and `matmul`: each contribution, and the order in which they are added. Random programs get the same nodes as
   with the builder in C++.
+- It is [proven](docs/gradients.md#what-is-proven-about-it) that these nodes compute the derivatives of the loss if
+  nothing is rounded, for all inputs. With f32 numbers the rules for rounding fix each of their bits.
 
 ## 1.1.0 (2026-12-31)
 
