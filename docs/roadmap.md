@@ -3,6 +3,79 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
+## Version 1.5.0 (in development)
+
+The goal is to choose a device for each stage of a [checked plan](verified-plans.md).
+In 1.4 `~reduce` puts the matrix product and the sum below on the same device. If the GPU
+starts the product, even a host read of `y` waits for it. In 1.5 the GPU should be able to
+multiply two large matrices while the CPU computes the energy of a short vector.
+
+```ocaml
+let branches = [%verified fun x w y ->
+  let product = matmul x w in
+  let energy = sum (y * y) in
+  product, energy]
+```
+
+1. [ ] **M106** Let the planner assign stages independently. For the example, put the product
+   on Metal and all stages of `energy` on the host. Have the [checker](verified-plans.md#translation-validation)
+   verify the order of producers and consumers, the version of each input and the order of both
+   results. Reject a schedule that reads an overwritten value or changes the tree of a sum.
+   The passes of one sum can be on both devices: on an M1 the sum of 2<sup>20</sup> numbers takes
+   1.1 ms instead of 1.6 ms if the host adds the last 1024. Let callers give the device of each
+   stage, and read the placement of a plan to use it again.
+2. [ ] **M107** Prove in Lean that every allowed interleaving of host stages and one ordered
+   GPU queue gives the same bits as [serial execution](verified-plans.md#memory-of-a-run).
+   A host read waits for the last GPU writer. A host write, including reuse of a slot, waits
+   for all unfinished GPU readers and writers of the bytes it changes. Cover slots that hold
+   f16 and f32 in turn, and simultaneous reads of the same input. Both devices then use memory
+   at the same time. List and test what this [assumes](trusted-base.md#the-assumptions) about them.
+3. [ ] **M108** Commit the Metal command before starting independent host work. Wait only for
+   conflicting accesses. In the [queue trace](verified-plans.md#queue-evidence) of M106, show
+   the host write of `energy` between submission of the product and observation of its completion.
+   Change the sum to `sum product` and require completion before the first host read of the
+   product. Replay both traces and reject missing completions, stale tickets and premature
+   reuse. Finish all work before releasing buffers or publishing results.
+4. [ ] **M109** Offer automatic placement at compile time to callers who request it. Estimate
+   work from the shapes and available devices. Account for copies and waits, including the
+   choice between waiting to reuse a busy slot and allocating another one. With fixed costs,
+   reproduce the split of M106. Without Metal, choose the host. Show the chosen stages and
+   waits. Run only a checked plan and keep it fixed for the lifetime of a [state](verified-plans.md#state-on-the-device).
+   Small stages are not always better on the host. In 1.4 a training step with 64 rows, 784
+   columns and 10 results takes 1.3 ms on the GPU, and 1.6 ms if the host has all passes and
+   elementwise stages with up to 1024 results. The estimate must not choose this.
+5. [ ] **M110** With [proofs required](trusted-base.md#running-nothing-else), compare automatic
+   placement with all four fixed placements, with fusion and reuse independently on and off.
+   For each of the [three models](../bindings/ocaml/test/state_contracts.ml), check all five
+   results bit for bit against the ordinary program in a separate process after each of 200
+   steps in f32 and in [mixed precision](verified-plans.md#training-in-mixed-precision).
+   Replay the [state evidence](verified-plans.md#events-of-a-state). A failed step must leave
+   all four state tensors unchanged. Report planning time, time per run, waits, bytes copied
+   and peak buffer space for the example and the models. Name each case where the automatic
+   placement is slower than the best fixed one.
+6. [ ] **M111** Check a plan once. In 1.4 [the checker](verified-plans.md#the-checker-process) reads
+   the whole plan again after each run, which takes 0.7 of the 1.3 ms of that training step. Let its
+   process keep the plans that it accepted, so that a run sends only its events and names its
+   plan. Prove that the verdict is the one for the complete list. If the process does not have the
+   plan, for example after a new start, it must say so, and the binding sends everything
+   again. The evidence for a replay stays complete.
+7. [ ] **M112** Make [host stages](verified-plans.md#host-stages) faster. They walk through the
+   expression again for each number, which takes 35 ns for a result of a pass and 52 ns for a term
+   of a matrix product. So the energy of 100,000 numbers takes 6.8 ms on the host. The GPU needs
+   3.3 ms for it and a product of 1024x1024 and 1024x256 together, so overlap would not help.
+   Have Lean write loops for passes and products, and compute other stages in blocks of elements.
+   Prove that the bits stay the same, and test the new forms of OCaml as part of
+   [A5](trusted-base.md#the-assumptions). Prototypes with the same bits were 6 to 9 times as fast
+   for passes and products, and 2 to 3 times for elementwise stages.
+
+M111 and M112 need none of the other items. They come before the costs for M109 are measured, and
+M110 measures the version with all of them. All times above are from one M1.
+
+The [1.x interfaces](compatibility.md) and the defaults for `~map` and `~reduce` stay the same, so
+placements for each stage have functions of their own.
+Overlap is within one run. The trace shows where a wait was avoided. It cannot show how long
+the devices ran at the same time or guarantee a speedup.
+
 ## Version 1.4.0
 
 This version checks a [mixed precision training step](verified-plans.md#training-in-mixed-precision).
