@@ -191,12 +191,13 @@ def graphText (args : List String) : Option String := do
 Graph.eval for inputs that are given as bits. It is the definition that the theorems
 are about, so other programs can compare their results with it. -/
 
--- Eight digits for each element.
-private def readWords (text : String) : Option (List Word) :=
+-- Eight digits for each element, or four of an f16 number.
+private def readWords (text : String) (width : Nat := 8) : Option (List Word) :=
   let rec split : Nat → List Char → Option (List Word)
     | _, [] => some []
     | 0, _ => none
-    | n+1, cs => do return (← readHex ⟨cs.take 8⟩) :: (← split n (cs.drop 8))
+    | n+1, cs => do
+      return (← readHex ⟨List.replicate (8-width) '0' ++ cs.take width⟩) :: (← split n (cs.drop width))
   split text.length text.toList
 
 private def bits : {t : Element} → t.Number → Word
@@ -213,6 +214,14 @@ def valueText (args : List String) : Option String := do
   guard (g.text = graph ∧ g.ordered ∧ inputs.length = g.inputs.length)
   let inputs ← (g.inputs.zip inputs).mapM fun (s, text) => readDatum g.element s text
   return ",".intercalate ((← g.eval inputs).map fun d => "".intercalate (d.elements.map fun x => hex (bits x)))
+
+-- The same for a conversion of each number: to f32, which takes f16 numbers, or to f16.
+def castText (args : List String) : Option String := do
+  let [element, text] := args | none
+  match element with
+  | "f32" => return "".intercalate ((← readWords text 4).map fun x => hex (F32.ofF16 (x.setWidth 16)).1)
+  | "f16" => return "".intercalate ((← readWords text).map fun x => (hex ((F32.word x).toF16.setWidth 32)).drop 4)
+  | _ => none
 
 /-! ## The verdict -/
 

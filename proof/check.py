@@ -5,6 +5,7 @@ from pathlib import Path
 import importlib.util
 import random
 import re
+import struct
 import subprocess
 
 binary = Path(__file__).resolve().parent / '.lake/build/bin/sconeml-proof'
@@ -1024,6 +1025,65 @@ if reference.exists():
         assert kinds <= set(bits), (name, kinds - set(bits))
 
 
+# The conversions between f32 and f16. To f32, every f16 number is compared with what Python
+# reads from its bits, as an IEEE number of 16 bits.
+def cast(to, numbers):
+    """What Lean gives for these bits."""
+    (taken, given), answers = ((4, 8) if to == 'f32' else (8, 4)), []
+    for start in range(0, len(numbers), 4096):
+        text = ''.join(f'{bits:0{taken}x}' for bits in numbers[start:start+4096])
+        run = subprocess.run([binary, 'cast', to, text], text=True, capture_output=True, timeout=60)
+        assert (run.returncode, run.stderr) == (0, '') and run.stdout.startswith('cast '), run
+        digits = run.stdout[5:-1]
+        assert len(digits) * taken == len(text) * given, run
+        answers += [int(digits[k:k+given], 16) for k in range(0, len(digits), given)]
+    return answers
+
+
+def single(x):
+    """The bits of a number of f32. Nothing here needs to be rounded."""
+    assert struct.unpack('<f', struct.pack('<f', x))[0] == x
+    return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+halves = range(1 << 16)
+nans = {bits for bits in halves if bits & 0x7fff > 0x7c00}
+converted = cast('f32', halves)
+for bits, answer in zip(halves, converted):
+    expected = 0x7fc00000 if bits in nans else single(struct.unpack('<e', struct.pack('<H', bits))[0])
+    assert answer == expected, f'to_f32 of {bits:04x}: {answer:08x}, not {expected:08x}'
+# The way back gives the same bits. All NaNs are one.
+assert cast('f16', converted) == [0x7e00 if bits in nans else bits for bits in halves]
+
+# To f16, each number halfway between two neighbours goes to the even one, and the f32
+# numbers next to it go to the closer one. The last of these is 65520, where infinity begins.
+ties = []
+for bits in range(0x7c00):
+    below = struct.unpack('<e', struct.pack('<H', bits))[0]
+    above = struct.unpack('<e', struct.pack('<H', bits+1))[0] if bits < 0x7bff else 65536.0
+    middle = single((below + above) / 2)
+    ties += [(middle-1, bits), (middle, bits + bits % 2), (middle+1, bits+1)]
+assert ties[-3:] == [(0x477fefff, 0x7bff), (0x477ff000, 0x7c00), (0x477ff001, 0x7c00)]
+assert ties[:3] == [(0x32ffffff, 0), (0x33000000, 0), (0x33000001, 1)]  # 2^-25
+ties += [(0, 0), (1, 0), (0x007fffff, 0), (0x00800000, 0), (0x7f7fffff, 0x7c00), (0x7f800000, 0x7c00)]
+ties += [(bits | 1 << 31, half | 1 << 15) for bits, half in ties]
+ties += [(bits, 0x7e00) for bits in [0x7f800001, 0x7fbfffff, 0x7fc00000, 0x7fffffff, 0xff800001, 0xffc00000, 0xffffffff]]
+number = random.Random(2)
+for _ in range(20000):  # all sizes, and then only those near the numbers of f16
+    for bits in [number.getrandbits(32), number.getrandbits(23) | number.randint(100, 144) << 23 | number.getrandbits(1) << 31]:
+        x = struct.unpack('<f', struct.pack('<I', bits))[0]
+        if x == x:
+            half = (struct.unpack('<H', struct.pack('<e', x))[0] if abs(x) < 65520 else
+                    0x7c00 | bits >> 31 << 15)
+            ties.append((bits, half))
+for (bits, expected), answer in zip(ties, cast('f16', [bits for bits, _ in ties])):
+    assert answer == expected, f'to_f16 of {bits:08x}: {answer:04x}, not {expected:04x}'
+for bad in [['f32', '3c0'], ['f16', '3f80000'], ['f16', '3F800000'], ['i32', '0000'], ['f32'], ['f32', '', '']]:
+    run = subprocess.run([binary, 'cast', *bad], text=True, capture_output=True, timeout=10)
+    assert (run.returncode, run.stdout) == (3, ''), (bad, run)
+conversions = 2*len(converted) + len(ties)
+
+
 def request(number, args):
     args = [arg.encode() for arg in args]
     return ' '.join(map(str, [number, *map(len, args)])).encode() + b'\n' + b''.join(args)
@@ -1048,3 +1108,4 @@ for bad in [b'\n', b'2\n'[:1], b'x 3\nabc', b'2 -1\n', b'2 5\nabc', b'2 1\n\xff'
         assert run.returncode and run.stdout.decode() == f'1 {words}', (bad, run)
 print(f'Lean graph, plan, code, Metal source, dispatch geometry, queue lifetimes and u32 boundaries: {count} checks passed')
 print(f'f32 results of Lean and of the reference: {compared} compared')
+print(f'conversions between f32 and f16: {conversions} compared')

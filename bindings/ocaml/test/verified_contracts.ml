@@ -1488,6 +1488,45 @@ let parallel_runs () =
     V.close plan in
   List.iter Domain.join (List.init 6 (fun k -> Domain.spawn (fun () -> work k)))
 
+(* Conversions in ordinary programs give the bits of the definition in Lean: to f32 from
+   every f16 number, and to f16 from each f32 number halfway between two of them and the
+   numbers next to it. The last program has both conversions in one kernel. *)
+let casts () =
+  let hex digits words =
+    String.concat "" (Array.to_list (Array.map (fun x -> Printf.sprintf "%0*lx" digits x) words)) in
+  let convert element ~from ~into words =
+    let rec parts start =
+      let count = min 8192 (Array.length words - start) in
+      if count = 0 then [] else begin
+        let channel = Unix.open_process_args_in checker [|checker;"cast";element;hex from (Array.sub words start count)|] in
+        let answer = In_channel.input_all channel in
+        require (Unix.close_process_in channel = Unix.WEXITED 0 && String.length answer = 6 + into*count) "no conversion";
+        Array.init count (fun i -> Int32.of_string ("0x" ^ String.sub answer (5 + into*i) into)) :: parts (start+count)
+      end in
+    Array.concat (parts 0) in
+  let halves = Array.init 65536 Int32.of_int in
+  let singles = convert "f32" ~from:4 ~into:8 halves in
+  let number i = if i = 0x7c00 then 65536. else Int32.float_of_bits singles.(i) in
+  let ties = Array.concat (List.init 0x7c00 (fun i ->
+    let middle = Int32.bits_of_float ((number i +. number (i+1)) /. 2.) in
+    [|Int32.pred middle;middle;Int32.succ middle|])) in
+  let near = Array.concat [ties;Array.map (Int32.logor 0x80000000l) ties;singles;
+    [|1l;0x007fffffl;0x00800000l;0x7f7fffffl;0x80000001l;0x807fffffl;0xff7fffffl|]] in
+  let rounded = convert "f16" ~from:8 ~into:4 near in
+  let same nan a b = Array.length a = Array.length b && Array.for_all2 (fun a b -> a = b || nan a && nan b) a b in
+  let half_nan x = Int32.logand x 0x7fffl > 0x7c00l and nan x = Float.is_nan (Int32.float_of_bits x) in
+  let shape = [|Array.length near|] in
+  let up = Kernel.compile_any F32 [|"x",[|65536|]|] [%scone fun (x : f16) -> to_f32 x]
+  and down = Kernel.compile_any F32 [|"x",shape|] [%scone fun (x : f32) -> to_f16 x, to_f32 (to_f16 x)] in
+  Fun.protect ~finally:(fun () -> close_program up; close_program down) (fun () ->
+    List.iter (fun backend ->
+      let run program input = Array.map bits (execute_all ~backend program [|"x",input|]) in
+      require (same nan (run up (any_tensor (tensor_bits F16 ~shape:[|65536|] halves))).(0) singles) "to_f32 differs";
+      let results = run down (any_tensor (tensor_bits F32 ~shape near)) in
+      require (same half_nan results.(0) rounded) "to_f16 differs";
+      require (same nan results.(1) (convert "f32" ~from:4 ~into:8 rounded)) "both conversions differ")
+      (if metal then [CPU;Metal;Resident;Optimized] else [CPU]))
+
 (* Without names all parts run. They are independent, so that a script can run
    them at the same time. *)
 let () =
@@ -1498,6 +1537,7 @@ let () =
     "results",several_results; "states",(fun () -> states (); stale_states (); failed_steps (); interrupted ());
     "floats",(fun () -> f32_programs (); random_programs floats 120); "f32-sums",f32_sums;
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
+    "casts",casts;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

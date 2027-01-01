@@ -51,6 +51,8 @@ theorem nearest_le (n k c : Nat) (h : n ≤ c * 2^k) : nearest n k ≤ c := by
 theorem log2_unique (n l : Nat) (low : 2^l ≤ n) (high : n < 2^(l+1)) : n.log2 = l :=
   (Nat.log2_eq_iff (by have := Nat.two_pow_pos l; omega)).mpr ⟨low, high⟩
 
+theorem log2_some {n : Nat} (h : n.log2 ≠ 0) : n ≠ 0 := by rintro rfl; exact h (by decide)
+
 /-! ## Bits -/
 
 -- What a finite number of binary32 is: up to 24 digits, not finer than 2^-149 and not
@@ -188,51 +190,68 @@ theorem F32.encode_real (x : F32) : encode x.real = x.1 := by
 theorem F32.word_encode (x : F32) : F32.word (encode x.real) = x := by
   rw [encode_real]; exact Subtype.ext x.2
 
+-- What a finite number of a format is: a few digits, not finer than the least one and not
+-- too large.
+def Format.Fits (f : Format) (n : Nat) : Prop :=
+  ∃ m k, n = m * 2^k * 2^f.least ∧ m < 2^(f.digits+1) ∧ k + f.least + f.digits < f.top ∧
+    (k ≠ 0 → 2^f.digits ≤ m)
+
+theorem fits32 {n : Nat} : binary32.Fits n ↔ Fits n := by
+  constructor
+  · rintro ⟨m, k, value, digits, range, normal⟩
+    have : k + 925 + 23 < 1202 := range
+    exact ⟨m, k, value, digits, by omega, normal⟩
+  · rintro ⟨m, k, value, digits, range, normal⟩
+    exact ⟨m, k, value, digits, by show k + 925 + 23 < 1202; omega, normal⟩
+
 -- The result of the rounding of an exact number is a number of the format.
-theorem round32_single (u : Nat) (negative : Bool) (n : Nat) : (binary32.round u negative n).Single := by
+theorem Format.round_fits (f : Format) (room : f.least + f.digits < f.top) (u : Nat)
+    (negative : Bool) (n : Nat) :
+    f.round u negative n = .infinite negative ∨ ∃ r, f.round u negative n = .finite negative r ∧ f.Fits r := by
   unfold Format.round
-  have count : binary32.digits = 23 := rfl
-  have finer : binary32.least + u ≤ max (n.log2 - binary32.digits) (binary32.least + u) := Nat.le_max_right ..
-  have width : max (n.log2 - binary32.digits) (binary32.least + u) = n.log2 - 23 ∨
-      max (n.log2 - binary32.digits) (binary32.least + u) = binary32.least + u := by
-    rw [count]; omega
-  have small : n.log2 - 23 ≤ max (n.log2 - binary32.digits) (binary32.least + u) := by rw [count]; exact Nat.le_max_left ..
-  generalize max (n.log2 - binary32.digits) (binary32.least + u) = k at *
+  have finer : f.least + u ≤ max (n.log2 - f.digits) (f.least + u) := Nat.le_max_right ..
+  have width : max (n.log2 - f.digits) (f.least + u) = n.log2 - f.digits ∨
+      max (n.log2 - f.digits) (f.least + u) = f.least + u := by omega
+  have small : n.log2 - f.digits ≤ max (n.log2 - f.digits) (f.least + u) := Nat.le_max_left ..
+  generalize max (n.log2 - f.digits) (f.least + u) = k at *
   dsimp only
   split
   · rename_i below
-    refine .finite _ _ ?_
-    have most : nearest n k ≤ 2^24 := by
+    refine .inr ⟨_, rfl, ?_⟩
+    have most : nearest n k ≤ 2^(f.digits+1) := by
       apply nearest_le
       apply Nat.le_of_lt
       rw [← Nat.pow_add]
       exact Nat.lt_of_lt_of_le Nat.lt_log2_self (Nat.pow_le_pow_right (by decide) (by omega))
-    have least : k ≠ binary32.least + u → 2^23 ≤ nearest n k := by
+    have least : k ≠ f.least + u → 2^f.digits ≤ nearest n k := by
       intro other
       apply le_nearest
-      have : k = n.log2 - 23 := by omega
-      by_cases none_ : n.log2 < 23
+      have : k = n.log2 - f.digits := by omega
+      by_cases none_ : n.log2 < f.digits
       · omega
-      · rw [← Nat.pow_add, show 23 + k = n.log2 by omega]
-        exact Nat.log2_self_le (by rintro rfl; simp at none_)
-    have top : ∀ d, 2^d ≤ nearest n k → d + (k - u) < binary32.top := by
+      · rw [← Nat.pow_add, show f.digits + k = n.log2 by omega]
+        exact Nat.log2_self_le (log2_some (by omega))
+    have top : ∀ d, 2^d ≤ nearest n k → d + (k - u) < f.top := by
       intro d large
       have := Nat.lt_of_le_of_lt (Nat.mul_le_mul_right (2^(k-u)) large) below
       rw [← Nat.pow_add] at this
       exact (Nat.pow_lt_pow_iff_right (by decide)).mp this
-    have unit : binary32.least = 925 := rfl
-    have limit : binary32.top = 1202 := rfl
-    obtain ⟨j, hj⟩ : ∃ j, k - u = j + binary32.least := ⟨k - u - binary32.least, by omega⟩
+    obtain ⟨j, hj⟩ : ∃ j, k - u = j + f.least := ⟨k - u - f.least, by omega⟩
     rw [hj, Nat.pow_add, ← Nat.mul_assoc]
-    by_cases whole : nearest n k = 2^24
-    · refine ⟨2^23, j + 1, ?_, by decide, ?_, fun _ => Nat.le_refl _⟩
-      · rw [whole, Nat.pow_succ 2 j, Nat.mul_comm (2^j) 2, ← Nat.mul_assoc]
-      · have := top 24 (Nat.le_of_eq whole.symm); omega
-    · refine ⟨nearest n k, j, rfl, by omega, ?_, fun other => least (by omega)⟩
-      by_cases same : k = binary32.least + u
+    by_cases whole : nearest n k = 2^(f.digits+1)
+    · refine ⟨2^f.digits, j + 1, ?_, Nat.pow_lt_pow_right (by decide) (by omega), ?_, fun _ => Nat.le_refl _⟩
+      · rw [whole, Nat.pow_succ 2 j, Nat.mul_comm (2^j) 2, ← Nat.mul_assoc, Nat.pow_succ]
+      · have := top (f.digits+1) (Nat.le_of_eq whole.symm); omega
+    · refine ⟨nearest n k, j, rfl, Nat.lt_of_le_of_ne most whole, ?_, fun other => least (by omega)⟩
+      by_cases same : k = f.least + u
       · omega
-      · have := top 23 (least same); omega
+      · have := top f.digits (least same); omega
+  · exact .inl rfl
+
+theorem round32_single (u : Nat) (negative : Bool) (n : Nat) : (binary32.round u negative n).Single := by
+  rcases binary32.round_fits (by decide) u negative n with h | ⟨r, h, fits⟩ <;> rw [h]
   · exact .infinite _
+  · exact .finite _ _ (fits32.mp fits)
 
 /-! ## The closest number -/
 
@@ -250,19 +269,17 @@ theorem nearest_closest (n k c : Nat) : distance n (nearest n k * 2^k) ≤ dista
     rw [Nat.succ_mul] at this
     omega
 
-/-- Of all finite numbers of binary32, none is closer to the exact result n * 2^-(1074+u)
+/-- Of all finite numbers of a format, none is closer to the exact result n * 2^-(1074+u)
 than the one that it is rounded to. If two are equally close, `nearest_spec` says that the
 result is an even multiple of the last digit. -/
-theorem round32_closest (u : Nat) (negative a : Bool) (n r m : Nat)
-    (result : binary32.round u negative n = .finite a r) (number : Fits m) :
+theorem Format.round_closest (f : Format) (u : Nat) (negative a : Bool) (n r m : Nat)
+    (result : f.round u negative n = .finite a r) (number : f.Fits m) :
     distance n (r * 2^u) ≤ distance n (m * 2^u) := by
   unfold Format.round at result
-  have finer : binary32.least + u ≤ max (n.log2 - binary32.digits) (binary32.least + u) := Nat.le_max_right ..
-  have count : binary32.digits = 23 := rfl
-  have width : max (n.log2 - binary32.digits) (binary32.least + u) = n.log2 - 23 ∨
-      max (n.log2 - binary32.digits) (binary32.least + u) = binary32.least + u := by
-    rw [count]; omega
-  generalize max (n.log2 - binary32.digits) (binary32.least + u) = k at *
+  have finer : f.least + u ≤ max (n.log2 - f.digits) (f.least + u) := Nat.le_max_right ..
+  have width : max (n.log2 - f.digits) (f.least + u) = n.log2 - f.digits ∨
+      max (n.log2 - f.digits) (f.least + u) = f.least + u := by omega
+  generalize max (n.log2 - f.digits) (f.least + u) = k at *
   dsimp only at result
   split at result
   case isFalse => contradiction
@@ -270,23 +287,28 @@ theorem round32_closest (u : Nat) (negative a : Bool) (n r m : Nat)
   have same : r * 2^u = nearest n k * 2^k := by
     rw [← value, Nat.mul_assoc, ← Nat.pow_add, Nat.sub_add_cancel (by omega)]
   obtain ⟨c, j, form, digits, _, _⟩ := number
-  have whole : m * 2^u = c * 2^(j + binary32.least + u) := by
+  have whole : m * 2^u = c * 2^(j + f.least + u) := by
     rw [form, Nat.pow_add, Nat.pow_add, Nat.mul_assoc, Nat.mul_assoc, Nat.mul_assoc]
   rw [same, whole]
-  by_cases multiple : k ≤ j + binary32.least + u
+  by_cases multiple : k ≤ j + f.least + u
   · rw [two_pow_split multiple, ← Nat.mul_assoc]
     exact nearest_closest ..
   -- Numbers with finer digits are smaller than the power of two at or below n.
-  · have power : k = n.log2 - 23 := by omega
-    have some_ : n ≠ 0 := by rintro rfl; simp at power; omega
-    have low : 2^23 * 2^k ≤ n := by
-      rw [← Nat.pow_add, show 23 + k = n.log2 by omega]; exact Nat.log2_self_le some_
-    have less : c * 2^(j + binary32.least + u) < 2^23 * 2^k := by
-      have := Nat.mul_lt_mul_of_pos_right digits (Nat.two_pow_pos (j + binary32.least + u))
+  · have power : k = n.log2 - f.digits := by omega
+    have some_ : n ≠ 0 := log2_some (by omega)
+    have low : 2^f.digits * 2^k ≤ n := by
+      rw [← Nat.pow_add, show f.digits + k = n.log2 by omega]; exact Nat.log2_self_le some_
+    have less : c * 2^(j + f.least + u) < 2^f.digits * 2^k := by
+      have := Nat.mul_lt_mul_of_pos_right digits (Nat.two_pow_pos (j + f.least + u))
       rw [← Nat.pow_add] at this ⊢
       exact Nat.lt_of_lt_of_le this (Nat.pow_le_pow_right (by decide) (by omega))
-    have := nearest_closest n k (2^23)
+    have := nearest_closest n k (2^f.digits)
     unfold distance at *
     omega
+
+theorem round32_closest (u : Nat) (negative a : Bool) (n r m : Nat)
+    (result : binary32.round u negative n = .finite a r) (number : Fits m) :
+    distance n (r * 2^u) ≤ distance n (m * 2^u) :=
+  binary32.round_closest u negative a n r m result (fits32.mpr number)
 
 end Scone

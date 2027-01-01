@@ -2,7 +2,11 @@
 
 ## 1.4.0 (in development)
 
-Nothing yet.
+- Lean has a [definition of the conversions](docs/element-types.md#the-conversions-in-lean) between f32 and f16, bit by bit.
+  It is proven that `to_f32` is exact, and that `to_f16` gives the closest number and infinity from 65520 on. Tests compare
+  all f16 numbers, and f32 numbers at each place where the result of `to_f16` changes, with Python and with ordinary
+  programs on all backends. This is the first step to a checked program with both types, which cannot have conversions yet.
+  `sconeml-proof cast` prints the result for given bits.
 
 ## 1.3.0 (2027-01-01)
 
