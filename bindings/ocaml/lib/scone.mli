@@ -709,11 +709,49 @@ module Verified : sig
   val compile_placed : checker:string -> place:(stage array -> device array) ->
     ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
 
+  (** What [compile_automatic] expects of both devices. The times are in microseconds, and those
+      for single numbers in nanoseconds. *)
+  module Costs : sig
+    type t = {
+      stage : float;  (** the host: each of its own stages *)
+      launch : float;  (** the host: each stage that it gives to the GPU *)
+      command : float;  (** the host: the first of several GPU stages in a row *)
+      start : float;  (** the GPU: from there to the begin of this stage *)
+      dispatch : float;  (** the GPU: each stage *)
+      wait : float;  (** from the end of GPU stages until the host goes on, if it has waited *)
+      buffer : float;  (** each buffer that is not an input *)
+      host_number : float;  (** the host: each number of a formula, for each element or term *)
+      host_copy : float;  (** the host: each number that a stage reads from a buffer or writes to it *)
+      gpu_copy : float;  (** the same for the GPU *)
+      gpu_term : float;  (** the GPU: each product that it adds *)
+      tiled_term : float;  (** the same for large matrices, which it computes in tiles *)
+    }
+
+    (** Measured on an Apple M1. *)
+    val m1 : t
+  end
+
+  (** As [compile_source], with the devices for which a run should take the least time. This is an
+      estimate from the shapes and [costs], by default [Costs.m1]. It runs nothing, so the same
+      arguments give the same plan. Without Metal all stages are on the [Host]. With [reuse] a stage
+      of the host can get another buffer instead of one that the GPU still uses. *)
+  val compile_automatic : checker:string -> ?costs:Costs.t ->
+    ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
+
+  (** The stages of the host that wait for the GPU, each with the last stage for which it waits.
+      Both are numbers of [stages], from 0. All stages of the GPU before that one have completed too. At the
+      end of a run the host waits for all others. *)
+  val waits : 'p t -> (int * int) array
+
+  (** The estimated time of a run in microseconds, without the copies of inputs and results and
+      without the check. *)
+  val estimate : ?costs:Costs.t -> 'p t -> float
+
   (** The stages of a plan, in the order in which they start. *)
   val stages : 'p t -> stage array
 
-  (** From now on, this process runs only programs of [compile_source] and [compile_placed]. All
-      other functions that run something raise [Invalid_argument]. There is no way
+  (** From now on, this process runs only programs of [compile_source], [compile_placed] and
+      [compile_automatic]. All other functions that run something raise [Invalid_argument]. There is no way
       back. See docs/trusted-base.md for what the proofs assume. *)
   val require_proofs : unit -> unit
   val proofs_required : unit -> bool

@@ -1307,40 +1307,31 @@ module Verified = struct
     | H.Full x -> H.Full (place_formula row column n x)
 
   let max_slots = 65 and max_steps = 128
-  (* [place] gives the device of each stage, from its number and what it does. The stages and
-     their order are the same for all devices. Results are the slots and versions of the roots. *)
-  let plan g ~place:device ~fuse ~reuse =
+  (* What the stages compute, which is the same for all devices. Each one makes the version with
+     its number, from 1, and the inputs have versions below 1. [product] has the three sizes of a
+     matrix product. No later stage reads the versions in [ends]. *)
+  type outline = {
+    what : work; for_node : int; numbers : int; writes : int; product : (int * int * int) option;
+    reads : int list; lengths : int list; halves : bool list; value : H.formula; to_half : bool;
+    mutable ends : int list
+  }
+  let outline g ~fuse =
     let stored,reads = partition g fuse in
-    let count = Array.length g.nodes and inputs = Array.length g.inputs in
+    let count = Array.length g.nodes in
     let last = Array.make count (-1) in
     Array.iteri (fun i sources ->
       if stored.(i) then List.iter (fun a -> last.(a) <- i) sources) reads;
     Array.iter (fun root -> last.(root) <- max_int) g.roots;
-    (* The lowest free slot. Slots of inputs are never written again. *)
-    let used = Array.make max_slots false in
-    Array.fill used 0 (min inputs max_slots) true;
-    let fresh = ref inputs in
-    let acquire () =
-      let rec free i = if i < !fresh && used.(i) then free (i+1) else i in
-      let slot = if reuse then free inputs else !fresh in
-      if slot >= max_slots then invalid_arg "a verified plan has at most 65 buffers";
-      used.(slot) <- true;
-      fresh := max !fresh (slot+1);
-      slot in
-    let release slot = if slot >= inputs then used.(slot) <- false in
-    let place = Array.make count (0,0) in
-    let steps = ref [] and version = ref 0 in
-    let stage ?product kind ~node ~count ~guard ~sources ~limits ~types ~half formula =
-      let device = device !version kind in
-      let dst = acquire () and width = if device = GPU then 32 else 1 in
-      let columns = match product with
-        | Some (m,k,n) when device = GPU && in_tiles m k n -> n
-        | _ -> 0 in
+    let place = Array.make count 0 and stages = ref [] and version = ref 0 in
+    let release source = if source > 0 then match !stages with
+      | stage :: _ -> stage.ends <- source :: stage.ends
+      | [] -> () in
+    let stage ?product what ~node ~count ~guard ~sources ~limits ~types ~half formula =
       incr version;
       if !version > max_steps then invalid_arg "a verified plan has at most 128 stages";
-      let groups = if columns = 0 then (guard+width-1)/width else tiles (guard/columns)*tiles columns in
-      steps := { kind;node;device;dst;count;guard;columns;groups;sources;limits;types;formula;half } :: !steps;
-      dst,!version in
+      stages := { what;for_node=node;numbers=count;writes=guard;product;reads=sources;lengths=limits;halves=types;
+        value=formula;to_half=half;ends=[] } :: !stages;
+      !version in
     (* A pass adds neighbours among the terms of [width] sums. The last one also
        adds zero, which changes only -0. *)
     let rec passes node width source count =
@@ -1351,14 +1342,14 @@ module Verified = struct
       let half = max 1 ((count+1)/2) in
       let result = stage Pass ~node ~count ~guard:(half*width)
         ~sources:[source] ~limits:[length] ~types:[false] ~half:false (if last then H.Apply (H.Plus,pair,H.Word 0l) else pair) in
-      if snd source <> 0 && not (Array.mem source place) then release (fst source);
+      if not (Array.mem source place) then release source;
       if last then result else passes node width result half in
     Array.iteri (fun i node -> if stored.(i) then begin
       let read () = List.map (fun a -> place.(a)) reads.(i)
       and limits () = List.map (fun a -> elements g.shapes.(a)) reads.(i)
       and types () = List.map (fun a -> g.half.(a)) reads.(i) in
       (match node with
-       | Input k -> place.(i) <- k,0
+       | Input k -> place.(i) <- -k
        | Constant _ | Binary _ | View _ | Cast _ | Fold _ | Matmul _ ->
          let guard = elements g.shapes.(i) in
          let kind,count = match node with
@@ -1379,9 +1370,164 @@ module Verified = struct
          let terms = stage Arrange ~node:i ~count ~guard:(elements g.shapes.(a))
            ~sources:(read ()) ~limits:(limits ()) ~types:(types ()) ~half:false (lower g reads.(i) i) in
          place.(i) <- passes i (elements g.shapes.(i)) terms count);
-      List.iter (fun a -> if last.(a) = i then release (fst place.(a))) reads.(i)
+      List.iter (fun a -> if last.(a) = i then release place.(a)) reads.(i)
     end) g.nodes;
-    List.rev !steps,Array.map (fun root -> place.(root)) g.roots
+    Array.of_list (List.rev !stages),Array.map (fun root -> place.(root)) g.roots
+
+  (* The steps for a device of each stage. [choose] gets a step without its slot, the free slots
+     from the lowest one on and the next slot that no stage had, and returns one of them. Slots of inputs are
+     never written again. *)
+  let lowest _ free fresh = match free with [] -> fresh | slot :: _ -> slot
+  let assign ~inputs (stages,roots) ~device ~choose ~reuse =
+    let slots = Array.make (Array.length stages+1) 0 and fresh = ref inputs and free = ref [] in
+    let source version = if version > 0 then slots.(version),version else -version,0 in
+    let steps = List.mapi (fun i o ->
+      let device = device i o.what in
+      let width = if device = GPU then 32 else 1 in
+      let columns = match o.product with
+        | Some (m,k,n) when device = GPU && in_tiles m k n -> n
+        | _ -> 0 in
+      let groups = if columns = 0 then (o.writes+width-1)/width else tiles (o.writes/columns)*tiles columns in
+      let step = { kind=o.what;node=o.for_node;device;dst= -1;count=o.numbers;guard=o.writes;columns;groups;
+        sources=List.map source o.reads;limits=o.lengths;types=o.halves;formula=o.value;half=o.to_half } in
+      let dst = choose step !free !fresh in
+      if dst >= max_slots then invalid_arg "a verified plan has at most 65 buffers";
+      if dst = !fresh then incr fresh else free := List.filter ((<>) dst) !free;
+      slots.(i+1) <- dst;
+      if reuse then free := List.sort_uniq compare (List.map (fun version -> slots.(version)) o.ends @ !free);
+      { step with dst }) (Array.to_list stages) in
+    steps,Array.map source roots
+  let plan ~place ~fuse ~reuse g =
+    assign ~inputs:(Array.length g.inputs) (outline g ~fuse) ~device:place ~choose:lowest ~reuse
+
+  (* The stages of the host that wait, each with the last stage of the GPU that it waits for. The
+     runtime waits before the host reads a slot that the GPU writes, and before it writes to one that the GPU
+     uses. Stages of the GPU complete in order, so a wait also ends all earlier ones. *)
+  let conflicts steps =
+    let written = Array.make max_slots (-1) and used = Array.make max_slots (-1) and seen = ref (-1) in
+    List.concat (List.mapi (fun i s -> match s.device with
+      | GPU ->
+        if s.groups > 0 then begin
+          List.iter (fun (slot,_) -> used.(slot) <- i) s.sources;
+          used.(s.dst) <- i; written.(s.dst) <- i
+        end;
+        []
+      | Host ->
+        let last = List.fold_left (fun last (slot,_) -> max last written.(slot)) used.(s.dst) s.sources in
+        if last <= !seen then [] else (seen := last; [i,last])) steps)
+
+  (* Estimated times, in microseconds and, for single numbers, in nanoseconds. See scone.mli. *)
+  module Costs = struct
+    type t = {
+      stage : float; launch : float; command : float; start : float; dispatch : float; wait : float; buffer : float;
+      host_number : float; host_copy : float; gpu_copy : float; gpu_term : float; tiled_term : float;
+    }
+    let m1 = { stage=2.;launch=6.;command=35.;start=180.;dispatch=11.;wait=30.;buffer=5.;
+      host_number=2.;host_copy=0.3;gpu_copy=0.07;gpu_term=0.03;tiled_term=0.006 }
+    let check c =
+      if not (List.for_all (fun x -> x >= 0. && x < infinity)
+        [c.stage;c.launch;c.command;c.start;c.dispatch;c.wait;c.buffer;c.host_number;c.host_copy;c.gpu_copy;c.gpu_term;c.tiled_term])
+      then invalid_arg "the costs of a placement are finite numbers from 0 on"
+  end
+  (* A run as the costs describe it: when each device has done all stages so far. Stages of the GPU that follow
+     each other share a command, and the host sees them complete together. So a slot has the number of the
+     last command that writes to it or uses it, and [ends] the time of each command. *)
+  type clock = { mutable buffers : float; mutable host : float; mutable gpu : float;
+    mutable command : int; mutable open_ : bool; ends : float array; written : int array; used : int array }
+  let clock () = { buffers=0.;host=0.;gpu=0.;command=0;open_=false;
+    ends=Array.make (max_steps+1) 0.;written=Array.make max_slots 0;used=Array.make max_slots 0 }
+  (* Nanoseconds for the numbers of a stage. The host goes through the formula for each of them, and a
+     conversion is as much work as several other numbers. The memory limits the GPU, except in a product. *)
+  let work (costs : Costs.t) s =
+    let rec numbers = function
+      | H.Load _ | H.Word _ | H.Padded _ -> 1
+      | H.Apply (_,a,b) -> 1 + numbers a + numbers b
+      | H.Half a -> 7 + numbers a
+      | H.Full a -> 2 + numbers a in
+    let copied = float_of_int (List.fold_left (+) s.guard s.limits) and elements = float_of_int s.guard in
+    match s.device,s.kind with
+    | Host,Loop -> costs.host_copy*.copied +. costs.host_number*.elements*.float_of_int s.count*.float_of_int (numbers s.formula+3)
+    | Host,_ -> costs.host_copy*.copied +. costs.host_number*.elements*.float_of_int (numbers s.formula+1)
+    | GPU,Loop -> costs.gpu_copy*.copied +. (if s.columns > 0 then costs.tiled_term else costs.gpu_term)*.elements*.float_of_int s.count
+    | GPU,_ -> costs.gpu_copy*.copied
+  (* When the host can go on after this command. *)
+  let after (costs : Costs.t) clock command =
+    if clock.ends.(command) > clock.host then clock.ends.(command) +. costs.wait else clock.host
+  (* A stage up to the point where the host needs the slot for its result, and the rest of it. *)
+  let begin_stage (costs : Costs.t) clock s = match s.device with
+    | Host ->
+      clock.open_ <- false;
+      List.iter (fun (slot,_) -> clock.host <- after costs clock clock.written.(slot)) s.sources;
+      clock.host <- clock.host +. costs.stage +. 1e-3*.work costs s
+    | GPU ->
+      clock.host <- clock.host +. costs.launch;
+      if not clock.open_ then begin
+        clock.open_ <- true;
+        clock.command <- clock.command+1;
+        clock.host <- clock.host +. costs.command;
+        clock.gpu <- max clock.host clock.gpu +. costs.start
+      end;
+      clock.gpu <- clock.gpu +. costs.dispatch +. 1e-3*.work costs s;
+      clock.ends.(clock.command) <- clock.gpu
+  let end_stage costs clock s dst = match s.device with
+    | Host -> clock.host <- after costs clock clock.used.(dst)
+    | GPU ->
+      List.iter (fun (slot,_) -> clock.used.(slot) <- clock.command) s.sources;
+      clock.used.(dst) <- clock.command;
+      clock.written.(dst) <- clock.command
+  let finish costs clock = clock.buffers +. after costs clock clock.command
+  let new_buffer (costs : Costs.t) s = costs.buffer +. 1e-3*.costs.gpu_copy*.float_of_int s.guard
+  let estimated costs steps =
+    let clock = clock () and seen = Array.make max_slots false in
+    List.iter (fun s ->
+      if not seen.(s.dst) then clock.buffers <- clock.buffers +. new_buffer costs s;
+      seen.(s.dst) <- true;
+      begin_stage costs clock s; end_stage costs clock s s.dst) steps;
+    finish costs clock
+
+  (* Another buffer takes time once, and can spare the host a wait for the GPU. *)
+  let cheapest costs clock s free fresh =
+    begin_stage costs clock s;
+    let wait slot = if s.device = Host then after costs clock clock.used.(slot) -. clock.host else 0. in
+    let first best slot = match best with Some other when wait other <= wait slot -> best | _ -> Some slot in
+    let slot = match List.fold_left first None free with
+      | Some slot when wait slot <= new_buffer costs s || fresh >= max_slots -> slot
+      | _ -> clock.buffers <- clock.buffers +. new_buffer costs s; fresh in
+    end_stage costs clock s slot;
+    slot
+
+  (* Begins with the best of the four placements by kind. Then it moves stages to the other device, one
+     or several in a row, for as long as the estimated run gets shorter. The estimates are not exact, so
+     less than one percent is no reason to leave the placement by kind. *)
+  let automatic costs ~inputs ~gpu ((stages,_) as outline) ~reuse =
+    let count = Array.length stages in
+    let steps clock devices =
+      assign ~inputs outline ~device:(fun i _ -> devices.(i)) ~choose:(cheapest costs clock) ~reuse in
+    let time devices = let clock = clock () in ignore (steps clock devices); finish costs clock in
+    let fixed map reduce = Array.map (fun o -> if o.what = Map then map else reduce) stages in
+    let best = ref (fixed Host Host) in
+    let shortest = ref (time !best) in
+    let shorter devices =
+      let time = time devices in
+      time < !shortest && (best := devices; shortest := time; true) in
+    let rec lengths n = if n > count then [] else n :: lengths (max (n+1) (n*3/2)) in
+    let lengths = lengths 1 in
+    let rec improve () =
+      let better = ref false in
+      List.iter (fun length ->
+        for first = 0 to count-length do
+          List.iter (fun device ->
+            let moved = Array.mapi (fun i old -> if i >= first && i < first+length then device else old) !best in
+            if moved <> !best && shorter moved then better := true) [Host;GPU]
+        done) lengths;
+      if !better then improve () in
+    if gpu then begin
+      List.iter (fun devices -> ignore (shorter devices)) [fixed Host GPU;fixed GPU Host;fixed GPU GPU];
+      let by_kind = !best and time = !shortest in
+      improve ();
+      if !shortest > 0.99*.time then best := by_kind
+    end;
+    steps (clock ()) !best
 
   let by_kind ~map ~reduce _ = function Map -> map | Pass | Loop | Arrange -> reduce
   (* What callers see of the stages. A stage is needed by the results that it leads to. *)
@@ -1715,12 +1861,12 @@ module Verified = struct
          and no f16 value used twice"
       | _ | exception Invalid_argument _ -> ()
 
-  let compile_text text ~checker ~place ~fuse ~reuse (p : 'p program) : 'p t =
+  let compile_text text ~checker ~plan (p : 'p program) : 'p t =
     permit text;
     let Format (element,float) as format = format p.result in
     let snapshot = C.element_name element ^ ";" ^ with_lock p.mutex (fun () -> snapshot p.program float) in
     let graph = parse ~float snapshot in
-    let steps,results = plan graph ~place:(place graph) ~fuse ~reuse in
+    let steps,results = plan graph in
     let stages = describe steps results and slots = Array.map fst results in
     let checker = Unix.realpath checker in
     if float && List.exists (fun s -> s.device = GPU) steps then
@@ -1737,8 +1883,8 @@ module Verified = struct
       lock=Mutex.create ();closed=false }
 
   let compile ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) p =
-    compile_text "" ~checker ~place:(fun _ -> by_kind ~map ~reduce) ~fuse ~reuse p
-  let compile_with ~checker ~place ~fuse ~reuse dtype signature source =
+    compile_text "" ~checker ~plan:(plan ~place:(by_kind ~map ~reduce) ~fuse ~reuse) p
+  let compile_with ~checker ~plan dtype signature source =
     let p = Kernel.compile dtype signature source.definition in
     Fun.protect ~finally:(fun () -> close_program p) (fun () ->
       (* Inputs are found by name, so the checked text must have the same names. *)
@@ -1751,18 +1897,25 @@ module Verified = struct
         String.starts_with ~prefix:"int " text && (digit 4 || (digit 5 && text.[4] = '-')) in
       if p.result = 1 && List.exists literal (String.split_on_char '(' source.text) then
         invalid_arg "a verified f32 program has f32 literals, such as 2.0";
-      try compile_text source.text ~checker ~place ~fuse ~reuse p
+      try compile_text source.text ~checker ~plan p
       with (Invalid_argument _ | Error _) as rejection -> explain checker source.text signature; raise rejection)
   let compile_source ~checker ?(map=Host) ?(reduce=Host) ?(fuse=true) ?(reuse=true) dtype signature source =
-    compile_with ~checker ~place:(fun _ -> by_kind ~map ~reduce) ~fuse ~reuse dtype signature source
+    compile_with ~checker ~plan:(plan ~place:(by_kind ~map ~reduce) ~fuse ~reuse) dtype signature source
   let compile_placed ~checker ~place ?(fuse=true) ?(reuse=true) dtype signature source =
-    compile_with ~checker ~fuse ~reuse dtype signature source ~place:(fun graph ->
-      let steps,results = plan graph ~place:(fun _ _ -> Host) ~fuse ~reuse in
-      let devices = place (describe steps results) in
-      if Array.length devices <> List.length steps then
-        invalid_arg (Printf.sprintf "the placement has %d devices for %d stages" (Array.length devices) (List.length steps));
-      fun i _ -> devices.(i))
+    compile_with ~checker dtype signature source ~plan:(fun graph ->
+      let steps = assign ~inputs:(Array.length graph.inputs) (outline graph ~fuse) ~choose:lowest ~reuse in
+      let host,results = steps ~device:(fun _ _ -> Host) in
+      let devices = place (describe host results) in
+      if Array.length devices <> List.length host then
+        invalid_arg (Printf.sprintf "the placement has %d devices for %d stages" (Array.length devices) (List.length host));
+      steps ~device:(fun i _ -> devices.(i)))
+  let compile_automatic ~checker ?(costs=Costs.m1) ?(fuse=true) ?(reuse=true) dtype signature source =
+    Costs.check costs;
+    compile_with ~checker dtype signature source ~plan:(fun graph ->
+      automatic costs ~inputs:(Array.length graph.inputs) ~gpu:(metal_available ()) (outline graph ~fuse) ~reuse)
   let stages p = Array.copy p.stages
+  let waits p = Array.of_list (conflicts (List.map fst p.code))
+  let estimate ?(costs=Costs.m1) p = Costs.check costs; estimated costs (List.map fst p.code)
 
   let evidence p = p.arguments
   let close p = with_lock p.lock (fun () ->

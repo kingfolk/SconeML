@@ -103,7 +103,7 @@ this process runs only programs with a proof
 ```
 
 After `Verified.require_proofs ()`, the process runs only programs that
-`Verified.compile_source` or `Verified.compile_placed` accepted. `execute`, sessions, compute kernels and plans of graphs
+`Verified.compile_source`, `Verified.compile_placed` or `Verified.compile_automatic` accepted. `execute`, sessions, compute kernels and plans of graphs
 without a text raise `Invalid_argument` before any work starts. This includes kernels that
 `compile_verified` accepted, since their proofs come from another tool and say less. There
 is no way back. The switch belongs to the OCaml binding and does not stop other code that

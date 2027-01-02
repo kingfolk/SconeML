@@ -57,7 +57,7 @@ if [[ -n "${SCONEML_METAL_CHECKER:-}" ]]; then
       "$SCONEML_METAL_CHECKER" "$@" ${task_mode:+"$task_mode"}
   }
   task_parts=("sizes random f32-sums conversions" "programs-1 floats gradients casts" "programs-2 layer tiles states" \
-    "evidence sources generated results placements overlaps")
+    "evidence sources generated results placements overlaps automatic")
   # A new part must not be left out here.
   [[ "$(printf '%s\n' ${task_parts[*]} | sort)" == \
     "$("$task_tests/test/verified_contracts.exe" "$SCONEML_METAL_CHECKER" --parts | sort)" ]] ||

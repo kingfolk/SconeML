@@ -181,6 +181,60 @@ same time, and overlap is no promise of speed. A plan that often changes between
 single device. A stage of the GPU waits for the stages of the host before it, so the host's own work after a launch is what
 can overlap with it.
 
+### Automatic placement
+
+`Verified.compile_automatic` chooses the devices itself. It estimates the time of a run from the shapes, and takes
+the same arguments as `compile_source`, without `map` and `reduce`:
+
+```ocaml
+open Scone
+let branches = [%verified fun x w y ->
+  let product = matmul x w in
+  let energy = sum (y * y) in
+  product, energy]
+(* For each stage its device, and the number of the GPU stage for which the host waits before it goes on. *)
+let show plan =
+  Array.mapi (fun i (stage : Verified.stage) ->
+    stage.device, Option.map snd (Array.find_opt (fun (host,_) -> host = i) (Verified.waits plan))) (Verified.stages plan)
+
+let () =
+  Option.iter (fun checker ->
+    let plan = Verified.compile_automatic ~checker F32
+      [|"x",[|1024;1024|]; "w",[|1024;256|]; "y",[|1000|]|] branches in
+    let device = if metal_available () then Verified.GPU else Verified.Host in
+    assert (show plan = Array.init 12 (fun i -> (if i = 0 then device else Verified.Host), None));
+    Verified.close plan)
+    (Sys.getenv_opt "SCONEML_METAL_CHECKER")
+```
+
+The GPU computes the product, the host computes `energy` beside it, and no stage waits. Without Metal all stages are on the host.
+The choice is not part of any proof. The checker accepts or rejects the plan like every other one. A plan never changes, so all steps of a
+[state](#state-on-the-device) have the same devices.
+
+The estimate follows both devices through the stages. The host copies the sources of a stage and its result and goes through the formula for
+each element. Each stage of the GPU takes time of its own, and much more if it is the first one after a stage of the host. The host waits if it
+needs a result of the GPU. It also waits before it writes to a buffer that the GPU still uses, or takes another buffer if that is
+faster. The search begins with the best of the four choices of `map` and `reduce`, moves one or several stages in a row
+to the other device, and keeps what makes the run shorter. If this saves less than one percent, it keeps the choice by kind. For a plan with
+30 stages it takes about 1 ms. The order of the stages stays as it is in the program, so write a large product
+before the work that the host can do beside it.
+
+`Verified.waits plan` returns each stage of the host that waits, with the last stage of the GPU for which it waits. `Verified.estimate
+plan` returns the estimated time in microseconds. It leaves out the copies of inputs and results and the check, which are
+the same for all devices. On an M1 the estimates of 14 plans were mostly within 25% of the measured times, and up to half below them for
+runs of less than 0.3 ms, where the copies and the check matter most.
+
+The times in `Verified.Costs.m1` are from an Apple M1. Nothing is measured when a plan is compiled, so the same program gets the same plan
+each time. On another Mac other devices can be faster. Then give costs of your own:
+
+```ocaml
+let costs = Scone.Verified.Costs.{ m1 with host_number = 1.5; gpu_term = 0.01 }
+```
+
+`compile_placed` with the devices of this plan computes the same, but always takes the first free buffer and can wait where this plan does not.
+
+### What the checker sees
+
 The evidence has the device of each stage. Only its code and its number of threads depend on it, and
 [what it computes](#translation-validation) does not. The checker accepts the stages in any order in which each one
 comes after those that it reads.
@@ -330,7 +384,8 @@ result copied, against an ordinary [session](metal-sessions.md) that gives the s
 The check of a run takes about 0.1 ms, and 0.4 ms if a product is in tiles, since its text is
 longer. The host stages are for tests and small inputs. Compiling the plan for the GPU takes about
 15 ms, and more for the first one of a process.
-`bindings/ocaml/bench/verified_bench.ml` measures all of this.
+`bindings/ocaml/bench/verified_bench.ml` measures all of this. It compares the results between two runs, and a GPU that rests becomes
+slower. One run after another without a pause, the checked plan for the last product takes 5 ms.
 
 Literals have a point or an exponent, such as `2.`, and mean the nearest f32 number. The PPX rejects
 those that are infinite, subnormal, or halfway between two f32 numbers.
