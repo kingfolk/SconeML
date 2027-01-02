@@ -3,11 +3,11 @@
 The [changelog](../CHANGELOG.md) names what each version has.
 [Earlier milestones](history/milestones.md) cover M1 through M53.
 
-## Version 1.5.0 (in development)
+## Version 1.5.0
 
-The goal is to choose a device for each stage of a [checked plan](verified-plans.md).
+This version chooses a device for each stage of a [checked plan](verified-plans.md).
 In 1.4 `~reduce` puts the matrix product and the sum below on the same device. If the GPU
-starts the product, even a host read of `y` waits for it. In 1.5 the GPU should be able to
+starts the product, even a host read of `y` waits for it. In 1.5 the GPU can
 multiply two large matrices while the CPU computes the energy of a short vector.
 
 ```ocaml

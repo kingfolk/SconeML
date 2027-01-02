@@ -710,7 +710,8 @@ module Verified : sig
     ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
 
   (** What [compile_automatic] expects of both devices. The times are in microseconds, and those
-      for single numbers in nanoseconds. *)
+      for single numbers in nanoseconds. Later versions can have more fields, so change those of
+      another value, as in [{ Costs.m1 with host_number = 1.5 }]. *)
   module Costs : sig
     type t = {
       stage : float;  (** the host: each of its own stages *)

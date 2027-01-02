@@ -21,7 +21,8 @@ belongs to the checker of its release. The C++ interface is not stable: use the 
 - New functions, operations and syntax are added. A program that was rejected can be accepted.
 - `dtype`, `kernel`, `backend`, `Compute.element`, `Compute.verdict` and `Verified.work` can get new cases, and
   the records of statistics, profiles, verifications and the stages of checked plans new fields. So a `match` on them needs a case
-  for all others, and programs only read these records.
+  for all others, and programs only read these records. `Verified.Costs.t` can get new fields too, and the numbers in `m1`
+  can change. So write costs of your own as `{ m1 with ... }`.
 - The words of error messages, the plans that are chosen, the generated Metal source and all
   times can change. `Scone.Error` and the diagnostics of kernels have codes to rely on.
 - JSON answers can have new fields, and there can be new codes for diagnostics. What `--explain` and

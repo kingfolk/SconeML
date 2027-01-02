@@ -1,6 +1,17 @@
 # Changelog
 
-## 1.5.0 (in development)
+## 1.5.0 (2027-01-02)
+
+A [checked program](docs/verified-plans.md#a-device-for-each-stage) can now use the CPU and the GPU at the same time. Each stage of its
+plan has its own device, which you give or [let the library choose](docs/verified-plans.md#automatic-placement), and the host goes on while the
+GPU computes something else. In version 1.4 all products and sums had the same device, and the host waited for the GPU before each of its
+stages. Checked programs also run faster, since a plan is checked once and the host computes in blocks. Ordinary programs, sessions
+and kernels are those of 1.4.0.
+
+It is proven that the results have the same bits as if all stages ran one after another. It is not proven that a plan is fast, and the use of
+both devices gains little on an Apple M1: a product of 1024x1024 and 1024x256 with a sum of 1,000 numbers beside it was up to 4% faster than the best
+placement by kind, and with 100,000 numbers 20% slower. The list of [assumptions](docs/trusted-base.md#the-assumptions) has one more. All tests ran on
+an Apple M1 and on the machines of GitHub.
 
 - A [checked program](docs/verified-plans.md#a-device-for-each-stage) can have a device for each stage.
   `Verified.compile_placed` takes a function that gets all stages and returns their devices, and `Verified.stages` returns
@@ -8,8 +19,9 @@
   numbers on the host, and the passes of one sum can be on both.
 - It is proven that the host can compute a stage [while the GPU works](docs/verified-plans.md#parallel-execution) on
   another one. The checker accepts such a run if the trace shows that the host waited for each stage whose result it reads or
-  whose slots it overwrites, and the results then have the same bits as if all stages ran one after another. The list of [assumptions](docs/trusted-base.md#the-assumptions) has a new one, A17, about the
-  host and the GPU using memory at the same time, with a test.
+  whose slots it overwrites, and the results then have the same bits as if all stages ran one after another. The list of
+  [assumptions](docs/trusted-base.md#the-assumptions) has a new one, A17, about the host and the GPU using memory at the same
+  time, with a test.
 - So the host no longer waits for the whole GPU before each of its stages. It computes the sum of few numbers while the GPU
   multiplies two matrices, and waits only if it needs the product or its memory. The
   [events of a run](docs/verified-plans.md#queue-evidence) show this.
@@ -26,7 +38,7 @@
   of 26 ms on the host, the sum of the squares of 100,000 numbers 1.7 ms instead of 6 ms, and `0.9 * v - 0.01 * d` for a
   million numbers 16 ms instead of 58 ms.
 - The evidence has a new protocol, `scone16`, since an accepted run can now overlap. The checker belongs to
-  the same version as the library.
+  one version of the binding: [build it again](docs/install.md#optional-verified-plans) for 1.5.0.
 - In C, `sconeml_queue_trace_overlap` lets host reads and writes of a recorded run wait only for what they conflict with.
 
 ## 1.4.0 (2027-01-01)
