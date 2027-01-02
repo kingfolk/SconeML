@@ -689,8 +689,70 @@ module Verified : sig
   val compile_source : checker:string -> ?map:device -> ?reduce:device ->
     ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
 
-  (** From now on, this process runs only programs of [compile_source]. All
-      other functions that run something raise [Invalid_argument]. There is no way
+  (** What a stage does for each element that it writes. [Map] computes it, [Pass] adds two
+      neighbours on the way to a sum, and [Loop] adds all terms, for a matrix product or an
+      i32 sum along an axis. [Arrange] puts the terms of sums along an axis in the order of
+      a pass. *)
+  type work = Map | Pass | Loop | Arrange
+
+  type stage = {
+    work : work;
+    elements : int;  (** that the stage writes *)
+    terms : int;  (** that it adds for each of them, or 1 *)
+    results : int list;  (** the results of the program that need this stage, from 0 *)
+    device : device;
+  }
+
+  (** As [compile_source], with a device for each stage. [place] gets all stages in the order of
+      the plan, still on the [Host], and returns their devices in this order. The stages depend only
+      on the program, the shapes, [fuse] and [reuse], so the devices of [stages] can be used again. *)
+  val compile_placed : checker:string -> place:(stage array -> device array) ->
+    ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
+
+  (** What [compile_automatic] expects of both devices. The times are in microseconds, and those
+      for single numbers in nanoseconds. Later versions can have more fields, so change those of
+      another value, as in [{ Costs.m1 with host_number = 1.5 }]. *)
+  module Costs : sig
+    type t = {
+      stage : float;  (** the host: each of its own stages *)
+      launch : float;  (** the host: each stage that it gives to the GPU *)
+      command : float;  (** the host: the first of several GPU stages in a row *)
+      start : float;  (** the GPU: from there to the begin of this stage *)
+      dispatch : float;  (** the GPU: each stage *)
+      wait : float;  (** from the end of GPU stages until the host goes on, if it has waited *)
+      buffer : float;  (** each buffer that is not an input *)
+      host_number : float;  (** the host: each number of a formula, for each element or term *)
+      host_copy : float;  (** the host: each number that a stage reads from a buffer or writes to it *)
+      gpu_copy : float;  (** the same for the GPU *)
+      gpu_term : float;  (** the GPU: each product that it adds *)
+      tiled_term : float;  (** the same for large matrices, which it computes in tiles *)
+    }
+
+    (** Measured on an Apple M1. *)
+    val m1 : t
+  end
+
+  (** As [compile_source], with the devices for which a run should take the least time. This is an
+      estimate from the shapes and [costs], by default [Costs.m1]. It runs nothing, so the same
+      arguments give the same plan. Without Metal all stages are on the [Host]. With [reuse] a stage
+      of the host can get another buffer instead of one that the GPU still uses. *)
+  val compile_automatic : checker:string -> ?costs:Costs.t ->
+    ?fuse:bool -> ?reuse:bool -> 'p dtype -> (string * int array) array -> 'p source -> 'p t
+
+  (** The stages of the host that wait for the GPU, each with the last stage for which it waits.
+      Both are numbers of [stages], from 0. All stages of the GPU before that one have completed too. At the
+      end of a run the host waits for all others. *)
+  val waits : 'p t -> (int * int) array
+
+  (** The estimated time of a run in microseconds, without the copies of inputs and results and
+      without the check. *)
+  val estimate : ?costs:Costs.t -> 'p t -> float
+
+  (** The stages of a plan, in the order in which they start. *)
+  val stages : 'p t -> stage array
+
+  (** From now on, this process runs only programs of [compile_source], [compile_placed] and
+      [compile_automatic]. All other functions that run something raise [Invalid_argument]. There is no way
       back. See docs/trusted-base.md for what the proofs assume. *)
   val require_proofs : unit -> unit
   val proofs_required : unit -> bool

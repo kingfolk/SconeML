@@ -33,9 +33,7 @@ let () =
 
 The [tutorial](docs/tutorial.md) goes from here to a trained network and a kernel of your own.
 
-Development version: `1.5.0-dev`. The latest release is
-[1.4.0](https://github.com/kingfolk/SconeML/releases/tag/v1.4.0); see the
-[changelog](CHANGELOG.md).
+Version: `1.5.0`; see the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -58,7 +56,8 @@ Development version: `1.5.0-dev`. The latest release is
 - **[Checked OCaml plans](docs/verified-plans.md)** use Lean to check small i32 and f32
   programs, such as `matmul x w + b` or a [step of training](docs/verified-plans.md#gradients), also in
   [mixed precision](docs/verified-plans.md#training-in-mixed-precision),
-  from their text to the result, on the CPU and Metal, with a
+  from their text to the result, on the CPU, on Metal or on
+  [both at the same time](docs/verified-plans.md#a-device-for-each-stage), with a
   [list of what is assumed](docs/trusted-base.md). [One page](docs/guarantees.md) compares what
   these ways to run a program promise.
 - **Work that stays on the device**: [sessions](docs/metal-sessions.md) compile once, and
