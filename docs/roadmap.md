@@ -36,7 +36,7 @@ let branches = [%verified fun x w y ->
    Change the sum to `sum product` and require completion before the first host read of the
    product. Replay both traces and reject missing completions, stale tickets and premature
    reuse. Finish all work before releasing buffers or publishing results.
-4. [ ] **M109** Offer automatic placement at compile time to callers who request it. Estimate
+4. [x] **M109** Offer [automatic placement](verified-plans.md#automatic-placement) at compile time to callers who request it. Estimate
    work from the shapes and available devices. Account for copies and waits, including the
    choice between waiting to reuse a busy slot and allocating another one. With fixed costs,
    reproduce the split of M106. Without Metal, choose the host. Show the chosen stages and

@@ -763,6 +763,26 @@ let require_waits name ~results events =
     | _ -> ()) events;
   !overlapped
 
+(* The waits that the plan names are those of a run. A stage of the host ends with its write, and
+   one of the GPU is a launch. *)
+let require_named_waits name plan ~inputs events =
+  let stages = V.stages plan in
+  let rec skip i = if i < Array.length stages && stages.(i).device = V.GPU && stages.(i).elements = 0 then skip (i+1) else i in
+  let stage = ref (skip 0) and launches = ref [] and last = ref None and writes = ref 0 and found = ref [] in
+  Array.iter (fun event ->
+    match launch event,event.[0] with
+    | Some launch,_ -> launches := (launch.ticket,!stage) :: !launches; stage := skip (!stage+1)
+    | None,'c' -> last := Some (List.assoc (String.sub event 2 (String.length event-2)) !launches)
+    | None,'w' ->
+      incr writes;
+      if !writes > inputs then begin
+        Option.iter (fun launch -> found := (!stage,launch) :: !found) !last;
+        last := None; stage := skip (!stage+1)
+      end
+    | _ -> ()) events;
+  require (!stage = Array.length stages) (name ^ " has another number of stages");
+  require (V.waits plan = Array.of_list (List.rev !found)) (name ^ " waits for other stages")
+
 (* A device for each stage: the example of two results that do not need each other, every place to
    divide a sum, and plans that are wrong in their order, their slots or their devices. *)
 let placements () =
@@ -780,6 +800,7 @@ let placements () =
     require (computed results = expected) (name ^ " differs");
     let events = String.split_on_char ',' (List.nth evidence 1) in
     ignore (require_waits name ~results:2 (Array.of_list events));
+    require_named_waits name plan ~inputs:3 (Array.of_list events);
     events in
   List.iter (fun (fuse,reuse) ->
     let plan = compile ~fuse ~reuse (Array.map (fun (s : V.stage) -> if s.results = [0] then gpu else V.Host)) in
@@ -900,11 +921,12 @@ let overlaps () =
     let plan = V.compile_placed ~checker ~fuse ~reuse F32 signature source
       ~place:(Array.mapi (fun i _ -> if metal && i = gpu then V.GPU else V.Host)) in
     let results,evidence = V.execute_all_with_evidence plan inputs in
-    V.close plan;
     require (computed results = ordinary signature definition inputs) (name ^ " differs");
     let record = Array.of_list evidence in
     replay record true;
     let events = Array.of_list (String.split_on_char ',' record.(1)) in
+    require_named_waits name plan ~inputs:3 events;
+    V.close plan;
     let found = require_waits name ~results:(Array.length results) events in
     require (found = if metal then overlapped else 0) (Printf.sprintf "%s has %d host stages beside the GPU" name found);
     if metal then begin
@@ -964,6 +986,85 @@ let overlaps () =
     ignore (check "a slot of both types" ~fuse:false ~reuse ~gpu:2 ~overlapped:(if reuse then 0 else 1)
       [%verified fun x w y -> let product = matmul (to_f16 x) (to_f16 w) in let square = y * y in to_f32 product, square]
       [%scone fun x w y -> to_f32 (matmul (to_f16 x) (to_f16 w)), y * y])) [true;false]
+
+(* Devices from estimated times. All of this depends only on the shapes and the costs, and not on the
+   speed of the machine. *)
+let automatic () =
+  let devices plan = Array.map (fun (s : V.stage) -> s.device) (V.stages plan) in
+  let gpu = if metal then V.GPU else V.Host in
+  let branches = [%verified fun x w y -> let product = matmul x w in let energy = sum (y * y) in product, energy] in
+  let sizes m k n y = [|"x",[|m;k|];"w",[|k;n|];"y",[|y|]|] in
+  let with_plan ?costs ?fuse ?reuse source signature f =
+    let plan = V.compile_automatic ~checker ?costs ?fuse ?reuse F32 signature source in
+    Fun.protect ~finally:(fun () -> V.close plan) (fun () -> f plan) in
+  (* The large product is on the GPU and the energy beside it on the host, and nothing waits. *)
+  List.iter (fun (fuse,reuse) ->
+    List.iter (fun costs -> with_plan ?costs ~fuse ~reuse branches (sizes 1024 1024 256 1000) (fun plan ->
+      require (devices plan = Array.init 12 (fun i -> if i = 0 then gpu else V.Host)) "the example has other devices";
+      require (V.waits plan = [||]) "the example waits")) [None;Some V.Costs.m1]) options;
+  let m1 = V.Costs.m1 in
+  let slow_host = { m1 with host_number=1e6 } and slow_gpu = { m1 with start=1e9 } in
+  let small = sizes 5 3 4 7 in
+  let inputs = thirds small in
+  let expected = ordinary small [%scone fun x w y -> matmul x w, sum (y * y)] inputs in
+  let run name plan =
+    let results,evidence = V.execute_all_with_evidence plan inputs in
+    require (computed results = expected) (name ^ " differs");
+    replay (Array.of_list evidence) true;
+    let events = Array.of_list (String.split_on_char ',' (List.nth evidence 1)) in
+    ignore (require_waits name ~results:2 events);
+    require_named_waits name plan ~inputs:3 events in
+  List.iter (fun (fuse,reuse) ->
+    with_plan ~costs:slow_host ~fuse ~reuse branches small (fun plan ->
+      require (Array.for_all ((=) gpu) (devices plan)) "a slow host computes";
+      run "a slow host" plan);
+    with_plan ~costs:slow_gpu ~fuse ~reuse branches small (fun plan ->
+      require (Array.for_all ((=) V.Host) (devices plan)) "a slow GPU computes";
+      run "a slow GPU" plan)) options;
+  (* The squares could have the buffer of x + x, but the product still reads it. They wait for the product if
+     a buffer is expensive. Without [reuse] they never do. *)
+  let squares = [%verified fun x w y -> let product = matmul (x + x) (w + w) in let square = y * y in product, square] in
+  let expected_squares = ordinary small [%scone fun x w y -> matmul (x + x) (w + w), y * y] inputs in
+  let free = V.Costs.{ stage=0.;launch=0.;command=0.;start=0.;dispatch=0.;wait=0.;buffer=0.;
+    host_number=0.;host_copy=0.;gpu_copy=0.;gpu_term=0.;tiled_term=0. } in
+  List.iter (fun (buffer,reuse,waits) ->
+    (* A stage of the GPU takes 150 us. The host needs 360 us for the product and at most 60 us for another stage. *)
+    let costs = { free with host_number=1000.;dispatch=150.;buffer } in
+    with_plan ~costs ~fuse:false ~reuse squares small (fun plan ->
+      require (devices plan = V.[|Host;Host;gpu;Host|]) "the product has another device";
+      require (V.waits plan = if metal && waits then [|3,2|] else [||]) (Printf.sprintf "a buffer for %g us, reuse %b" buffer reuse);
+      let results,evidence = V.execute_all_with_evidence plan inputs in
+      require (computed results = expected_squares) "the squares differ";
+      let events = Array.of_list (String.split_on_char ',' (List.nth evidence 1)) in
+      require_named_waits "the squares" plan ~inputs:3 events)) [0.,true,false;1000.,true,true;1000.,false,false];
+  (* No placement by kind is estimated to be more than one percent faster. A plan with the chosen devices
+     computes the same. *)
+  let state = Random.State.make [|109|] in
+  for i = 1 to 20 do
+    let any x = x *. exp (Random.State.float state 8. -. 4.) in
+    let costs = V.Costs.{ stage=any m1.stage;launch=any m1.launch;command=any m1.command;start=any m1.start;
+      dispatch=any m1.dispatch;wait=any m1.wait;buffer=any m1.buffer;host_number=any (30.*.m1.host_number);
+      host_copy=any m1.host_copy;gpu_copy=any m1.gpu_copy;gpu_term=any (30.*.m1.gpu_term);tiled_term=any m1.tiled_term } in
+    let fuse = i mod 2 = 0 in
+    with_plan ~costs ~fuse branches small (fun plan ->
+      let time = V.estimate ~costs plan in
+      run (Printf.sprintf "costs %d" i) plan;
+      with_plan ~costs ~fuse branches small (fun again -> require (V.evidence again = V.evidence plan) "the plan is another one");
+      if metal then List.iter (fun (map,reduce) ->
+        let fixed = V.compile_source ~checker ~map ~reduce ~fuse F32 small branches in
+        let other = V.estimate ~costs fixed in
+        V.close fixed;
+        require (time <= 1.0001 *. other) (Printf.sprintf "costs %d: %g us and not %g us" i time other)) configs)
+  done;
+  List.iter (fun (what,costs) -> match with_plan ~costs branches small ignore with
+    | exception Invalid_argument message -> require (message = "the costs of a placement are finite numbers from 0 on") message
+    | () -> failwith (what ^ " is a cost")) ["a negative number",{ m1 with wait= -1. };"no number",{ m1 with stage=nan };"infinity",{ m1 with gpu_term=infinity }];
+  (* A program without stages, and one of i32. *)
+  let x = tensor_i32 ~shape:[|3|] [|1l;2l;3l|] in
+  List.iter (fun (source,stages,result) ->
+    let plan = V.compile_automatic ~checker I32 [|"x",[|3|]|] source in
+    require (Array.length (V.stages plan) = stages && bits (V.run plan x) = result) "an i32 program differs";
+    V.close plan) [[%verified fun x -> x],0,[|1l;2l;3l|];[%verified fun x -> x * 3],1,[|3l;6l;9l|]]
 
 (* Backward passes that were written by hand, for the text of a gradient. The ones that the
    definition gives are accepted. The others are wrong in one place, or only add the
@@ -2177,7 +2278,7 @@ let () =
     "sources",(fun () -> sources (); names ()); "layer",(fun () -> layer (); network ()); "tiles",(fun () -> if metal then tiles ());
     "casts",casts; "conversions",conversions;
     "placements",placements;
-    "overlaps",overlaps;
+    "overlaps",overlaps; "automatic",automatic;
     "evidence",(fun () -> evidence (); if metal then grids (); repeated_runs (); parallel_runs (); rejections ())] in
   if Array.mem "--parts" Sys.argv then (List.iter (fun (name,_) -> print_endline name) parts; exit 0);
   let named = List.filter (fun (name,_) -> Array.mem name Sys.argv) parts in

@@ -6,7 +6,7 @@ tested. The other two are proven, and rely on different tools.
 | | Ordinary programs | Kernels with a proof | Checked plans |
 | --- | --- | --- | --- |
 | Written as | `[%scone ...]`, `let%tensor` | `let%kernel`, or the text form | `[%verified ...]` |
-| Run by | `execute`, sessions, C, the command line | `Compute.compile_verified`, `compile_specified`, `sconeml check` | `Verified.compile_source`, `Verified.compile_placed` |
+| Run by | `execute`, sessions, C, the command line | `Compute.compile_verified`, `compile_specified`, `sconeml check` | `Verified.compile_source`, `Verified.compile_placed`, `Verified.compile_automatic` |
 | Promise | the [defined bits](tensor-programs.md), on the CPU and on Metal | nothing undefined happens; with a specification, also the bits of a tensor program | the value of the text of the program, or no result |
 | Shown by | tests against independent references | the prover of SconeML with z3 | proofs in Lean about the plan that runs |
 | For | the programs that were tested | all launches that meet the requirements; results at the given sizes, or at all sizes for some kernels | all inputs of the declared shapes |
