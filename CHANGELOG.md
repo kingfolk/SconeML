@@ -16,6 +16,8 @@
 - `Verified.compile_automatic` [chooses the devices](docs/verified-plans.md#automatic-placement) from the shapes and from times
   that were measured on an Apple M1, or that the caller gives. It can also give the host another buffer where it would have to wait for the
   GPU. `Verified.waits` shows where a plan waits, and `Verified.estimate` returns its estimated time.
+  [Measured](docs/verified-plans.md#automatic-placement) on an Apple M1, it is about as fast as the best placement by kind for nine of
+  ten programs, and 20% slower for the other one.
 - The [checker process](docs/verified-plans.md#the-checker-process) reads a plan once. A run then sends only its events, and it is
   proven that the answer is the one for the complete evidence. On an Apple M1 a training step with 64 rows of 784 numbers takes
   0.53 ms instead of 1.27 ms.

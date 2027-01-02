@@ -44,7 +44,7 @@ let branches = [%verified fun x w y ->
    Small stages are not always better on the host. In 1.4 a training step with 64 rows, 784
    columns and 10 results takes 1.3 ms on the GPU, and 1.6 ms if the host has all passes and
    elementwise stages with up to 1024 results. The estimate must not choose this.
-5. [ ] **M110** With [proofs required](trusted-base.md#running-nothing-else), compare automatic
+5. [x] **M110** With [proofs required](trusted-base.md#running-nothing-else), compare automatic
    placement with all four fixed placements, with fusion and reuse independently on and off.
    For each of the [three models](../bindings/ocaml/test/state_contracts.ml), check all five
    results bit for bit against the ordinary program in a separate process after each of 200
