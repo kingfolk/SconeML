@@ -2,7 +2,7 @@
    device. The product of the inputs and the weights, and so its gradients, are those of f32 or of
    f16 numbers. The state is f32 in both cases. This process runs only programs with a proof.
    Another one runs the ordinary program, and all five results must have the same bits after each
-   of 200 steps.
+   of 200 steps. The devices are fixed for each kind of stage, or chosen from estimated times.
    Arguments: the checker, --require-metal. The other process gets `ordinary`, a backend and the
    type of the product. *)
 open Scone
@@ -37,7 +37,15 @@ let line results = String.concat " " (List.concat_map (fun x ->
 (* The types of the product. *)
 let types = ["f32";"f16"]
 
-(* One line for the loss and the new state after each step. *)
+(* A product and beside it the energy of another input. *)
+let examples =
+  let random = Random.State.make [|110|] in
+  let tensor shape = tensor_f32 ~shape
+    (Array.init (Array.fold_left ( * ) 1 shape) (fun _ -> Random.State.float random 2. -. 1.)) in
+  List.map (fun (m,k,n,y) -> [|"x",tensor [|m;k|];"w",tensor [|k;n|];"y",tensor [|y|]|]) [2,2,2,3;65,40,33,1000]
+let shapes inputs = Array.map (fun (name,x) -> name,shape x) inputs
+
+(* One line for the loss and the new state after each step, and then one for each example. *)
 let ordinary metal product =
   let step = if product = "f32" then
     [%scone fun x target w b vw vb ->
@@ -65,7 +73,11 @@ let ordinary metal product =
       state := Array.map (fun (name,i) -> name,results.(i)) next;
       print_endline (line results)
     done;
-    close (); close_program program) models
+    close (); close_program program) models;
+  List.iter (fun inputs ->
+    let program = Kernel.compile F32 (shapes inputs) [%scone fun x w y -> matmul x w, sum (y * y)] in
+    print_endline (line (execute_all ~backend:(if metal then Optimized else CPU) program inputs));
+    close_program program) examples
 
 (* A checker of its own for lists that are too long for a command line. *)
 let replay checker evidence =
@@ -110,7 +122,7 @@ let checked checker metal =
     product,start product "CPU",if metal then Some (start product "Metal") else None) types in
   let expected = List.map (fun (product,cpu,device) ->
     let lines = cpu () in
-    require (List.length lines = steps * List.length models) "the ordinary program made too few steps";
+    require (List.length lines = steps * List.length models + List.length examples) "the ordinary program made too few steps";
     Option.iter (fun device -> require (device () = lines) "the ordinary program has other bits on Metal") device;
     product,Array.of_list lines) started in
   (* Each model shows the difference between the two programs. *)
@@ -132,8 +144,18 @@ let checked checker metal =
       let dw, db = grad loss (w, b) in
       let vw = 0.9 * vw - 0.01 * dw and vb = 0.9 * vb - 0.01 * db in
       loss, w + vw, b + vb, vw, vb] in
-  let train ?(checker=checker) ?(fuse=true) ?(reuse=true) (map,reduce) product m f =
-    let plan = V.compile_source ~checker ~map ~reduce ~fuse ~reuse F32 (signature m) (step product) in
+  (* With these costs a stage of the GPU takes as long as 30 numbers on the host. So each of the models
+     has stages on both devices, also those that are fastest on the host. *)
+  let both = V.Costs.{ stage=0.;launch=0.;command=0.;start=0.;dispatch=30.;wait=0.;buffer=0.;
+    host_number=1000.;host_copy=0.;gpu_copy=0.;gpu_term=0.;tiled_term=0. } in
+  let compile ?(checker=checker) ?(fuse=true) ?(reuse=true) place signature source = match place with
+    | `Fixed (map,reduce) -> V.compile_source ~checker ~map ~reduce ~fuse ~reuse F32 signature source
+    | `Automatic costs -> V.compile_automatic ~checker ?costs ~fuse ~reuse F32 signature source in
+  let train ?checker ?fuse ?reuse place product m f =
+    let plan = compile ?checker ?fuse ?reuse place (signature m) (step product) in
+    if metal && place = `Automatic (Some both) then
+      List.iter (fun device -> require (Array.exists (fun (s : V.stage) -> s.device = device) (V.stages plan))
+        (m.name ^ " uses only one device")) V.[Host;GPU];
     Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
       let state = V.State.create plan ~next (first m) in
       Fun.protect ~finally:(fun () -> V.State.close state) (fun () -> f state)) in
@@ -146,7 +168,9 @@ let checked checker metal =
 
   (* All five results after each step, for all placements and both ways to share stages and
      buffers. The placements and both types run at the same time, since most of their time is waiting. *)
-  let places = if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host,Host] in
+  let fixed = List.map (fun devices -> `Fixed devices)
+    (if metal then V.[Host,Host;GPU,GPU;GPU,Host;Host,GPU] else V.[Host,Host]) in
+  let places = fixed @ [`Automatic None;`Automatic (Some both)] in
   let choices = [true,true;true,false;false,true;false,false] in
   let all_steps place = models_of (fun product lines i m -> List.iter (fun (fuse,reuse) -> train ~fuse ~reuse place product m (fun state ->
     for k = 0 to steps-1 do
@@ -160,6 +184,14 @@ let checked checker metal =
         "the model did not learn")) choices) in
   List.iter Domain.join (List.concat_map (fun place ->
     List.map (fun lines -> Domain.spawn (fun () -> all_steps place lines)) expected) places);
+  List.iteri (fun i inputs ->
+    let _,lines = List.hd expected in
+    List.iter (fun place -> List.iter (fun (fuse,reuse) ->
+      let plan = compile ~fuse ~reuse place (shapes inputs)
+        [%verified fun x w y -> let product = matmul x w in let energy = sum (y * y) in product, energy] in
+      Fun.protect ~finally:(fun () -> V.close plan) (fun () ->
+        require (line (V.execute_all plan inputs) = lines.(steps * List.length models + i)) "the product or the energy differs"))
+      choices) places) examples;
 
   (* A rejected step leaves the bits of all four parts of the state. Then the same step can be done
      again, and the training goes on as if nothing had been rejected. *)
@@ -182,9 +214,9 @@ let checked checker metal =
         evidence) in
       require (replay checker [V.State.join evidence] = ["0 steps accepted"]) "the accepted steps do not fit together"))) places);
 
-  (* On the device alone, with a look at the state only after the last step. *)
-  let place = if metal then V.(GPU,GPU) else V.(Host,Host) in
-  each_model (fun product lines _ m ->
+  (* On the device alone and on both, with a look at the state only after the last step. *)
+  let alone = `Fixed (if metal then V.(GPU,GPU) else V.(Host,Host)) in
+  List.iter (fun place -> each_model (fun product lines _ m ->
     let evidence = train place product m (fun state ->
       let evidence = List.init steps (fun k ->
         let loss,evidence = V.State.step_with_evidence state (batch m k) in
@@ -194,7 +226,7 @@ let checked checker metal =
       evidence) in
     (* The host writes the batch and reads the loss. Before the first step it also writes the
        state, and never again. *)
-    if metal then List.iteri (fun k step ->
+    if metal && place = alone then List.iteri (fun k step ->
       let transfers = List.filter_map (fun event -> match String.split_on_char ':' event with
         | "w" :: slot :: _ -> Some ("write " ^ slot)
         | "r" :: _ :: bytes :: _ -> Some ("read " ^ bytes)
@@ -215,7 +247,7 @@ let checked checker metal =
     let answers = replay checker [list Fun.id;missing;swapped;twice;step.(100);stale] in
     let bad = "inconsistent plan or queue trace" in
     require (answers = List.mapi (Printf.sprintf "%d %s") ["steps accepted";bad;bad;bad;"steps accepted";bad])
-      (String.concat "; " answers));
+      (String.concat "; " answers))) [alone;`Automatic (Some both)];
   Printf.printf "Checked training with a state: %d steps of %d models in %s have the five results of the ordinary program, for %d plans each\n"
     steps (List.length models) (String.concat " and " types) (List.length places * List.length choices)
 

@@ -233,6 +233,42 @@ let costs = Scone.Verified.Costs.{ m1 with host_number = 1.5; gpu_term = 0.01 }
 
 `compile_placed` with the devices of this plan computes the same, but always takes the first free buffer and can wait where this plan does not.
 
+These are times of whole runs in milliseconds on an Apple M1, with `fuse` and `reuse`. The first two programs are the one above
+with 1,000 and with 100,000 numbers in `y`. The others are steps of a [state](#state-on-the-device) with these rows, columns and results,
+in f32 and in [mixed precision](#training-in-mixed-precision):
+
+| Program | Automatic | Host | GPU | Only maps on the GPU | Only products and sums on the GPU | Stages that the automatic placement has on the GPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| Product beside 1,000 | 2.86 | over 3,000 | 2.95 | over 3,000 | 2.90 | 1 of 12 |
+| Product beside 100,000 | 2.54 | over 3,000 | 2.12 | over 3,000 | 2.12 | 1 of 19 |
+| Step 4x2x1, f32 | 0.12 | 0.12 | 0.45 | 0.96 | 0.93 | none |
+| Step 4x2x1, mixed | 0.12 | 0.12 | 0.49 | 1.40 | 1.03 | none |
+| Step 13x5x3, f32 | 0.15 | 0.15 | 0.55 | 0.96 | 1.00 | none |
+| Step 13x5x3, mixed | 0.17 | 0.17 | 0.56 | 1.42 | 1.17 | none |
+| Step 40x33x2, f32 | 0.25 | 0.25 | 0.57 | 1.04 | 1.00 | none |
+| Step 40x33x2, mixed | 0.32 | 0.32 | 0.57 | 1.49 | 1.19 | none |
+| Step 64x784x10, f32 | 0.57 | 13.8 | 0.56 | 15.2 | 1.32 | 24 of 25 |
+| Step 64x784x10, mixed | 0.73 | 20.0 | 0.74 | 20.4 | 3.80 | 27 of 28 |
+
+The times over 3,000 are estimates. Without `fuse` or `reuse` the picture is the same. The automatic placement was slower than the best fixed
+one in these cases:
+
+- The product beside 100,000 numbers takes 20% longer than on the GPU alone, for all four choices of `fuse` and `reuse`. The host needs
+  1.8 ms for the numbers, and the costs expect 2 ms for the product. But the clock of the GPU changes with its load by more than a factor of 2, and
+  here the product was done earlier. In measurements with longer series of one plan, the difference was between 3% faster and 4% slower.
+- The product beside 1,000 numbers was up to 1% slower in one of two measurements, and up to 4% faster otherwise.
+- The step 64x784x10 was up to 3% slower in some of its eight cases and up to 7% faster in others. Here the automatic placement has at most the last
+  stage on the host, and the difference is about as large as that between two measurements.
+
+For the smaller steps the automatic placement is the plan with all stages on the host, so it cannot be slower. It never waits. In the step
+64x784x10 the host waits once, for the source of its last stage. With only the products and sums on the GPU it waits three or four times.
+This step copies 203 KB into buffers and out of them: its batch, its loss and what the last stage needs. It copies 894 KB in f32 if all stages are on the host.
+Buffers take the same space for all five placements: 6.3 and 7.5 MB for the products, 3 to 14 KB for the smaller steps, and 413 KB and 530 KB for the last two. With
+`~reuse:false` the last two need 398 KB and 504 KB, since a small part of the state can otherwise stay in a buffer that had a larger result before.
+
+Compiling a plan, with the search and the check, takes 1 to 7 ms with the automatic placement, 2 to 5 ms for the GPU and about 1 ms for the host. The first
+plan with f32 on the GPU takes 0.7 s, because of the [comparison](#f32) before it. `bindings/ocaml/bench/placement_bench.ml` measures all of this, also without `fuse` and `reuse`.
+
 ### What the checker sees
 
 The evidence has the device of each stage. Only its code and its number of threads depend on it, and
@@ -298,10 +334,12 @@ from the runtime.
 The test `state_contracts` trains three models for 200 steps, with the program above and with the one in
 [mixed precision](#training-in-mixed-precision). It runs only programs with a
 proof, and another process runs the ordinary programs. The loss, the weights, the bias and both velocities have the same
-bits after each step, with maps and sums on the host and on Metal in all four combinations, and with and without `~fuse` and
-`~reuse`. In another run on Metal the host reads the state only after the last step. The events show that it wrote the state
+bits after each step, with maps and sums on the host and on Metal in all four combinations, with two
+[automatic placements](#automatic-placement), and with and without `~fuse` and
+`~reuse`. One of the two has the default costs, which put these small models on the host. The other one has costs for which each model uses both devices.
+In another run on Metal the host reads the state only after the last step. The events show that it wrote the state
 once, before the first step, and that after this each step copied only its batch and its loss. The checker accepts the
-evidence of all 200 steps as one list, and rejects it without one of the steps, with two of them swapped, or with a step that
+evidence of all 200 steps, also of those on both devices, as one list, and rejects it without one of the steps, with two of them swapped, or with a step that
 takes an older state. If the checker rejects a step, all bits of the four state tensors are still those from before it, and
 the next steps give the same bits as without the rejection.
 
